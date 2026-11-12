@@ -1,7 +1,7 @@
 // Mounts the line app in jsdom (line-journeys.md LJ4, LJ5, LJ8.1): three
-// pages in the nav, For you the landing page with the one count, pages on G
-// then F / P / L and never on a digit, For you's rows opening the need in the
-// reader as a history entry, a step named in the URL opening the shared
+// pages in the nav, Decisions first with the one count and its address handed
+// to the Decisions page, pages on G then F / P / L and never on a digit, a
+// step named in the URL opening the shared
 // drawer, and a `line` fence drawing a live step card, or saying plainly that
 // the viewer cannot open the project it names.
 import { afterAll, beforeEach, expect, mock, test } from "bun:test";
