@@ -67,6 +67,7 @@ import { roleWakeOf } from "@codecast/shared/contracts/rolePlaybook";
 import { roleRoutineFor } from "./lib/orgRoutine";
 import { insertTask } from "./agentTasks";
 import { charterPatch } from "./lib/orgCharter";
+import { roleCharterText } from "./lib/roleCharter";
 import { handTask, recalcPlanProgress, resolveStatusWrite } from "./tasks";
 import { afterStatusEdges } from "./taskLinks";
 import { mintProjectShortId } from "./lib/projectShortId";
@@ -1384,16 +1385,18 @@ export async function applyScope(ctx: Ctx, userId: Id<"users">, boundary: Bounda
 }
 
 // A role's charter edited in place (S7): the passages the change names are
-// substituted in the charter as it stands (applyCharterEdits, which refuses
-// a passage that is missing or ambiguous and a result over the cap) and the
-// text lands through the role's own update, a human only write the
-// person's accept authorises.
+// substituted in the charter as its lead reads it (roleCharterText: the
+// charter doc once there is one), so a passage is matched and the cap is
+// checked against that text (applyCharterEdits refuses a passage that is
+// missing or ambiguous and a result over the cap). The text lands through the
+// role's own update, a human only write the person's accept authorises.
 export async function applyCharterEdit(ctx: Ctx, userId: Id<"users">, boundary: Boundary, p: OrgCharterEditChange, opts: ApplyOpts): Promise<ApplyResult> {
   const role = await liveRole(ctx, boundary, p.handle);
-  const edited = applyCharterEdits(role.charter ?? "", p.edits);
+  const current = await roleCharterText(ctx, role);
+  const edited = applyCharterEdits(current, p.edits);
   if (edited.error !== undefined) return { status: "error", error: `@${role.handle}'s charter: ${edited.error}` };
   const charter = edited.charter;
-  if (charter === (role.charter ?? "").trim()) return { status: "applied", note: `@${role.handle}: charter unchanged`, role: roleRef(role) };
+  if (charter === current) return { status: "applied", note: `@${role.handle}: charter unchanged`, role: roleRef(role) };
   await performUpdateRole(ctx, userId, { role_id: String(role._id), charter, human_decision: opts.human_decision });
   const did = p.edits.map((e) => (e.op === "replace" ? "a passage rewritten" : e.op === "add" ? "a line added" : "a passage cut"));
   return { status: "applied", note: `@${role.handle}: charter ${did.join(", ")} (${charter.length} characters)`, role: roleRef(role) };

@@ -18,7 +18,7 @@ import { Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { nextShortId } from "./counters";
 import { HEAD_OF_PEOPLE_HANDLE, isHeadOfPeopleRole, headOfPeopleIn, liveRolesByHandle, requireRole, resolveRoleRef, rolesInBoundary, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { performRehomeSessions, performReparentSession, personName, reportsToLine, roleMayHoldSession } from "./sessionOwnership";
+import { performRehomeSessions, performReparentSession, personName, roleMayHoldSession } from "./sessionOwnership";
 import { sessionsOwnedBy } from "./lib/orgOwnership";
 import { notifySessionAssigned, notifySessionOwnershipChanged } from "./sessionAssignmentNotifications";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -33,6 +33,7 @@ async function actorConversationFor(ctx: any, fromSession: string): Promise<{ ac
 import { checkConversationAccess } from "./privacy";
 import { canAccessPlan, canAccessProject, isTeamMember, workspaceForResource, workspaceKey } from "./lib/access";
 import { charterPatch } from "./lib/orgCharter";
+import { splitCharterDoc, writeCharterDoc } from "./lib/roleCharter";
 // Used inside handlers only: orgInit imports this module, and a cycle is safe
 // for hoisted functions called at run time, never for values read at load.
 import { takeOverSessions, takeoverPhrase } from "./orgInit";
@@ -487,6 +488,9 @@ async function updateRole(
   const touched = patch.scope ? areasOf([role, { scope: patch.scope }]) : [];
   const ownersBefore = touched.length ? await ownerSnapshot(ctx, role, touched) : null;
   await ctx.db.patch(role._id, patch);
+  // The doc is the charter's home (lib/roleCharter); the row's copy above is
+  // what the org log records and an undo compares.
+  if (args.charter !== undefined) await writeCharterDoc(ctx, role, args.charter.trim(), patch.updated_at);
   const handoffs = ownersBefore ? await handOverAreaMoves(ctx, userId, areaMoves(touched, ownersBefore, await ownerSnapshot(ctx, role, touched)), "scope") : [];
   // The log entry (F1): the charter is free text in this slice, so the edit
   // lands as a task_history style row on the role until it becomes a doc.
@@ -2103,12 +2107,21 @@ async function rolesOwningDoc(ctx: Ctx, doc: any, field: "brief_doc_id" | "chart
   return rows.filter((role) => String(role[field] ?? "") === String(doc._id));
 }
 
-// After any write to a brief's content, whichever path wrote it: its first
-// line mirrors into the standing session's state (T2). Other doc types are
-// untouched; a charter is read at the role's next run.
+// After any write to a role doc's content, whichever path wrote it: a
+// brief's first line mirrors into the standing session's state (T2), and a
+// charter's text into the row's copy of it (lib/roleCharter), so the org
+// listing reads what the lead reads and an undo of an older charter edit sees
+// that the charter moved since. A charter is read at the role's next run.
 export async function afterRoleDocWrite(ctx: Ctx, doc: any, content: string): Promise<void> {
-  if (doc?.doc_type !== "brief") return;
-  for (const role of await rolesOwningDoc(ctx, doc, "brief_doc_id")) await mirrorBriefState(ctx, role, content);
+  if (doc?.doc_type === "brief") {
+    for (const role of await rolesOwningDoc(ctx, doc, "brief_doc_id")) await mirrorBriefState(ctx, role, content);
+    return;
+  }
+  if (doc?.doc_type !== "charter") return;
+  const charter = splitCharterDoc(content).body;
+  for (const role of await rolesOwningDoc(ctx, doc, "charter_doc_id")) {
+    if ((role.charter ?? "").trim() !== charter) await ctx.db.patch(role._id, { charter: charter || undefined });
+  }
 }
 
 // The session the caller RUNS (lib/actor: identity follows the token). A row

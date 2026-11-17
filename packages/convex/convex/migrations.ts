@@ -11,6 +11,7 @@ import { EXECUTIVE_ASSISTANT_NAME, HEAD_OF_PEOPLE_HANDLE, HEAD_OF_PEOPLE_NAME, L
 import { defaultAssistantHandle, executiveAssistantCharter, ensureRoleRoutine, headOfPeopleCharter, roleRoutineOf, standingConversationOf } from "./orgRoles";
 import { isScopeless } from "./lib/orgScope";
 import { performReparentSession, personName } from "./sessionOwnership";
+import { charterHeading, splitCharterDoc, writeCharterDoc } from "./lib/roleCharter";
 import { rolesInBoundary } from "./lib/orgAccess";
 import { sessionWork } from "./lib/orgOwnership";
 import { ownsWork } from "@codecast/shared/contracts/orgLead";
@@ -767,21 +768,17 @@ const OLD_DEFAULT_CHARTER_RE = /right hand|keep .* goals in view/i;
 const isOldDefaultCharter = (text?: string | null) => !text || OLD_DEFAULT_CHARTER_RE.test(text);
 
 export type CharterDocOutcome = "rewritten" | "heading" | "current" | "custom" | "restored";
-const charterHeading = (r: { name: string; handle: string }) => `# Charter: ${r.name} (@${r.handle})`;
 
 /** The charter doc as the run leaves it: the heading names the role as it
  *  is now, and the charter paragraph (what sits before the first section) is
  *  replaced only while it is the old default. Null when nothing changes. */
 export function rewriteCharterDoc(content: string, was: { name: string; handle: string }, to: { name: string; handle: string }, charter: string): { content: string; outcome: CharterDocOutcome } | null {
-  const [heading, ...rest] = content.split("\n");
+  const { heading, body: paragraph, sections } = splitCharterDoc(content);
   const named = heading === charterHeading(was) ? "old" : heading === charterHeading(to) ? "new" : null;
   if (!named) return null;
-  const body = rest.join("\n");
-  const at = body.search(/^## /m);
-  const paragraph = (at < 0 ? body : body.slice(0, at)).trim();
   const isDefault = isOldDefaultCharter(paragraph);
   if (named === "new" && !isDefault) return null;
-  const next = [charterHeading(to), "", isDefault ? charter : paragraph, ...(at < 0 ? [] : ["", body.slice(at).trimStart()])].join("\n");
+  const next = [charterHeading(to), "", isDefault ? charter : paragraph, ...(sections ? ["", sections] : [])].join("\n");
   return next === content ? null : { content: next, outcome: isDefault ? "rewritten" : "heading" };
 }
 
@@ -899,6 +896,69 @@ export const renameHeadOfPeople = internalMutation({
     scope: v.optional(v.union(v.literal("team"), v.literal("user"))),
   },
   handler: async (ctx, args) => performRenameHeadOfPeople(ctx, args),
+});
+
+// A role's charter has one home, its charter doc (lib/roleCharter). Before
+// that, a charter written through the role's update (an applied charter_edit,
+// the role page, cast role) landed on the row only, while the lead kept
+// reading the doc; and a doc edited by hand left the row's copy stale. This
+// lists every live role whose doc and copy disagree and settles each one:
+//   to_doc   the row holds the last charter the org log recorded, written
+//            after the doc last changed: that text is the approved one and
+//            goes into the doc.
+//   to_row   no recorded write explains the row (a seed, or a doc edited by
+//            hand since): the doc is what the lead reads, and the row follows.
+//   conflict the row holds a recorded write, but the doc changed after it:
+//            both moved, so the role is left for a person to pick.
+// Dry by default.
+//   npx convex run migrations:repairCharterDocs '{}'
+//   npx convex run migrations:repairCharterDocs '{"dryRun":false,"only":["or-44"]}'
+export type CharterRepairRow = {
+  role: string; handle: string; workspace: string;
+  action: "to_doc" | "to_row" | "conflict";
+  /** Where the row's text came from: the door and, for an accepted proposal, its short id. */
+  written_by: { door: string; proposal: string | null; at: number } | null;
+  row_chars: number; doc_chars: number;
+};
+
+async function lastCharterWrite(ctx: any, role: any): Promise<{ row: any; batch: any } | null> {
+  for await (const row of ctx.db.query("org_changes").withIndex("by_subject", (q: any) => q.eq("subject.id", String(role._id))).order("desc")) {
+    if (row.undone_by || !row.after || !("charter" in row.after)) continue;
+    return { row, batch: await ctx.db.get(row.batch) };
+  }
+  return null;
+}
+
+export async function performRepairCharterDocs(ctx: any, args: { dryRun?: boolean; only?: string[] }): Promise<{ dryRun: boolean; rows: CharterRepairRow[] }> {
+  const dryRun = args.dryRun ?? true;
+  const only = args.only?.length ? new Set(args.only.map((s) => s.trim())) : null;
+  const rows: CharterRepairRow[] = [];
+  for await (const role of ctx.db.query("org_roles")) {
+    if (role.status === "retired" || !role.charter_doc_id || (only && !only.has(role.short_id) && !only.has(String(role._id)))) continue;
+    const doc = await ctx.db.get(role.charter_doc_id);
+    if (!doc) continue;
+    const body = splitCharterDoc(doc.content ?? "").body;
+    const copy = (role.charter ?? "").trim();
+    if (body === copy) continue;
+    const write = await lastCharterWrite(ctx, role);
+    const explains = !!write && ((write.row.after.charter ?? "") as string).trim() === copy;
+    const action: CharterRepairRow["action"] = !explains ? "to_row" : (doc.updated_at ?? 0) > write!.row.created_at ? "conflict" : "to_doc";
+    const workspace = role.team_id ? ((await ctx.db.get(role.team_id))?.name ?? "a team") : `${personName(await ctx.db.get(role.scope_user_id ?? role.host_user_id))}'s personal workspace`;
+    rows.push({
+      role: role.short_id, handle: role.handle, workspace, action,
+      written_by: explains ? { door: write!.batch?.door ?? "unknown", proposal: write!.batch?.proposal?.short_id ?? null, at: write!.row.created_at } : null,
+      row_chars: copy.length, doc_chars: body.length,
+    });
+    if (dryRun) continue;
+    if (action === "to_doc") await writeCharterDoc(ctx, role, copy);
+    else if (action === "to_row") await ctx.db.patch(role._id, { charter: body || undefined });
+  }
+  return { dryRun, rows };
+}
+
+export const repairCharterDocs = internalMutation({
+  args: { dryRun: v.optional(v.boolean()), only: v.optional(v.array(v.string())) },
+  handler: async (ctx, args) => performRepairCharterDocs(ctx, args),
 });
 
 const isGlobalAssistant = (r: any) => r.assistant?.reach === "global" && r.status !== "retired";

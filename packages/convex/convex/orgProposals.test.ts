@@ -1620,6 +1620,35 @@ describe("record groups, charter edits and charter lists", () => {
     expect(miss.status).toBe("failed");
     expect(miss.note ?? miss.error).toContain('@growth\'s charter: the passage "Reads the ads account every evening." is not in the charter as it stands; quote it exactly');
   });
+  test("a charter edit on a provisioned role edits the charter doc the lead reads, matched and capped against it, and role show returns the new text", async () => {
+    // op-210's shape: the doc says one thing, the row's copy an older other.
+    const doc = `# Charter: Growth lead (@growth)\n\nKeeps paid acquisition on budget. Reads the ads account every morning.\n\n## Area\n- Growth\n${"- An area the lead looks after\n".repeat(30)}`;
+    const db = fixtures({ docs: [{ _id: "docs_charter", user_id: ME, team_id: TEAM, title: "Charter: Growth lead", content: doc, doc_type: "charter", created_at: 1, updated_at: 1 }], doc_snapshots: [{ _id: "snap1", id: "docs_charter", version: 3, content: "{}" }], doc_deltas: [] });
+    await db.patch(GROWTH as any, { charter: "An old seed nobody reads.", charter_doc_id: "docs_charter" });
+    const r = await performCreateProposal(ctxOf(db), ME as any, { team_id: TEAM, from_session: "s1", spec: spec([
+      change({ kind: "charter_edit", handle: "growth", edits: [{ op: "replace", before: "every morning", after: "every evening" }] }, "The account settles at night."),
+    ]) });
+    const ok = await performDecideChange(ctxOf(db), ME as any, { change_id: String(r.changes[0].id), verdict: "accept", provision: false });
+    expect(ok.status).toBe("applied");
+    // Role show (org.ts roleDetail) returns the doc's content: the new text, heading and area kept.
+    // The doc runs past the 800 character cap with its area; the charter in it does not, so the edit lands.
+    expect((await db.get("docs_charter" as any)).content).toBe(doc.replace("every morning", "every evening"));
+    // The row's copy follows in the same write, and the editor's snapshot is moved past every open tab.
+    expect((await db.get(GROWTH as any)).charter).toBe("Keeps paid acquisition on budget. Reads the ads account every evening.");
+    expect((await db.get("snap1" as any)).version).toBe(4);
+    // A passage only the stale copy holds is not in the charter as it stands.
+    const r2 = await performCreateProposal(ctxOf(db), ME as any, { team_id: TEAM, from_session: "s1", spec: spec([
+      change({ kind: "charter_edit", handle: "growth", edits: [{ op: "remove", before: "An old seed nobody reads." }] }, "Stale."),
+    ]) });
+    const miss = await performDecideChange(ctxOf(db), ME as any, { change_id: String(r2.changes[0].id), verdict: "accept", provision: false });
+    expect(miss.note ?? miss.error).toContain("is not in the charter as it stands");
+    // The cap counts the charter the lead reads, not the heading and area around it.
+    const r3 = await performCreateProposal(ctxOf(db), ME as any, { team_id: TEAM, from_session: "s1", spec: spec([
+      change({ kind: "charter_edit", handle: "growth", edits: [1, 2, 3].map((n) => ({ op: "add" as const, line: `${n}: ${"Watches spend. ".repeat(19).trim()}` })) }, "Longer."),
+    ]) });
+    const long = await performDecideChange(ctxOf(db), ME as any, { change_id: String(r3.changes[0].id), verdict: "accept", provision: false });
+    expect(long.note ?? long.error).toMatch(/the charter would be \d+ characters after this edit/);
+  });
   test("a project charter change adds to the lists the project holds and replaces its single values", async () => {
     const db = fixtures();
     await db.patch(P as any, { success_metrics: ["activation 40%"], risks: ["one engineer"], goal: "Old goal" });

@@ -3,8 +3,8 @@ import { afterRoleDocWrite } from "./orgRoles";
 
 // One after-write hook for a role's documents, whichever path saved them
 // (docs.update, the collab editor's snapshot, cast brief edit): a brief
-// mirrors its first line into the standing session's state, a charter wakes
-// the role. The fake db holds one role with both docs, its anchor and the
+// mirrors its first line into the standing session's state, a charter's
+// text lands on the role's copy of it. The fake db holds one role with both docs, its anchor and the
 // standing conversation, and records every write.
 
 function fakeCtx() {
@@ -47,11 +47,14 @@ describe("afterRoleDocWrite", () => {
     expect(conv!.patch.thread_state_status).toBe("dormant");
   });
 
-  test("a charter edit touches nothing: the role reads it at its next run", async () => {
+  test("a charter edit carries its text to the role's copy and nothing else: the role reads the doc at its next run", async () => {
     const { ctx, inserts, patches } = fakeCtx();
-    await afterRoleDocWrite(ctx, { _id: "charter1", doc_type: "charter", team_id: "team1" }, "# Charter\nnew rules");
+    await afterRoleDocWrite(ctx, { _id: "charter1", doc_type: "charter", team_id: "team1" }, "# Charter\nnew rules\n\n## Area\n- Infra");
     expect(inserts).toHaveLength(0);
-    expect(patches).toHaveLength(0);
+    expect(patches).toEqual([{ id: "role1", patch: { charter: "new rules" } }]);
+    // The same text again writes nothing.
+    await afterRoleDocWrite(ctx, { _id: "charter1", doc_type: "charter", team_id: "team1" }, "# Charter\nnew rules\n\n## Area\n- Infra");
+    expect(patches).toHaveLength(1);
   });
 
   test("any other document is left alone", async () => {
