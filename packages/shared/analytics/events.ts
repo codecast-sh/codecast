@@ -54,7 +54,7 @@ export const CODECAST_EVENTS = defineCatalog({
   // /welcome), from the marketing page or signup.
   assistant_path_clicked: { location: LOCATION },
   // The empty inbox's first run: which start a person with no machine chose.
-  first_run_start_chosen: { start: { type: "string", values: ["assistant", "machine"] } },
+  first_run_start_chosen: { start: { type: "string", values: ["assistant", "machine", "cast_machine"] } },
   // The landing page tour film: a start, and each jump to a chapter.
   landing_tour_started: { chapter: COUNT },
   landing_tour_chapter: { chapter: COUNT, from: { type: "string", values: ["chapter_list", "section_link"] } },
@@ -62,8 +62,26 @@ export const CODECAST_EVENTS = defineCatalog({
   early_access_requested: { what: { type: "string", values: ["team", "org"] }, location: LOCATION },
 
   // Install and activation funnel (web server, personless).
-  install_script_downloaded: { script: { type: "string", values: ["sh", "ps1"] } },
+  // `source` is the channel an install link was handed out on (codecast.sh/i/<source>):
+  // a lowercase slug from the URL, so a terminal install that never loads the site
+  // still says which post, listing or sponsor sent it.
+  install_script_downloaded: {
+    script: { type: "string", values: ["sh", "ps1"] },
+    source: { type: "string", max: 32, optional: true },
+  },
   desktop_dmg_downloaded: { version: { type: "string", max: 32 } },
+
+  // The weekly card (convex weeklyCards.ts): built (Convex, by the person or the
+  // Monday sweep), published and shared (client), and its public page opened
+  // by a person (web server, personless). Footer clicks arrive as
+  // utm_source=scorecard visits and /i/scorecard installs.
+  weekly_card_generated: {
+    which: { type: "string", values: ["last", "current"] },
+    trigger: { type: "string", values: ["manual", "monday"] },
+  },
+  weekly_card_published: { show_projects: { type: "boolean" }, show_tokens: { type: "boolean" } },
+  weekly_card_share_pressed: { target: { type: "string", values: ["copy", "x", "bluesky", "reddit"] } },
+  weekly_card_viewed: {},
 
   // Install and activation funnel (Convex, identified by users._id).
   setup_token_generated: {},
@@ -102,6 +120,17 @@ export const CODECAST_EVENTS = defineCatalog({
 
   // Sync log health.
   synclog_apply: { direct: COUNT, refetch: COUNT, ratio: COUNT },
+
+  // A desktop app process died: a window's renderer or a helper such as the
+  // GPU process. The only record that leaves the machine when a window goes
+  // blank. `window` is a role or a route's first segment, never a URL.
+  desktop_process_gone: {
+    process: { type: "string", max: 32 },
+    reason: { type: "string", max: 32 },
+    exit_code: COUNT,
+    window: { type: "string", max: 32 },
+    visible: { type: "boolean" },
+  },
   synclog_crawl_healed: { namespace: { type: "string", values: ["tasks", "docs"] }, count: COUNT },
 
   // Inbox digest compare: does the client's own projection agree with the
@@ -140,6 +169,13 @@ export const CODECAST_EVENTS = defineCatalog({
     payload_v: COUNT,
     client_v: COUNT,
   },
+
+  // A huddle's media dropping under a person who never pressed End, and what
+  // became of it. `reason` is LiveKit's DisconnectReason name; `ms` is how
+  // long the person sat without the room.
+  call_media_lost: { reason: { type: "string", max: 32 }, rejoin: { type: "boolean" } },
+  call_rejoined: { attempts: COUNT, ms: COUNT },
+  call_rejoin_failed: { attempts: COUNT, ms: COUNT },
 });
 
 export type CodecastEventName = EventName<typeof CODECAST_EVENTS>;
