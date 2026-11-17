@@ -36,7 +36,6 @@ export function InboxDecisionQueue({
   activeSessionId,
   extraSessions,
   onSelectSession,
-  matches,
 }: {
   collapsed: boolean;
   onToggle: () => void;
@@ -44,22 +43,16 @@ export function InboxDecisionQueue({
   /** Sessions the inbox files as asking that hold nothing in the viewer's queue. */
   extraSessions: InboxSession[];
   onSelectSession: (session: InboxSession, e?: React.MouseEvent) => void;
-  /** The inbox's chip filter, by the asking session: under a chip the section
-   *  lists only the decisions of sessions that pass it. Each keeps its place
-   *  number in the whole queue, the one the stepper walks. */
-  matches?: (conversationId: string) => boolean;
 }) {
-  const fullQueue = useDecisionQueue();
-  const numbered = useMemo(() => fullQueue.map((item, i) => ({ item, n: i + 1 })).filter(({ item }) => !matches || matches(item.conversationId)), [fullQueue, matches]);
-  const queue = useMemo(() => numbered.map(({ item }) => item), [numbered]);
+  const queue = useDecisionQueue();
   const cursor = useDecisionQueueCursor();
   const meId = useInboxStore((s) => s.currentUser?._id as string | undefined);
   const advisoryRows = useCollectionRows<SessionDecisionItem>("sessionDecisions", { where: advisoryWhere, sig: advisorySig });
-  const advisory = useMemo(() => advisoryRows.filter((d) => askedOfViewer(d, meId) && (!matches || matches(d.conversation_id))).length, [advisoryRows, meId, matches]);
+  const advisory = useMemo(() => advisoryRows.filter((d) => askedOfViewer(d, meId)).length, [advisoryRows, meId]);
 
   const groups = useMemo(() => {
     const byConv = new Map<string, Group>();
-    numbered.forEach(({ item, n }) => {
+    queue.forEach((item, i) => {
       let g = byConv.get(item.conversationId);
       if (!g) {
         g = {
@@ -71,10 +64,10 @@ export function InboxDecisionQueue({
         };
         byConv.set(item.conversationId, g);
       }
-      g.asks.push({ item, n });
+      g.asks.push({ item, n: i + 1 });
     });
     return [...byConv.values()];
-  }, [numbered]);
+  }, [queue]);
   // The first groups up to SHOWN_ASKS decisions, plus the lit one wherever it sits.
   const isLit = (g: Group) => (cursor ? g.asks.some((a) => a.item.key === cursor) : g.conversationId === activeSessionId);
   const shown: Group[] = [];
@@ -145,11 +138,11 @@ export function InboxDecisionQueue({
       ))}
       {advisory > 0 && (
         <Link
-          href="/decisions?tab=mine&blocking=advisory"
+          href="/decisions"
           data-decision-advisory={advisory}
           className="mt-1 flex items-center justify-between rounded-lg border border-dashed border-sol-border/60 px-2.5 py-1.5 text-[12px] text-sol-text-dim hover:text-sol-text no-underline"
         >
-          <span>Agents went ahead without you</span>
+          <span>Going ahead on a default</span>
           <span className="flex items-center gap-0.5 font-mono text-mark tabular-nums">{advisory}<ChevronRight className="w-3 h-3" /></span>
         </Link>
       )}

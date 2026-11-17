@@ -57,9 +57,7 @@ import { soundSend } from "../lib/sounds";
 import type { MentionItem } from "./editor/MentionList";
 import { MentionMenu } from "./editor/MentionMenu";
 import { mergeMentionSuggestions, mentionViewTimes, orderMentionItems } from "../lib/mentionRanking";
-import { Maximize2, Minimize2, Split, Archive, ArrowRightLeft, MonitorPlay } from "lucide-react";
-import { formatCallTime } from "@codecast/shared/contracts";
-import { isRecordingFile, useScreenRecordingAttach } from "../hooks/useScreenRecordingAttach";
+import { Maximize2, Minimize2, Split, Archive, ArrowRightLeft } from "lucide-react";
 import type { ComposeEditorHandle } from "./editor/ComposeEditor";
 import { useMentionQuery, useMentionServerSearch, sessionMentionTeamId, SERVER_MENTION_TYPES, matchScore, filterMentionItems, channelMentionItems } from "../hooks/useMentionQuery";
 import { mentionContextFor } from "../lib/mentionContext";
@@ -357,9 +355,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // (beginOptimisticSession), so hosted wording applies from the first frame.
   const storeHosted = useIsHostedConversation(conversationId);
   const hostedConversation = isHostedAgentType(agentType) || storeHosted;
-  // A video dropped or pasted in is a screen recording for the session
-  // (hooks/useScreenRecordingAttach): the agent gets its words and frames.
-  const screenRec = useScreenRecordingAttach(conversationId, isConvexId(conversationId) && !hostedConversation);
   // A hosted conversation whose month is used up says so at rest and holds
   // Send, rather than letting a message travel only to come back refused.
   const allowanceOut = useAllowanceOut(hostedConversation);
@@ -1273,8 +1268,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   }, [conversationId]);
   const [selectedQueueIndex, setSelectedQueueIndex] = useState<number | null>(null);
   // The ghost suggestion in the empty composer (components/ComposerSuggestion):
-  // the composer drives it through this handle from its keydown (Tab accepts)
-  // and blanks its own placeholder while the ghost is showing.
+  // the composer drives it through this handle from its keydown (Tab accepts,
+  // ↑/↓ cycle) and blanks its own placeholder while the ghost is showing.
   const suggestionRef = useRef<ComposerSuggestionHandle | null>(null);
   const [ghostText, setGhostText] = useState<string | null>(null);
   const ghostVisible = ghostText !== null;
@@ -1309,7 +1304,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     attachSend(() => { void handleSubmitRef.current?.({ preventDefault: () => {} } as unknown as React.FormEvent); });
     return () => attachSend(null);
   }, [attachSend]);
-  const hasContent = (composeMode ? composeHasContent : message.trim().length > 0) || pastedImages.length > 0 || !!screenRec.recording || queuedMessages.length > 0;
+  const hasContent = (composeMode ? composeHasContent : message.trim().length > 0) || pastedImages.length > 0 || queuedMessages.length > 0;
   // A showing ghost suggestion is content too: it can run several lines, and
   // the collapsed pill (narrow, fully rounded) bends that into an ellipse.
   const isExpanded = !!hero || composeMode || !!onSubmitWithIntent || !!onSendAndAdvance || isFocused || message.length > 0 || ghostVisible || pastedImages.length > 0 || queuedMessages.length > 0 || reviewCount > 0 || !!branchMapNode;
@@ -1350,11 +1345,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // width against the room beside the controls rather than reading the
   // rendered height: tucking widens the field, which can make the same text
   // fit on one line again, and a height check would then pull the controls
-  // back up, wrap the text, and repeat forever. The room must not depend on
-  // the outcome either: the expand button exists only while the box is
-  // multiline, so the room always reserves its slot. Counting it only when
-  // present grew the box (wrap, button arrives, room shrinks, tuck, one line,
-  // button leaves, room grows, untuck, wrap) in a loop every frame.
+  // back up, wrap the text, and repeat forever. A measurement that undershoots
+  // (an unparsed font, say) only leaves the text wrapping beside the controls
+  // as before; it can never oscillate.
   const controlsRowRef = useRef<HTMLDivElement>(null);
   // Measured from a layout effect after every keystroke: set only on a change.
   const [fitsBesideControls, setFitsBesideControls] = useChangedState(true);
@@ -1373,17 +1366,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const ghostTextRef = useRef<string | null>(null);
   ghostTextRef.current = ghostText;
   const measureFitsBesideControls = useCallback(() => {
-    const typed = messageRef.current;
-    const text = typed || ghostTextRef.current || textareaRef.current?.placeholder || "";
+    const text = messageRef.current || ghostTextRef.current || textareaRef.current?.placeholder || "";
     let fits = !text.includes("\n");
     const ctx = measureCtxRef.current;
-    let room = controlsRoomRef.current;
-    // The ghost shares its line with its Tab chip (gap-2 between them). Only
-    // an empty box shows it, so this layout read never runs on a keystroke.
-    if (!typed && ghostTextRef.current && room != null) {
-      const chip = controlsRowRef.current?.querySelector<HTMLElement>("[data-composer-ghost] > :last-child");
-      if (chip) room -= chip.offsetWidth + 8;
-    }
+    const room = controlsRoomRef.current;
     // One character of slack so subpixel rounding never lets the browser
     // wrap text we measured as fitting.
     if (fits && text && ctx && room != null) fits = ctx.measureText(text).width <= room - ctx.measureText("M").width;
@@ -1400,9 +1386,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // The cluster's own box is useless here: tucked, it spans the row. Sum
     // the buttons instead (gap-1 between them), so the reading is the same in
     // either state. gap-x-2 sits between the field and the cluster.
-    // The expand button is left out and its w-7 slot plus gap always counted.
-    const buttons = (Array.from(sendRef.current?.children ?? []) as HTMLElement[]).filter((b) => !b.querySelector("[data-composer-expand]") && !b.matches("[data-composer-expand]"));
-    const controls = buttons.reduce((w, b) => w + b.offsetWidth, 0) + Math.max(0, buttons.length - 1) * 4 + 28 + 4;
+    const buttons = Array.from(sendRef.current?.children ?? []) as HTMLElement[];
+    const controls = buttons.reduce((w, b) => w + b.offsetWidth, 0) + Math.max(0, buttons.length - 1) * 4;
     controlsRoomRef.current = row.clientWidth - controls - 8;
     measureFitsBesideControls();
   }, [measureFitsBesideControls]);
@@ -1636,18 +1621,14 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     uploadImage(file);
   }, [hostedConversation, uploadImage]);
 
-
   useWatchEffect(() => {
     if (onDropFiles) {
       onDropFiles.current = (files: File[]) => {
-        files.forEach(f => {
-          if (isRecordingFile(f)) void screenRec.attach(f);
-          else if (f.type.startsWith("image/")) takeImage(f);
-        });
+        files.forEach(f => { if (f.type.startsWith("image/")) takeImage(f); });
       };
       return () => { if (onDropFiles) onDropFiles.current = null; };
     }
-  }, [onDropFiles, takeImage, screenRec.attach]);
+  }, [onDropFiles, takeImage]);
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
@@ -1658,15 +1639,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         if (!hasImage) { e.preventDefault(); hasImage = true; }
         const file = items[i].getAsFile();
         if (file) takeImage(file);
-      } else if (items[i].kind === "file") {
-        const file = items[i].getAsFile();
-        if (file && isRecordingFile(file)) {
-          e.preventDefault();
-          void screenRec.attach(file);
-        }
       }
     }
-  }, [takeImage, screenRec.attach]);
+  }, [takeImage]);
 
   // Set when a submit could not commit its send (the optimistic row + outbox
   // enqueue refused). Read synchronously right after handleSubmit() is called:
@@ -1758,9 +1733,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       submitRefusedRef.current = true;
       return false;
     }
-    // What the person typed, before quotes and joint parts fold in: the
-    // suggestion outcome is reported against it once the send is committed.
-    const typed = message;
+    suggestionRef.current?.settleSend(message);
     if (onGateSend) {
       // The pending batch rides a gate send the way it rides the main one:
       // the quotes, and a proposal's answers (org-staffing.md S39), lead the
@@ -1798,7 +1771,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       useInboxStore.getState().clearDraftFinal(conversationId);
       sendingRef.current = false;
       await onGateSend(text, gateImages);
-      suggestionRef.current?.settleSend(typed);
       return;
     }
     if (onWorkflowLaunch) {
@@ -1846,8 +1818,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     const quoteIds = review.quoteIds;
     // "Send together" (lib/jointSend): others' live drafts fold in as named parts.
     if (!forking) message = takeJointSend(conversationId, message);
-    // An attached screen recording rides as its tag (a fork leaves it here).
-    if (!forking) message = screenRec.take(message);
     const quotedOriginals: OptimisticImage[] = quoted.map(q => ({ media_type: "image/png", storage_id: q.storageId }));
     const quotedUploads = quoted.map(q => uploadMarkedImage(convex, q));
     const hasUploadingImages = submitImages.some(img => img.uploading) || quotedUploads.length > 0;
@@ -1897,7 +1867,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       submitRefusedRef.current = true;
       return false;
     }
-    suggestionRef.current?.settleSend(typed);
     cancelPendingDraft();
     soundSend();
     setMessage("");
@@ -2215,13 +2184,20 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       return;
     }
 
-    // The ghost suggestion in an empty composer: Tab takes it. Typing anything
-    // replaces it, so no key is spent on dismissing.
+    // The ghost suggestion in an empty composer: Tab takes it, ↓ steps through
+    // the alternatives (it wraps). Typing anything replaces it, so no key is
+    // spent on dismissing. ↑ is not the ghost's: from the input it climbs into
+    // the transcript (climbIntoTranscript below).
     const ghost = suggestionRef.current;
     if (ghost?.visible() && !message) {
       if (e.key === "Tab" && !e.shiftKey) {
         e.preventDefault();
         ghost.accept();
+        return;
+      }
+      if (e.key === "ArrowDown" && ghost.count() > 1) {
+        e.preventDefault();
+        ghost.cycle(1);
         return;
       }
     }
@@ -2553,7 +2529,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
           <button
             type="button"
             onClick={toggleCompose}
-            data-composer-expand
             className={`w-7 h-7 rounded-full transition-colors flex items-center justify-center text-sol-text-dim/30 hover:text-sol-text-dim hover:bg-sol-bg/50 ${hostedConversation ? "max-md:hidden" : ""}`}
             aria-label="Expand editor"
           >
@@ -2958,25 +2933,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                       <span className="inline-flex items-center gap-1"><KeyCap size="xs">Esc</KeyCap> deselect</span>
                     </span>
                   )}
-                </div>
-              )}
-              {screenRec.recording && (
-                <div className="flex items-center gap-2 pb-2 mb-2 border-b border-sol-border/50">
-                  <div className="group relative flex h-16 items-center gap-2 rounded-lg bg-sol-bg px-3 ring-1 ring-sol-border/40" title={screenRec.recording.file.name}>
-                    <MonitorPlay className="h-4 w-4 shrink-0 text-sol-cyan" />
-                    <div className="min-w-0">
-                      <div className="text-sm text-sol-text">Screen recording</div>
-                      <div className="text-meta tabular-nums text-sol-text-dim">
-                        {formatCallTime(screenRec.recording.durationMs)}
-                        {!screenRec.recording.uploaded && <span className="ml-2 text-sol-yellow">uploading</span>}
-                      </div>
-                    </div>
-                    <button type="button" onClick={screenRec.remove} aria-label="Remove recording" className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-sol-bg-alt border border-sol-border flex items-center justify-center text-sol-text-secondary hover:text-sol-text transition-colors opacity-0 group-hover:opacity-100">
-                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                      </svg>
-                    </button>
-                  </div>
                 </div>
               )}
               {pastedImages.length > 0 && (

@@ -76,7 +76,7 @@ export function SetupStepAction({ step, team, look = "row", onAct }: Props) {
     case "notifications":
       return <NotificationsAction variant={variant} label={label} onAct={onAct} />;
     case "team_features":
-      return team ? <TeamFeaturesAction teamId={String(team._id)} teamName={team.name} variant={variant} label={label} onAct={onAct} /> : null;
+      return team ? <TeamFeaturesAction teamId={String(team._id)} variant={variant} label={label} onAct={onAct} /> : null;
   }
 }
 
@@ -161,27 +161,20 @@ function NotificationsAction({ variant, label, onAct }: ActionProps) {
   );
 }
 
-function TeamFeaturesAction({ teamId, teamName, variant, label, onAct }: ActionProps & { teamId: string; teamName: string }) {
+function TeamFeaturesAction({ teamId, variant, label, onAct }: ActionProps & { teamId: string }) {
   const features = useSetupFeatures(teamId);
   return (
-    <ConsequentialSwitch
-      on={false}
-      ledger={featuresAllLedger({
-        group: "Team",
-        machine: teamName,
-        names: features.off.map((f) => `${f.name} · ${f.short}`),
-        appliesTo: `Everyone in ${teamName}`,
-      })}
-      onTurnOn={() => {
-        const names = features.off.map((f) => f.name).join(", ");
+    <Button
+      variant={variant}
+      size="xs"
+      data-setup-action="team_features"
+      onClick={() => {
         features.turnAllOn();
-        toast.success(`Turned on ${names} for ${teamName}`);
+        toast.success(`All ${features.total} team features on`);
         onAct?.();
       }}
-      onTurnOff={() => {}}
-      trigger={({ press, reviewing }) => (
-        <Button variant={variant} size="xs" onClick={press} aria-haspopup="dialog" aria-expanded={reviewing} data-setup-action="team_features">{label}</Button>
-      )}
-    />
+    >
+      {label}
+    </Button>
   );
 }

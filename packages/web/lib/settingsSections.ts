@@ -36,8 +36,7 @@ export type SettingsSectionId =
   | "devices"
   | "migrate"
   | "desktop"
-  | "apps"
-  | "connected-agents";
+  | "apps";
 
 export const DEFAULT_SETTINGS_SECTION: SettingsSectionId = "general";
 
@@ -70,7 +69,6 @@ const PATH_TO_SECTION: Record<string, SettingsSectionId> = {
   "/settings/migrate": "migrate",
   "/settings/desktop": "desktop",
   "/settings/apps": "apps",
-  "/settings/connected-agents": "connected-agents",
 };
 
 /**
