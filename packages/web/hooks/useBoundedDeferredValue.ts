@@ -1,5 +1,4 @@
-import { useDeferredValue, useRef, useState } from "react";
-import { useWatchEffect } from "./useWatchEffect";
+import { useDeferredValue, useEffect, useRef, useState } from "react";
 
 /**
  * useDeferredValue with a deadline. React gives the deferred render a fresh
@@ -31,7 +30,7 @@ export function useBoundedDeferredValue<T>(value: T, maxMs = 1000): T {
   const behind = !Object.is(deferred, value);
   if (!behind) t.floor = null;
   const since = t.since;
-  useWatchEffect(() => {
+  useEffect(() => {
     if (!behind) return;
     const timer = setTimeout(() => kick((n) => n + 1), Math.max(0, since + maxMs - performance.now()));
     return () => clearTimeout(timer);
