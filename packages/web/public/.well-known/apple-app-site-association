@@ -2,7 +2,7 @@
   "applinks": {
     "details": [
       {
-        "appIDs": ["WRG9THCK9Q.com.ashotp.codecast", "KHZ74QAPB7.com.ashotp.codecast"],
+        "appIDs": ["KHZ74QAPB7.com.ashotp.codecast"],
         "components": [
           { "/": "/session/*" },
           { "/": "/sessions/*" },
@@ -19,8 +19,5 @@
         ]
       }
     ]
-  },
-  "webcredentials": {
-    "apps": ["WRG9THCK9Q.com.ashotp.codecast"]
   }
 }
