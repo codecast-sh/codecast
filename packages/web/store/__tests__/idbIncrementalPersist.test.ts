@@ -24,6 +24,9 @@ const write = (key: string, value: any) => writePatchesToIDB([{ op: "replace", p
 
 describe("incremental persistence", () => {
   it("writes the patched rows, keeps unpatched ones, and still honors a whole-collection replace and snapshot drops", async () => {
+    // Earlier files share this process's IndexedDB, and rows already on disk
+    // survive a shadow reset by design (never wipe on a store-shrink).
+    await db().liveElements.clear();
     _resetPersistedShadow();
     const rows: Record<string, any> = {};
     for (let i = 0; i < 2000; i++) rows[ID(i)] = { _id: ID(i), doc_id: "d", layer: "main", key: `k${i}`, v: i };

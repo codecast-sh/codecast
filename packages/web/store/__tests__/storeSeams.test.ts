@@ -28,6 +28,9 @@ describe("store instances", () => {
   });
 
   it("start from the module store's data floor, each with its own copy", () => {
+    // A new instance reads the saved layout; the module store read an empty
+    // storage when it first loaded. Earlier files in the run save layouts.
+    localStorage.clear();
     const a = __createInboxStoreForTests().getInitialState() as any;
     const b = __createInboxStoreForTests().getInitialState() as any;
     expect(dataOf(a)).toEqual(dataOf(useInboxStore.getInitialState() as any));

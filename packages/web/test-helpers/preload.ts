@@ -11,6 +11,24 @@
 import { mock } from "bun:test";
 import { dirname, join } from "node:path";
 
+// The auth principal tracker (lib/authPrincipal) captures `localStorage` once,
+// when the store first loads. Bun has none, so a file that loads the store
+// before any fixture installs one left the tracker with no storage for the
+// whole process: every later signed-in cache test read no principal and its
+// writes never reached disk, only in the full run. One storage from the start
+// keeps the tracker and the fixtures on the same object.
+if (typeof (globalThis as { localStorage?: unknown }).localStorage === "undefined") {
+  const items = new Map<string, string>();
+  (globalThis as { localStorage?: Storage }).localStorage = {
+    get length() { return items.size; },
+    key: (i: number) => [...items.keys()][i] ?? null,
+    getItem: (k: string) => items.get(k) ?? null,
+    setItem: (k: string, v: string) => { items.set(k, String(v)); },
+    removeItem: (k: string) => { items.delete(k); },
+    clear: () => { items.clear(); },
+  };
+}
+
 mock.module("@convex-dev/prosemirror-sync/tiptap", () => ({
   useTiptapSync: () => ({ isLoading: false, initialContent: null, extension: null, create: async () => {} }),
 }));
