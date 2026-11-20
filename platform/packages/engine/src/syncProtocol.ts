@@ -43,8 +43,37 @@ const SEEN_LIMIT = 8;
  */
 export function lockSaw(entry: PendingEntry, incoming: unknown): PendingEntry {
   const seen = entry.seen ?? [];
-  if (seen.length > 0 && sameShape(seen[seen.length - 1], incoming)) return entry;
-  return { ...entry, seen: [...seen.filter((v) => !sameShape(v, incoming)), incoming].slice(-SEEN_LIMIT) };
+  const v = incoming === undefined ? SEEN_ABSENT : incoming;
+  if (seen.length > 0 && sameShape(seen[seen.length - 1], v)) return entry;
+  return { ...entry, seen: [...seen.filter((x) => !sameShape(x, v)), v].slice(-SEEN_LIMIT) };
+}
+
+/**
+ * How `seen` records a server row without the field. A lock's record goes
+ * through JSON on its way to disk and to other windows, and JSON turns an
+ * undefined inside an array into null, which is a value of its own: a
+ * rollback that read it would write null where the server has no field (F35).
+ */
+export const SEEN_ABSENT = "\u0000absent";
+
+/** A recorded server value as the row holds it: undefined for an absent field. */
+export const seenValue = (v: unknown): unknown => (v === SEEN_ABSENT ? undefined : v);
+
+/**
+ * The pending map as an IndexedDB cache stores it. IndexedDB copies values by
+ * structured clone, which keeps undefined inside an array, so an absent field
+ * is stored as undefined there: a tab on an older build that shares the
+ * database reads it as absent, where it would write the sentinel string into
+ * the row. Same object when nothing changes. (JSON caches keep the sentinel.)
+ */
+export function pendingForStructuredClone<T extends Record<string, PendingEntry> | undefined>(pending: T): T {
+  if (!pending) return pending;
+  let out: Record<string, PendingEntry> | undefined;
+  for (const [k, e] of Object.entries(pending)) {
+    if (!e?.seen?.includes(SEEN_ABSENT)) continue;
+    (out ??= { ...pending })[k] = { ...e, seen: e.seen.map(seenValue) };
+  }
+  return (out ?? pending) as T;
 }
 
 /** Deep value equality that ignores object key order: a server rebuilds an
@@ -126,6 +155,48 @@ function scalarFieldsEqual(a: any, b: any, ignoreFields?: Set<string>, deepField
   return true;
 }
 
+function versionOf(row: unknown): unknown {
+  if (!row || typeof row !== "object") return undefined;
+  const r = row as any;
+  return r.updated_at !== undefined ? r.updated_at : r.updatedAt;
+}
+
+// Whether an incoming value retires a lock as the echo of its write: the same
+// value. Never for a lock whose write has not gone out (`behind`, F30), nor
+// for a host's mirror of a follower's write: an equal value cannot tell that
+// write's echo from an older write's, and the follower's acknowledgement or
+// refusal is the proof that settles it (F32), as a dead follower's is settled
+// by the reload sweep. A window's own sent write keeps the value echo: a
+// server need not move a row's version for every write.
+function echoRetires(entry: PendingEntry, field: string, value: unknown, _row: unknown, optionalClearFields?: ReadonlySet<string>): boolean {
+  if (entry.behind || entry.mirror) return false;
+  return fieldEchoesPending(field, value, entry.value, optionalClearFields);
+}
+
+// Whether a landed lock yields to this incoming row (PendingEntry.landed).
+// With the version its write produced, only to a row at or after it; without
+// one, to any row not older than the one shown.
+function landedYields(entry: PendingEntry, incoming: unknown, shown?: unknown): boolean {
+  if (!entry.landed) return false;
+  if (entry.landedAt !== undefined) {
+    const v = versionOf(incoming);
+    return v !== undefined && typeof v === typeof entry.landedAt && (v as any) >= (entry.landedAt as any);
+  }
+  return !olderVersion(incoming, shown);
+}
+
+// A row older than the one shown: both carry a version stamp and the
+// incoming one is behind. Such a push cannot be the server's word on a write
+// that already landed.
+function olderVersion(incoming: unknown, shown: unknown): boolean {
+  if (!incoming || !shown) return false;
+  for (const f of ["updated_at", "updatedAt"]) {
+    const a = (incoming as any)[f], b = (shown as any)[f];
+    if (a !== undefined && b !== undefined) return typeof a === typeof b && a < b;
+  }
+  return false;
+}
+
 export function applySyncTable<T extends { _id: string }>(
   tableName: string,
   incoming: T[],
@@ -202,8 +273,12 @@ export function applySyncTable<T extends { _id: string }>(
   let pendingIds: Set<string> | null = null;
   if (pruneAbsentScope) {
     pendingIds = new Set(excludeIds);
-    for (const id of includeIds) pendingIds.add(id);
-    if (fieldsByRecord) for (const id of fieldsByRecord.keys()) pendingIds.add(id);
+    for (const id of includeIds) if (!newPending[prefix + id]?.landed) pendingIds.add(id);
+    // A mirror of another window's write the server has answered (landed)
+    // protects the value, not the row: a complete answer without the row is
+    // the server's word (F20b). Unanswered, it protects like any lock: the
+    // answer may be older than the write (F25).
+    if (fieldsByRecord) for (const [id, locks] of fieldsByRecord) if (locks.some((l) => !l.entry.mirror || !l.entry.landed)) pendingIds.add(id);
   }
 
   // Confirmed excludes — server no longer sends the record.
@@ -219,12 +294,12 @@ export function applySyncTable<T extends { _id: string }>(
     }
   }
 
-  const applyFieldOverrides = (record: T): T => {
+  const applyFieldOverrides = (record: T, prevRecord?: T): T => {
     const overrides = fieldsByRecord?.get(record._id);
     if (!overrides) return record;
     let merged = record;
     for (const { key, field, entry } of overrides) {
-      if (fieldEchoesPending(field, (record as any)[field], entry.value, optionalClearFields)) {
+      if (landedYields(entry, record, prevRecord) || echoRetires(entry, field, (record as any)[field], record, optionalClearFields)) {
         delete mutPending()[key];
       } else {
         const saw = lockSaw(entry, (record as any)[field]);
@@ -237,7 +312,7 @@ export function applySyncTable<T extends { _id: string }>(
   };
 
   const reconcileRecord = (incomingRecord: T, prevRecord: T | undefined): T => {
-    let merged = applyFieldOverrides(incomingRecord);
+    let merged = applyFieldOverrides(incomingRecord, prevRecord);
     if (merged === prevRecord) return merged;
     if (preserveFields && prevRecord) {
       // Overlay-owned fields (e.g. heartbeat liveness) arrive on a separate
@@ -352,12 +427,29 @@ export function applySyncTable<T extends { _id: string }>(
 
   // Include entries — locally-added records the server hasn't acknowledged.
   // A batch that carries the record acknowledges it, delta or not; a delta
-  // batch that omits it says nothing, so the include stays.
+  // batch that omits it says nothing, so the include stays. A landed create
+  // is on the server already: a complete answer without it (a snapshot, or a
+  // scoped prune covering it) means the server deleted it since.
   for (const id of includeIds) {
     if (incomingIds.has(id)) {
       delete mutPending()[prefix + id];
+    } else if (newPending[prefix + id]?.landed && prev?.[id] && (!isDelta || (pruneAbsentScope && pruneAbsentScope(prev[id])))) {
+      delete mutPending()[prefix + id];
+      delete table[id];
     } else if (prev?.[id] && !table[id]) {
       table[id] = prev[id];
+    }
+  }
+
+  // An answered mirror goes with its row: left on a row this answer removed,
+  // it would wait for an echo that cannot come. An unanswered one stays, as
+  // every lock does: if the row comes back, its value still stands until the
+  // follower's write is acknowledged or refused (F25), and a refusal releases
+  // it whether or not the row is here (F21).
+  if (fieldsByRecord) {
+    for (const [id, locks] of fieldsByRecord) {
+      if (table[id] !== undefined) continue;
+      for (const { key, entry } of locks) if (entry.mirror && entry.landed && newPending[key] === entry) delete mutPending()[key];
     }
   }
 
@@ -400,6 +492,8 @@ export function applySyncPatch(
   unset: readonly string[],
   pending: Record<string, PendingEntry>,
   optionalClearFields?: ReadonlySet<string>,
+  /** The row shown now: a landed lock does not yield to a patch older than it. */
+  shown?: Record<string, any>,
 ): { fields: Record<string, any>; unset: string[]; pending: Record<string, PendingEntry> } {
   let newPending = pending;
   const excludeKey = `${tableName}:${id}`;
@@ -413,7 +507,7 @@ export function applySyncPatch(
     const key = prefix + field;
     const entry = newPending[key];
     if (!entry || entry.type !== "field") return true;
-    if (fieldEchoesPending(field, incoming, entry.value, optionalClearFields)) {
+    if (landedYields(entry, patch, shown) || echoRetires(entry, field, incoming, patch, optionalClearFields)) {
       if (newPending === pending) newPending = { ...pending };
       delete newPending[key];
       return true;
@@ -443,6 +537,8 @@ export function applySyncRecord(
   incoming: Record<string, any>,
   pending: Record<string, PendingEntry>,
   optionalClearFields?: ReadonlySet<string>,
+  /** The row shown now: a landed lock does not yield to a record older than it. */
+  shown?: Record<string, any>,
 ): { record: Record<string, any>; pending: Record<string, PendingEntry> } {
   const newPending = { ...pending };
 
@@ -456,7 +552,7 @@ export function applySyncRecord(
   for (const [key, entry] of Object.entries(newPending)) {
     if (entry.type !== "field" || !key.startsWith(fieldPrefix)) continue;
     const field = key.slice(fieldPrefix.length);
-    if (fieldEchoesPending(field, incoming[field], entry.value, optionalClearFields)) {
+    if (landedYields(entry, incoming, shown) || echoRetires(entry, field, incoming[field], incoming, optionalClearFields)) {
       delete newPending[key];
     } else {
       newPending[key] = lockSaw(entry, incoming[field]);
@@ -567,4 +663,17 @@ export function sameLock(
   if (entry.lock !== undefined || planted.lock !== undefined) return entry.lock === planted.lock;
   const type = planted.membership ?? planted.type ?? "field";
   return entry.type === type && (entry.ts ?? 0) === (planted.ts ?? 0) && (type !== "field" || sameShape(entry.value, planted.value));
+}
+
+/**
+ * The rollback base a field lock planted over `held` inherits (PendingEntry.base):
+ * the newest server value it saw, else its own value when the server took it,
+ * else its own base. Over no lock, the row's value. Undefined when unknown (a
+ * lock from a build that recorded no base).
+ */
+export function baseFor(held: PendingEntry | undefined, rowHas: boolean, rowValue: unknown): unknown {
+  if (!held || held.type !== "field") return rowHas && rowValue !== undefined ? rowValue : SEEN_ABSENT;
+  if (held.seen && held.seen.length > 0) return held.seen[held.seen.length - 1];
+  if (held.landed || held.ack !== undefined) return held.value === undefined ? SEEN_ABSENT : held.value;
+  return held.base;
 }

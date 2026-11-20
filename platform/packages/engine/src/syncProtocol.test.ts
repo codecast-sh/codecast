@@ -518,3 +518,17 @@ describe("scalar comparison key shapes", () => {
     expect(result.pending).toEqual({});
   });
 });
+
+describe("review 6: record and patch syncs keep the stale-version guard of a landed lock", () => {
+  const lock = { type: "field" as const, value: 2, ts: 1, lock: "l.1", landed: true as const };
+  it("applySyncRecord: a record older than the row shown does not retire it", () => {
+    const r = applySyncRecord("items", "a", { _id: "a", n: 0, updated_at: 4 }, { "items:a:n": lock }, undefined, { _id: "a", n: 2, updated_at: 5 });
+    expect(r.record.n).toBe(2);
+    expect(r.pending["items:a:n"]).toBeDefined();
+  });
+  it("applySyncPatch: a patch older than the row shown does not retire it", () => {
+    const r = applySyncPatch("items", "a", { n: 0, updated_at: 4 }, [], { "items:a:n": lock }, undefined, { _id: "a", n: 2, updated_at: 5 });
+    expect(r.fields.n).toBe(2);
+    expect(r.pending["items:a:n"]).toBeDefined();
+  });
+});

@@ -20,7 +20,6 @@ import { overlayReplicatedPullRequests } from "../lib/cardPullRequestRows";
 import {
   createReplicationFollower,
   createReplicationHost,
-  extractReplicationUpdates,
   type ActionTeeMeta,
   type ReplicationChannel,
   type ReplicationFollower,
@@ -31,6 +30,7 @@ import { useInboxStore, hasSyncRegistryEntry, syncLogScopeMetaKey, SESSIONS_PRES
 import { INBOX_FACT_FIELDS } from "@codecast/shared/contracts";
 import { CACHE_SCHEMA_VERSION, writePatchesToIDB } from "./idbCache";
 import { followerPersistencePatches } from "./followerPersistence";
+import { withLiveShadow } from "./liveShadow";
 import { syncTransaction } from "./syncTransaction";
 import type { GestureMessage } from "./gestureBridge";
 import {
@@ -146,84 +146,6 @@ function transportAvailable(): boolean {
 
 const SYNCLOG_META_PREFIX = syncLogScopeMetaKey("");
 
-// A follower's mut: its action's writes as the host should apply them. A
-// row the action only EDITED ships as the fields it wrote (`fields`), never
-// as the whole row — the follower's copy of every other field is a moment
-// behind the host's, and a whole-row overlay would put the host's fresher
-// server state back a step (a stash the log just delivered, for one) until
-// something re-delivers it. A row the action created or replaced outright
-// ships whole, as before. Built from the action's own patches, so the field
-// set is exact.
-export type MutUpdate = ReplicationUpdate & {
-  fields?: Record<string, Record<string, unknown>>;
-  /** The action's time on the follower: the mirrored lock's `ts`, so the write's later acknowledgement (sent after the action) matches it. */
-  ts?: number;
-  /** Rows the follower put back whole (an undo of a hide that forgot them): the host lifts the excludes its own forget planted. */
-  readds?: string[];
-  /** A refused write rolled back on the follower: per row and field, the value the server refused. The host releases the lock it mirrored on that value and takes `fields` without locking them. */
-  release?: Record<string, Record<string, unknown>>;
-};
-
-export function buildMutUpdates(patches: readonly any[], state: any): MutUpdate[] {
-  const updates: MutUpdate[] = extractReplicationUpdates(patches, state, isReplicated, isMutRowKey);
-  const ts = Date.now();
-  const edited = new Map<string, Map<string, Record<string, unknown>>>();
-  const whole = new Map<string, Set<string>>();
-  const readded = new Map<string, Set<string>>();
-  for (const patch of patches) {
-    const path = patch.path as (string | number)[];
-    if (path.length < 2) continue;
-    const key = String(path[0]);
-    if (!isReplicated(key) || !isMutRowKey(key)) continue;
-    const id = String(path[1]);
-    if (path.length === 2) {
-      // The row itself was set or removed: whole-row semantics for this id.
-      let w = whole.get(key);
-      if (!w) whole.set(key, (w = new Set()));
-      w.add(id);
-      if (patch.op === "add" && (key === "sessions" || key === "conversations")) {
-        let r = readded.get(key);
-        if (!r) readded.set(key, (r = new Set()));
-        r.add(id);
-      }
-      continue;
-    }
-    if (path.length !== 3) continue; // a nested edit: the row ships whole
-    let rows = edited.get(key);
-    if (!rows) edited.set(key, (rows = new Map()));
-    let f = rows.get(id);
-    if (!f) rows.set(id, (f = {}));
-    const field = String(path[2]);
-    f[field] = state?.[key]?.[id]?.[field];
-  }
-  for (const u of updates) {
-    const back = readded.get(u.key);
-    if (back && u.upserts?.some((row: any) => back.has(String(row._id)))) {
-      u.readds = [...back];
-      u.ts ??= ts;
-    }
-    const rows = edited.get(u.key);
-    if (!rows || !u.upserts) continue;
-    const w = whole.get(u.key);
-    const fields: Record<string, Record<string, unknown>> = {};
-    const upserts: any[] = [];
-    for (const row of u.upserts) {
-      const id = String(row._id);
-      const f = rows.get(id);
-      if (f && !w?.has(id) && Object.keys(f).length > 0) fields[id] = f;
-      else upserts.push(row);
-    }
-    if (Object.keys(fields).length > 0) {
-      u.fields = fields;
-      u.ts = ts;
-    }
-    if (upserts.length > 0) u.upserts = upserts; else delete u.upserts;
-  }
-  return updates;
-}
-
-const isReplicated = (key: string) => REPLICATED_STORE_KEYS.includes(key);
-
 // A follower mounts no liveness overlay, so the host's replicated row is its
 // only writer of the overlay facts: they land verbatim, a null included. The
 // fact preserve list exists for base channels that ship null for facts they
@@ -232,31 +154,7 @@ const REPLICA_SESSIONS_OPTS = {
   preserveFields: SESSIONS_PRESERVE_FIELDS.filter((f) => !(INBOX_FACT_FIELDS as readonly string[]).includes(f)),
 };
 
-/**
- * A synced follower's action tee (wire to `_setActionTee`): its own
- * optimistic writes, offered to the host as field-level muts. The engine's
- * own mutTee ships whole rows; buildMutUpdates keeps an edited row from
- * overlaying the host's fresher copy.
- */
-export function followerActionTee(channel: ReplicationChannel, selfId: string) {
-  return (_name: string, patches: any[], state: any, meta?: ActionTeeMeta): void => {
-    const updates = buildMutUpdates(patches, state);
-    if (meta?.refused) {
-      for (const u of updates) {
-        if (!u.fields) continue;
-        const release: Record<string, Record<string, unknown>> = {};
-        for (const l of meta.refused) {
-          if (l.storeKey !== u.key || !u.fields[l.recordId]) continue;
-          (release[l.recordId] ??= {})[l.field] = l.value;
-        }
-        if (Object.keys(release).length > 0) u.release = release;
-      }
-    }
-    if (updates.length > 0) channel.post({ type: "mut", from: selfId, updates });
-  };
-}
-
-type FollowerTee = ReturnType<typeof followerActionTee>;
+type FollowerTee = ReplicationFollower["mutTee"];
 
 // The tee each store offers its writes through while its window follows a
 // host, keyed by the store's own tee setter (one per store).
@@ -297,15 +195,46 @@ export function offerRollbackToHost(actionName: string, key: string, field: stri
   if (patches.length > 0) followerTee(actionName, patches, state, { refused });
 }
 
-/** The host runtime an elected window runs. A follower's mut lands as its optimistic rows, held under the same locks. */
+/**
+ * The store as the host's runtime sees it: the engine plants a follower's
+ * mirrored locks in _applyReplicatedFields, and a sibling's settle that came
+ * before that mut (store/ackSettledLocks) is applied right after, so the
+ * mirror is acked as on the window that sent it (replicatedFieldPolicy).
+ */
+function withEarlySettles(state: any): any {
+  if (!state || typeof state._applyReplicatedFields !== "function") return state;
+  return new Proxy(state, {
+    get(target, prop) {
+      if (prop !== "_applyReplicatedFields") return target[prop];
+      return (u: ReplicationUpdate) => {
+        const out = target._applyReplicatedFields(u);
+        const keys: string[] = [];
+        for (const [id, fields] of Object.entries(u.fields ?? {})) {
+          const unlocked = u.unlocked?.[id];
+          for (const field of Object.keys(fields ?? {})) if (!unlocked?.includes(field)) keys.push(`${u.key}:${id}:${field}`);
+        }
+        if (keys.length > 0) useInboxStore.getState().settleEarlyMirrors(keys);
+        return out;
+      };
+    },
+  });
+}
+
+/**
+ * The host runtime an elected window runs. A follower's edited fields land
+ * through the engine (`_applyReplicatedFields`), under locks mirroring the
+ * follower's until its write is echoed or acknowledged; its whole rows,
+ * removals and readds land as its optimistic rows through applyUpdatesToStore.
+ */
 export function replicationHostFor(hostId: string, channel: ReplicationChannel, getState: () => any): ReplicationHost {
   return createReplicationHost({
     hostId,
     channel,
-    getState,
+    getState: () => withEarlySettles(getState()),
     replicatedKeys: REPLICATED_STORE_KEYS,
     isCollectionKey: isReplicatedCollectionKey,
     applyUpdates: (updates) => applyUpdatesToStore(updates, { optimistic: true }),
+    onPeerWrite: (updates) => getState()._notePeerWrite(updates, true),
   });
 }
 
@@ -320,7 +249,7 @@ export function replicationHostFor(hostId: string, channel: ReplicationChannel, 
  * the host holds the cell and tells this window anything newer, so what the
  * lock recorded before is forgotten.
  */
-export function forgetSeenBeforeOwnEcho(updates: MutUpdate[]): void {
+export function forgetSeenBeforeOwnEcho(updates: ReplicationUpdate[]): void {
   const keys: string[] = [];
   const rowPrefixes: string[] = [];
   for (const u of updates) {
@@ -332,15 +261,27 @@ export function forgetSeenBeforeOwnEcho(updates: MutUpdate[]): void {
   if (keys.length > 0 || rowPrefixes.length > 0) useInboxStore.getState().forgetLockSeen(keys, rowPrefixes);
 }
 
-/** The follower runtime. The host's rows land through applyUpdatesToStore, authoritative for this window. */
+/**
+ * The follower runtime. The host's rows land through applyUpdatesToStore,
+ * authoritative for this window. Its `mutTee` is this window's action tee
+ * while it follows: edited fields with their lock ids and stamps, whole rows,
+ * readds, refusals and acknowledgements.
+ */
 export function replicationFollowerFor(selfId: string, channel: ReplicationChannel, onSynced: (synced: boolean) => void): ReplicationFollower {
+  const store = () => useInboxStore.getState() as any;
   return createReplicationFollower({
     selfId,
     channel,
     replicatedKeys: REPLICATED_STORE_KEYS,
     isCollectionKey: isReplicatedCollectionKey,
+    isMutRowKey,
     applyUpdates: (updates) => applyUpdatesToStore(updates),
-    onOwnEcho: forgetSeenBeforeOwnEcho,
+    getState: () => useInboxStore.getState(),
+    onOwnEcho: (updates) => {
+      store()._noteOwnEcho(updates);
+      forgetSeenBeforeOwnEcho(updates);
+    },
+    onPeerWrite: (updates) => store()._notePeerWrite(updates, false),
     onSynced,
   });
 }
@@ -350,6 +291,15 @@ export function replicationFollowerFor(selfId: string, channel: ReplicationChann
  * host role, drops the follower's action tee, and starts the host runtime.
  * Run inside the promoted window.
  */
+// A window that takes the host role in place inherits the outbox a dead host
+// left. It drains it at once, as a booting page does: the drain adopts those
+// rows, so their locks protect the cells from the next push, and sends what
+// is not held (engine F43). Without it the rows wait for the next trigger
+// (online, visible, the 30 s interval), unprotected meanwhile.
+function drainAsNewHost(): void {
+  (useInboxStore.getState() as any)._drainOutbox?.();
+}
+
 export function promoteToHost(follower: ReplicationFollower | null, startHost: () => ReplicationHost): ReplicationHost {
   follower?.stop();
   setRole("host");
@@ -388,7 +338,7 @@ export function applyBridgedGesture(msg: GestureMessage): void {
 // locks first (same bound as the host's heal, releaseSettledFieldLocks): a
 // lock whose echo never comes — the write was superseded elsewhere — would
 // otherwise re-assert the follower's stale value over every host row forever.
-export function applyUpdatesToStore(updates: MutUpdate[], opts?: { optimistic?: boolean }): void {
+export function applyUpdatesToStore(updates: ReplicationUpdate[], opts?: { optimistic?: boolean }): void {
   // One replayed page is one logical change, but it writes a key at a time —
   // and every one of those writes used to visit every subscriber. Replicated
   // applies ride the same transaction as a feeder's, so the page costs one
@@ -396,14 +346,9 @@ export function applyUpdatesToStore(updates: MutUpdate[], opts?: { optimistic?: 
   syncTransaction(() => applyUpdatesToStoreInner(updates, opts));
 }
 
-function applyUpdatesToStoreInner(updates: MutUpdate[], opts?: { optimistic?: boolean }): void {
+function applyUpdatesToStoreInner(updates: ReplicationUpdate[], opts?: { optimistic?: boolean }): void {
   const state = useInboxStore.getState();
   for (const u of updates) {
-    if (u.fields && opts?.optimistic) {
-      // The sibling's field writes land as the gesture bridge lands a triage
-      // gesture: the value, and a lock on it until the server echoes it.
-      useInboxStore.getState().applyReplicatedFields(u.key, u.fields, u.ts, u.release);
-    }
     if (u.hasValue) {
       if (u.value == null) continue;
       if (u.key === "sessionsProjection") {
@@ -569,15 +514,16 @@ export function startSyncReplication(opts: { eligible: boolean; principalId: str
         // snapshot demotes us again.
         const internals = useInboxStore.getState() as any;
         setActionTee(null);
-        internals._setIDBWrite(writePatchesToIDB);
+        internals._setIDBWrite(withLiveShadow(writePatchesToIDB));
         persistSkipped();
         setRole("host");
+        drainAsNewHost();
       }
     }, SOLO_FALLBACK_MS);
   };
 
   const startFollower = () => {
-    (useInboxStore.getState() as any)._setIDBWrite(bootWrite);
+    (useInboxStore.getState() as any)._setIDBWrite(withLiveShadow(bootWrite));
     follower = replicationFollowerFor(selfId, channel, (synced) => {
       if (stopped || elected) return;
       if (synced) {
@@ -585,8 +531,8 @@ export function startSyncReplication(opts: { eligible: boolean; principalId: str
         setRole("follower");
         // The host persists the shared slice; nothing skipped is owed.
         skippedBeforeRole = null;
-        (useInboxStore.getState() as any)._setIDBWrite(followerWrite);
-        setActionTee(followerActionTee(channel, selfId));
+        (useInboxStore.getState() as any)._setIDBWrite(withLiveShadow(followerWrite));
+        if (follower) setActionTee(follower.mutTee);
       } else {
         armSoloFallback();
       }
@@ -602,13 +548,14 @@ export function startSyncReplication(opts: { eligible: boolean; principalId: str
     follower = null;
     const internals = useInboxStore.getState() as any;
     // The write-through tee: persist first, then broadcast the same patches.
-    internals._setIDBWrite((patches: any[], state: any) => {
+    internals._setIDBWrite(withLiveShadow((patches: any[], state: any, meta?: Parameters<ReplicationHost["tee"]>[2]) => {
       const persisted = writePatchesToIDB(patches, state);
-      host?.tee(patches, state);
+      host?.tee(patches, state, meta);
       return persisted;
-    });
+    }));
     // Straight to disk, not through the tee: followers already have the data.
     persistSkipped();
+    drainAsNewHost();
   };
 
   startFollower();
@@ -660,7 +607,7 @@ export function startSyncReplication(opts: { eligible: boolean; principalId: str
     setActionTee(null);
     // Whatever role we were in, leave the window as a self-sufficient host
     // (today's behavior): write-through restored, feeders gate open.
-    internals._setIDBWrite(writePatchesToIDB);
+    internals._setIDBWrite(withLiveShadow(writePatchesToIDB));
     setRole("host");
     running = null;
   };

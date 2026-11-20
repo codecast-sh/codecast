@@ -7,6 +7,7 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 // generator needs no crypto, which the phone's Hermes runtime lacks.
 import { nanoid } from "nanoid/non-secure";
 import { fromElement, isPresenceLive, type ArtifactElement, type ArtifactPresence, type ElementState } from "@codecast/shared/artifacts";
+import { forEachRow, rowOf } from "@platform/engine";
 import { useInboxStore } from "../../store/inboxStore";
 import { liveRowId, type LiveLayer } from "../../store/liveArtifactsSlice";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
@@ -67,13 +68,12 @@ function rowsByDoc(coll: Record<string, any> | undefined): Map<string, DocRows> 
   if (!coll) return grouped;
   if (coll === groupedFrom) return grouped;
   const next = new Map<string, DocRows>();
-  for (const id in coll) {
-    const row = coll[id];
-    if (!row) continue;
+  forEachRow(coll, (row) => {
+    if (!row) return;
     let g = next.get(row.doc_id);
     if (!g) next.set(row.doc_id, (g = { main: new Map(), draft: new Map(), comments: new Map() }));
     (g[row.layer as LiveLayer] ?? g.main).set(row.key, row);
-  }
+  });
   for (const [docId, g] of next) {
     const prev = grouped.get(docId);
     if (prev && sameRows(prev, g)) next.set(docId, prev);
@@ -221,7 +221,7 @@ export function useLiveElement(docId: string, key: string): ArtifactElement | un
   const draftOpen = !!useLiveDraftState(docId);
   const row = useInboxStore((s: any) => {
     const coll = s.liveElements;
-    return (draftOpen ? coll?.[liveRowId(docId, "draft", key)] : undefined) ?? coll?.[liveRowId(docId, "main", key)];
+    return (draftOpen ? rowOf(coll, liveRowId(docId, "draft", key)) : undefined) ?? rowOf(coll, liveRowId(docId, "main", key));
   });
   const o = useOverlay(docId).get(key);
   return useMemo(() => {

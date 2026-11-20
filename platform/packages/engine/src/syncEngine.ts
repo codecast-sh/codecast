@@ -1,7 +1,11 @@
-import { isDraft, original } from "mutative";
+import { current, isDraft, original } from "mutative";
+import { noteServerRows } from "./serverRows";
 import { applyShapeLocks, applySyncRecord, applySyncTable } from "./syncProtocol";
 import { defaultIsServerId } from "./middleware";
 import { rekeyUndoIds } from "./undoStack";
+import { deriveRegistryMaps } from "./registry";
+import { applySyncTableSharded } from "./shardedSync";
+import { SHARD_PENDING_KEY, emptySharded, hasRow, isShardKey, normalizeSharded, rowOf, shardPos, shardedEditor, type Sharded } from "./shards";
 import type { MergeSpec, PendingEntry, PlatformConfig, SyncOpts } from "./types";
 
 /**
@@ -96,17 +100,119 @@ export type SyncEngine = {
  */
 export function createSyncEngine(config: PlatformConfig): SyncEngine {
   const syncRegistry = config.syncRegistry ?? {};
+  const isLarge = deriveRegistryMaps(config.registry ?? {}).isLarge;
+  for (const [key, opts] of Object.entries(syncRegistry)) {
+    if (isLarge(key) && opts.altKey) throw new Error(`[engine] "${key}" is large; altKey is not supported on a sharded collection`);
+    if (isLarge(key) && opts.kind && opts.kind !== "collection") throw new Error(`[engine] "${key}" is large but syncs as ${opts.kind}`);
+  }
   const isServerId = config.isServerId ?? defaultIsServerId;
   const optionalClearFields = config.optionalClearFields;
   const rekeyExtra = config.rekeyExtra;
+
+  // Recipes decide on the BASE state (original(draft)) so a large table is
+  // never crawled through the proxy. Several syncs in one draft would then
+  // each start from the base and the last would undo the others' writes (a
+  // retired lock coming back, an earlier push's rows dropped), so the values
+  // a recipe wrote are kept per draft and read back by the next one.
+  // A recipe that writes through the draft (syncRecord) marks the key dirty
+  // instead: the next recipe reads current() of it, which copies only then.
+  type Written = { pending?: any; tables: Map<string, any>; shardPending: Map<string, any>; dirty: Set<string>; owned: WeakSet<object> };
+  const written = new WeakMap<object, Written>();
+  const writes = (draft: any): Written => {
+    let w = written.get(draft);
+    if (!w) written.set(draft, (w = { tables: new Map(), shardPending: new Map(), dirty: new Set(), owned: new WeakSet() }));
+    return w;
+  };
+  // Settles one key: a dirty key is read back through current() only when a
+  // recipe asks for that key.
+  const settle = (draft: any, w: Written, key: string) => {
+    if (!w.dirty.has(key)) return;
+    w.dirty.delete(key);
+    if (key === "pending") {
+      const p = draft.pending;
+      w.pending = isDraft(p) ? current(p) : p;
+    } else if (key.startsWith("shard:")) {
+      const field = key.slice(6);
+      const p = draft[SHARD_PENDING_KEY]?.[field];
+      w.shardPending.set(field, isDraft(p) ? current(p) : p);
+    } else {
+      const t = draft[key];
+      w.tables.set(key, isDraft(t) ? current(t) : t);
+    }
+  };
+  const pendingOf = (draft: any, base: any) => {
+    const w = written.get(draft);
+    if (!w) return base.pending;
+    settle(draft, w, "pending");
+    return "pending" in w ? w.pending : base.pending;
+  };
+  const tableOf = (draft: any, base: any, field: string) => {
+    const w = written.get(draft);
+    if (!w) return base[field];
+    settle(draft, w, field);
+    return w.tables.has(field) ? w.tables.get(field) : base[field];
+  };
+  const shardPendingOf = (draft: any, base: any, field: string) => {
+    const w = written.get(draft);
+    if (!w) return base[SHARD_PENDING_KEY]?.[field];
+    settle(draft, w, `shard:${field}`);
+    return w.shardPending.has(field) ? w.shardPending.get(field) : base[SHARD_PENDING_KEY]?.[field];
+  };
+  // A value assigned into a draft reads back raw, not as a child draft: a
+  // table a recipe just assigned, the caller's payload rows inside it, and
+  // the base rows and buckets it shares. A recipe that edits in place goes
+  // through this instead, which copies each such level once per draft and
+  // writes the copy back to its parent, so nothing outside the draft is
+  // ever written. Outside a draft the value is the caller's to mutate.
+  const ownChild = (draft: any, parent: any, key: string): any => {
+    const v = parent[key];
+    if (v == null || typeof v !== "object" || !isDraft(draft) || isDraft(v)) return v;
+    const w = writes(draft);
+    if (w.owned.has(v)) return v;
+    const copy = Array.isArray(v) ? [...v] : { ...v };
+    w.owned.add(copy);
+    parent[key] = copy;
+    return copy;
+  };
+  // The writable row `id` of `field`, made writable down its path; undefined
+  // when the row is absent.
+  const ownRow = (draft: any, field: string, id: string): any => {
+    if (!isLarge(field)) {
+      const coll = ownChild(draft, draft, field);
+      return coll && coll[id] !== undefined ? ownChild(draft, coll, id) : undefined;
+    }
+    if (rowOf(draft[field], id) === undefined) return undefined;
+    // A row an unmigrated writer left at the container's top level is the
+    // one rowOf reads (shards.ts): edit it there.
+    if (!isShardKey(id) && Object.prototype.hasOwnProperty.call(draft[field], id)) return ownChild(draft, ownChild(draft, draft, field), id);
+    const [sh, b] = shardPos(id);
+    return ownChild(draft, ownChild(draft, ownChild(draft, ownChild(draft, draft, field), sh), b), id);
+  };
+
+  // A transform or extra may write anything: what it touched is read back
+  // through current() by the next recipe.
+  const dirtyAfterHooks = (draft: any, cfg: SyncOpts, field: string) => {
+    if (!isDraft(draft) || (!cfg.transform && !cfg.extra)) return;
+    const w = writes(draft);
+    w.dirty.add(field);
+    w.dirty.add("pending");
+    w.dirty.add(`shard:${field}`);
+    for (const k of Object.keys(cfg.extra ?? {})) w.dirty.add(k);
+  };
 
   // What an action locked on a local-first list or singleton holds over the
   // push (applyShapeLocks); a retired lock leaves the pending map.
   function overlayShapeLocks(draft: any, field: string, value: any, kind: "list" | "singleton", cfg?: SyncOpts): any {
     const base: any = isDraft(draft) ? original(draft) : draft;
-    const pending = base.pending ?? {};
-    const out = applyShapeLocks(field, kind, value, pending, base[field], { rowKey: cfg?.rowKey, altKey: cfg?.altKey, optionalClearFields });
-    if (out.pending !== pending) draft.pending = out.pending;
+    const pending = pendingOf(draft, base) ?? {};
+    // The list as the draft holds it now (lists are small; current() is cheap).
+    const shown = draft[field];
+    const local = isDraft(shown) ? current(shown) : shown;
+    const out = applyShapeLocks(field, kind, value, pending, local, { rowKey: cfg?.rowKey, altKey: cfg?.altKey, optionalClearFields });
+    if (out.pending !== pending) {
+      draft.pending = out.pending;
+      if (isDraft(draft)) writes(draft).pending = out.pending;
+    }
     return out.value;
   }
 
@@ -134,6 +240,7 @@ export function createSyncEngine(config: PlatformConfig): SyncEngine {
       draft[field] = incoming;
       if (cfg.transform) cfg.transform(draft, incoming, incoming, false);
       if (cfg.extra) Object.assign(draft, cfg.extra);
+      dirtyAfterHooks(draft, cfg, field);
       return;
     }
 
@@ -160,6 +267,16 @@ export function createSyncEngine(config: PlatformConfig): SyncEngine {
       if (cfg.transform) cfg.transform(draft, result, incoming, initialized);
       if (initKey in draft) draft[initKey] = true;
       if (cfg.extra) Object.assign(draft, cfg.extra);
+      dirtyAfterHooks(draft, cfg, field);
+      return;
+    }
+
+    if (Array.isArray(incoming)) {
+      const key = cfg.rowKey ?? "_id";
+      noteServerRows(field, (incoming as any[]).map((r) => r?.[key]).filter((id): id is string => typeof id === "string"));
+    }
+    if (isLarge(field)) {
+      syncShardedTable(draft, field, incoming, cfg);
       return;
     }
 
@@ -180,7 +297,9 @@ export function createSyncEngine(config: PlatformConfig): SyncEngine {
     // through the mutative proxy allocates a child draft (a large collection
     // crawled every sync made this the top idle cost). The decision is made on
     // plain objects; only the final assignment touches the draft.
-    const base: any = isDraft(draft) ? original(draft) : draft;
+    const original_: any = isDraft(draft) ? original(draft) : draft;
+    const basePending = pendingOf(draft, original_);
+    const base: any = { [field]: tableOf(draft, original_, field), pending: basePending };
     const prevCollection = base[field] || {};
     let { table, pending } = applySyncTable(
       field, incoming, base.pending, prevCollection,
@@ -290,10 +409,146 @@ export function createSyncEngine(config: PlatformConfig): SyncEngine {
     // applySyncTable returns the PREVIOUS table/pending objects untouched when
     // a push changed nothing (whole-collection identity reuse) — skip the draft
     // writes so a no-op sync produces no commit at all.
-    if (base[field] !== table) draft[field] = table;
-    if (base.pending !== pending) draft.pending = pending;
+    if (base[field] !== table) {
+      draft[field] = table;
+      // applySyncTable built this object for this push: editing it in place
+      // later in the draft writes nothing anyone else holds.
+      if (isDraft(draft)) { writes(draft).tables.set(field, table); writes(draft).owned.add(table); }
+    }
+    if (base.pending !== pending) {
+      draft.pending = pending;
+      if (isDraft(draft)) writes(draft).pending = pending;
+    }
     if (cfg.transform) cfg.transform(draft, table, incoming, false, prevCollection);
     if (cfg.extra) Object.assign(draft, cfg.extra);
+    dirtyAfterHooks(draft, cfg, field);
+  }
+
+  // syncTable for a large key (shards.ts): the same protocol bucket by bucket,
+  // locks from state.shardPending[field].
+  function syncShardedTable(draft: any, field: string, incoming: any, cfg: SyncOpts): void {
+    if (!Array.isArray(incoming)) {
+      if (process.env.NODE_ENV !== "production") {
+        console.error(`[sync] ${field}: collection push is not an array (${typeof incoming}); dropped`);
+      }
+      return;
+    }
+    const base: any = isDraft(draft) ? original(draft) : draft;
+    // What the draft holds for this key now (an earlier recipe's write, else
+    // the base); a flat value there is resharded into prevCollection.
+    const held = isDraft(draft) ? tableOf(draft, base, field) : base[field];
+    const prevCollection: Sharded = normalizeSharded(held);
+    const prevPending: Sharded<PendingEntry> | undefined = isDraft(draft) ? shardPendingOf(draft, base, field) : base[SHARD_PENDING_KEY]?.[field];
+    let { table, pending, changed } = applySyncTableSharded(
+      field, incoming, prevPending, prevCollection,
+      (cfg.isDelta || cfg.ignoreFields || cfg.deepFields || cfg.preserveFields || cfg.pruneAbsentScope || optionalClearFields)
+        ? {
+            isDelta: cfg.isDelta,
+            ignoreFields: cfg.ignoreFields,
+            deepFields: cfg.deepFields,
+            preserveFields: cfg.preserveFields,
+            pruneAbsentScope: cfg.pruneAbsentScope,
+            optionalClearFields,
+          }
+        : undefined,
+    );
+    if (cfg.keepSelected) {
+      const selectedId = draft[cfg.keepSelected];
+      if (selectedId && !hasRow(table, selectedId) && hasRow(prevCollection, selectedId)) {
+        const ed = shardedEditor(table);
+        ed.set(selectedId, rowOf(prevCollection, selectedId));
+        table = ed.done();
+        const [s, b] = shardPos(selectedId);
+        changed = [...changed, [s, b]];
+      }
+    }
+    // No-op bail, as on a flat key: judged against what the draft holds now,
+    // so a second same-version push in one draft keeps the first (the same
+    // as two sync() calls). Skipped only when the held value was flat and
+    // has to land as a container.
+    if (!cfg.extra && !cfg.transform && !cfg.force && prevPending === pending && held === prevCollection) {
+      let same = true;
+      for (const [s, b] of changed) {
+        const before = prevCollection[s]?.[b] ?? {};
+        const after = table[s]?.[b] ?? {};
+        const keys = Object.keys(after);
+        if (keys.length !== Object.keys(before).length || !keys.every((k) => sameVersion(before[k], after[k]))) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return;
+    }
+    if (base[field] !== table || prevCollection !== table) {
+      draft[field] = table;
+      if (isDraft(draft)) writes(draft).tables.set(field, table);
+    }
+    if (prevPending !== pending) {
+      const w = isDraft(draft) ? writes(draft) : null;
+      if (w && ![...w.dirty].some((k) => k.startsWith("shard:"))) {
+        // Assigned at the root, from the base and what this draft's recipes
+        // wrote: reading draft.shardPending would make a child draft, and a
+        // finalize with a child draft walks every value assigned into the
+        // draft (the whole table and every lock) looking for drafts inside.
+        w.shardPending.set(field, pending);
+        const next: Record<string, unknown> = { ...(base[SHARD_PENDING_KEY] ?? {}) };
+        for (const [f, v] of w.shardPending) next[f] = v;
+        draft[SHARD_PENDING_KEY] = next;
+      } else {
+        if (!draft[SHARD_PENDING_KEY]) draft[SHARD_PENDING_KEY] = {};
+        draft[SHARD_PENDING_KEY][field] = pending;
+        if (w) w.shardPending.set(field, pending);
+      }
+    }
+    if (cfg.transform) cfg.transform(draft, table, incoming, false, prevCollection);
+    if (cfg.extra) Object.assign(draft, cfg.extra);
+    dirtyAfterHooks(draft, cfg, field);
+  }
+
+  function syncShardedRecord(draft: any, field: string, id: string, record: any): void {
+    const [s, b] = shardPos(id);
+    const leafPending = (draft[SHARD_PENDING_KEY]?.[field]?.[s]?.[b] ?? {}) as Record<string, PendingEntry>;
+    const { record: protectedRecord, pending: newPending } =
+      applySyncRecord(field, id, record, leafPending, optionalClearFields, rowOf(draft[field], id));
+    if (Object.keys(newPending).length !== Object.keys(leafPending).length ||
+        Object.keys(newPending).some((k) => newPending[k] !== leafPending[k])) {
+      draft[SHARD_PENDING_KEY] ??= {};
+      draft[SHARD_PENDING_KEY][field] ??= emptySharded();
+      const locks = ownChild(draft, ownChild(draft, draft, SHARD_PENDING_KEY), field);
+      locks[s] ??= {};
+      ownChild(draft, locks, s)[b] = newPending;
+    }
+    if (newPending[`${field}:${id}`]?.type === "exclude") { noteShardedWrites(draft, field); return; }
+    if (!draft[field]) draft[field] = emptySharded();
+    const collection = draft[field];
+    const existing = rowOf(collection, id);
+    if (existing && protectedRecord) {
+      const keys = Object.keys(protectedRecord);
+      if (keys.length > 0 && keys.every(k => Object.is(existing[k], protectedRecord[k]))) { noteShardedWrites(draft, field); return; }
+    }
+    if (!existing) {
+      const coll = ownChild(draft, draft, field);
+      coll[s] ??= {};
+      const shard = ownChild(draft, coll, s);
+      if (shard[b]) ownChild(draft, shard, b)[id] = protectedRecord;
+      else shard[b] = { [id]: protectedRecord };
+    } else {
+      let target: any = null;
+      for (const key of Object.keys(protectedRecord)) {
+        if (!Object.is(existing[key], protectedRecord[key])) {
+          target ??= ownRow(draft, field, id);
+          target[key] = protectedRecord[key];
+        }
+      }
+    }
+    noteShardedWrites(draft, field);
+  }
+
+  function noteShardedWrites(draft: any, field: string): void {
+    if (!isDraft(draft)) return;
+    const w = writes(draft);
+    w.dirty.add(field);
+    w.dirty.add(`shard:${field}`);
   }
 
   function sameVersion(prev: any, next: any): boolean {
@@ -306,10 +561,18 @@ export function createSyncEngine(config: PlatformConfig): SyncEngine {
   }
 
   function syncRecord(draft: any, field: string, id: string, record: any): void {
+    if (isLarge(field)) {
+      syncShardedRecord(draft, field, id, record);
+      return;
+    }
     // Apply pending protection: local-first field values win over server
     const { record: protectedRecord, pending: newPending } =
-      applySyncRecord(field, id, record, draft.pending, optionalClearFields);
+      applySyncRecord(field, id, record, draft.pending, optionalClearFields, draft[field]?.[id]);
     draft.pending = newPending;
+    if (isDraft(draft)) {
+      writes(draft).pending = newPending;
+      writes(draft).dirty.add(field);
+    }
 
     // Exclude pending — entire record blocked from sync
     const excludeKey = `${field}:${id}`;
@@ -333,11 +596,13 @@ export function createSyncEngine(config: PlatformConfig): SyncEngine {
     if (!collection) {
       draft[field] = { [id]: protectedRecord };
     } else if (!existing) {
-      collection[id] = protectedRecord;
+      ownChild(draft, draft, field)[id] = protectedRecord;
     } else {
+      let target: any = null;
       for (const key of Object.keys(protectedRecord)) {
         if (!Object.is(existing[key], protectedRecord[key])) {
-          existing[key] = protectedRecord[key];
+          target ??= ownRow(draft, field, id);
+          target[key] = protectedRecord[key];
         }
       }
     }
@@ -350,14 +615,22 @@ export function createSyncEngine(config: PlatformConfig): SyncEngine {
   ): void {
     const collection = draft[field];
     if (!collection) return;
+    const large = isLarge(field);
+    let wrote = false;
     for (const id in overlayById) {
-      const row = collection[id];
+      const row = large ? rowOf(collection, id) : collection[id];
       if (!row) continue;
       const fields = overlayById[id];
+      let target: any = null;
       for (const key in fields) {
-        if (!Object.is(row[key], fields[key])) row[key] = fields[key];
+        if (!Object.is(row[key], fields[key])) {
+          target ??= ownRow(draft, field, id);
+          target[key] = fields[key];
+          wrote = true;
+        }
       }
     }
+    if (wrote && isDraft(draft)) writes(draft).dirty.add(field);
   }
 
   return { syncTable, syncRecord, syncOverlay };

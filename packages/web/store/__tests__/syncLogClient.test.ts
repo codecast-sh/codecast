@@ -1,4 +1,5 @@
 import { describe, expect, test, beforeEach } from "bun:test";
+import { SEEN_ABSENT } from "@platform/engine";
 import { useInboxStore } from "../inboxStore";
 
 // Client half of the sync-log migration (docs/architecture/sync-log-migration.md
@@ -113,6 +114,24 @@ describe("retireAckedPending", () => {
     expect(pending["conversations:b:title"]).toBeDefined(); // 9 > 7
     expect(pending["tasks:c"]).toBeDefined(); // other scope
     expect(pending["tasks:d:status"]).toBeDefined(); // no ack — value echo owns it
+  });
+
+  // Engine F35: a lock records a server row without the field as SEEN_ABSENT,
+  // which survives the lock's trip through JSON. Retiring the lock puts the
+  // server's newest value back: for an absent field, that is no field.
+  test("retiring restores the newest server value it saw, and deletes a field the server did not have", () => {
+    const fromDisk = (e: unknown) => JSON.parse(JSON.stringify(e));
+    useInboxStore.setState({
+      tasks: { [CID]: { _id: CID, title: "mine", note: "mine" } },
+      pending: {
+        [`tasks:${CID}:title`]: fromDisk({ type: "field", value: "mine", ts: 1, seen: ["theirs"], ack: [{ s: "user:u1", p: 5 }] }),
+        [`tasks:${CID}:note`]: fromDisk({ type: "field", value: "mine", ts: 1, seen: [SEEN_ABSENT], ack: [{ s: "user:u1", p: 5 }] }),
+      },
+    } as any);
+    useInboxStore.getState().retireAckedPending("user:u1", 7, { restore: true });
+    const row = (useInboxStore.getState() as any).tasks[CID];
+    expect(row.title).toBe("theirs");
+    expect("note" in row).toBe(false);
   });
 });
 

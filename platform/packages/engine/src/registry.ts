@@ -21,9 +21,15 @@ export type RegistryMaps = {
   isProtectedSyncCollection: (key: string) => boolean;
   isUnprotectedField: (key: string, field: string) => boolean;
   collectionRowValidator: (key: string) => ((row: any) => boolean) | undefined;
+  collectionRowHydrator: (key: string) => RegistryEntry["hydrateRow"];
+  /** Dexie schema per persisted collection (RegistryEntry.indexes, default "_id"). */
+  collectionIndexes: Record<string, string>;
   /** The key's sync kind and list row identity when its entry declares them. */
   syncKindOf: (key: string) => "collection" | "singleton" | "list" | "scalar" | undefined;
   rowKeyOf: (key: string) => string | undefined;
+  /** Keys held sharded (RegistryEntry.large). */
+  largeKeys: string[];
+  isLarge: (key: string) => boolean;
 };
 
 export function deriveRegistryMaps(
@@ -73,6 +79,18 @@ export function deriveRegistryMaps(
 
   const protectedKeys = new Set(protectedCollectionKeys);
 
+  const largeKeys = entries.filter(([, entry]) => entry.large).map(([key]) => key);
+  for (const key of largeKeys) {
+    const entry = registry[key]!;
+    const kind = entry.sync?.kind ?? (entry.persistence?.kind === "meta" ? "meta" : "collection");
+    if (kind !== "collection") throw new Error(`[engine] "${key}" is large but not a collection (${kind})`);
+    // Both dispatch the whole store value, which for a large key is a container.
+    if (entry.dispatchFieldTable || entry.dispatchTable?.kind === "singleton") {
+      throw new Error(`[engine] "${key}" is large; it can dispatch only as a collection table`);
+    }
+  }
+  const largeSet = new Set(largeKeys);
+
   const unprotectedFieldSets = new Map<string, Set<string>>(
     entries.flatMap(([key, entry]) =>
       entry.unprotectedFields?.length ? [[key, new Set(entry.unprotectedFields)] as const] : [],
@@ -107,8 +125,16 @@ export function deriveRegistryMaps(
     rowKeyOf(key: string) {
       return registry[key]?.sync?.rowKey;
     },
+    largeKeys,
+    isLarge(key: string): boolean {
+      return largeSet.has(key);
+    },
     collectionRowValidator(key: string) {
       return registry[key]?.validRow;
     },
+    collectionRowHydrator(key: string) {
+      return registry[key]?.hydrateRow;
+    },
+    collectionIndexes: Object.fromEntries(collectionStoreKeys.map((key) => [key, registry[key]?.indexes ?? "_id"])),
   };
 }

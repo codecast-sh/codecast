@@ -6,6 +6,7 @@
 import { useCallback, useRef, useState } from "react";
 import { useWatchEffect } from "./useWatchEffect";
 import { api } from "@codecast/convex/convex/_generated/api";
+import { forEachLock, forEachRow, lockRowId } from "@platform/engine";
 import { useInboxStore } from "../store/inboxStore";
 import { liveRowId } from "../store/liveArtifactsSlice";
 import { isStubDoc } from "../components/live/liveStub";
@@ -77,14 +78,11 @@ let orphansReleased = false;
 function releaseOrphanLocks() {
   if (orphansReleased) return;
   orphansReleased = true;
-  const pending = (useInboxStore.getState() as any).pending ?? {};
-  const prefix = "liveElements:";
   const settled: Record<string, number> = {};
-  for (const key in pending) {
-    if (!key.startsWith(prefix) || !((pending[key]?.ts ?? Infinity) < PAGE_START)) continue;
-    const rest = key.slice(prefix.length);
-    settled[pending[key].type === "field" ? rest.slice(0, rest.lastIndexOf(":")) : rest] = PAGE_START;
-  }
+  forEachLock(useInboxStore.getState(), "liveElements", (key, entry) => {
+    if (!((entry?.ts ?? Infinity) < PAGE_START)) return;
+    settled[lockRowId(key, entry).id] = PAGE_START;
+  });
   const ids = Object.keys(settled);
   if (ids.length === 0) return;
   const store = useInboxStore.getState() as any;
@@ -124,15 +122,13 @@ export function settleAfter(docId: string, rev: number, rowIds: string[], before
  * row the cache missed.
  */
 function localRows(docId: string): { count: number; revSum: number } {
-  const coll = (useInboxStore.getState() as any).liveElements ?? {};
   let count = 0;
   let revSum = 0;
-  for (const id in coll) {
-    const r = coll[id];
-    if (r?.doc_id !== docId || !(Number(r.rev) > 0)) continue;
+  forEachRow((useInboxStore.getState() as any).liveElements, (r: any) => {
+    if (r?.doc_id !== docId || !(Number(r.rev) > 0)) return;
     count += 1;
     revSum += Number(r.rev);
-  }
+  });
   return { count, revSum };
 }
 

@@ -854,7 +854,13 @@ describe("view guard", () => {
 function fakeLocks() {
   const held = new Set<string>();
   const manager: LockManagerLike = {
-    request: (name) => { held.add(name); return new Promise(() => {}); },
+    // As Web Locks do: the callback runs with the lock, or with null when
+    // ifAvailable finds it taken.
+    request: (name, opts, cb) => {
+      if (opts?.ifAvailable && held.has(name)) return Promise.resolve(cb(null));
+      held.add(name);
+      return Promise.resolve(cb({ name }));
+    },
     query: async () => ({ held: [...held].map((name) => ({ name })) }),
   };
   return { manager, held, release: (name: string) => held.delete(name) };

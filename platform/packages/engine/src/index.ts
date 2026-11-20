@@ -8,7 +8,7 @@
 // PlatformConfig.
 
 export { createLocalFirstStore, type LocalFirstStore } from "./store";
-export { createPersistence, unionHydrate, hydrateMergeValue } from "./persistence";
+export { createPersistence, unionHydrate, hydrateMergeValue, unionSharded, mergeShardPending } from "./persistence";
 export type { Persistence, PersistenceHooks, StoreLike } from "./persistence";
 
 export {
@@ -42,19 +42,57 @@ export {
   STORAGE_WATCHDOG_RECHECK_MS,
   CURRENT_OUTBOX_OPERATION_SCHEMA_VERSION,
   type MiddlewareOptions,
+
   type GroupPatchesContext,
   type ActionFlags,
   type ActionCommit,
 } from "./middleware";
 
-export { applySyncTable, applySyncRecord, applySyncPatch, applyShapeLocks, sameShape } from "./syncProtocol";
+export { applySyncTable, applySyncRecord, applySyncPatch, applyShapeLocks, sameShape, SEEN_ABSENT, seenValue, pendingForStructuredClone } from "./syncProtocol";
 export { createSyncEngine, applyMerge, rekeyPending, type SyncEngine } from "./syncEngine";
 
 export { deriveRegistryMaps, type RegistryMaps } from "./registry";
 
 export {
+  SHARD_COUNT,
+  BUCKET_COUNT,
+  SHARD_PENDING_KEY,
+  shardPos,
+  isSharded,
+  emptySharded,
+  shardify,
+  normalizeSharded,
+  rowOf,
+  hasRow,
+  rowsOf,
+  rowIds,
+  rowCount,
+  forEachRow,
+  flatRows,
+  leavesOf,
+  makeLeafMemo,
+  setRow,
+  deleteRow,
+  withRow,
+  shardedEditor,
+  diffRows,
+  toLogicalPatches,
+  lockRowId,
+  lockOf,
+  forEachLock,
+  setLock,
+  diffShardLocks,
+  shardShapeSignature,
+  type Sharded,
+  type Leaf,
+  type Coll,
+} from "./shards";
+export { applySyncTableSharded, isEmptySharded } from "./shardedSync";
+
+export {
   createIdbCache,
   expireExcludeTombstones,
+  adoptShardPending,
   PERSISTENCE_AVAILABLE,
   DEFAULT_EXCLUDE_TOMBSTONE_TTL_MS,
   type IdbCache,
@@ -62,6 +100,9 @@ export {
   type DetailRecord,
 } from "./idbCache";
 export { createKVCache, type KVStore } from "./kvCache";
+// From the cache contract itself: a platform-resolved ./idbCache (the native
+// one) does not re-export it.
+export { overlayHeldLocks } from "./cacheContract";
 export { diffCollection, diffPatchedRows, patchedIds, createCoalescedWriter, type CollectionDiff } from "./idbCollectionDiff";
 export { partitionCacheRetention, type CacheRetentionPolicy } from "./cacheRetention";
 
@@ -164,6 +205,7 @@ export type {
   DispatchFn,
   IDBWriteFn,
   OutboxEnqueueFn,
+  OutboxEnqueueOptions,
   OutboxRemoveFn,
   OutboxLoadFn,
   MaybePromise,
@@ -187,3 +229,5 @@ export {
   type ReplicationFollower,
   type ApplyUpdatesFn,
 } from "./replicationRuntime";
+
+export { defaultStampClock, keptOutboxStamp, mintOutboxStamp, STAMP_CLOCK_MAX_LEAD_MS, type StampClock } from "./stampClock";

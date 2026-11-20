@@ -1,0 +1,290 @@
+// A user's edit that matches the shown value is sent unless the shown value is
+// the server's confirmed word (RC22 audit, soak 100230/377/101914): otherwise a
+// newer write the display does not show (pending, adopted, relayed held, or a
+// cached row no push has confirmed) can land over the user's intent.
+import { describe, expect, it } from "bun:test";
+import { action, createLocalFirstStore, sync, type PlatformConfig } from "./index";
+import type { OutboxEntry } from "./types";
+
+const A = "a".repeat(32);
+const KEY = `items:${A}:title`;
+const CONFIG: PlatformConfig = {
+  dbName: "same-value",
+  dbVersion: 1,
+  landLocksOnAck: false,
+  registry: {
+    items: { persistence: { kind: "collection", key: "items" }, localFirst: true, dispatchTable: { table: "item_rows", kind: "collection" } },
+    pending: { persistence: { kind: "meta", key: "pending" } },
+  },
+  syncRegistry: { items: { isDelta: true } },
+} as unknown as PlatformConfig;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+// A page reads the outbox at boot; its edits wait for that read here.
+const booted = async <T,>(p: T): Promise<T> => { await sleep(5); return p; };
+
+function page(seed?: ReadonlyMap<string, OutboxEntry>, opts: { dispatch?: boolean } = {}) {
+  const platform = createLocalFirstStore<any>(CONFIG, () => ({
+    items: {},
+    pending: {},
+    retitle: action(function (this: any, id: string, title: string) { this.items[id].title = title; }),
+    replace: action(function (this: any, id: string, title: string) { this.items[id] = { ...this.items[id], title }; }),
+    push: sync(function (this: any, rows: any[]) { platform.syncEngine.syncTable(this, "items", rows); }),
+  }), { retryDelays: [], lockManager: null, stampClock: null });
+  const store = platform.useStore;
+  const outbox = new Map<string, OutboxEntry>(seed);
+  store.getState()._setOutbox(
+    async (e: OutboxEntry) => { outbox.set(e.id, structuredClone(e)); },
+    async (id: string) => { outbox.delete(id); },
+    async () => [...outbox.values()].map((e) => structuredClone(e)).sort((a, b) => a.ts - b.ts),
+  );
+  const sent: Array<{ action: string; title?: string }> = [];
+  if (opts.dispatch !== false) store.getState()._setDispatch(async (a: string, _args: any, grouped: any) => { sent.push({ action: a, title: grouped?.item_rows?.[A]?.title }); return null; });
+  return { store, outbox, sent };
+}
+
+describe("a same-value edit (RC22 same-value intent)", () => {
+  it("of a row the server has pushed, with nothing pending on the cell, is a no-op", async () => {
+    const { store, sent } = await booted(page());
+    store.getState().push([{ _id: A, title: "x", updated_at: 1 }]);
+    store.getState().retitle(A, "x");
+    await sleep(10);
+    // The action still goes out (its call), carrying no write of the cell.
+    expect(sent.filter((s) => s.title !== undefined)).toEqual([]);
+    expect(store.getState().pending[KEY]).toBeUndefined();
+  });
+
+  it("of a row shown only from the cache (no push since boot) is sent", async () => {
+    const { store, sent } = await booted(page());
+    store.setState({ items: { [A]: { _id: A, title: "x", updated_at: 1 } }, pending: {} } as any);
+    store.getState().retitle(A, "x");
+    await sleep(10);
+    expect(sent.filter((s) => s.title !== undefined)).toEqual([{ action: "retitle", title: "x" }]);
+  });
+
+  it("of a cell under another page's lock is sent, and the next push's echo lands it", async () => {
+    const { store, sent } = await booted(page());
+    store.getState().push([{ _id: A, title: "s", updated_at: 1 }]);
+    // A dead page's lock came with the cache: the cell shows its value, not the server's.
+    store.setState({ ...store.getState(), items: { [A]: { _id: A, title: "x", updated_at: 1 } }, pending: { [KEY]: { type: "field", value: "x", ts: 1, lock: "dead.1", base: "s" } } } as any);
+    store.getState().retitle(A, "x");
+    await sleep(10);
+    expect(sent.filter((s) => s.title !== undefined)).toEqual([{ action: "retitle", title: "x" }]);
+    const lock = store.getState().pending[KEY]?.lock;
+    expect(lock).not.toBe("dead.1");
+    // The echo of the value it wrote retires the lock: nothing loops.
+    store.getState().push([{ _id: A, title: "x", updated_at: 2 }]);
+    await sleep(10);
+    expect(store.getState().pending[KEY]).toBeUndefined();
+    expect(sent.filter((s) => s.title !== undefined).length).toBe(1);
+  });
+
+  it("of a row a host relayed as unconfirmed in its page is sent, until a relay confirms it", async () => {
+    const { store, sent } = await booted(page());
+    store.getState().push([{ _id: A, title: "x", updated_at: 1 }]);
+    store.getState()._noteRelayedRows([{ key: "items", upserts: [{ _id: A, title: "x", updated_at: 1 }], unconfirmed: [A] } as any]);
+    store.getState().retitle(A, "x");
+    await sleep(10);
+    expect(sent.filter((s) => s.title !== undefined).map((s) => s.title)).toEqual(["x"]);
+    store.getState().push([{ _id: A, title: "x", updated_at: 2 }]);
+    store.getState()._noteRelayedRows([{ key: "items", upserts: [{ _id: A, title: "x", updated_at: 2 }] } as any]);
+    await sleep(10);
+    store.getState().retitle(A, "x");
+    await sleep(10);
+    expect(sent.filter((s) => s.title !== undefined).length).toBe(1);
+  });
+
+  it("of a cell an undelivered row on disk writes (an earlier page's, registered by a drain) is sent", async () => {
+    const { store, outbox, sent } = await booted(page());
+    store.getState().push([{ _id: A, title: "x", updated_at: 1 }]);
+    // An earlier page's queued write of the cell, on disk; the drain registers it as a writer.
+    const ts = Date.now() - 1000;
+    outbox.set("dead-1", { id: "dead-1", action: "retitle", args: [A, "y"], ts, owner: "dead", patches: { item_rows: { [A]: { title: "y" } } } } as any);
+    let release!: () => void;
+    store.getState()._setDispatch(async (a: string, _args: any, grouped: any) => { sent.push({ action: a, title: grouped?.item_rows?.[A]?.title }); await new Promise<void>((r) => { release = r; }); return null; });
+    store.getState()._drainOutbox();
+    await sleep(10);
+    store.getState().retitle(A, "x");
+    await sleep(10);
+    release?.();
+    await sleep(20);
+    expect(sent.filter((s) => s.title === "x").length).toBe(1);
+  });
+});
+
+// A forced cell is a durable write that plants no lock (RC23 ruling B): it
+// survives its page (mid-nt 24, outbox 104549), and nothing of it is
+// persisted, mirrored or relayed as a lock (outboxwide 491). Its residual with
+// a dead page is in forcedResidual.test.ts.
+describe("forced cells are durable and unlocked (RC23)", () => {
+  const offline = () => {
+    const p = page();
+    // Offline: sends fail, rows park.
+    p.store.getState()._setDispatch(async () => { throw new Error("offline"); });
+    return p;
+  };
+  it("a forced-only row plants no lock and reaches disk with its cell, so a later page sends it", async () => {
+    const { store, outbox } = await booted(offline());
+    store.setState({ items: { [A]: { _id: A, title: "x", updated_at: 1 } }, pending: {} } as any);
+    store.getState().retitle(A, "x");
+    await sleep(20);
+    expect(store.getState().pending[KEY]).toBeUndefined();
+    expect([...outbox.values()].map((e) => (e.patches as any)?.item_rows?.[A]?.title)).toEqual(["x"]);
+    expect([...outbox.values()].some((e) => (e.locks ?? []).length > 0)).toBe(false);
+    // The page dies; a later page drains the shared outbox.
+    const next = await booted(page(outbox));
+    next.store.getState()._drainOutbox();
+    await sleep(20);
+    expect(next.sent.filter((s) => s.title !== undefined).map((s) => s.title)).toEqual(["x"]);
+  });
+
+  it("a mixed row reaches disk whole and unlocked; a later page's re-send trims its real cell against a newer write", async () => {
+    const platform = createLocalFirstStore<any>(CONFIG, () => ({
+      items: {},
+      pending: {},
+      both: action(function (this: any, id: string, title: string, n: number) { this.items[id].title = title; this.items[id].n = n; }),
+      push: sync(function (this: any, rows: any[]) { platform.syncEngine.syncTable(this, "items", rows); }),
+    }), { retryDelays: [], lockManager: null, stampClock: null });
+    const store = platform.useStore;
+    const outbox = new Map<string, OutboxEntry>();
+    store.getState()._setOutbox(
+      async (e: OutboxEntry) => { outbox.set(e.id, structuredClone(e)); },
+      async (id: string) => { outbox.delete(id); },
+      async () => [...outbox.values()].map((e) => structuredClone(e)).sort((a, b) => a.ts - b.ts),
+    );
+    store.getState()._setDispatch(async () => { throw new Error("offline"); });
+    await sleep(5);
+    // A cached row (no push since boot): the title write is forced, n is real.
+    store.setState({ items: { [A]: { _id: A, title: "x", n: 1, updated_at: 1 } }, pending: {} } as any);
+    store.getState().both(A, "x", 2);
+    await sleep(20);
+    const row = [...outbox.values()][0];
+    expect(row.patches).toEqual({ item_rows: { [A]: { title: "x", n: 2 } } });
+    expect((row.locks ?? []).map((l) => l.field)).toEqual(["n"]);
+    // Another page's newer write of n, parked on disk; then a later page drains both.
+    const ts = Date.now() + 10;
+    outbox.set("other-1", { id: "other-1", action: "both", args: [A, "y", 3], ts, owner: "other", patches: { item_rows: { [A]: { n: 3 } } } } as any);
+    const next = await booted(page(outbox, { dispatch: false }));
+    const sends: any[] = [];
+    next.store.getState()._setDispatch(async (_a: string, _args: any, grouped: any) => { sends.push(grouped?.item_rows?.[A] ?? null); return null; });
+    next.store.getState()._drainOutbox();
+    await sleep(40);
+    // The dead page's row keeps its forced title and goes without n (the newer write owns it).
+    expect(sends.some((p) => p && p.title === "x")).toBe(true);
+    expect(sends.some((p) => p && p.n === 2)).toBe(false);
+  });
+
+  it("a same-value edit of a cell an undelivered row on disk writes since boot is durable, though no drain registered the row (outbox 104549)", async () => {
+    // A dead page's write of the cell, parked on disk, which this page never drained (offline).
+    const seed = new Map<string, OutboxEntry>();
+    seed.set("dead-1", { id: "dead-1", action: "retitle", args: [A, "y"], ts: Date.now() - 1000, owner: "dead", patches: { item_rows: { [A]: { title: "y" } } } } as any);
+    // Booted without a dispatch: nothing drains, so no drain registers the row.
+    const p = page(seed, { dispatch: false });
+    await sleep(5);
+    // The cache shows the server's old value; the user sets it again.
+    p.store.setState({ items: { [A]: { _id: A, title: "x", updated_at: 1 } }, pending: {} } as any);
+    p.store.getState().retitle(A, "x");
+    await sleep(20);
+    // The page dies before any drain; a later page sends both rows, the user's last.
+    const next = page(p.outbox);
+    const titles: string[] = [];
+    next.store.getState()._setDispatch(async (_a: string, _args: any, grouped: any) => { const t = grouped?.item_rows?.[A]?.title; if (t !== undefined) titles.push(t); return null; });
+    next.store.getState()._drainOutbox();
+    await sleep(40);
+    expect(titles[titles.length - 1]).toBe("x");
+  });
+
+  it("a forced cell is dropped from a send once a newer write of it is known", async () => {
+    const { store, outbox, sent } = await booted(offline());
+    store.setState({ items: { [A]: { _id: A, title: "x", updated_at: 1 } }, pending: {} } as any);
+    store.getState().retitle(A, "x"); // forced, parked in memory
+    await sleep(10);
+    store.getState().retitle(A, "z"); // a newer real write of the cell
+    await sleep(10);
+    store.getState()._setDispatch(async (a: string, _args: any, grouped: any) => { sent.push({ action: a, title: grouped?.item_rows?.[A]?.title }); return null; });
+    store.getState()._drainOutbox();
+    await sleep(40);
+    const titles = sent.filter((s) => s.title !== undefined).map((s) => s.title);
+    expect(titles).not.toContain("x");
+    expect(titles[titles.length - 1]).toBe("z");
+    void outbox;
+  });
+});
+
+// App code compares what it reads by identity: reading the same object twice
+// inside one action gives the same object (codecast's shared queue reorder:
+// find a row, then filter it out of the array).
+describe("the same-value watcher keeps identity inside an action", () => {
+  it("on a watched record's array and on an unwatched key", async () => {
+    const platform = createLocalFirstStore<any>({ ...CONFIG, registry: { ...(CONFIG as any).registry, queue: { persistence: { kind: "collection", key: "queue" } } } } as any, () => ({
+      items: {},
+      queue: {},
+      pending: {},
+      moveLast: action(function (this: any, id: string, key: "items" | "queue", m: string) {
+        const row = this[key][id];
+        const moving = row.list.find((r: any) => r.m === m);
+        row.list = [...row.list.filter((r: any) => r !== moving), { ...moving, moved: true }];
+      }),
+    }), { retryDelays: [], lockManager: null, stampClock: null });
+    const store = platform.useStore;
+    const list = () => [{ m: "a" }, { m: "b" }, { m: "c" }];
+    store.setState({ items: { [A]: { _id: A, list: list() } }, queue: { [A]: { _id: A, list: list() } }, pending: {} } as any);
+    store.getState()._setDispatch(async () => null);
+    store.getState().moveLast(A, "items", "a");
+    store.getState().moveLast(A, "queue", "a");
+    for (const key of ["items", "queue"]) expect(store.getState()[key][A].list.map((r: any) => r.m)).toEqual(["b", "c", "a"]);
+  });
+});
+
+// Outbox1 35: a forced cell is a writer like any other. A later page adopts a
+// dead page's forced row, then the user sets the cell back to the shown value
+// (forced in turn, behind the adopted row): the user's newer forced write
+// takes the cell off the older adopted one, which never lands over it.
+describe("a forced write outranks an older adopted row (outbox1 35)", () => {
+  it("the adopter's own newer forced write is the cell's last write on the server", async () => {
+    const t0 = Date.now() - 1000;
+    const dead = new Map<string, OutboxEntry>([
+      ["dead-1", { id: "dead-1", action: "retitle", args: [A, "x"], ts: t0, owner: "dead", patches: { item_rows: { [A]: { title: "x" } } }, locks: [{ key: KEY, storeKey: "items", recordId: A, field: "title", value: "x", lock: "dead.1" }] } as any],
+      ["dead-2", { id: "dead-2", action: "retitle", args: [A, "x"], ts: t0 + 1, owner: "dead", patches: { item_rows: { [A]: { title: "x" } } } } as any],
+    ]);
+    const p = page(dead, { dispatch: false });
+    await sleep(5);
+    // The server still shows "s"; the user sets it to "s" (same value, behind the pending rows: forced).
+    p.store.setState({ items: { [A]: { _id: A, title: "s", updated_at: 1 } }, pending: {} } as any);
+    p.store.getState().retitle(A, "s");
+    await sleep(10);
+    const server: string[] = [];
+    p.store.getState()._setDispatch(async (_a: string, _args: any, grouped: any) => { const t = grouped?.item_rows?.[A]?.title; if (t !== undefined) server.push(t); return null; });
+    p.store.getState()._drainOutbox();
+    await sleep(60);
+    // The adopted rows' "x" is trimmed off by the newer forced write: it never goes out.
+    expect(server).toEqual(["s"]);
+  });
+});
+
+// Mid 473: a dead page's older forced row and its newer write of the same
+// cell, the newer one acknowledged but not yet removed, are both adopted. The
+// newer write's replay is refused by its acked locks; the forced row has no
+// lock, so nothing refuses it: the adopting page must never send its cell.
+describe("an adopted forced row behind a newer acknowledged row (mid 473)", () => {
+  it("goes out without its forced cell", async () => {
+    const t0 = Date.now() - 1000;
+    const cell = `item_rows\u0000${A}\u0000title`;
+    const dead = new Map<string, OutboxEntry>([
+      ["dead-1", { id: "dead-1", action: "retitle", args: [A, "s"], ts: t0, owner: "dead", patches: { item_rows: { [A]: { title: "s" } } }, forced: [cell] } as any],
+      ["dead-2", { id: "dead-2", action: "retitle", args: [A, "x"], ts: t0 + 1, owner: "dead", after: ["dead-1"], patches: { item_rows: { [A]: { title: "x" } } }, locks: [{ key: KEY, storeKey: "items", recordId: A, field: "title", value: "x", lock: "dead.2" }] } as any],
+    ]);
+    const p = page(dead, { dispatch: false });
+    await sleep(5);
+    const titles: string[] = [];
+    // The server refuses a replay of the acknowledged newer write.
+    p.store.getState()._setDispatch(async (_a: string, _args: any, grouped: any) => {
+      const t = grouped?.item_rows?.[A]?.title;
+      if (t !== undefined) titles.push(t);
+      if (t === "x") throw Object.assign(new Error("already acked"), { refused: true });
+      return null;
+    });
+    p.store.getState()._drainOutbox();
+    await sleep(60);
+    expect(titles).not.toContain("s");
+  });
+});

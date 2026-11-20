@@ -2,10 +2,17 @@ import Dexie from "dexie";
 import type { Patch } from "mutative";
 import { createCoalescedWriter, diffCollection, diffPatchedRows, patchedIds } from "./idbCollectionDiff";
 import { deriveRegistryMaps, type RegistryMaps } from "./registry";
-import type { OutboxEntry, PlatformConfig } from "./types";
+import { SHARD_KEYS, SHARD_PENDING_KEY, diffRows, hasRow, emptySharded, isSharded, lockOf, lockRowId, shardify, type Sharded } from "./shards";
+import type { OutboxEnqueueOptions, OutboxEntry, PlatformConfig } from "./types";
+import { pendingForStructuredClone } from "./syncProtocol";
+import { keptOutboxStamp, mintOutboxStamp } from "./stampClock";
 import {
   DEFAULT_EXCLUDE_TOMBSTONE_TTL_MS,
+  adoptShardPending,
+  defaultIsServerId,
+  diskDeleteAllowed,
   expireExcludeTombstones,
+  overlayHeldLocks,
   type DetailRecord,
   type IdbCache,
 } from "./cacheContract";
@@ -13,7 +20,9 @@ import {
 export {
   PERSISTENCE_AVAILABLE,
   DEFAULT_EXCLUDE_TOMBSTONE_TTL_MS,
+  adoptShardPending,
   expireExcludeTombstones,
+  overlayHeldLocks,
   type DetailRecord,
   type PlatformCache,
   type IdbCache,
@@ -35,17 +44,37 @@ export function createIdbCache(
 ): IdbCache {
   const detailTables = config.detailTables ?? {};
   const tombstoneTtl = config.excludeTombstoneTtlMs ?? DEFAULT_EXCLUDE_TOMBSTONE_TTL_MS;
+  const isServerId = config.isServerId ?? defaultIsServerId;
+  const hooks = config.cache ?? {};
+  const deleteAllowed = hooks.deleteAllowed
+    ?? ((key: string, id: string, pending: Record<string, { type?: string } | undefined>) =>
+      diskDeleteAllowed(id, pending[`${key}:${id}`]?.type === "exclude", isServerId));
+  const canWrite = hooks.canWrite ?? (() => true);
 
   // Schema derived from the registry: one table per persisted collection, the
   // shared meta blob table, one table per detail table, and the dispatch outbox.
-  const stores: Record<string, string> = { meta: "key", dispatchOutbox: "id, ts" };
-  for (const key of maps.collectionStoreKeys) stores[key] = "_id";
+  // The outbox has no `ts` index on purpose. Every send puts a row and deletes
+  // it on acknowledgement, and Chromium keeps a deleted row's index entry while
+  // the connection stays open, so an indexed read of the empty table steps over
+  // every dead entry since boot (476 ms in a day-old codecast tab, 3 ms by
+  // primary key). loadOutbox sorts the few live rows in memory.
+  const stores: Record<string, string> = { meta: "key", dispatchOutbox: "id" };
+  for (const key of maps.collectionStoreKeys) stores[key] = maps.collectionIndexes[key] ?? "_id";
   for (const [name, detail] of Object.entries(detailTables)) {
     stores[name] = `${detail.keyField}, latestTimestamp`;
   }
+  Object.assign(stores, hooks.extraTables);
 
   const db = new Dexie(config.dbName);
   db.version(config.dbVersion).stores(stores);
+  if (hooks.onUpgradeBlocked) {
+    const told = hooks.onUpgradeBlocked;
+    // A schema upgrade waits for every other tab of the app to let go of the
+    // database; "ready" (sticky: a reopen after a versionchange close too)
+    // means it went through.
+    db.on("blocked", () => told(true));
+    db.on("ready", () => { told(false); }, true);
+  }
 
   const collectionTables: Record<string, Dexie.Table<any, string>> = Object.fromEntries(
     maps.collectionStoreKeys.map((key) => [key, (db as any)[key] as Dexie.Table<any, string>]),
@@ -57,8 +86,12 @@ export function createIdbCache(
   let hydrating = false;
 
   const META_WRITE_DEBOUNCE_MS = 250;
+  // A value of undefined deletes the row (an emptied lock bucket).
   const metaWriter = createCoalescedWriter(
-    (key, value) => { metaTable.put({ key, value }).catch(() => {}); },
+    (key, value) => {
+      if (value === undefined) metaTable.delete(key).catch(() => {});
+      else metaTable.put({ key, value }).catch(() => {});
+    },
     META_WRITE_DEBOUNCE_MS,
   );
 
@@ -69,6 +102,72 @@ export function createIdbCache(
   // disk, not an empty set (which would leave pruned rows stranded as ghosts).
   const lastPersisted = new Map<string, Map<string, any>>();
 
+  // Large keys (shards.ts): the shadow is the container last written, and a
+  // write diffs containers by bucket identity instead of every row.
+  const isLarge = (key: string) => maps.isLarge?.(key) ?? false;
+  const lastPersistedSharded = new Map<string, Sharded>();
+  // shardPending as last written, per store: one meta row per (store, shard, bucket).
+  let lastShardPending: Record<string, Sharded> = {};
+  const shardPendingRowKey = (store: string, shard: string, bucket: string) => `${SHARD_PENDING_KEY}:${store}:${shard}:${bucket}`;
+
+  function writeShardedCollection(key: string, table: Dexie.Table<any, string>, state: any, patches: Patch[]): void {
+    const data = state[key];
+    if (!isSharded(data)) return;
+    const prev = lastPersistedSharded.get(key) ?? emptySharded();
+    const puts: any[] = [];
+    const deletes = new Set<string>();
+    const isExcluded = (id: string) => lockOf(state, key, id, `${key}:${id}`)?.type === "exclude";
+    diffRows(prev, data, (id, _before, after) => {
+      if (after !== undefined) puts.push(after);
+      else if (isExcluded(id) || deleteAllowed(key, id, (state.pending ?? {}) as any)) deletes.add(id);
+    });
+    // An exclude planted for a row memory no longer held still removes it from disk.
+    for (const patch of patches) {
+      const path = patch.path as (string | number)[];
+      if (path[0] === SHARD_PENDING_KEY && path[1] === key && path.length >= 5) {
+        const lockKey = String(path[4]);
+        const { id } = lockRowId(lockKey, patch.value as any);
+        if (lockKey === `${key}:${id}` && isExcluded(id) && !hasRow(data, id)) deletes.add(id);
+      }
+    }
+    lastPersistedSharded.set(key, data);
+    if (puts.length || deletes.size) {
+      db.transaction("rw", table, async () => {
+        if (deletes.size) await table.bulkDelete([...deletes]);
+        if (puts.length) await table.bulkPut(puts);
+      }).catch(() => {});
+    }
+  }
+
+  function writeShardPending(state: any): void {
+    const next = (state[SHARD_PENDING_KEY] ?? {}) as Record<string, Sharded>;
+    if (next === lastShardPending) return;
+    const puts: Array<{ key: string; value: any }> = [];
+    const deletes: string[] = [];
+    for (const store of new Set([...Object.keys(lastShardPending), ...Object.keys(next)])) {
+      const before = lastShardPending[store];
+      const after = next[store];
+      if (before === after) continue;
+      for (const s of SHARD_KEYS) {
+        const bs = before?.[s];
+        const as = after?.[s];
+        if (bs === as) continue;
+        for (const b of new Set([...Object.keys(bs ?? {}), ...Object.keys(as ?? {})])) {
+          const leaf = as?.[b];
+          if (bs?.[b] === leaf) continue;
+          const rowKey = shardPendingRowKey(store, s, b);
+          if (leaf && Object.keys(leaf).length > 0) puts.push({ key: rowKey, value: pendingForStructuredClone(leaf) });
+          else deletes.push(rowKey);
+        }
+      }
+    }
+    lastShardPending = next;
+    // At once, like the flat pending map: a lock must be on disk no later
+    // than the outbox row whose write it protects.
+    if (puts.length) metaTable.bulkPut(puts).catch(() => {});
+    if (deletes.length) metaTable.bulkDelete(deletes).catch(() => {});
+  }
+
   function writePatchesToIDB(patches: Patch[], state: any): void {
     if (hydrating) return;
 
@@ -78,9 +177,14 @@ export function createIdbCache(
       if (path.length > 0) affectedKeys.add(String(path[0]));
     }
 
+    if (!canWrite()) return;
+    if (affectedKeys.has(SHARD_PENDING_KEY) || (affectedKeys.has("pending") && maps.largeKeys?.length)) writeShardPending(state);
+
     for (const key of affectedKeys) {
       const table = collectionTables[key];
-      if (table) {
+      if (table && isLarge(key)) {
+        writeShardedCollection(key, table, state, patches);
+      } else if (table) {
         const data = state[key];
         if (data && typeof data === "object") {
           const prevShadow = lastPersisted.get(key);
@@ -93,12 +197,13 @@ export function createIdbCache(
           // makes a whole-collection wipe structurally impossible — only
           // intentional per-row removals delete.
           const pending = (state.pending || {}) as Record<string, { type?: string }>;
-          const isRemoved = (id: string) => pending[`${key}:${id}`]?.type === "exclude";
+          const isRemoved = (id: string) => deleteAllowed(key, id, pending as any);
           let puts: any[];
           let deletes: string[];
           // The patches name the rows this write touched: only those are compared, so a
           // write of a few rows into a large collection costs the rows, not the collection.
-          const ids = prevShadow ? patchedIds(patches, key) : null;
+          // A collection the app says needs it (removals only a full diff finds) takes the full diff.
+          const ids = prevShadow && !hooks.needsFullDiff?.(key) ? patchedIds(patches, key) : null;
           if (prevShadow && ids) {
             ({ puts, deletes } = diffPatchedRows(prevShadow, data, ids, isRemoved));
           } else {
@@ -111,6 +216,7 @@ export function createIdbCache(
               else if (prevShadow?.has(id)) next.set(id, prevShadow.get(id));
             }
             lastPersisted.set(key, next);
+            hooks.fullDiffWritten?.(key);
           }
           if (puts.length || deletes.length) {
             // One transaction so a row is never momentarily absent: removed rows
@@ -124,53 +230,87 @@ export function createIdbCache(
         }
       } else if (metaKeys.has(key)) {
         // A meta value is one blob, written once per quiet spell with its latest value (page hide flushes
-        // it). The pending map is the exception: its locks protect writes the outbox puts on disk at once,
-        // so a page that died in the quiet spell would reload with parked writes no lock protects (a stale
-        // push shows the old value, an edit back to it sends nothing, the replay lands the older value).
-        if (key === "pending") metaTable.put({ key, value: state[key] }).catch(() => {});
+        // it). The pending map is the exception: its locks protect writes the outbox has on disk at once,
+        // so a page that dies in the quiet spell would leave parked writes unprotected after a reload.
+        if (key === "pending") metaTable.put({ key, value: pendingForStructuredClone(state[key]) }).catch(() => {});
         else metaWriter.write(key, state[key]);
       }
     }
   }
 
-  async function loadCache(): Promise<Record<string, any> | null> {
+  /**
+   * The cached state, or null when there is none. `keys` loads only those
+   * keys (a first-paint pass, then the rest); `context` is what the caller
+   * already holds (the signed-in user, say), passed to the app's retention.
+   */
+  async function loadCache(keys?: readonly string[], context: Record<string, any> = {}): Promise<Record<string, any> | null> {
     try {
+      const wanted = keys ? new Set(keys) : null;
       const result: Record<string, any> = {};
       let hasData = false;
 
-      const collectionEntries = Object.entries(collectionTables);
-      const [collectionResults, metaRows] = await Promise.all([
+      const collectionEntries = Object.entries(collectionTables).filter(([key]) => !wanted || wanted.has(key));
+      const wantedMeta = [...metaKeys].filter((key) => !wanted || wanted.has(key));
+      const wantsLocks = !wanted || wanted.has("pending");
+      const [collectionResults, metaRows, lockRows] = await Promise.all([
         Promise.all(collectionEntries.map(([, table]) => table.toArray())),
-        metaTable.toArray(),
+        metaTable.bulkGet(wantedMeta),
+        wantsLocks ? metaTable.where("key").startsWith(`${SHARD_PENDING_KEY}:`).toArray() : Promise.resolve([]),
       ]);
 
+      // The meta blobs first: retention and row hydrators read them (the
+      // lock map, the app's pointers), with the caller's context under them.
+      const meta: Record<string, any> = { ...context };
+      for (const row of metaRows) if (row) meta[row.key] = row.value;
+      const now = Date.now();
+      const hydrateCtx = { pending: (meta.pending as Record<string, any> | undefined) ?? {} };
+
       collectionEntries.forEach(([key, table], i) => {
-        const rows = collectionResults[i];
-        // Seed the persistence shadow with what's on disk (even an empty table)
-        // so the first write after hydrate diffs against reality and can prune
-        // rows the server has since deleted.
+        let rows = collectionResults[i]!;
         const shadow = new Map<string, any>();
         const validRow = maps.collectionRowValidator(key);
-        // Foreign documents persisted under the wrong collection (see validRow
-        // in the registry) are excluded from hydration AND removed from disk, so
-        // the cache self-heals instead of resurrecting phantoms on every load.
+        const hydrateRow = maps.collectionRowHydrator(key);
         const invalid: string[] = [];
+        const trimmed: any[] = [];
+        if (rows.length > 0 && hooks.retain) {
+          const kept = hooks.retain(key, rows, meta, now);
+          if (kept) {
+            rows = kept.keep;
+            if (kept.drop.length) table.bulkDelete(kept.drop).catch(() => {});
+          }
+        }
         if (rows.length > 0) {
           const map: Record<string, any> = {};
           for (const row of rows) {
             if (validRow && !validRow(row)) { invalid.push(row._id); continue; }
-            map[row._id] = row; shadow.set(row._id, row);
+            const kept = hydrateRow ? hydrateRow(row, hydrateCtx) : row;
+            if (kept !== row) trimmed.push(kept);
+            map[row._id] = kept; shadow.set(row._id, kept);
           }
           if (Object.keys(map).length > 0) {
-            result[key] = map;
+            result[key] = isLarge(key) ? shardify(map) : map;
             hasData = true;
           }
         }
+        // Rows of another collection are removed from disk, and trimmed rows
+        // are written back so disk shrinks with memory.
         if (invalid.length) table.bulkDelete(invalid).catch(() => {});
-        lastPersisted.set(key, shadow);
+        if (trimmed.length) table.bulkPut(trimmed).catch(() => {});
+        if (isLarge(key)) lastPersistedSharded.set(key, result[key] ?? emptySharded());
+        else lastPersisted.set(key, shadow);
       });
 
+      const shardPending: Record<string, Sharded> = {};
+      for (const row of lockRows) {
+        const parts = row.key.slice(SHARD_PENDING_KEY.length + 1).split(":");
+        const bucket = parts.pop()!;
+        const shard = parts.pop()!;
+        const store = parts.join(":");
+        if (!SHARD_KEYS.includes(shard)) continue;
+        (shardPending[store] ??= emptySharded())[shard]![bucket] = row.value;
+      }
       for (const row of metaRows) {
+        if (!row) continue;
         result[row.key] = row.value;
         hasData = true;
       }
@@ -178,7 +318,48 @@ export function createIdbCache(
       if (result.pending && typeof result.pending === "object") {
         result.pending = expireExcludeTombstones(result.pending, Date.now(), tombstoneTtl, maps.isUnprotectedField);
       }
+      // Locks are adopted into their homes only by a load that read the lock
+      // map: a partial load without it would see every flat lock as absent.
+      if ((!wanted || wanted.has("pending")) && (maps.largeKeys?.length || Object.keys(shardPending).length)) {
+        const moved = adoptShardPending(result, shardPending, maps, tombstoneTtl);
+        const adopted = (result[SHARD_PENDING_KEY] ?? {}) as Record<string, Sharded>;
+        // Bring the lock rows on disk to what was adopted: buckets whose
+        // tombstones expired, buckets of a key no longer large, and buckets
+        // that took flat locks in. Untouched buckets are not rewritten.
+        const puts: Array<{ key: string; value: any }> = [];
+        const deletes: string[] = [];
+        for (const [store, c] of Object.entries(shardPending)) {
+          for (const sk of SHARD_KEYS) {
+            for (const [b, raw] of Object.entries(c[sk] ?? {})) {
+              const now = adopted[store]?.[sk]?.[b];
+              if (!now || Object.keys(now).length === 0) deletes.push(shardPendingRowKey(store, sk, b));
+              else if (!sameLeaf(raw as Record<string, any>, now)) puts.push({ key: shardPendingRowKey(store, sk, b), value: now });
+            }
+          }
+        }
+        for (const [store, c] of Object.entries(adopted)) {
+          for (const sk of SHARD_KEYS) {
+            for (const [b, leaf] of Object.entries(c[sk] ?? {})) {
+              if (shardPending[store]?.[sk]?.[b] === undefined && Object.keys(leaf).length > 0) {
+                puts.push({ key: shardPendingRowKey(store, sk, b), value: leaf });
+              }
+            }
+          }
+        }
+        if (puts.length) metaTable.bulkPut(puts).catch(() => {});
+        if (deletes.length) metaTable.bulkDelete(deletes).catch(() => {});
+        lastShardPending = adopted;
+        if (Object.keys(adopted).length > 0) hasData = true;
+        if (moved) {
+          // Locks moved between homes: the flat blob is rewritten too, or a
+          // reload would move its stale copy again.
+          metaTable.put({ key: "pending", value: pendingForStructuredClone(result.pending ?? {}) }).catch(() => {});
+          hasData = true;
+        }
+      }
 
+      hooks.afterLoad?.(result, meta, now);
+      overlayHeldLocks(result);
       return hasData ? result : null;
     } catch {
       return null;
@@ -308,7 +489,7 @@ export function createIdbCache(
   }
 
   function writeDetail(tableName: string, key: string, value: any): void {
-    if (hydrating) return;
+    if (hydrating || !canWrite()) return;
     if (!detailTables[tableName]) return;
     let touched = detailTouchedAt.get(tableName);
     if (!touched) detailTouchedAt.set(tableName, (touched = new Map()));
@@ -331,17 +512,45 @@ export function createIdbCache(
   // Return the real promises: the middleware's storage watchdog and outbox
   // retirement need to observe commit/failure. Swallowing errors here would
   // report a wedged IndexedDB as healthy.
-  function enqueueDispatch(entry: OutboxEntry): Promise<void> {
-    return outboxTable.put(entry).then(() => {});
+  // A row new to the outbox is stamped inside this transaction, past every
+  // row already there (mintOutboxStamp, F39); a row put again keeps its stamp,
+  // on disk or, after a failed put, off it (keptOutboxStamp).
+  function enqueueDispatch(entry: OutboxEntry, opts?: OutboxEnqueueOptions): Promise<void | number> {
+    if (!canWrite()) return Promise.resolve();
+    const stored = hooks.storableOutbox ? hooks.storableOutbox(entry) : entry;
+    if (!stored) return Promise.resolve();
+    return db.transaction("rw", outboxTable, async () => {
+      if (await outboxTable.get(stored.id)) {
+        await outboxTable.put(stored);
+        return stored.ts;
+      }
+      const stamps: number[] = [];
+      await outboxTable.each((row) => { stamps.push(row.ts); });
+      const ts = opts?.keepStamp ? keptOutboxStamp(stored.ts, stamps) : mintOutboxStamp(stored.ts, Math.max(-Infinity, ...stamps));
+      await outboxTable.put(ts === stored.ts ? stored : { ...stored, ts });
+      return ts;
+    });
   }
 
   function removeDispatch(id: string): Promise<void> {
     return outboxTable.delete(id);
   }
 
+  function updateDispatch(id: string, edit: (entry: OutboxEntry) => OutboxEntry | undefined): Promise<void> {
+    if (!canWrite()) return Promise.resolve();
+    return db.transaction("rw", outboxTable, async () => {
+      const current = await outboxTable.get(id);
+      if (!current) return;
+      const next = edit(current);
+      if (!next) return;
+      const stored = hooks.storableOutbox ? hooks.storableOutbox(next) : next;
+      if (stored) await outboxTable.put(stored);
+    });
+  }
+
   async function loadOutbox(): Promise<OutboxEntry[]> {
     try {
-      return await outboxTable.orderBy("ts").toArray();
+      return (await outboxTable.toArray()).sort((a, b) => a.ts - b.ts);
     } catch {
       return [];
     }
@@ -349,12 +558,27 @@ export function createIdbCache(
 
   // Sign-out purge: drop every locally persisted row (collections, detail rows,
   // meta, parked outbox). The caller owns navigation/reload afterwards.
-  async function purgeLocalCache(): Promise<void> {
+  /**
+   * Delete everything on disk, then reopen empty. `keepMeta` names meta rows
+   * that survive (an account's own unsent input, say): they are read first and
+   * written back into the fresh database.
+   */
+  async function purgeLocalCache(opts?: { keepMeta?: (key: string) => boolean }): Promise<void> {
     pendingDetailWrites.clear();
     metaWriter.drop();
     lastPersisted.clear();
-    await db.delete();
-    // Dexie reopens lazily on next access; a signed-out page navigates away.
+    lastPersistedSharded.clear();
+    lastShardPending = {};
+    let kept: Array<{ key: string; value: any }> = [];
+    if (opts?.keepMeta) {
+      try { kept = (await metaTable.toArray()).filter((row) => opts.keepMeta!(row.key)); } catch { kept = []; }
+    }
+    try {
+      await db.delete();
+    } finally {
+      await db.open().catch(() => {});
+    }
+    if (kept.length) await metaTable.bulkPut(kept);
   }
 
   return {
@@ -365,10 +589,26 @@ export function createIdbCache(
     loadDetail,
     writeDetail,
     flushDetail,
+    /** Write the coalesced meta rows (the pending map, lock buckets) now. */
+    flushMeta: () => metaWriter.flush(),
     enqueueDispatch,
     removeDispatch,
     loadOutbox,
+    updateDispatch,
     purgeLocalCache,
-    _resetPersistedShadow: () => lastPersisted.clear(),
+    _resetPersistedShadow: () => {
+      lastPersisted.clear();
+      lastPersistedSharded.clear();
+      lastShardPending = {};
+    },
   };
+}
+
+
+// Two lock buckets hold the same entries (an entry restamped at load counts as changed).
+function sameLeaf(a: Record<string, any>, b: Record<string, any>): boolean {
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  for (const k of ka) if (a[k] !== b[k] && JSON.stringify(a[k]) !== JSON.stringify(b[k])) return false;
+  return true;
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { syncLogScopeMetaKey, useInboxStore } from "../inboxStore";
-import { applyUpdatesToStore, followerActionTee, forgetSeenBeforeOwnEcho, replicationHostFor } from "../syncReplication";
+import { applyUpdatesToStore, forgetSeenBeforeOwnEcho, replicationHostFor } from "../syncReplication";
+import { applyMutAsHost, recordingFollowerTee } from "./replicationTestKit";
 import {
   CLIENT_SYNC_REGISTRY,
   REPLICATION_CLASSIFICATION,
@@ -112,14 +113,18 @@ describe("replicated facts and locks", () => {
     const ack = [{ s: "user:me", p: 3 }];
     useInboxStore.getState().syncTable("sessions", [{ _id: id, session_id: `s-${id}`, updated_at: 1 }], { isDelta: true });
     useInboxStore.setState((s: any) => ({ pending: { ...s.pending, [`sessions:${id}:inbox_dismissed_at`]: { type: "field", value: 9, ts: 9, ack } } }));
-    useInboxStore.getState().applyReplicatedFields("sessions", { [id]: { inbox_dismissed_at: 9 } }, 10);
-    expect((useInboxStore.getState().pending as any)[`sessions:${id}:inbox_dismissed_at`]).toEqual({ type: "field", value: 9, ts: 10, ack });
+    applyMutAsHost([{ key: "sessions", fields: { [id]: { inbox_dismissed_at: 9 } }, ts: 10 }]);
+    // The mut names no lock ids (a follower on an older build sends none), so
+    // the mirror takes none, and the follower's acknowledgement still finds it
+    // by value (engine 7201fde, mixed versions). Its base is the acknowledged
+    // value it replaced: the server took it (engine F42).
+    expect((useInboxStore.getState().pending as any)[`sessions:${id}:inbox_dismissed_at`]).toEqual({ type: "field", value: 9, ts: 10, ack, mirror: true, base: 9 });
 
     useInboxStore.setState((s: any) => {
       const { [`sessions:${id}:inbox_dismissed_at`]: _gone, ...pending } = s.pending;
       return { pending };
     });
-    useInboxStore.getState().applyReplicatedFields("sessions", { [id]: { inbox_dismissed_at: 9 } }, 11);
+    applyMutAsHost([{ key: "sessions", fields: { [id]: { inbox_dismissed_at: 9 } }, ts: 11 }]);
     expect((useInboxStore.getState().pending as any)[`sessions:${id}:inbox_dismissed_at`]).toBeUndefined();
     expect((useInboxStore.getState().sessions as any)[id].inbox_dismissed_at).toBe(9);
   });
@@ -131,12 +136,12 @@ describe("replicated facts and locks", () => {
     const id = "p".repeat(32);
     useInboxStore.getState().syncTable("sessions", [{ _id: id, session_id: `s-${id}`, updated_at: 1, inbox_pinned_at: null }], { isDelta: true });
     useInboxStore.setState((s: any) => ({ pending: { ...s.pending, [`sessions:${id}:inbox_pinned_at`]: { type: "field", value: null, ts: 20 } } }));
-    useInboxStore.getState().applyReplicatedFields("sessions", { [id]: { inbox_pinned_at: 15 } }, 15);
+    applyMutAsHost([{ key: "sessions", fields: { [id]: { inbox_pinned_at: 15 } }, ts: 15 }]);
     expect((useInboxStore.getState().sessions as any)[id].inbox_pinned_at).toBeNull();
     expect((useInboxStore.getState().pending as any)[`sessions:${id}:inbox_pinned_at`]).toEqual({ type: "field", value: null, ts: 20 });
 
     // A newer one lands.
-    useInboxStore.getState().applyReplicatedFields("sessions", { [id]: { inbox_pinned_at: 25 } }, 25);
+    applyMutAsHost([{ key: "sessions", fields: { [id]: { inbox_pinned_at: 25 } }, ts: 25 }]);
     expect((useInboxStore.getState().sessions as any)[id].inbox_pinned_at).toBe(25);
   });
 
@@ -147,12 +152,12 @@ describe("replicated facts and locks", () => {
   it("a replicated clear of inbox_killed_at older than the stamp the row holds is dropped", () => {
     const id = "k".repeat(32);
     useInboxStore.getState().syncTable("sessions", [{ _id: id, session_id: `s-${id}`, updated_at: 1, inbox_killed_at: 30 }], { isDelta: true });
-    for (const ts of [20, 30]) useInboxStore.getState().applyReplicatedFields("sessions", { [id]: { inbox_killed_at: null } }, ts);
+    for (const ts of [20, 30]) applyMutAsHost([{ key: "sessions", fields: { [id]: { inbox_killed_at: null } }, ts: ts }]);
     expect((useInboxStore.getState().sessions as any)[id].inbox_killed_at).toBe(30);
     expect((useInboxStore.getState().pending as any)[`sessions:${id}:inbox_killed_at`]).toBeUndefined();
 
     // A clear made after the kill lands.
-    useInboxStore.getState().applyReplicatedFields("sessions", { [id]: { inbox_killed_at: null } }, 40);
+    applyMutAsHost([{ key: "sessions", fields: { [id]: { inbox_killed_at: null } }, ts: 40 }]);
     expect((useInboxStore.getState().sessions as any)[id].inbox_killed_at).toBeNull();
   });
 
@@ -162,18 +167,18 @@ describe("replicated facts and locks", () => {
   it("a sibling's refused write releases the mirrored lock and restores the prior value", () => {
     const id = "f".repeat(32);
     useInboxStore.getState().syncTable("sessions", [{ _id: id, session_id: `s-${id}`, updated_at: 1, title: "server" }], { isDelta: true });
-    useInboxStore.getState().applyReplicatedFields("sessions", { [id]: { title: "refused" } }, 10);
+    applyMutAsHost([{ key: "sessions", fields: { [id]: { title: "refused" } }, ts: 10 }]);
     expect((useInboxStore.getState().pending as any)[`sessions:${id}:title`]?.value).toBe("refused");
 
-    const tee = followerActionTee({ post: (m: any) => posted.push(m), onMessage: () => () => {} } as any, "w1");
     const posted: any[] = [];
+    const tee = recordingFollowerTee(posted, "w1");
     const after = { ...useInboxStore.getState(), sessions: { [id]: { _id: id, title: "server" } } };
     tee("rename", [{ op: "replace", path: ["sessions", id, "title"], value: "server" }], after, {
       refused: [{ key: `sessions:${id}:title`, storeKey: "sessions", recordId: id, field: "title", ts: 10, value: "refused", prior: "server", hadPrior: true }],
     });
     expect(posted[0].updates[0].release).toEqual({ [id]: { title: "refused" } });
 
-    applyUpdatesToStore(posted[0].updates, { optimistic: true });
+    applyMutAsHost(posted[0].updates);
     expect((useInboxStore.getState().sessions as any)[id].title).toBe("server");
     expect((useInboxStore.getState().pending as any)[`sessions:${id}:title`]).toBeUndefined();
   });
@@ -183,8 +188,8 @@ describe("replicated facts and locks", () => {
   it("a refused-write release leaves a field that has moved on", () => {
     const id = "g".repeat(32);
     useInboxStore.getState().syncTable("sessions", [{ _id: id, session_id: `s-${id}`, updated_at: 1, title: "server" }], { isDelta: true });
-    useInboxStore.getState().applyReplicatedFields("sessions", { [id]: { title: "newer" } }, 20);
-    useInboxStore.getState().applyReplicatedFields("sessions", { [id]: { title: "server" } }, 30, { [id]: { title: "refused" } });
+    applyMutAsHost([{ key: "sessions", fields: { [id]: { title: "newer" } }, ts: 20 }]);
+    applyMutAsHost([{ key: "sessions", fields: { [id]: { title: "server" } }, ts: 30, release: { [id]: { title: "refused" } } }]);
     expect((useInboxStore.getState().sessions as any)[id].title).toBe("newer");
     expect((useInboxStore.getState().pending as any)[`sessions:${id}:title`]?.value).toBe("newer");
   });
@@ -236,11 +241,11 @@ describe("a lock retired by its acknowledgement lands the value it hid", () => {
     const ts = (useInboxStore.getState().pending as any)[`sessions:${id}:${field}`].ts;
     useInboxStore.getState().retireAckedPending(SCOPE, 10);
     useInboxStore.getState().syncTable("sessions", [{ _id: id, session_id: `s-${id}`, updated_at: 2, [field]: 777 }], { isDelta: true });
-    useInboxStore.getState().applyReplicatedFields("sessions", { [id]: { [field]: null } }, ts);
+    applyMutAsHost([{ key: "sessions", fields: { [id]: { [field]: null } }, ts: ts }]);
     expect((useInboxStore.getState().pending as any)[`sessions:${id}:${field}`]).toBeUndefined();
     expect((useInboxStore.getState().sessions as any)[id][field]).toBe(777);
     // A newer write of the sibling's still lands.
-    useInboxStore.getState().applyReplicatedFields("sessions", { [id]: { [field]: null } }, ts + 1);
+    applyMutAsHost([{ key: "sessions", fields: { [id]: { [field]: null } }, ts: ts + 1 }]);
     expect((useInboxStore.getState().sessions as any)[id][field]).toBeNull();
   });
 

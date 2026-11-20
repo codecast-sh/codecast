@@ -24,6 +24,7 @@
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
+    "fake-indexeddb": "^6.2.4",
     "typescript": "^5.7.2"
   }
 }

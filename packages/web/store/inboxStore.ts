@@ -49,7 +49,9 @@ import {
   bindUndoStore,
   type DurableCreateContinuation,
 } from "./mutativeMiddleware";
-import { afterCommit, rekeyUndoIds, sameShape, withoutUndo } from "@platform/engine";
+import { holdEarlySettle, noteRetiredAck, sameLockValue, takeEarlySettle } from "./replicatedFieldPolicy";
+import { shadowSyncTable, withLiveShadow } from "./liveShadow";
+import { afterCommit, deleteRow, hasRow, rekeyUndoIds, sameShape, seenValue, withoutUndo } from "@platform/engine";
 import { isAckSettledLockKey } from "./ackSettledLocks";
 import { adoptWorkspaceSnapshot, createWorkspace, serializeWorkspace, hydrateWorkspace, autoAllowed as wsAutoAllowedPure, isSessionRailOpen, isCommentRailOpen, SESSION_LIST_PANE, TERMINAL_PANE, type PersistedWorkspace, showPane, hidePane, togglePane, setPresentation as wsSetPresentationPure, setSize as wsSetSizePure, type WorkspaceState, type SlotId, type Pane, type Presentation } from "./workspace";
 import { applyWorkbench as applyWorkbenchPure, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, type WorkbenchSnapshot } from "./workbench";
@@ -61,7 +63,7 @@ import { current, isDraft, original } from "mutative";
 import { soundDismiss, soundKill } from "../lib/sounds";
 import type { AppPermissionKind } from "../lib/osPermissions";
 import { cacheFloorUnderSnapshot, keysWithSnapshotDrops, noteEvictedRows, noteSnapshotSync } from "./idbCollectionDiff";
-import { loadCache, loadPaintCacheSync, writePatchesToIDB, setHydrating, loadConversationMessages, writeConversationMessages, writeConversationUserMessages, enqueueDispatch, removeDispatch, loadOutbox, salvageLocalFirstV2Data, setUpgradeBlockedListener, PERSISTENCE_AVAILABLE } from "./idbCache";
+import { loadCache, loadPaintCacheSync, writePatchesToIDB, setHydrating, loadConversationMessages, writeConversationMessages, writeConversationUserMessages, enqueueDispatch, removeDispatch, loadOutbox, updateDispatch, salvageLocalFirstV2Data, setUpgradeBlockedListener, PERSISTENCE_AVAILABLE } from "./idbCache";
 import {
   DISPATCH_TABLE_MAP,
   HYDRATION_CRITICAL_READ_KEYS,
@@ -6667,11 +6669,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // undo the write on the host before the server echoes it — the follower's
   // dispatch is the one server write; the host only mirrors its intent.
   protectReplicatedWrite: (key: string, entries: Array<{ id: string; field: string; value: unknown; ts?: number; ack?: unknown }>) => void;
-  // A follower window's field writes (its action's exact patches), applied on
-  // the host: the value lands on the row this window holds, under the same
-  // field lock the follower holds, until the server echoes it. Rows this
-  // window does not hold are skipped (the mut ships those whole).
-  applyReplicatedFields: (key: string, fields: Record<string, Record<string, unknown>>, ts?: number, release?: Record<string, Record<string, unknown>>) => void;
   // Team-mode active set: the ids the team board is currently showing (own +
   // teammates' team-visible), fed by the listTeamInboxSessions subscription.
   // The analogue of liveInboxIds for inbox_scope "team" — the panel gates the
@@ -7056,6 +7053,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   stampSyncAck: (patches: any, ack: Array<{ scope_key: string; position: number }>, sentAt: number, opts?: { local?: boolean; lockIds?: ReadonlySet<string> | readonly string[] }) => void;
   /** An owners change's or a priority control's dispatch was acknowledged: mark the locks it planted (by lock id) acked, so the next server value for each field lands (store/ackSettledLocks). */
   settleAckedLocks: (lockIds: readonly string[]) => void;
+  /** Mirrors just planted by a follower's mut (the engine's _applyReplicatedFields): a settle that came first marks them acked (replicatedFieldPolicy). */
+  settleEarlyMirrors: (keys: readonly string[]) => void;
   retireAckedPending: (scopeKey: string, upTo: number, opts?: { restore?: boolean }) => void;
   /** A follower's own write echoed by the host: its locks on these cells (and on every field of these rows) forget the host rows they recorded before. */
   forgetLockSeen: (keys: string[], rowPrefixes?: string[]) => void;
@@ -9981,26 +9980,17 @@ const ACK_DERIVED_TWINS: Record<string, string> = CONVERSATION_FIELD_TWINS;
 // from the lock's own value. The host's log applier retires before it applies
 // a range and passes `restore: false`: that range's rows land unblocked.
 //
-// The lock's time is remembered per field (retiredAckTs): the same write can
-// still reach this window late, as a sibling's replicated mut that waited in
-// the channel, and it must not put its value back over what the server has
-// delivered since, under a lock no acknowledgement covers any more.
-const RETIRED_ACK_LIMIT = 2000;
-const retiredAckTs = new Map<string, number>();
-function noteRetiredAck(key: string, ts: unknown): void {
-  if (typeof ts !== "number") return;
-  if (ts <= (retiredAckTs.get(key) ?? -Infinity)) return;
-  retiredAckTs.delete(key);
-  retiredAckTs.set(key, ts);
-  while (retiredAckTs.size > RETIRED_ACK_LIMIT) retiredAckTs.delete(retiredAckTs.keys().next().value!);
-}
+// The lock's time is remembered per field (noteRetiredAck): a sibling's
+// replicated mut of the same write that arrives late is dropped
+// (replicatedFieldPolicy.ts).
 
 function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
   const entry = draft.pending[key] as any;
   delete draft.pending[key];
   noteRetiredAck(key, entry?.ts);
   if (!restore || entry?.type !== "field" || !entry.seen?.length) return;
-  const newest = entry.seen[entry.seen.length - 1];
+  // An absent field is recorded as a sentinel that survives JSON (engine F35).
+  const newest = seenValue(entry.seen[entry.seen.length - 1]);
   if (sameShape(newest, entry.value)) return;
   const fieldAt = key.lastIndexOf(":");
   const storeAt = key.indexOf(":");
@@ -10010,25 +10000,6 @@ function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
   if (!row || typeof row !== "object" || !sameShape(row[field], entry.value)) return;
   if (newest === undefined) delete row[field];
   else row[field] = newest;
-}
-
-// A sibling's settle that reached this window before the mut it settles (the
-// two ride different channels): held here a minute, by key and value, and
-// applied when that mut plants its lock (applyReplicatedFields).
-const EARLY_SETTLE_MS = 60_000;
-const earlySettles = new Map<string, { value: unknown; sentAt: number; at: number }>();
-
-/** A mirrored lock just planted by a sibling's mut: marked acked when its settle came first. */
-function takeEarlySettle(draft: any, key: string): void {
-  const early = earlySettles.get(key);
-  if (!early) return;
-  earlySettles.delete(key);
-  const entry = draft.pending[key] as any;
-  if (Date.now() - early.at > EARLY_SETTLE_MS || entry?.type !== "field" || entry.lock !== undefined) return;
-  if (sameShape(entry.value, early.value) && (entry.ts ?? 0) <= early.sentAt) {
-    draft.pending[key] = { ...entry, acked: true };
-    noteAckedLock();
-  }
 }
 
 /** Marks acked the ack-settled locks a send planted: by lock id, or (a sibling's
@@ -10041,7 +10012,7 @@ function settleAckedLocksInDraft(draft: any, lockIds: ReadonlySet<string>, sent?
     const entry = draft.pending[key] as any;
     if (entry?.type !== "field") {
       const value = sent?.find((s) => s.key === key)?.value;
-      if (sent) earlySettles.set(key, { value, sentAt, at: Date.now() });
+      if (sent) holdEarlySettle(key, value, sentAt, [...lockIds]);
       continue;
     }
     const ours = entry.lock !== undefined
@@ -10461,11 +10432,6 @@ function applyGestureInDraft(draft: any, msg: GestureMessage) {
   });
 }
 
-// Whether a lock's value and a row value are the same write. Objects compare
-// by JSON: both sides may have crossed a structured-clone boundary.
-function sameLockValue(a: unknown, b: unknown): boolean {
-  return a === b || (a !== null && b !== null && typeof a === "object" && typeof b === "object" && JSON.stringify(a) === JSON.stringify(b));
-}
 
 // When this window last wrote a field it still holds a lock on (0 for none):
 // the ordering clock every cross-window write of the field is judged by.
@@ -10639,61 +10605,11 @@ const inboxStoreConfig = (set: any, get: any) => ({
       this.sessionsProjection[scopeKey] = { ...slot, receivedAtMono };
     }
   }),
-  applyReplicatedFields: sync(function (this: Draft, key: string, fields: Record<string, Record<string, unknown>>, ts: number = Date.now(), release?: Record<string, Record<string, unknown>>) {
-    const rows = (this as any)[key] as Record<string, any> | undefined;
-    if (!rows) return;
-    for (const id in fields) {
-      const row = rows[id];
-      if (!row) continue;
-      for (const [field, value] of Object.entries(fields[id])) {
-        // A sibling's refused write, rolled back there: the server never took
-        // `refused`, so no echo will retire the lock this window mirrored on
-        // it. Release that lock and take the rolled-back value without a new
-        // lock. A field holding anything else has moved on since; leave it.
-        if (release?.[id] && field in release[id]) {
-          const refused = release[id][field];
-          const rk = `${key}:${id}:${field}`;
-          const held = this.pending[rk] as any;
-          const mirrored = held?.type === "field" && sameLockValue(held.value, refused);
-          if (!mirrored && (held?.type === "field" || !sameLockValue(row[field], refused))) continue;
-          if (mirrored) delete this.pending[rk];
-          if (value === undefined) delete row[field];
-          else row[field] = value;
-          continue;
-        }
-        // The same write can reach this window twice (the gesture bridge and
-        // the follower's replicated mut), in either order with its server
-        // acknowledgement. A row already holding the value with no lock on it
-        // has had it acknowledged and echoed: a fresh lock there would wait
-        // for an echo that already came. A lock already holding the value
-        // keeps the acknowledgement the bridge stamped on it.
-        //
-        // A write older than this window's own lock on the field is stale: a
-        // mut that waited in the channel while this window wrote the field
-        // again would put back the value the newer write replaced, under a
-        // lock the server, holding the newer write, never echoes.
-        const k = `${key}:${id}:${field}`;
-        const prev = this.pending[k] as any;
-        const locked = prev?.type === "field";
-        if (locked && fieldLockTs(this, k) > ts) continue;
-        // The same write, or an older one, already landed here and was
-        // acknowledged: the row holds the server's state since.
-        if (!locked && (retiredAckTs.get(k) ?? -Infinity) >= ts) continue;
-        // Only the server's kill transition writes inbox_killed_at, so the stamp
-        // a row holds is the newest kill: a sibling's clear made before it (an
-        // undone kill's mut, late behind a redo) is stale, and its lock would
-        // wait for a null echo that kill never sends. A tie is dropped too:
-        // skipping a mirror plants nothing, so the server's own row heals it,
-        // where a stale clear held under a lock never would.
-        if (field === "inbox_killed_at" && value == null && typeof row[field] === "number" && row[field] >= ts) continue;
-        if (!locked && value !== undefined && sameLockValue(row[field], value)) continue;
-        if (value === undefined) delete row[field];
-        else row[field] = value;
-        const ack = locked && prev.ack && sameLockValue(prev.value, value) ? prev.ack : undefined;
-        this.pending[k] = fieldLockEntry(value, ts, ack);
-        takeEarlySettle(this, k);
-      }
-    }
+  // A follower's edited fields land through the engine (_applyReplicatedFields,
+  // store/syncReplication's host); a settle that reached this window before
+  // the mut that plants a mirror is applied right after it (replicatedFieldPolicy).
+  settleEarlyMirrors: sync(function (this: Draft, keys: readonly string[]) {
+    for (const k of keys) if (takeEarlySettle(this.pending as any, k)) noteAckedLock();
   }),
   protectReplicatedWrite: sync(function (this: Draft, key: string, entries: Array<{ id: string; field: string; value: unknown; ts?: number; ack?: unknown }>) {
     const rows = (this as any)[key] as Record<string, any> | undefined;
@@ -11249,7 +11165,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   dropRows: sync(function (this: Draft, key: string, ids: string[]) {
     const coll = (this as any)[key];
     if (!coll) return;
-    for (const id of ids) if (id in coll) delete coll[id];
+    for (const id of ids) if (hasRow(coll, id)) deleteRow(coll, id);
   }),
   activeProjectPath: null,
   activeProjectFilter: null,
@@ -13639,18 +13555,17 @@ const inboxStoreConfig = (set: any, get: any) => ({
         return out;
       });
     }
-    let { table, pending } = applySyncTable(
-      field, incoming, base.pending, prevCollection,
-      (config.isDelta || config.ignoreFields || config.deepFields || config.preserveFields || config.pruneAbsentScope)
-        ? {
-            isDelta: config.isDelta,
-            ignoreFields: config.ignoreFields,
-            deepFields: config.deepFields as string[] | undefined,
-            preserveFields: config.preserveFields,
-            pruneAbsentScope: config.pruneAbsentScope,
-          }
-        : undefined,
-    );
+    const syncOpts = (config.isDelta || config.ignoreFields || config.deepFields || config.preserveFields || config.pruneAbsentScope)
+      ? {
+          isDelta: config.isDelta,
+          ignoreFields: config.ignoreFields,
+          deepFields: config.deepFields as string[] | undefined,
+          preserveFields: config.preserveFields as string[] | undefined,
+          pruneAbsentScope: config.pruneAbsentScope,
+        }
+      : undefined;
+    let { table, pending } = applySyncTable(field, incoming, base.pending, prevCollection, syncOpts);
+    if (field === "liveElements") shadowSyncTable(field, incoming as any[], syncOpts, table as any, pending as any);
 
     if (config.altKey) {
       // applySyncTable hands back the BASE table/pending objects when a push
@@ -17523,8 +17438,8 @@ async function hydrateInboxCacheFromIDB(): Promise<boolean> {
   const epoch = hydrationEpoch;
   const superseded = () => epoch !== hydrationEpoch;
 
-  (useInboxStore.getState() as any)._setIDBWrite(writePatchesToIDB);
-  (useInboxStore.getState() as any)._setOutbox(enqueueDispatch, removeDispatch, loadOutbox);
+  (useInboxStore.getState() as any)._setIDBWrite(withLiveShadow(writePatchesToIDB));
+  (useInboxStore.getState() as any)._setOutbox(enqueueDispatch, removeDispatch, loadOutbox, updateDispatch);
   const setStorageDegraded = (next: InboxStoreState["storageDegraded"]) => {
     if (useInboxStore.getState().storageDegraded === next) return;
     useInboxStore.setState({ storageDegraded: next });
@@ -17876,7 +17791,7 @@ if (!survivingInboxStore) useInboxStore.subscribe((state, prev) => {
 export const __createInboxStoreForTests = createInboxStore;
 const windowBindings = () => ({
   _heldOverlayFacts, recentlyRequestedPendingMessages, resolvedSessionPreparations, recentThawTimer, _userMsgsProbed, _idbHydrating, hydrationEpoch, _lastParityCheckAt, deferredDeletedSessions, heldAnswerDeliveries,
-  _membershipKey, _membershipVal, _visibleMemo, _pendingSendSigRef, _pendingSendSig, _placementDeadlineMemo, _placedMemo, retiredAckTs, earlySettles,
+  _membershipKey, _membershipVal, _visibleMemo, _pendingSendSigRef, _pendingSendSig, _placementDeadlineMemo, _placedMemo,
 });
 /** The live per-window bindings (collections by reference), and set() for the ones a window swaps by value. */
 export const __inboxStoreWindowBindings = {

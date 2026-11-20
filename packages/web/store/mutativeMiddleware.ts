@@ -1,4 +1,5 @@
 import { captureException } from "./pendingInputError";
+import { DEDUPED_CREATE_ACTIONS, PATCH_ONLY_ACTIONS } from "@codecast/shared/contracts/dispatchActions";
 import { persistPendingMessageChanges } from "./idbCache";
 // Codecast's binding of the @platform/engine middleware. The engine owns the
 // mechanics (mutative drafts, auto-pending, the durable dispatch outbox, the
@@ -12,6 +13,7 @@ import {
   receiptAsyncAction,
   sync,
   mutativeMiddleware as engineMutativeMiddleware,
+  defaultStampClock,
   groupPatchesByTable as engineGroupPatchesByTable,
   outboxCoalesceKeyFor as engineOutboxCoalesceKeyFor,
   makeIsMustDeliverEntry,
@@ -44,6 +46,7 @@ import { UNDO_SPECS } from "./undo/policy";
 import { UNDO_WRITERS } from "./undo/writers";
 import { runUndoRevert } from "./undo/onRevert";
 import { OPTIONAL_INBOX_TIMESTAMPS } from "./syncProtocol";
+import { acceptReplicatedField } from "./replicatedFieldPolicy";
 
 
 export {
@@ -538,6 +541,14 @@ const CODECAST_PLATFORM_CONFIG: PlatformConfig = {
   // The undo guard's null-equals-absent fields: a loaded conversation's meta
   // is the raw doc, which leaves a cleared stamp out.
   optionalClearFields: OPTIONAL_INBOX_TIMESTAMPS,
+  // Codecast retires locks through its own acknowledgement protocol (sync-log
+  // positions, delivery receipts, daemon echoes): a dispatch ack lands none.
+  landLocksOnAck: false,
+  // Which dispatch actions run no server side effect, and which creates the
+  // server deduplicates: the engine's args-parity re-send reads both.
+  patchOnlyActions: PATCH_ONLY_ACTIONS,
+  dedupedCreateActions: DEDUPED_CREATE_ACTIONS,
+  acceptReplicatedField,
   storageWatchdogHint:
     'check for IndexedDB errors or a Dexie "blocked" warning above; a slow write alone does not identify the cause',
 };
@@ -547,6 +558,9 @@ export function mutativeMiddleware(
   opts?: Omit<MiddlewareOptions, "registryMaps">,
 ): any {
   const middleware = engineMutativeMiddleware(config, CODECAST_PLATFORM_CONFIG, {
+    // The origin's shared stamp clock (localStorage; engine F39). Storage that
+    // throws leaves stamps per window and is reported once per page.
+    stampClock: defaultStampClock(CODECAST_PLATFORM_CONFIG.dbName, (error) => captureException(error, { tags: { source: "stamp-clock" } })),
     ...opts,
     registryMaps: REGISTRY_MAPS,
   });
