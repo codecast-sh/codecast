@@ -1811,6 +1811,7 @@ export default defineSchema({
       v.object({ kind: v.literal("role"), role_id: v.id("org_roles") }),
     ),
     status: v.union(v.literal("active"), v.literal("paused"), v.literal("retired")),
+    charter: v.optional(v.string()), // short free text for now; a doc later
     anchor_id: v.optional(v.id("anchors")), // reserved: the standing session
     // Chat channels whose lines ride the role's wake frame (agent-channels.md
     // C1/C2 pull mode). Edited by orgChannels.follow/unfollow.
