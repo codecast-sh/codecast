@@ -7702,6 +7702,9 @@ export default defineSchema({
     // (absent for owner publishes). Carried into artifact_versions when the
     // next bump snapshots this version.
     last_edited_by: v.optional(v.string()),
+    // The publisher's one-line note on what the CURRENT version changed
+    // (cast publish -m). Carried into artifact_versions like last_edited_by.
+    note: v.optional(v.string()),
     // Evidence (the-line.md L6): the task and station this page was produced
     // for. Set by cast publish --task/--plan, by a publish from a session
     // bound to a task, or by cast task handoff --page.
@@ -7735,6 +7738,7 @@ export default defineSchema({
     // Name of the link/team collaborator who published this version via the
     // in-browser editor; absent for owner publishes.
     edited_by: v.optional(v.string()),
+    note: v.optional(v.string()),
   }).index("by_artifact", ["artifact_id", "version"]),
 
   // Files of a bundle artifact, one row per (version, path). Pruned with their
