@@ -14,7 +14,7 @@ import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 
 // The -modern workloads are the same inbox with the Modern style on (its
 // session card, ModernSessionCardView, and section header): the same budgets.
-export type Workload = "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "diff";
+export type Workload = "switch" | "append" | "send" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "diff";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -417,6 +417,60 @@ async function setupAppend(): Promise<Bench> {
   };
 }
 
+// Sending a message from the open conversation's composer: 200 cached
+// messages on screen, a prompt typed into the box, then the form submitted.
+// What is measured is the submit event alone, as the browser runs it: React
+// handles a submit as a discrete event, so the render it causes, its layout
+// effects and its passive effects all run inside the event before the frame
+// can paint. A layout read in there forces the browser to lay out the page
+// mid-event (the 491 ms frame after Send in ct-97297, 207 ms of it forced
+// layout in DIV#root.onsubmit). Timers and animation frames the send
+// schedules run after the event and are not counted here.
+async function setupSend(): Promise<Bench> {
+  // The frame was measured in Chrome, which sizes the box with CSS
+  // field-sizing; the Safari fallback that measures scrollHeight is not what
+  // this case holds (set before the composer's module reads it).
+  (globalThis as any).CSS = { supports: (prop: string) => prop === "field-sizing" };
+  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  seedStore(2000);
+  const a = convId(1);
+  useInboxStore.getState().setMessages(a, messages(a, 200), { hasMoreAbove: true, initialized: true });
+  mount();
+  await render(<InboxConversation sessionId={a} isIdle autoFocusInput={false} />);
+  await until(() => host.textContent!.includes(`Last line of answer 199 in ${a.slice(-6)}`), `conversation ${a} to paint`);
+  await until(() => !!host.querySelector("textarea[data-composer-field]"), "the composer to mount");
+  await settle();
+  const reactProps = (el: Element) => (el as any)[Object.keys(el).find((k) => k.startsWith("__reactProps"))!];
+  let n = 0;
+  // The composer's own handlers, called as React would for typed text (the
+  // composer mount tests drive them the same way).
+  const type = async (text: string) => {
+    const ta = host.querySelector("textarea[data-composer-field]") as HTMLTextAreaElement;
+    Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value")!.set!.call(ta, text);
+    await act(async () => { reactProps(ta).onChange?.({ target: ta, currentTarget: ta, nativeEvent: new w.Event("input") }); });
+  };
+  const submit = () => {
+    const form = (host.querySelector("textarea[data-composer-field]") as HTMLTextAreaElement).closest("form")!;
+    reactProps(form).onSubmit({ preventDefault() {}, stopPropagation() {}, target: form, currentTarget: form, nativeEvent: new w.Event("submit") });
+  };
+  const prepare = async () => {
+    await type(`Prompt sent ${n}: why does the inbox jump when a session finishes?`);
+    await settle();
+  };
+  await prepare();
+  return {
+    run: async () => {
+      const text = `Prompt sent ${n++}`;
+      const report = await measure(async () => { act(() => { submit(); }); });
+      const ta = host.querySelector("textarea[data-composer-field]") as HTMLTextAreaElement;
+      report.counts.boxEmptied = ta.value === "" ? 1 : 0;
+      report.counts.pendingShown = Object.values(useInboxStore.getState().pendingMessages ?? {}).flat().some((m: any) => String(m?.content ?? "").startsWith(text)) ? 1 : 0;
+      return report;
+    },
+    reset: async () => { await settle(); await prepare(); },
+  };
+}
+
 // The inbox's session list over a cache of 5,000 sessions, the size a busy
 // account holds. The panel caps what it draws (GLOBAL_CARD_BUDGET), so the
 // cost that grows with the cache is the walk over every row.
@@ -565,6 +619,7 @@ async function setupDiff(): Promise<Bench> {
 const setups: Record<Workload, () => Promise<Bench>> = {
   switch: setupSwitch,
   append: setupAppend,
+  send: setupSend,
   "inbox-load": () => setupInboxLoad(),
   "inbox-heartbeat": () => setupInboxHeartbeat(),
   "inbox-load-modern": () => setupInboxLoad(true),

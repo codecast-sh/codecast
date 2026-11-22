@@ -17,7 +17,7 @@ import type { Report, Workload } from "./harness";
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "diff"]) {
+  for (const workload of ["switch", "append", "send", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "diff"]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -63,6 +63,21 @@ await test("switch", "a warm conversation switch fetches no history and opens th
       // The pane swaps its subtrees; nothing else on the page moves. Six rows
       // of overscan each side (ConversationView) set how many it mounts.
       domMutations: 21,
+    });
+  }
+});
+
+await test("send", "sending a message reads no layout while the submit event runs", async () => {
+  await setup("send");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["boxEmptied", "pendingShown", "layoutReads"]), layoutReadSites: r.detail.layoutReadKinds.length ? r.detail.layoutReads : [] }).toEqual({
+      // The send happened inside the event: the box is empty and the
+      // person's message is pending.
+      boxEmptied: 1, pendingShown: 1,
+      // Nothing inside the submit event reads layout: each read forces the
+      // browser to lay out the page before the person's message can show
+      // (ct-97297: 207 ms of forced layout in the submit handler).
+      layoutReads: 0, layoutReadSites: [],
     });
   }
 });
