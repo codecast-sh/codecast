@@ -1022,14 +1022,13 @@ export const CLIENT_SYNC_REGISTRY = {
     localFirst: true,
   },
   // How far a merged pull request or a main commit has gone toward production
-  // (deploys.md DP16), keyed by its `owner/repo#N`, `owner/repo@sha` or a bare
-  // full sha (a landed run's commit, for its session's inbox card). Each pill
-  // that names one feeds its own row, so delta.
+  // (deploys.md DP16), keyed by its `owner/repo#N` or `owner/repo@sha`. Each
+  // pill that names one feeds its own row, so delta.
   deployReach: {
     persistence: { kind: "collection", key: "deployReach" },
     hydration: { phase: "deferred" },
     sync: { isDelta: true, deepFields: ["targets"] },
-    feeds: ["deployReach.get", "deployReach.many"],
+    feeds: ["deployReach.get"],
   },
   // The flows view's collections (live flows, session flows) live beside this file.
   ...FLOW_SYNC_COLLECTIONS,
@@ -2235,7 +2234,6 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   liveFlows: "shared",
   sessionFlows: "shared",
   flowMaps: "shared",
-  repoFlows: "shared",
   lineTimeline: "shared",
   sessionIndex: "shared",
   lineCards: "shared",

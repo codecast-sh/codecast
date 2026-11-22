@@ -10,6 +10,10 @@ import { stableRefId } from "../store/wakeSig";
 import { isViewersWorkflow } from "../store/lineWorkflowSlice";
 import { useFeederWorkspace } from "./useWorkspaceArgs";
 import { useWorkspaceCollection } from "./useWorkspaceCollection";
+import { appPool, takesSessionChange } from "../lib/line/flowPool";
+import { flowGraphAttr } from "@codecast/shared/contracts/flowPool";
+
+const graphTakesBranch = (w: { source?: string | null }) => flowGraphAttr(w?.source, "kind") === "line" && /\bbranch\b/.test(flowGraphAttr(w?.source, "takes") ?? "");
 
 const api = _api as any;
 
@@ -186,6 +190,10 @@ export function useWorkflow(id: string | null | undefined): any | null | undefin
   return row ?? (ready ? null : undefined);
 }
 
+/** The shipped flows a session's change goes through. A session also starts runs of other flows (a deploy, a line run),
+ *  which other feeds bring into the same collection; those are not its Ship. */
+const SHIPPED_SESSION_FLOWS = new Set(appPool().filter((f) => f.kind === "line" && takesSessionChange(f)).flatMap((f) => [f.slug, f.name]));
+
 /** Feeder: the runs a session started for its change (convex sessionFlowRuns), live ones first. */
 export function useSyncSessionFlowRuns(conversationId: string | null | undefined) {
   // entityIdArgs: a session not yet created on the server is a local stub id,
@@ -196,12 +204,19 @@ export function useSyncSessionFlowRuns(conversationId: string | null | undefined
 /** Reader: a session's own flow runs, newest first (undefined while cold and empty). */
 export function useSessionFlowRuns(conversationId: string | null | undefined): any[] | undefined {
   const { ready } = useSyncSessionFlowRuns(conversationId);
-  // A session also starts runs of other flows (a deploy, a line run, an eval), which other feeds bring into the same
-  // collection: only a run the server stamped as carrying a change (its flow takes a branch and lands it) is its Ship.
-  const where = useMemo(
-    () => (r: any) => !!conversationId && String(r.spawner_conversation_id ?? "") === conversationId && r.takes_change === true,
-    [conversationId],
-  );
+  // A team's own flow counts when its graph in the store says it takes a branch:
+  // the viewer's own flows and those published to the workspace.
+  const { workflows: own } = useWorkflows();
+  const published = useWorkspaceCollection<any>("workflows", workflowSig);
+  const teamFlows = useMemo(() => {
+    const out: string[] = [];
+    for (const w of [...own, ...published]) if (graphTakesBranch(w)) out.push(w.slug, w.name);
+    return out.sort().join("|");
+  }, [own, published]);
+  const where = useMemo(() => {
+    const ok = new Set([...SHIPPED_SESSION_FLOWS, ...teamFlows.split("|").filter(Boolean)]);
+    return (r: any) => !!conversationId && String(r.spawner_conversation_id ?? "") === conversationId && r.run_kind !== "workflow" && (ok.has(r.workflow_slug ?? "") || ok.has(r.workflow_name ?? ""));
+  }, [conversationId, teamFlows]);
   const rows = useWorkflowRuns(where);
   return rows.length || ready ? rows.slice().sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0)) : undefined;
 }
