@@ -130,3 +130,50 @@ describe("withDecisionFacts", () => {
     expect(rows.map((r) => [r.area_project_id, r.source_flow, r.problem_findings, r.problem_reach])).toEqual([["projects_p", "Feedback", 4, 2], [null, null, null, null]]);
   });
 });
+
+// ct-85691: listForTeam threw a Server Error on a team whose flow line had piled up open decisions. The query read the
+// newest 2,000 open rows whole and only then dropped the line decisions, so on a busy line its reads grew with the line
+// (past convex's per-query read limit), and an ordinary decision older than the line's newest 2,000 never showed.
+describe("a team with a busy flow line", () => {
+  const LINES = 2100;
+  function busyTeam() {
+    const f = fixture();
+    const line = (i: number) => ({
+      _id: `session_decisions_line_${i}`, short_id: `sd-l${i}`, conversation_id: "conversations_team", session_id: "s", user_id: MATE,
+      question: "q", options: [{ label: "A" }, { label: "B" }], blocking: true, status: "pending", created_at: NOW - DAY + 1 + i,
+      team_id: TEAM, workflow_run_id: "workflow_runs_r", task_id: "tasks_t",
+    });
+    f.session_decisions.push(...Array.from({ length: LINES }, (_, i) => line(i)) as any);
+    const db = makeFakeDb(f, { indexes: schemaIndexes(schema as any) });
+    // Count the session_decisions rows the query reads, the way convex charges them against its read limit.
+    let read = 0;
+    const query = db.query.bind(db);
+    db.query = (table: string) => {
+      const wrap = (q: any): any => new Proxy(q, {
+        get(target, prop) {
+          const value = target[prop];
+          if (typeof value !== "function") return value;
+          return (...a: any[]) => {
+            const out = value.apply(target, a);
+            if (table !== "session_decisions") return out;
+            if (out && typeof out.then === "function") return out.then((r: any) => { read += Array.isArray(r) ? r.length : r ? 1 : 0; return r; });
+            return out && typeof out === "object" ? wrap(out) : out;
+          };
+        },
+      });
+      return wrap(query(table));
+    };
+    return { c: { db } as any, reads: () => read };
+  }
+
+  test("the team's ordinary decisions still show, older than the line's newest 2,000", async () => {
+    const { c } = busyTeam();
+    expect(ids(await teamDecisionsCore(c, ME, `team:${TEAM}`, NOW))).toEqual(["session_decisions_answered", "session_decisions_open", "session_decisions_unowned"]);
+  });
+
+  test("its reads do not grow with the line's open decisions", async () => {
+    const { c, reads } = busyTeam();
+    await teamDecisionsCore(c, ME, `team:${TEAM}`, NOW);
+    expect(reads()).toBeLessThan(500);
+  });
+});
