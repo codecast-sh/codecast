@@ -6,8 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { canBrowse, listRepositories } from "./repos";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { withdrawUnroutedRepositoryRows } from "./githubApp";
-import { makeFakeDb, schemaIndexes } from "./testDb";
-import schema from "./schema";
+import { makeFakeDb } from "./testDb";
 
 function context(viewer: string, overrides: Record<string, any[]> = {}) {
   return {
@@ -31,7 +30,7 @@ function context(viewer: string, overrides: Record<string, any[]> = {}) {
       pull_requests: [],
       commits: [],
       ...overrides,
-    }, { indexes: schemaIndexes(schema) }),
+    }),
   };
 }
 

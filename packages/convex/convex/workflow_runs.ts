@@ -6,8 +6,7 @@ import { verifyApiToken } from "./apiTokens";
 import { resolveCreationPrivacy } from "./privacy";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { killConversation } from "./conversations";
-import { askCore, finalizeAnswer, joinStack, normalizeVerdict, personMayResolve, refreshHolder, userMayRead, withdrawCore, GATE_PRESENT_AGAIN, type AnsweredBy } from "./sessionDecisions";
-import { adoptedCategory } from "./lib/decisionCategory";
+import { askCore, finalizeAnswer, joinStack, normalizeVerdict, personMayResolve, userMayRead, withdrawCore, GATE_PRESENT_AGAIN, type AnsweredBy } from "./sessionDecisions";
 import { createStackCore } from "./decisionStacks";
 import { projectLeadRole } from "./lib/orgAccess";
 import { CARD_GATE_NODE_ID, costParts, isLineRun, lineRunOutcome, mergeLeft, type ChangeCard } from "@codecast/shared/contracts/changeCard";
@@ -268,16 +267,10 @@ export async function pauseAtGateCore(
       workflow_run_id: args.run_id,
       gate_node_id: args.node_id,
       blocking: true,
-      // Who may answer: a person's category the station named, else the one the flow declares on the gate, else a person.
-      category: adoptedCategory(own.category, args.category),
       ...(task ? { task_id: task._id, station: task.status_id ?? task.status } : {}),
       ...(stackRow ? await joinStack(ctx, stackRow, own, now) : {}),
       updated_at: now,
     });
-    if (own.status === "pending") {
-      const adopted = await ctx.db.get(own._id);
-      if (adopted) await refreshHolder(ctx, adopted as any, now);
-    }
     // The session's options in its own order, each keyed to the edge it names (an answer routes by option index).
     const choices = gateMirror(own.options, args.choices);
     const answered = own.status === "answered" ? { gate_response: gateResponseOf(choices[own.answer_index ?? -1]?.key, own.answer_text, own.options[own.answer_index ?? -1]?.label), status: "running" as const } : {};

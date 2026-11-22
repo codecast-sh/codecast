@@ -33,7 +33,7 @@ import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, projectLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
 import { findDecision, userMayRead } from "./lib/decisionAccess";
 import { gateMirror, gateResponseOf, optionMoves } from "./lib/gateChoices";
-import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
+import { assignCategory, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
 import { syncDecisionInbox } from "./lib/decisionInbox";
 import { answerLabel, normalizeVerdict, verdictOfRow, type Verdict } from "./lib/decisionVerdict";
 import { noticeAreaOwner, routeByArea } from "./decisionRouting";
@@ -44,7 +44,7 @@ import { humanStarterUser, listSessionOwnerIds } from "./sessionOwners";
 import { resolveAskedPeople } from "./lib/decisionAudience";
 import { learnFromCardGate } from "./lineLearn";
 import { settleCardWaiting } from "./lineNotices";
-import { gateTrialPages, runOfStation, settleTrialCard, trialDeciderOf, trialProjectOf, trialStackOf, trialStationOf } from "./lib/trialDecision";
+import { gateTrialPages, settleTrialCard, trialDeciderOf, trialProjectOf, trialStackOf, trialStationOf } from "./lib/trialDecision";
 import { linkProposalDecision, proposalToAsk, settleExpectationCard } from "./lib/expectationsApply";
 import { pendingApproval, secretApprovalRefusal, settleSecretApproval } from "./lib/secretApprovals";
 import { applyCommandRunReport, commandRunRefusal, settleCommandRun } from "./lib/commandRuns";
@@ -1172,6 +1172,9 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   const stack = trialProject ? await trialStackOf(ctx, trialProject, now) : bound.stack;
   if (trialProject) await gateTrialPages(ctx, trialProject, [args.report_slug, ...args.options.map((o) => o.page_slug)], now);
 
+  const assigned = assignCategory({ question: args.question, options: args.options, context_md: args.context_md }, args.category);
+  // Running a command in the person's name is always the person's (never a role's under a grant).
+  const { category, pinned } = parsedRun && !isProtectedCategory(assigned.category) ? { category: "access", pinned: true } : assigned;
   const run: CommandRun | undefined = parsedRun
     ? {
         argv: parsedRun.argv,
@@ -1203,15 +1206,6 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       }));
 
   const existing = openRows.find((r) => r.question === args.question);
-  // Who may answer (D1): the run's own asks take the flow's category; a card a session of the run posts, or one a gate
-  // took up, is a person's unless the gate says otherwise; a re-ask keeps the open card's category.
-  const assigned = categoryFor(args.category, {
-    current: existing ? existing.category : null,
-    runDeclares: !!args.workflow_run_id,
-    runs: !!args.workflow_run_id || !!existing?.workflow_run_id || !!(await runOfStation(ctx, conversation)),
-  });
-  // Running a command in the person's name is always the person's (never a role's under a grant).
-  const category = parsedRun && !isProtectedCategory(assigned) ? "access" : assigned;
   const docId = args.doc_md ? await upsertDecisionDoc(ctx, conversation, args.question, args.doc_md, now, existing?.doc_id) : undefined;
   const routed = await routeFor(ctx, conversation, now, task, args.as_station);
   // A hosted conversation asks its owner only, so an address (--to) is ignored.
@@ -1275,6 +1269,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       short_id: existing.short_id,
       updated: true,
       category,
+      category_pinned: pinned,
       holder: updated?.holder,
       stack: stack ? { id: stack._id, short_id: stack.short_id } : undefined,
       doc_id: docId,
@@ -1343,6 +1338,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     short_id,
     updated: false,
     category,
+    category_pinned: pinned,
     holder,
     grant_id: grant?._id,
     people: people.length,
@@ -1499,10 +1495,10 @@ export const edit = mutation({
     const conversation = args.doc_md ? await ctx.db.get(row.conversation_id) : null;
     const docId = args.doc_md && conversation ? await upsertDecisionDoc(ctx, conversation, question, args.doc_md, now, row.doc_id) : undefined;
 
-    // Without a proposal the row keeps its category; a run's card is only tightened (categoryFor).
+    // Options that changed may pin a protected category the old text did not;
+    // a new proposal is re-assigned the same way the ask assigned it.
     const proposed = args.category ?? row.category_proposed;
-    const asker = row.workflow_run_id ? null : await ctx.db.get(row.conversation_id);
-    const category = categoryFor(args.category, { current: row.category, runDeclares: false, runs: !!row.workflow_run_id || !!(await runOfStation(ctx, asker)) });
+    const { category } = assignCategory({ question, options, context_md: args.context_md ?? row.context_md }, proposed);
     const joined = stack ? await joinStack(ctx, stack, row as any, now) : {};
     const joinsStack = "stack_id" in joined;
     const trialProject = row.trial ? await trialProjectOf(ctx, task ?? (row.task_id ? await ctx.db.get(row.task_id) : null)) : null;
