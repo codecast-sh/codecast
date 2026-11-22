@@ -134,9 +134,6 @@ Configure it in .codecast/workspace.toml:
   check = "cast check"     # run in the checkout before anything leaves; "" skips
   tests = true             # also run the test files the ship changes
   level = true             # the daemon keeps this checkout level with upstream
-  flow = "change"          # run each pass through this named flow instead (cast flow run change --checkout);
-                           # it plans, checks, lands and deploys, so --plan, --hold, --only, --commits-only,
-                           # --message, --no-check, --no-push, --no-deploy and --no-fetch are refused
 
   [[ship.deploy]]
   name = "convex"

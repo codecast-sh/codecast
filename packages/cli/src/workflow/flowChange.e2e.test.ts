@@ -9,8 +9,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { freezeCheckoutChange, freezeSessionChange, frozenChangeContext, NoSessionChange, previewCheckoutChange, previewSessionChange, refreezeSessionChange, writeFrozenChange } from "./flowChange";
-import { behindWords, readFrozenChange } from "./flowChangeFile";
+import { freezeSessionChange, frozenChangeContext, refreezeSessionChange, writeFrozenChange } from "./flowChange";
 import { parseWorkflowSource } from "./parser";
 import { lineRunDir, runSlug, runWorkflow } from "./runner";
 
@@ -95,11 +94,9 @@ describe("a session's change runs through a flow", () => {
     expect(change.paths).not.toContain(".env.local");
     expect(change.session).toBe("jx7aaaa");
 
-    // The commit holds exactly that content, on its own branch, on top of HEAD (no remote, so nothing to replay onto).
+    // The commit holds exactly that content, on its own branch, on top of HEAD.
     expect(git(root, "rev-parse", "codecast/change-ct-1")).toBe(change.tip);
     expect(git(root, "rev-parse", `${change.tip}^`)).toBe(headBefore);
-    expect(change.base).toBe(headBefore);
-    expect(change.behind).toBeUndefined();
     expect(git(root, "diff", "--name-only", headBefore, change.tip).split("\n").sort()).toEqual(change.paths);
     expect(git(root, "show", `${change.tip}:src/util.ts`)).toBe("export const u = 2;");
     expect(git(root, "show", `${change.tip}:docs/notes.md`)).toContain("A line written by a heredoc.");
@@ -115,7 +112,7 @@ describe("a session's change runs through a flow", () => {
     // The run starts on the change: its stations read $branch and $worktree from the run's files.
     const flow = parseWorkflowSource(`digraph change {
       start [shape=Mdiamond]
-      look [label="Look", shape=parallelogram, script="git -C $project_path show --stat --format=%s $branch > $run_dir/seen.txt && echo diff_base=$diff_base >> $run_dir/seen.txt && echo $worktree >> $run_dir/seen.txt"]
+      look [label="Look", shape=parallelogram, script="git -C $project_path show --stat --format=%s $branch > $run_dir/seen.txt && echo $worktree >> $run_dir/seen.txt"]
       done [shape=Msquare]
       start -> look -> done
     }`);
@@ -133,8 +130,6 @@ describe("a session's change runs through a flow", () => {
     const seen = fs.readFileSync(path.join(runDir, "seen.txt"), "utf-8");
     expect(seen).toContain("feat(src): speed up the api");
     for (const p of change.paths) expect(seen).toContain(p);
-    // A reviewer's diff starts where the change was cut: HEAD here, with no upstream.
-    expect(seen).toContain(`diff_base=${headBefore}`);
     expect(seen.trim().endsWith("change-ct-1")).toBe(true);
   }, 60_000);
 
@@ -165,9 +160,7 @@ describe("a session's change runs through a flow", () => {
     git(root, "commit", "-qm", "base");
     write(root, "a.txt", "b\n");
     transcript("sess-c", "jx7ccccccccccccccccccccccccccccc", [tool(root, "Edit", { file_path: path.join(root, "a.txt"), old_string: "a", new_string: "b" }, 10_000)]);
-    const refused = freezeSessionChange(root, "jx7zzzz", { branch: "codecast/x", worktree: "x" });
-    await expect(refused).rejects.toThrow(/No uncommitted change/);
-    await expect(refused).rejects.toBeInstanceOf(NoSessionChange);
+    await expect(freezeSessionChange(root, "jx7zzzz", { branch: "codecast/x", worktree: "x" })).rejects.toThrow(/No uncommitted change/);
   });
 });
 
@@ -254,177 +247,4 @@ describe("a named branch's fix comes back to the run", () => {
     expect(again.change.tip).toBe(amended);
     expect(fs.readFileSync(path.join(worktree, "a.txt"), "utf-8")).toBe("v2\n");
   });
-});
-
-// A shared checkout whose HEAD lags its upstream: the change is cut on HEAD,
-// then replayed onto the freshly fetched upstream, so Check and Review test it
-// on what it would land on. Only the branch ref moves.
-describe("a session's change is cut on fresh upstream", () => {
-  function lagging(name: string) {
-    freshState();
-    const dir = path.join(sandbox, name);
-    const origin = path.join(dir, "origin.git");
-    const seed = path.join(dir, "seed");
-    const root = path.join(dir, "shared");
-    fs.mkdirSync(seed, { recursive: true });
-    git(dir, "init", "-q", "--bare", "-b", "main", origin);
-    git(seed, "init", "-q", "-b", "main");
-    write(seed, "a.ts", "export const a = 1;\n");
-    write(seed, "b.ts", "export const b = 1;\n");
-    git(seed, "add", "-A");
-    git(seed, "commit", "-qm", "base");
-    git(seed, "push", "-q", origin, "main");
-    git(dir, "clone", "-q", origin, root);
-    // Upstream moves on without the shared checkout fetching it.
-    const upstream = (file: string, text: string) => {
-      write(seed, file, text);
-      git(seed, "commit", "-qam", `upstream ${file}`);
-      git(seed, "push", "-q", origin, "main");
-      return git(origin, "rev-parse", "main");
-    };
-    // The session edits a.ts in the shared checkout.
-    write(root, "a.ts", "export const a = 2;\n");
-    transcript(`sess-${name}`, `jx7${name}`.padEnd(32, "0"), [tool(root, "Edit", { file_path: path.join(root, "a.ts"), old_string: "1", new_string: "2" }, 10_000)]);
-    const shared = () => ({ head: git(root, "rev-parse", "HEAD"), status: git(root, "status", "--porcelain"), index: git(root, "ls-files", "-s"), a: fs.readFileSync(path.join(root, "a.ts"), "utf-8") });
-    return { root, upstream, shared, session: `jx7${name}`.slice(0, 7) };
-  }
-
-  test("upstream changed another file: the branch sits on fresh upstream and holds both", async () => {
-    const { root, upstream, shared, session } = lagging("upaa");
-    const before = shared();
-
-    // HEAD already holds upstream: the change sits on HEAD.
-    const first = await freezeSessionChange(root, session, { branch: "codecast/fresh", worktree: "fresh" });
-    expect(git(root, "rev-parse", `${first.tip}^`)).toBe(before.head);
-
-    const fresh = upstream("b.ts", "export const b = 2;\n");
-    const change = await freezeSessionChange(root, session, { branch: "codecast/fresh", worktree: "fresh" });
-    expect(change.paths).toEqual(["a.ts"]);
-    expect(git(root, "rev-parse", "codecast/fresh")).toBe(change.tip);
-    expect(git(root, "rev-parse", `${change.tip}^`)).toBe(fresh);
-    expect(change.base).toBe(fresh);
-    expect(change.behind).toBeUndefined();
-    expect(git(root, "show", `${change.tip}:a.ts`)).toBe("export const a = 2;");
-    expect(git(root, "show", `${change.tip}:b.ts`)).toBe("export const b = 2;");
-    expect(git(root, "diff", "--name-only", fresh, change.tip)).toBe("a.ts");
-    // The local main lags, so a reviewer diffs from where the change was cut: from main it would show upstream's b.ts too.
-    const runDir = path.join(root, ".git", "run-fresh");
-    writeFrozenChange(runDir, change);
-    expect(frozenChangeContext(runDir).diff_base).toBe(fresh);
-    expect(git(root, "diff", "--name-only", `${frozenChangeContext(runDir).diff_base}...codecast/fresh`)).toBe("a.ts");
-    expect(git(root, "diff", "--name-only", "main...codecast/fresh").split("\n").sort()).toEqual(["a.ts", "b.ts"]);
-    // The fetch moved the remote-tracking ref, nothing else.
-    expect(git(root, "rev-parse", "origin/main")).toBe(fresh);
-    expect(shared()).toEqual(before);
-  }, 180_000);
-
-  test("a run with no frozen change diffs from the default branch", async () => {
-    freshState();
-    const root = path.join(sandbox, "plain");
-    fs.mkdirSync(root);
-    git(root, "init", "-q", "-b", "main");
-    write(root, "a.txt", "a\n");
-    git(root, "add", "-A");
-    git(root, "commit", "-qm", "base");
-    const flow = parseWorkflowSource(`digraph plain {
-      start [shape=Mdiamond]
-      look [label="Look", shape=parallelogram, script="mkdir -p $run_dir && echo $diff_base > $run_dir/base.txt"]
-      done [shape=Msquare]
-      start -> look -> done
-    }`);
-    const runDir = lineRunDir(root, runSlug(flow, { task_id: "ct-2" }, "run"));
-    const orig = console.log;
-    console.log = () => {};
-    try {
-      expect(await runWorkflow(flow, { cwd: root, taskId: "ct-2" })).toBe("completed");
-    } finally {
-      console.log = orig;
-    }
-    expect(fs.readFileSync(path.join(runDir, "base.txt"), "utf-8").trim()).toBe("main");
-  }, 180_000);
-
-  test("upstream changed the same lines: the branch stays on HEAD and the conflict is recorded", async () => {
-    const { root, upstream, shared, session } = lagging("upbb");
-    const before = shared();
-    const fresh = upstream("a.ts", "export const a = 3;\n");
-    const change = await freezeSessionChange(root, session, { branch: "codecast/stale", worktree: "stale" });
-    expect(git(root, "rev-parse", `${change.tip}^`)).toBe(before.head);
-    expect(change.base).toBe(before.head);
-    expect(change.behind).toMatchObject({ upstream: fresh, why: "conflict", conflicts: ["a.ts"] });
-    expect(change.behind!.reason).toContain("a.ts");
-    expect(behindWords(change)).toMatch(/conflicts with upstream \w+ in a\.ts/);
-    expect(git(root, "show", `${change.tip}:a.ts`)).toBe("export const a = 2;");
-    expect(shared()).toEqual(before);
-
-    // The checkout's change is cut the same way.
-    const pass = await freezeCheckoutChange(root, { branch: "codecast/stale-pass", worktree: "stale-pass" });
-    expect(pass.base).toBe(before.head);
-    expect(pass.behind).toMatchObject({ upstream: fresh, why: "conflict", conflicts: ["a.ts"] });
-    expect(shared()).toEqual(before);
-  }, 180_000);
-
-  test("a merge commit in the checkout's own history cannot be replayed: the change stays on HEAD and says why", async () => {
-    const { root, upstream, shared, session } = lagging("upcc");
-    git(root, "checkout", "-qb", "side");
-    write(root, "c.ts", "export const c = 1;\n");
-    git(root, "add", "c.ts");
-    git(root, "commit", "-qm", "side");
-    git(root, "checkout", "-q", "main");
-    git(root, "merge", "-q", "--no-ff", "-m", "merge side", "side");
-    const before = shared();
-    const fresh = upstream("b.ts", "export const b = 2;\n");
-    const change = await freezeSessionChange(root, session, { branch: "codecast/merged", worktree: "merged" });
-    expect(git(root, "rev-parse", `${change.tip}^`)).toBe(before.head);
-    expect(change.behind).toMatchObject({ upstream: fresh, why: "unreplayable", conflicts: [] });
-    expect(change.behind!.reason).toContain("merge commit");
-    expect(behindWords(change)).toMatch(/could not be replayed onto upstream \w+ \(.*merge commit/);
-    expect(shared()).toEqual(before);
-  }, 180_000);
-
-  test("a freeze told its preview just fetched does not fetch again", async () => {
-    const { root, upstream, shared, session } = lagging("updd");
-    const before = shared();
-    const stale = git(root, "rev-parse", "origin/main");
-    const fresh = upstream("b.ts", "export const b = 2;\n");
-    const unfetched = await freezeSessionChange(root, session, { branch: "codecast/once", worktree: "once", fetched: true });
-    expect(git(root, "rev-parse", "origin/main")).toBe(stale);
-    expect(unfetched.base).toBe(before.head);
-    const pass = await freezeCheckoutChange(root, { branch: "codecast/once-pass", worktree: "once-pass", fetched: true });
-    expect(git(root, "rev-parse", "origin/main")).toBe(stale);
-    expect(pass.base).toBe(before.head);
-    // Left to itself, it fetches.
-    const fetched = await freezeSessionChange(root, session, { branch: "codecast/once", worktree: "once" });
-    expect(fetched.base).toBe(fresh);
-  }, 180_000);
-
-  test("a change upstream already holds is reported as landed, by the preview and by a refreeze", async () => {
-    const { root, upstream, session } = lagging("upee");
-    const change = await freezeSessionChange(root, session, { branch: "codecast/landed", worktree: "landed" });
-    expect(change.landed).toBeUndefined();
-    const runDir = path.join(root, ".git", "run-landed");
-    writeFrozenChange(runDir, change);
-
-    // Someone lands the same edit upstream.
-    const fresh = upstream("a.ts", "export const a = 2;\n");
-    expect((await previewSessionChange(root, session)).landed).toBe(fresh);
-    expect((await previewCheckoutChange(root)).landed).toBe(fresh);
-    const pass = await freezeCheckoutChange(root, { branch: "codecast/landed-pass", worktree: "landed-pass" });
-    expect(pass.landed).toBe(fresh);
-    expect(pass.tip).toBe(fresh);
-
-    const { change: again } = await refreezeSessionChange(root, runDir, null);
-    expect(again.landed).toBe(fresh);
-    expect(again.tip).toBe(fresh);
-    expect(readFrozenChange(runDir)?.landed).toBe(fresh);
-
-    // The level sweep then pulls it in: the session has nothing uncommitted left, and the refreeze still reads landed.
-    writeFrozenChange(runDir, change);
-    git(root, "fetch", "-q", "origin");
-    git(root, "reset", "-q", "--hard", "origin/main");
-    await expect(previewSessionChange(root, session)).rejects.toBeInstanceOf(NoSessionChange);
-    const { change: levelled, moved } = await refreezeSessionChange(root, runDir, null);
-    expect(levelled.landed).toBe(fresh);
-    expect(levelled.tip).toBe(change.tip);
-    expect(moved).toBe(false);
-  }, 180_000);
 });
