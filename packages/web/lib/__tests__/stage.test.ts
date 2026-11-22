@@ -2,7 +2,7 @@ import { replaceGlobals } from "../../test-helpers/globals";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore, type AppTab } from "../../store/inboxStore";
 import { leavesOf, seedLeafId } from "../../store/stageSplit";
-import { nextInPinnedStage, openBeside, startPaneUseRecorder, openBrowserPane, openInPinnedStage, openSessionInPinnedStage, paneSessionId, performStageDrop, pinnedStageTarget, requestStagePlacement, sessionPanePath, stageFocus, stageLeafSession, stageNavigateLeaf, stageRenderLayout } from "../stage";
+import { nextInPinnedStage, openBeside, startPaneUseRecorder, openBrowserPane, openInPinnedStage, openSessionInPinnedStage, paneSessionId, performStageDrop, pinnedStageTarget, requestStagePlacement, sessionPanePath, stageFocus, stageLeafSession, stageNavigateLeaf, stageClose, stageRenderLayout } from "../stage";
 import { navigateHere, openIn } from "../openIntent";
 import { parseBrowserRoute } from "../browserPane";
 
@@ -543,5 +543,38 @@ describe("stageLeafSession", () => {
   it("keeps share links and short ids page entries", () => {
     expect(stageLeafSession(`/conversation/${id}?share=t#msg-m1`)).toBeNull();
     expect(stageLeafSession("/conversation/jx7etg8#msg-m1")).toBeNull();
+  });
+});
+
+// ct-97961 (replay rp-15795, 2:22): closing the Files pane beside an inbox on
+// a conversation took the address bar /files → /inbox?s=<id> → /conversation/<id>.
+// The bar goes straight to the conversation's own URL, in one write.
+describe("stageClose — the address bar lands on the surviving conversation", () => {
+  const SESSION = "b0000000000000000000000000000000";
+  const writes: string[] = [];
+  const loc = { pathname: "/files", search: "?path=notes" };
+  let restoreLocation: () => void;
+  beforeAll(() => {
+    const write = (kind: string) => (_s: unknown, _t: string, url: string) => {
+      writes.push(`${kind} ${url}`);
+      const [pathname, search = ""] = url.split("?");
+      loc.pathname = pathname;
+      loc.search = search ? `?${search}` : "";
+    };
+    restoreLocation = replaceGlobals({
+      window: { innerWidth: 1400, location: loc, history: { pushState: write("push"), replaceState: write("replace") } },
+    });
+  });
+  afterAll(() => restoreLocation());
+
+  it("writes /conversation/<id> once, never the /inbox?s= spelling", () => {
+    useInboxStore.setState({ tabs: [tab({ path: `/inbox?s=${SESSION}` })], activeTabId: "t1" } as any);
+    state().stageInsertLeaf("root", "right", "/files?path=notes");
+    const files = leavesOf(activeTab().layout!).find((l) => l.path.startsWith("/files"))!;
+    state().stageFocusLeaf(files.id);
+    writes.length = 0;
+    stageClose(files.id);
+    expect(activeTab().path).toBe(`/inbox?s=${SESSION}`);
+    expect(writes).toEqual([`replace /conversation/${SESSION}`]);
   });
 });
