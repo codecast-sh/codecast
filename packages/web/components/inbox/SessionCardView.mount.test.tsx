@@ -50,7 +50,8 @@ const cardProps: SessionCardViewProps = {
   anchorIdentity: null,
   onSelect: noop,
   onPin: noop,
-  onClose: noop,
+  onDismiss: noop,
+  onStash: noop,
 };
 
 const render = (el: React.ReactElement) => renderToStaticMarkup(<MemoryRouter>{el}</MemoryRouter>);
