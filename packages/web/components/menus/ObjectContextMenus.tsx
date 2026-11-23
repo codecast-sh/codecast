@@ -23,7 +23,7 @@ import {
   Smile,
   Pin,
   PinOff,
-  X,
+  Square,
   Star,
   Tag,
   Trash2,
@@ -57,7 +57,7 @@ import {
   type DocItem,
 } from "../../store/inboxStore";
 import { setTaskParent, updateTasksAsOne } from "../../lib/taskActions";
-import { animatedCloseSessions, animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../../store/undoActions";
+import { animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../../store/undoActions";
 import { gestureToast } from "../../store/undoStack";
 import { hideFromTeam } from "../../hooks/useTeamShareActions";
 import { counted } from "../../store/undo/labels";
@@ -67,7 +67,6 @@ import { useTeamFeature } from "../../lib/teamFeatures";
 import { getLabelColor } from "../../lib/labelColors";
 import { canControlModel } from "../../lib/modelSwitch";
 import { isSessionKilled, isSessionSetAside } from "../../lib/sessionRetirement";
-import { KillSelection } from "../BulkMoveSessions";
 import { teamMembersOf } from "../../lib/activeTeam";
 
 // Menu CONTENT per object type — the items every right-click surface renders
@@ -417,7 +416,6 @@ export function SessionMenuItems({
   isForeign,
   onOpen,
   onKill,
-  onClose,
   onStash,
   onDefer,
   onRename,
@@ -432,7 +430,6 @@ export function SessionMenuItems({
   onOpen?: () => void;
   /** Overrides so cards keep their slide-out animations and trigger notices. */
   onKill?: () => void;
-  onClose?: () => void;
   onStash?: () => void;
   onDefer?: () => void;
   onRename?: () => void;
@@ -622,13 +619,10 @@ export function SessionMenuItems({
           </CtxItem>
         </>
       )}
-      {!isSessionSetAside(session) && (
-        <CtxItem icon={X} shortcut="session.close" onSelect={onClose ?? (() => { void animatedCloseSessions([id]); })}>
-          Close
-        </CtxItem>
-      )}
       {onKill && !isSessionKilled(session) && (
-        <KillSelection sessions={[session]} onKill={onKill} onClear={() => {}} item label="Kill session" />
+        <CtxItem danger icon={Square} shortcut="session.kill" onSelect={onKill}>
+          Kill session
+        </CtxItem>
       )}
       {!session.persistent && (
         <CtxItem danger icon={Trash2} onSelect={() => openPaletteMode([session], "session", "session_delete")}>
