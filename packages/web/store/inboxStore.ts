@@ -32,6 +32,7 @@ export { isSessionDismissed, isSessionKilled, isSessionStashed } from "../lib/se
 import { create } from "zustand";
 import { decisionCommentStub, decisionCommentStubId, type DecisionCommentRow, type DecisionThreadItem } from "./decisionThreadTypes";
 import type { SideAnswerRow } from "@codecast/shared/contracts";
+import { assignedSpeaker, confirmedSpeaker, speakerLabel, wireSpeakers, withSpeaker, type SpeakerAssignment, type WireCallSpeaker } from "@codecast/shared/contracts";
 import { sideAnswerStub, sideAnswerStubId } from "./sideAnswerTypes";
 import { useSyncExternalStore, useRef } from "react";
 import {
@@ -176,6 +177,8 @@ import { cascadeFromAnswer, permissionRuleKey } from "@codecast/shared/contracts
 import type { BrowserPaneOffer } from "@codecast/shared/contracts/browserPaneOffer";
 import { cardVerdictIndexes } from "@codecast/shared/contracts/changeCard";
 import { escalationTargetIds } from "@codecast/shared/contracts/decisionEscalation";
+import { peopleAboveRole } from "@codecast/shared/contracts/orgLead";
+import type { OrgTree } from "../components/org/orgTypes";
 import { isAgentSpawnedConversation, isAgentTeamWorker, isSubagentConversation, nestParentIdOf } from "@codecast/convex/convex/ccAccountsShared";
 
 export type { PendingEntry } from "./syncProtocol";
@@ -2404,6 +2407,51 @@ export type ClientState = {
 };
 
 type Draft = InboxStoreState;
+
+/** A line of a call as transcripts.webGetCall sends it. */
+type CallDetailSegment = { seq: number; speaker_id: string; speaker_name: string; text: string; t0: number; t1: number; at?: number };
+/** voiceprints.myVoiceprint, as the store holds it. */
+type MyVoiceprint = { count: number; seconds: number; last_added_at: number | null };
+function clearVoiceSamples(mine: MyVoiceprint) {
+  mine.count = 0;
+  mine.seconds = 0;
+  mine.last_added_at = null;
+}
+/** The callDetails row a speaker correction writes, if this device holds it. */
+function callDetailRow(draft: Draft, transcriptId: string): { speakers?: WireCallSpeaker[]; segments?: CallDetailSegment[] } | undefined {
+  return ((draft as any).callDetails as Record<string, { speakers?: WireCallSpeaker[]; segments?: CallDetailSegment[] }> | undefined)?.[transcriptId];
+}
+
+// A decision handed to a person or a role, on the draft (convex passCore):
+// passDecision, and an escalation from a person who reports to a role.
+function passDecisionDraft(draft: Draft, decisionId: string, to: { kind: "user" | "role"; id: string }, note?: string) {
+  const row = draft.sessionDecisions[decisionId] ?? draft.decisionDetails[decisionId]?.decision;
+  if (!row || row.status !== "pending") return;
+  const now = Date.now();
+  const said = note?.trim();
+  const me = String(draft.currentUser?._id ?? "");
+  row.passed_to = { by: me, id: to.id, kind: to.kind, ...(said ? { note: said } : {}) };
+  row.escalated = null;
+  // Given to a person, it leaves every other queue and enters theirs.
+  if (to.kind === "user") row.in_queue = to.id === me;
+  row.holder = { kind: to.kind, id: to.id };
+  row.holder_key = `${to.kind}:${to.id}`;
+  if (to.kind === "user") row.asked_user_ids = [to.id];
+  else if (!(row.hops ?? []).some((h) => h.role_id === to.id)) row.hops = [...(row.hops ?? []), { role_id: to.id, at: now }];
+  row.updated_at = now;
+  const detail = draft.decisionDetails[decisionId];
+  if (!detail) return;
+  if (detail.decision !== row) detail.decision = { ...row };
+  if (to.kind === "user") {
+    const m = teamMembersOf(draft).find((u: any) => String(u._id) === to.id);
+    detail.asked_users = [{ _id: to.id, name: m?.name ?? m?.email ?? "a teammate" }];
+    return;
+  }
+  const r = draft.orgTree?.roles.find((x) => String(x._id) === to.id);
+  const role = r ? { _id: String(r._id), short_id: r.short_id, name: r.name, handle: r.handle, status: r.status } : null;
+  detail.holder_role = role;
+  if (!detail.ladder.some((h) => h.role_id === to.id)) detail.ladder = [...detail.ladder, { role_id: to.id, at: now, role }];
+}
 
 // -- Helpers --
 
@@ -6888,6 +6936,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   sessionThreads: { links: any[]; nodes: any[] } | null;
   // The hosted assistant's wallet (wallet.mine); null until it first syncs.
   wallet: import("@codecast/convex/convex/lib/wallet").WalletSummary | null;
+  /** The viewer's voice samples (voiceprints.myVoiceprint): counts only. */
+  myVoiceprint: MyVoiceprint | null;
   // Aggregate fleet CPU/memory samples over the last 2h.
   sessionMetricsAggregate: Array<{ collected_at: number; cpu: number; memory: number; pid_count: number }> | null;
   migrationCandidates: import("../lib/migrationPlan").MigrationCandidate[] | null;
@@ -7099,6 +7149,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   updateTeamIcon: (teamId: string, fields: { icon?: string; icon_color?: string }) => Promise<unknown>;
   updateTeamTaskStatuses: (teamId: string, statuses: { id: string; name: string; category: string; color?: string }[]) => Promise<unknown>;
   setTeamDefaultFlow: (teamId: string, slug: string | null) => Promise<unknown>;
+  setTeamAppsPolicy: (teamId: string, fields: { install?: boolean; full_access?: boolean }) => Promise<unknown>;
   /** Who answers for the team (anchors.workspaceAgentRoleOf): a role id, or null for the Head of People. */
   setTeamWorkspaceAgent: (teamId: string, roleId: string | null) => Promise<unknown>;
   setTeamMemberRole: (teamId: string, userId: string, role: "member" | "admin") => Promise<unknown>;
@@ -7441,6 +7492,22 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
    *  (transcripts.setAgentFace). Rejects with the server's reason, and the
    *  toggle falls back with it. */
   setCallAgentFace: (transcriptId: string, target: string, face: boolean) => Promise<unknown>;
+  /** Say who voice `key` of a voice note is: a teammate, a typed name, or
+   *  unknown on purpose (transcripts.assignSpeaker). Every line of that voice
+   *  renames in this frame (resolveLineSpeaker over `callDetails[id].speakers`);
+   *  rejects with the server's reason and the speakers fall back with it. */
+  assignCallSpeaker: (transcriptId: string, key: string, assignment: SpeakerAssignment) => Promise<unknown>;
+  /** Confirm the person a voice match suggested for `key` (transcripts.confirmSpeaker). */
+  confirmCallSpeaker: (transcriptId: string, key: string) => Promise<unknown>;
+  /** Move line `seq` to voice `key`, an existing one or nextSpeakerKey(speakers)
+   *  for a new voice (transcripts.moveLineSpeaker). */
+  moveCallLineSpeaker: (transcriptId: string, seq: number, key: string) => Promise<unknown>;
+  /** The viewer's voice recognition switch, `currentUser.voice_id_enabled`
+   *  (voiceprints.setVoiceIdEnabled). Off deletes every sample, so the
+   *  myVoiceprint counts go to zero on the press too. */
+  setVoiceIdEnabled: (enabled: boolean) => Promise<unknown>;
+  /** Delete every sample of the viewer's voice (voiceprints.deleteMyVoiceprints). */
+  deleteMyVoiceprints: () => Promise<unknown>;
   // Ephemeral media-plane state, written only by lib/calls/callManager. The
   // dock renders from THIS synchronously (local-first: joining paints
   // "connecting" before any server or SFU round-trip).
@@ -10433,6 +10500,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
   sessionThreads: null,
   wallet: null,
+  myVoiceprint: null,
   sessionMetricsAggregate: null,
   migrationCandidates: null,
   migrationBatches: null,
@@ -10768,32 +10836,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (detail && row) detail.decision = { ...row };
   }),
   passDecision: action(function (this: Draft, decisionId: string, to: { kind: "user" | "role"; id: string }, note?: string) {
-    const row = this.sessionDecisions[decisionId] ?? this.decisionDetails[decisionId]?.decision;
-    if (!row || row.status !== "pending") return;
-    const now = Date.now();
-    const said = note?.trim();
-    const me = String(this.currentUser?._id ?? "");
-    row.passed_to = { by: me, id: to.id, kind: to.kind, ...(said ? { note: said } : {}) };
-    row.escalated = null;
-    // Given to a person, it leaves every other queue and enters theirs.
-    if (to.kind === "user") row.in_queue = to.id === me;
-    row.holder = { kind: to.kind, id: to.id };
-    row.holder_key = `${to.kind}:${to.id}`;
-    if (to.kind === "user") row.asked_user_ids = [to.id];
-    else if (!(row.hops ?? []).some((h) => h.role_id === to.id)) row.hops = [...(row.hops ?? []), { role_id: to.id, at: now }];
-    row.updated_at = now;
-    const detail = this.decisionDetails[decisionId];
-    if (!detail) return;
-    if (detail.decision !== row) detail.decision = { ...row };
-    if (to.kind === "user") {
-      const m = teamMembersOf(this).find((u: any) => String(u._id) === to.id);
-      detail.asked_users = [{ _id: to.id, name: m?.name ?? m?.email ?? "a teammate" }];
-      return;
-    }
-    const r = this.orgTree?.roles.find((x) => String(x._id) === to.id);
-    const role = r ? { _id: String(r._id), short_id: r.short_id, name: r.name, handle: r.handle, status: r.status } : null;
-    detail.holder_role = role;
-    if (!detail.ladder.some((h) => h.role_id === to.id)) detail.ladder = [...detail.ladder, { role_id: to.id, at: now, role }];
+    passDecisionDraft(this, decisionId, to, note);
   }),
   // Sent up (convex escalateCore) to whom the same rule picks from this roster; the echo settles it.
   escalateDecision: action(function (this: Draft, decisionId: string, note: string) {
@@ -10802,7 +10845,18 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!row || row.status !== "pending" || !said) return;
     const me = String(this.currentUser?._id ?? "");
     const owner = row.holder?.kind === "user" ? row.holder.id : me;
-    const to = rosterEscalationTargets(owner, windowOrgTree({ orgTree: this.orgTree, orgScope: this.orgScope, clientState: this.clientState, currentUser: this.currentUser })?.people, teamMembersOf(this), me);
+    const tree = windowOrgTree({ orgTree: this.orgTree, orgScope: this.orgScope, clientState: this.clientState, currentUser: this.currentUser });
+    // A person whose one manager is a role escalates to that role (convex escalateCore).
+    const managers = tree?.people.find((p) => String(p.user_id) === owner)?.managers ?? [];
+    const sole = managers.length === 1 && managers[0].kind === "role" ? managers[0].role_id : null;
+    // Already the role's (it handed it up), it goes on to the people above
+    // it; a role with no standing session to hear it also falls through.
+    const heldByRole = row.holder?.kind === "role" && row.holder.id === sole;
+    if (sole && !heldByRole && tree?.roles.some((r) => r._id === sole && r.status === "active" && !!r.standing)) {
+      passDecisionDraft(this, decisionId, { kind: "role", id: sole }, said);
+      return;
+    }
+    const to = rosterEscalationTargets(owner, tree, teamMembersOf(this), me);
     const now = Date.now();
     row.escalated = { at: now, by: me, note: said, to };
     if (to.length) {
@@ -14772,6 +14826,14 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (team) team.default_flow = slug ?? undefined;
   }),
 
+  // Installed apps (docs/architecture/installed-apps.md): may members install pages, may installed apps get full access.
+  setTeamAppsPolicy: asyncAction(function (this: Draft, teamId: string, fields: { install?: boolean; full_access?: boolean }) {
+    const team = (this.teams ?? []).find((t: any) => t?._id === teamId);
+    if (!team) return;
+    if (fields.install !== undefined) team.apps_install = fields.install;
+    if (fields.full_access !== undefined) team.apps_full_access = fields.full_access;
+  }),
+
   // The root flag lives on the team's anchors rows; listAnchors echoes it.
   setTeamWorkspaceAgent: asyncAction(function (this: Draft, teamId: string, roleId: string | null) {
     const seats = Object.values((this as any).anchors ?? {}).filter((a: any) => a?.scope_type === "team" && String(a.team_id) === teamId && a.role) as any[];
@@ -15917,6 +15979,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   setRoomLocked: action(function (this: Draft, roomKey: string, locked: boolean) {
     const row = (this.callRooms[roomKey] ??= { _id: roomKey, locked: false, transcribe_off: false, transcribe_off_at: null });
     row.locked = locked;
+    // Opening the door makes a private huddle an ordinary one (calls.setRoomLocked).
+    if (!locked) row.private = false;
     return { roomKey, locked };
   }),
   pinToStage: action(function (this: Draft, roomKey: string, ref: string) {
@@ -16075,6 +16139,43 @@ const inboxStoreConfig = (set: any, get: any) => ({
       else route.face = false;
     }
     return { transcriptId, target, face };
+  }),
+  // A voice note's speaker corrections (docs/architecture/speaker-attribution.md).
+  // Each assigns `speakers` or `segments` whole, built exactly as the server
+  // writes them (the shared speaker helpers), so the localFirst field lock
+  // retires on the echo; a refusal releases it and the server's value returns.
+  assignCallSpeaker: asyncAction(function (this: Draft, transcriptId: string, key: string, assignment: SpeakerAssignment) {
+    const call = callDetailRow(this, transcriptId);
+    const given: SpeakerAssignment = "name" in assignment ? { name: assignment.name.trim() } : assignment;
+    if (call?.speakers?.some((s) => s.key === key)) call.speakers = withSpeaker(wireSpeakers(call.speakers), assignedSpeaker(key, given));
+    return { transcriptId, key, assignment: given };
+  }),
+  confirmCallSpeaker: asyncAction(function (this: Draft, transcriptId: string, key: string) {
+    const call = callDetailRow(this, transcriptId);
+    const confirmed = confirmedSpeaker(call?.speakers?.find((s) => s.key === key));
+    if (call && confirmed) call.speakers = withSpeaker(wireSpeakers(call.speakers), confirmed);
+    return { transcriptId, key };
+  }),
+  moveCallLineSpeaker: asyncAction(function (this: Draft, transcriptId: string, seq: number, key: string) {
+    const call = callDetailRow(this, transcriptId);
+    // Only a diarized note has voices to move between (the server refuses the rest).
+    if (call?.speakers?.length && call.segments?.some((s) => s.seq === seq)) {
+      if (!call.speakers?.some((s) => s.key === key)) call.speakers = withSpeaker(wireSpeakers(call.speakers), assignedSpeaker(key, { clear: true }));
+      // Plain copies: the lock records the whole array, and draft values are revocable proxies.
+      const segments = JSON.parse(JSON.stringify(call.segments)) as CallDetailSegment[];
+      call.segments = segments.map((s) => (s.seq === seq ? { ...s, speaker_id: key, speaker_name: speakerLabel(key) } : s));
+    }
+    return { transcriptId, seq, key };
+  }),
+  // Settings › Voice: the switch lives on currentUser (localFirst), the
+  // sample counts in the myVoiceprint singleton (localFirst).
+  setVoiceIdEnabled: asyncAction(function (this: Draft, enabled: boolean) {
+    if (this.currentUser) (this.currentUser as any).voice_id_enabled = enabled;
+    if (this.myVoiceprint && !enabled) clearVoiceSamples(this.myVoiceprint);
+    return { enabled };
+  }),
+  deleteMyVoiceprints: asyncAction(function (this: Draft) {
+    if (this.myVoiceprint) clearVoiceSamples(this.myVoiceprint);
   }),
 
   // =====================
@@ -16280,10 +16381,13 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
   }
 }
 
-/** Whom an escalation reaches, from the roster a client holds: the manager on the org tree, the members on the team roster. */
-export function rosterEscalationTargets(ownerId: string, people: ReadonlyArray<{ user_id: string; reports_to_user_id?: string | null }> | null | undefined, members: ReadonlyArray<any> | null | undefined, byId?: string): string[] {
-  const managerId = (people ?? []).find((p) => String(p.user_id) === ownerId)?.reports_to_user_id;
-  return escalationTargetIds(ownerId, managerId, (members ?? []).map((m) => ({ user_id: String(m._id), role: m.role, is_bot: m.is_bot })), byId);
+/** Whom an escalation reaches, from the roster a client holds: every manager
+ *  on the org tree (a role as the person above it), the members on the team
+ *  roster. The rule is convex decisionHandoff.escalationTargets. */
+export function rosterEscalationTargets(ownerId: string, tree: Pick<OrgTree, "people" | "roles"> | null | undefined, members: ReadonlyArray<any> | null | undefined, byId?: string): string[] {
+  const managers = tree?.people.find((p) => String(p.user_id) === ownerId)?.managers ?? [];
+  const ids = [...new Set(managers.flatMap((m) => (m.kind === "user" ? [m.user_id] : peopleAboveRole(tree?.roles ?? [], m.role_id))))];
+  return escalationTargetIds(ownerId, ids, (members ?? []).map((m) => ({ user_id: String(m._id), role: m.role, is_bot: m.is_bot })), byId);
 }
 
 export const useInboxStore = survivingInboxStore ?? createInboxStore();
