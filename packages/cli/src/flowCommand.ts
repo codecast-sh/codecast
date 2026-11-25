@@ -15,10 +15,10 @@ import * as path from "node:path";
 import { holdUntil, libraryTree, liveFlowLines, namesLiveFlow, variantChangeLines, variantChanges, variantSummary, type LibraryNode, type LiveFlow, type VariantChanges } from "./flowLibrary.js";
 import type { WorkflowGraph } from "./workflow/types.js";
 import { graphExtends, parseWorkflowSource } from "./workflow/parser.js";
-import { flowLine } from "./workflow/flowPool.js";
+import { describeFlow, flowLine } from "./workflow/flowPool.js";
 import type { Workspace } from "./resolveWorkspace.js";
 import { choiceOption } from "./argChecks.js";
-import { staleRepoFlow } from "./workflow/staleRepoFlow.js";
+import { flowAtDefaultWords, repoFlowAtDefault } from "./workflow/repoFlowAtDefault.js";
 import { registerFlowStations } from "./flowStations.js";
 import { registerFlowEditCommand } from "./flowEditCommand.js";
 import { registerFlowAwaitDeployCommand } from "./flowAwaitDeployCommand.js";
@@ -213,9 +213,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         console.log(dim(`\nIts flow ${name} is not in this team's library, so its stations cannot be read here.`));
         return;
       }
-      const found = await findFlow(name, deps, pool);
-      const stale = staleRepoFlow(found, deps.realCwd());
-      if (stale) console.error(`! ${stale}`);
+      const found = flowAsDefaultHasIt(name, await findFlow(name, deps, pool), deps.realCwd(), { fetch: false, reading: true });
       const spineLive = live ?? lives.flows.find((l) => l.flow.slug === found.slug) ?? null;
       const base = found.extends ? baseOf(found, pool) : null;
       const baseGraph = graphOf(base);
@@ -226,7 +224,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         for (const line of liveFlowLines(spineLive, { top: 10, bold, dim })) console.log(line);
         console.log("");
       }
-      const home = found.where === "team" ? `the team's${found.by ? `, from ${found.by}` : ""}` : found.where === "pushed" ? "yours, published" : found.file ? `${found.where} · ${path.relative(deps.realCwd(), found.file)}` : found.where;
+      const home = found.where === "team" ? `the team's${found.by ? `, from ${found.by}` : ""}` : found.where === "pushed" ? "yours, published" : found.at ? `${found.where} · ${found.at}` : found.file ? `${found.where} · ${path.relative(deps.realCwd(), found.file)}` : found.where;
       console.log(`${bold(found.label)}  ${dim(`${found.kind === "line" ? "flow" : found.kind} · ${home}`)}`);
       if (found.description) console.log(found.description);
       console.log(dim(`takes: ${found.takes.join(", ")}`));
@@ -361,9 +359,8 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       if (!named && !read.defaultFlow) { console.error("No flow here takes a session's change, so there is no default to run: name one (cast flow ls)"); process.exit(1); }
       const slug = named ?? read.defaultFlow!.slug;
       if (!named && !opts.json) console.error(`${dim("No flow named:")} running ${bold(slug)}, the workspace's default`);
-      const found = await findFlow(slug, deps, read.flows);
-      const stale = opts.library ? null : staleRepoFlow(found, cwd);
-      if (stale) { console.error(`✗ ${stale}`); process.exit(1); }
+      const listed = await findFlow(slug, deps, read.flows);
+      const found = opts.library ? listed : flowAsDefaultHasIt(slug, listed, cwd);
       if (found.errors.length) { console.error(`✗ ${found.slug} does not run: ${found.errors.join("; ")}`); process.exit(1); }
       const empty = found.stations.filter((s) => s.slot?.filled === "empty");
       if (empty.length) {
@@ -483,7 +480,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // The change on its own branch and worktree, named as the run's isolated stations name theirs.
       const worktree = runSlug(graph, { task_id: task }, "run");
       const runDir = lineRunDir(top, worktree);
-      const { writeFrozenChange, originTip, freezeSessionChange } = await import("./workflow/flowChange.js");
+      const { writeFrozenChange, branchHead, freezeSessionChange } = await import("./workflow/flowChange.js");
       let change: import("./workflow/flowChange.js").FrozenChange | null = null;
       // A worktree an earlier run of this change made, read before its branch moves: one holding work of its own is never reset.
       const earlierPath = (await cast(["ws", "path", worktree], top)).out.trim();
@@ -493,10 +490,9 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         if (dirty) { console.error(`The run's worktree ${earlier} holds uncommitted work from an earlier run; finish or clear it before running this change again`); process.exit(1); }
       }
       if (branch) {
-        const head = spawnSync("git", ["-C", top, "rev-parse", branch], { encoding: "utf-8" }).stdout.trim();
-        if (!head) { console.error(`No branch ${branch} here`); process.exit(1); }
+        const { head, remote_tip: remoteTip } = await branchHead(top, branch);
+        if (!head) { console.error(`No branch ${branch} here or on origin`); process.exit(1); }
         const { branchChangePaths } = await import("./workflow/flowChangeFile.js");
-        const remoteTip = await originTip(top, branch);
         // The files the branch changes, so a station gated on paths (when=) runs when they say it should.
         change = { source: opts.pr ? "pr" : "branch", ...(await callingSubject(deps, task)), base: head, tip: head, ...(remoteTip ? { remote_tip: remoteTip } : {}), branch, worktree, paths: branchChangePaths(top, branch), shared: [], held: [] };
       } else if (opts.checkout) {
@@ -746,6 +742,22 @@ async function readLive(deps: FlowDeps, at: PoolAt): Promise<{ flows: LiveFlow[]
  * A flow this session wrote on stdin, kept for what comes next: where its file is (run it again, or edit it,
  * by that path) and pushed as the session's own draft graph, so the transcript draws it before any run.
  */
+/**
+ * A flow named in a checkout, as the repo's default branch has it (workflow/repoFlowAtDefault.ts, flows.md FL2): the
+ * checkout's copy only when it is the default branch's or holds edits of its own. A path or a graph on stdin runs as
+ * given. Says on stderr when the copy that runs is not the checkout's file as it stands.
+ */
+function flowAsDefaultHasIt(ref: string, found: FoundFlow, cwd: string, opts: { fetch?: boolean; reading?: boolean } = {}): FoundFlow {
+  const abs = path.resolve(cwd, ref);
+  if (ref === "-" || (fs.existsSync(abs) && fs.statSync(abs).isFile())) return found;
+  const at = repoFlowAtDefault(found.slug, cwd, found.where === "repo" ? found.file : null, opts);
+  const said = flowAtDefaultWords(found.slug, at);
+  // A run never falls back to a copy the default branch has replaced; a read shows it, marked.
+  if (at.use === "unparsed" && !opts.reading) { console.error(`✗ ${said}`); process.exit(1); }
+  if (said) console.error(at.use === "unparsed" ? `! ${said}` : dim(`  ${said}`));
+  return at.use === "default" ? { ...describeFlow(found.slug, at.source, "repo", at.file), source: at.source, at: `${at.ref}:${at.rel}` } : found;
+}
+
 async function keepSessionFlow(f: Pick<FoundFlow, "file" | "slug">, deps: FlowDeps): Promise<void> {
   if (!f.file) return;
   console.log(dim(`kept at ${path.relative(deps.realCwd(), f.file)}`));
