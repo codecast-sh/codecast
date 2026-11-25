@@ -117,6 +117,7 @@ const BlogAgentsTogether = lazy(() => import("@/app/(marketing)/blog/claude-code
 const BlogFromYourPhone = lazy(() => import("@/app/(marketing)/blog/claude-code-from-your-phone/page"));
 const BlogOwnChrome = lazy(() => import("@/app/(marketing)/blog/agents-in-your-own-chrome/page"));
 const BlogSoftwareFactory = lazy(() => import("@/app/(marketing)/blog/the-software-factory/page"));
+const BlogBoardOnEveryCall = lazy(() => import("@/app/(marketing)/blog/a-board-on-every-call/page"));
 const BlogHistoryOnDayOne = lazy(() => import("@/app/(marketing)/blog/claude-code-history-on-day-one/page"));
 const BlogChartReply = lazy(() => import("@/app/(marketing)/blog/the-chart-in-the-reply/page"));
 const BlogQuestions = lazy(() => import("@/app/(marketing)/blog/the-questions-your-agents-save-for-you/page"));
@@ -273,6 +274,7 @@ const People = lazy(() => import("@/app/people/page"));
 const CallPanel = lazy(() => import("@/app/call-panel/page"));
 const MeetingOffer = lazy(() => import("@/app/meeting-offer/page"));
 const CallRing = lazy(() => import("@/app/call-ring/page"));
+const AppConsent = lazy(() => import("@/app/apps/consent/[id]/page"));
 const AgentDock = lazy(() => import("@/app/agent-dock/page"));
 const ShareCursors = lazy(() => import("@/app/share-cursors/page"));
 
@@ -336,6 +338,7 @@ export const ROUTES: RouteEntry[] = [
   { path: "blog/claude-code-cursor-codex", component: cast(BlogAgentsTogether), layout: "marketing", guestOk: true, guestKind: "public" },
   { path: "blog/agents-in-your-own-chrome", component: cast(BlogOwnChrome), layout: "marketing", guestOk: true, guestKind: "public" },
   { path: "blog/the-software-factory", component: cast(BlogSoftwareFactory), layout: "marketing", guestOk: true, guestKind: "public" },
+  { path: "blog/a-board-on-every-call", component: cast(BlogBoardOnEveryCall), layout: "marketing", guestOk: true, guestKind: "public" },
   { path: "blog/claude-code-history-on-day-one", component: cast(BlogHistoryOnDayOne), layout: "marketing", guestOk: true, guestKind: "public" },
   { path: "blog/claude-code-from-your-phone", component: cast(BlogFromYourPhone), layout: "marketing", guestOk: true, guestKind: "public" },
   { path: "blog/the-chart-in-the-reply", component: cast(BlogChartReply), layout: "marketing", guestOk: true, guestKind: "public" },
@@ -560,6 +563,12 @@ export const ROUTES: RouteEntry[] = [
   //    for the same reason: a ring must reach somebody who is in another app
   //    entirely, which a card inside an app window cannot do. --
   { path: "call-ring", component: cast(CallRing), layout: "palette" },
+
+  // -- The installed-app consent window (TransparentWindowLayout; the page
+  //    paints its own ground): install, a running app's permission request
+  //    and the re-ask after a new version, in a small window main opens over
+  //    the app asking (docs/architecture/installed-apps.md). --
+  { path: "apps/consent/:id", component: cast(AppConsent), layout: "palette" },
 
   // -- The agent dock (TransparentWindowLayout): the pill on the screen's
   //    edge with a dot per live agent and the card beside it. On by
