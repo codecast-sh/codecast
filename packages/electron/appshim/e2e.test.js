@@ -283,6 +283,16 @@ test("the shim works against the real engine through host.js and macHost.js",
 
       const out = await next("result");
       pid = Number(/"pid"=(\d+)/.exec(execFileSync("lsappinfo", ["info", "-only", "pid", "sh.codecast.app." + slug]).toString())?.[1]);
+      // The menus as built (AppKit's Edit extras once each, read after its later passes: a snapshot rewrites menu.txt), and the Dock menu.
+      process.kill(pid, "SIGUSR2");
+      const snapped = Date.now() + 5000;
+      while (!/snapshot window-frame/.test(fs.readFileSync(stderr, "utf8")) && Date.now() < snapped) await new Promise((r) => setTimeout(r, 100));
+      const menu = fs.readFileSync(path.join(dir, "menu.txt"), "utf8").split("\n").map((l) => l.trim());
+      for (const title of ["Start Dictation…", "Emoji & Symbols", "Settings…", "Show in Codecast", "Reload Page", "Zoom Out", "Enter Full Screen"]) {
+        assert.equal(menu.filter((l) => l === title).length, 1, title);
+      }
+      assert.ok(!menu.includes("Show Tab Bar"), "window tabbing is off");
+      assert.deepEqual(fs.readFileSync(path.join(dir, "dock-menu.txt"), "utf8").split("\n"), ["Show in Codecast"]);
       assert.match(out.ua, / CodecastApp\/9\.8\.7 \(host-e2e-app\)$/);
       assert.match(loads[0].ua, / CodecastApp\/9\.8\.7 \(host-e2e-app\)$/, "the document request carries the user agent too");
       assert.match(loads[0].url, /host=app/);

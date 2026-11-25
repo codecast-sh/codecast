@@ -13,6 +13,9 @@ const {
   castVersionHeader,
   shortcutFileName,
   windowsToastScript,
+  windowsToast,
+  signedOutCoverUrl,
+  OPEN_CODECAST,
   popoverPosition,
   trayAnchor,
 } = require("./electronHost");
@@ -119,7 +122,7 @@ function fakeElectron() {
   return { electron, windows, sessions, handlers, external, shortcuts };
 }
 
-function rig({ platform = "darwin", record = {} } = {}) {
+function rig({ platform = "darwin", record = {}, extra = {} } = {}) {
   const fake = fakeElectron();
   const records = { [SLUG]: { slug: SLUG, name: "Vitals", grants: [], facts: { version: 7, app: { window: { width: 420, height: 640, minWidth: 320, minHeight: 400, resizable: true, titleBar: "default" }, tray: { width: 360, height: 480, tooltip: "Vitals" } } }, ...record } };
   const calls = [];
@@ -135,6 +138,7 @@ function rig({ platform = "darwin", record = {} } = {}) {
     appVersion: "1.2.3",
     platform,
     log: () => {},
+    ...extra,
   });
   return { ...fake, host, records, calls, events };
 }
@@ -375,4 +379,94 @@ test("a tray item hidden off the display hangs its popover from the display's tr
   assert.deepEqual(trayAnchor({ x: -3000, y: 5000, width: 22, height: 25 }, display, "win32"), { x: 1560, y: 960, width: 24, height: 40 });
   const mac = popoverPosition(trayAnchor(null, display, "darwin"), { width: 320, height: 260 }, display.workArea);
   assert.deepEqual(mac, { x: 1280, y: 29 });
+});
+
+test("signed out, a surface shows the cover instead of the page, and comes back when signed in", async () => {
+  let signedIn = false;
+  const opened = [];
+  const r = rig({ extra: { signedIn: () => signedIn, openInCodecast: (slug) => opened.push(slug) } });
+  await r.host.open(SLUG);
+  const win = r.windows[0];
+  assert.equal(win.url, signedOutCoverUrl("Vitals"));
+  const cover = decodeURIComponent(win.url.split(",").slice(1).join(","));
+  assert.match(cover, /Codecast is signed out/);
+  assert.match(cover, /Sign in to Codecast to use Vitals\./);
+  // The cover's control opens Codecast; the bridge stays shut on the cover.
+  win.webContents.openHandler({ url: OPEN_CODECAST });
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(opened, [SLUG]);
+  const reply = await r.handlers.get("cast-app:call")({ sender: win.webContents, senderFrame: win.webContents.mainFrame }, { id: 1, module: "app", method: "info", args: [] });
+  assert.equal(reply.ok, false);
+  signedIn = true;
+  r.host.setSignedIn(true);
+  assert.equal(win.url, `${ORIGIN}/${SLUG}?host=app&surface=window`);
+  r.host.setSignedIn(true); // a repeat loads nothing
+  assert.equal(win.calls.filter((c) => c[0] === "loadURL").length, 2);
+  // On the page, the same link goes nowhere: codecast:// is not a scheme the OS gets.
+  win.webContents.openHandler({ url: OPEN_CODECAST });
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(opened, [SLUG]);
+  assert.deepEqual(r.external, []);
+  signedIn = false;
+  r.host.setSignedIn(false);
+  assert.equal(win.url, signedOutCoverUrl("Vitals"));
+});
+
+function fakeSpawn() {
+  const children = [];
+  const spawn = (cmd, args) => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.args = args;
+    child.kill = () => (child.killed = true);
+    children.push(child);
+    return child;
+  };
+  return { spawn, children };
+}
+
+test("Windows toasts: one process at a time per app, three waiting at most, ten a minute", async () => {
+  const fake = fakeSpawn();
+  let clock = 1_000_000;
+  const logs = [];
+  const r = rig({ platform: "win32", extra: { spawn: fake.spawn, now: () => clock, log: (m) => logs.push(m) } });
+  const ctx = { slug: SLUG };
+  for (let i = 1; i <= 5; i++) r.host["app.notify"](ctx, { title: `t${i}` });
+  assert.equal(fake.children.length, 1, "one toast process at a time");
+  assert.equal(logs.length, 1, "the oldest waiting toast was dropped with a log");
+  assert.match(logs[0], /t2/);
+  fake.children[0].emit("close", 0);
+  assert.equal(fake.children.length, 2);
+  const script = (child) => Buffer.from(child.args.at(-1), "base64").toString("utf16le");
+  assert.match(script(fake.children[1]), /t3/);
+  fake.children[1].emit("error", new Error("gone"));
+  fake.children[1].emit("close", 1); // error then close counts once
+  assert.equal(fake.children.length, 3);
+  assert.match(script(fake.children[2]), /t4/);
+  for (let i = 6; i <= 10; i++) r.host["app.notify"](ctx, { title: `t${i}` });
+  assert.throws(() => r.host["app.notify"](ctx, { title: "t11" }), (e) => e.code === "failed" && e.message === "too many notifications");
+  clock += 61_000;
+  r.host["app.notify"](ctx, { title: "later" });
+});
+
+test("a hung toast process is killed so the next toast can run", async () => {
+  const fake = fakeSpawn();
+  let done = 0;
+  windowsToast({ appId: "a", title: "t" }, () => {}, fake.spawn, () => done++, 20);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(fake.children[0].killed, true);
+  assert.equal(done, 1);
+  fake.children[0].emit("close", null); // the late close counts once
+  assert.equal(done, 1);
+});
+
+test("a badge is put back on a window the app opens again (Windows)", async () => {
+  const r = rig({ platform: "win32" });
+  await r.host.open(SLUG);
+  r.host["app.badge"]({ slug: SLUG }, 4);
+  r.windows[0].close();
+  await r.host.open(SLUG);
+  const again = r.windows.at(-1);
+  assert.notEqual(again, r.windows[0]);
+  assert.deepEqual(again.calls.find((c) => c[0] === "setOverlayIcon"), ["setOverlayIcon", { badge: true }, "4"]);
 });
