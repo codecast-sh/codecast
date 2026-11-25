@@ -109,7 +109,8 @@ const shellWord = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace
  * nobody wrote): the checkout, how many of the conflicting files are this reader's and which, that the rest are
  * others' and told apart, and the two ways out over exactly its files. The daemon names a list file it wrote on the
  * machine (`files`); an ask sent from elsewhere (the pipeline page) has none, so it names every file and the ways out
- * spell them. One wording for both, so a writer reads the same ask whoever sends it.
+ * spell them. One wording for both, so a writer reads the same ask whoever sends it. `sender` is the name the ask's
+ * card shows, since no session sends it.
  */
 export function levelAskWords(
   r: { path: string; upstream: string | null; behind: number | null },
@@ -117,7 +118,7 @@ export function levelAskWords(
   mine: string[],
   files: { list: string; patch: string } | null,
   opts: { host: string; whose: "session" | "nobody" },
-): { title: string; body: string } {
+): { title: string; body: string; sender: string } {
   const upstream = r.upstream ?? "origin/main";
   const name = r.path.replace(/\/+$/, "").split("/").pop() || r.path;
   const n = mine.length;
@@ -143,7 +144,8 @@ export function levelAskWords(
     `1. Rebase each onto main's version: \`${literal} show ${upstream}:<file>\` is main's; make your change again on top of it.`,
     `2. Set them aside as a patch, then restore main's: ${aside}; later \`${literal} apply --3way ${shellWord(patch)}\`.`,
   ].join("\n");
-  return { title, body };
+  // Who the ask reads as from: no session sent it, so the card names the sweep and its machine.
+  return { title, body, sender: `Checkout sweep on ${opts.host}` };
 }
 
 /**
