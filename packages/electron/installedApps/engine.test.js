@@ -4,15 +4,14 @@ const assert = require("node:assert/strict");
 const { mkdtempSync, writeFileSync, rmSync } = require("node:fs");
 const { join } = require("node:path");
 const os = require("node:os");
-const { createEngine, settingsRegistry, acceleratorProblem, ARGS, HOST_METHODS, TIERS } = require("./engine");
+const { createEngine, acceleratorProblem, ARGS, HOST_METHODS, TIERS } = require("./engine");
 const { AppError } = require("./protocol");
-const { createSettingsFile } = require("../settingsFile");
 
 // A host that records every call, a registry in memory, and page facts the
 // test can move.
 function rig({ record = {}, facts = {}, consent = () => null } = {}) {
   const records = { vitals: { slug: "vitals", name: "Vitals", grantedVersion: 3, grants: [], ...record } };
-  const page = { version: 3, relation: "own", policy: { install: true, fullAccess: true }, requested: ["notifications"], ...facts };
+  const page = { version: 3, relation: "owner", policy: { install: true, fullAccess: true }, requested: ["notifications"], ...facts };
   const calls = [];
   const events = [];
   const adapter = { consent: (req) => (calls.push(["consent", req]), consent(req)), emit: (slug, event, data) => events.push([slug, event, data]) };
@@ -158,7 +157,8 @@ test("a window newer than the host's last look at the page counts as the current
 
 test("full access is refused for outside pages and when the team policy is off", async () => {
   const grants = { grantedVersion: 3, grants: ["full-access"] };
-  refused(await rig({ record: grants, facts: { relation: "outside" } }).call("fs", "list", ["/tmp"]), "not-your-page");
+  refused(await rig({ record: grants, facts: { relation: "other" } }).call("fs", "list", ["/tmp"]), "not-your-page");
+  refused(await rig({ record: grants, facts: { relation: "anonymous" } }).call("fs", "list", ["/tmp"]), "not-your-page");
   refused(
     await rig({ record: grants, facts: { relation: "team", policy: { install: true, fullAccess: false } } }).call("fs", "list", ["/tmp"]),
     "not-allowed-by-team",
@@ -238,7 +238,7 @@ test("permissions.request is denied when the person says no, and nothing is stor
 });
 
 test("permissions.request for full access follows the page relation and team policy", async () => {
-  refused(await rig({ facts: { relation: "outside" } }).call("permissions", "request", [["full-access"]]), "not-your-page");
+  refused(await rig({ facts: { relation: "other" } }).call("permissions", "request", [["full-access"]]), "not-your-page");
   refused(await rig({ facts: { policy: { install: true, fullAccess: false } } }).call("permissions", "request", [["full-access"]]), "not-allowed-by-team");
   // A sheet that hands back full access where it is not allowed does not store it.
   const r = rig({ facts: { policy: { install: true, fullAccess: false } }, consent: () => ["notifications", "full-access"] });
@@ -272,21 +272,4 @@ test("an adapter's own refusal keeps its code; anything else it throws is failed
   const reply = await call("agent", "ask", ["hi"]);
   refused(reply, "failed");
   assert.equal(reply.message, "usage limit");
-});
-
-test("settingsRegistry reads and writes installedApps in settings.json", () => {
-  const dir = mkdtempSync(join(os.tmpdir(), "cast-app-registry-"));
-  try {
-    const file = join(dir, "settings.json");
-    writeFileSync(file, JSON.stringify({ theme: "dark", installedApps: { vitals: { slug: "vitals", grants: [] } } }));
-    const registry = settingsRegistry(createSettingsFile(() => file));
-    assert.equal(registry.get("none"), null);
-    registry.update("vitals", { grants: ["agent"], grantedVersion: 5 });
-    const fresh = settingsRegistry(createSettingsFile(() => file));
-    assert.deepEqual(fresh.get("vitals"), { slug: "vitals", grants: ["agent"], grantedVersion: 5 });
-    assert.throws(() => fresh.update("none", {}), (e) => e.code === "not-installed");
-    assert.equal(createSettingsFile(() => file).load().theme, "dark");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });

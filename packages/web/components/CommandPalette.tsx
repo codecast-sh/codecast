@@ -89,6 +89,7 @@ import { startHostedConversation } from "../lib/startHostedConversation";
 import { openForwardToChat } from "../lib/forwardToChat";
 import { settleComposerAttachments } from "../lib/draftImages";
 import { previewQuery, withFavorites } from "../lib/paletteQuery";
+import { paletteSessionPool } from "../lib/paletteRecents";
 import { selectChatRail, type ChatAttachment } from "../store/chatSlice";
 import { chatFrecency } from "../store/chatFrecency";
 import { ComposerAttachButton } from "./chat/ComposerAttachButton";
@@ -1662,31 +1663,15 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // team-visible). Shows local sessions immediately, re-merges once when the server
   // result lands, then FREEZES — so heartbeat churn can't re-run this whole-cache
   // sort while the palette is open, and the query above flips to "skip".
-  const [recentSessions, setRecentSessions] = useState<any[]>([]);
+  // The first render already holds the local pool, so the open paints its
+  // recents in one commit; the server rows re-merge when they land.
+  const [recentSessions, setRecentSessions] = useState<any[]>(() => (open ? paletteSessionPool(useInboxStore.getState() as any, undefined) : []));
   useWatchEffect(() => {
     if (!open) { recentFrozenRef.current = false; setRecentSessions([]); return; }
     if (recentFrozenRef.current) return;
-    const byId = new Map<string, any>();
-    for (const c of (recentConversations ?? [])) byId.set(c._id, c);
-    // Scope the local cache like the inbox panel (and the chip counts above):
-    // the store caches sessions across scopes, so an unfiltered merge would
-    // resurface rows from a previously viewed scope as recents.
     // Workers stay in: the ranking sinks them below the sessions they serve
     // rather than hiding a session someone may be reaching for by name.
-    const state = useInboxStore.getState();
-    for (const s of Object.values(filterInboxScopeFromState(state))) {
-      byId.set(s._id, { ...byId.get(s._id), ...(s as any) });
-    }
-    // The session index (hooks/useSyncSessionIndex) holds every session the
-    // viewer owns, past the month the sessions cache keeps, so one from
-    // August answers here too. A row held above stays the live one and only
-    // learns what it began as; the index's own rows fill in the rest.
-    const meId = state.currentUser?._id;
-    for (const row of Object.values(state.sessionIndex as Record<string, any>)) {
-      const held = byId.get(row._id);
-      byId.set(row._id, held ? { ...held, first_prompt: held.first_prompt ?? row.first_prompt } : { ...row, user_id: meId });
-    }
-    setRecentSessions(Array.from(byId.values()).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0)));
+    setRecentSessions(paletteSessionPool(useInboxStore.getState() as any, recentConversations));
     // Server query has landed (undefined = still loading) → freeze.
     if (recentConversations !== undefined) recentFrozenRef.current = true;
   }, [open, recentConversations]);
@@ -1784,27 +1769,38 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // Where each recent stands (who acts next, set aside, a worker, whose),
   // read once per frozen pool: the inbox's own placement when it holds the
   // row, else the row's per-row placement, else its triage stamps.
+  // Read on demand: a ranking stops early and asks for few of them.
   const standingOf = useMemo(() => {
     const state = useInboxStore.getState() as any;
     const meId = state.currentUser?._id ? String(state.currentUser._id) : null;
-    const placements = recentPool.length ? placeInboxRows(state).placements : null;
+    let placements: Map<string, any> | null = null;
     const byId = new Map<string, SessionStanding>();
-    for (const c of recentPool) {
+    return (c: any) => {
       const id = String(c._id);
-      byId.set(id, sessionStanding(c, meId, placements?.get(id) ?? state.sessions[id] ?? null));
-    }
-    return (c: any) => byId.get(String(c._id)) ?? sessionStanding(c, meId, null);
+      let standing = byId.get(id);
+      if (!standing) {
+        placements ??= placeInboxRows(state).placements;
+        byId.set(id, (standing = sessionStanding(c, meId, placements.get(id) ?? state.sessions[id] ?? null)));
+      }
+      return standing;
+    };
   }, [recentPool]);
+  // Favorites the pool lacks join it in recency order, once per pool, so a
+  // ranking can still read the pool newest first.
+  const searchPool = useMemo(() => {
+    if (!favorites?.length) return recentPool;
+    const pool = withFavorites(recentPool, favorites, pick?.exclude);
+    return pool === recentPool ? pool : [...pool].sort((a: any, b: any) => (b.updated_at || 0) - (a.updated_at || 0));
+  }, [recentPool, favorites, pick]);
   const recentMatches = useMemo(() => {
     const q = rankQuery.trim().toLowerCase();
     // A typed query ranks favorites with everything else, by how well the
     // words name them: a favorite is not a reason to outrank a title that
     // starts with what was typed. The Favorites group is the empty palette's.
-    const pool = q && favorites?.length ? withFavorites(recentPool, favorites, pick?.exclude) : recentPool;
     // One ranking for every session search (lib/instantSessionSearch): how
     // directly the words name it, then where it stands and how recent it is.
-    return rankSessions(pool, q, standingOf, q ? RECENT_RENDER_CAP : RECENT_IDLE_CAP);
-  }, [recentPool, rankQuery, standingOf, favorites, pick]);
+    return rankSessions(q ? searchPool : recentPool, q, standingOf, q ? RECENT_RENDER_CAP : RECENT_IDLE_CAP, Date.now(), { newestFirst: true });
+  }, [recentPool, searchPool, rankQuery, standingOf]);
   // The machine most recents run on goes unsaid; a row names its machine only
   // when it runs somewhere else (a cloud host, the other laptop).
   const machineRoster = useInboxStore((s) => (open ? s.machineRoster : EMPTY_ROSTER)) as Device[];

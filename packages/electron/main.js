@@ -283,6 +283,7 @@ const { createAppsHost } = require("./installedApps/host");
 const { createRegistry, safeStorageSealer } = require("./installedApps/registry");
 const { createConsentWindows } = require("./installedApps/consentWindow");
 const { nativeImaging } = require("./installedApps/icons");
+const { createAskAgent } = require("./installedApps/agentAsk");
 const APPS_HOST = process.platform === "darwin" && process.env.CODECAST_APPS_HOST !== "electron" ? "mac" : "electron";
 // A from-source run may serve pages from elsewhere (the integration test's
 // local server); a packaged build only ever trusts the real page origin.
@@ -315,6 +316,27 @@ const appsHost = createAppsHost({
   imaging: nativeImaging(nativeImage),
   shell,
   shellAlive: () => !!mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isCrashed(),
+  // The last sign-in state the web app reported (apps.setSignedIn).
+  settings: settingsFile,
+  askAgent: createAskAgent(),
+  // There is no in-app route for one published page yet; the gallery holds it.
+  openInCodecast: () => routeToWindow("/pages"),
+  showCodecast: () => {
+    launchHidden = false;
+    if (!mainWindow || mainWindow.isDestroyed()) return void createWindow();
+    mainWindow.show();
+    mainWindow.focus();
+  },
+  confirmUninstall: async (name) => {
+    const { response } = await dialog.showMessageBox({
+      type: "question",
+      message: `Uninstall ${name}?`,
+      buttons: ["Uninstall", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+    });
+    return response === 0;
+  },
   createPlatform: (deps) => {
     if (APPS_HOST === "mac") {
       const { createMacHost, shimBinaryPath } = require("./installedApps/macHost");
@@ -323,11 +345,6 @@ const appsHost = createAppsHost({
         socketPath: path.join(app.getPath("userData"), "apps.sock"),
         hostVersion: app.getVersion(),
         shimBinaryPath: shimBinaryPath({ resourcesPath: process.resourcesPath, packaged: app.isPackaged }),
-        openInCodecast: () => {
-          if (!mainWindow) return;
-          mainWindow.show();
-          mainWindow.focus();
-        },
       });
     }
     const { createElectronHost } = require("./installedApps/electronHost");
@@ -394,6 +411,8 @@ if (app.isPackaged) {
 // Held until the main window can take it.
 if (process.platform !== "darwin") {
   deepLinkUrl = process.argv.find((a) => a.startsWith("codecast://")) ?? null;
+  // An installed app's own link (codecast://uninstall/<slug>) is main's to answer.
+  if (deepLinkUrl && appsHost.handleUrl(deepLinkUrl)) deepLinkUrl = null;
 }
 
 // The claim can lose quietly: Launch Services may keep links on another copy
@@ -428,6 +447,8 @@ function deepLinkTarget(url) {
 }
 
 function handleDeepLink(url) {
+  // codecast://uninstall/<slug> asks natively in main; install goes on to the web app.
+  if (appsHost.handleUrl(url)) return;
   const appWin = deepLinkTarget(url);
   if (appWin) {
     appWin.show();
