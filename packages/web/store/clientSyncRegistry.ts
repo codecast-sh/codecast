@@ -1776,6 +1776,15 @@ export const CLIENT_SYNC_REGISTRY = {
   // Snapshot: the feed is the room's complete set. localFirst: pinToStage /
   // unpinFromStage paint at once and ride the same-named dispatch effects.
   // Never persisted: a pin belongs to the huddle.
+  // The browser tabs each of the viewer's sessions has open right now, one
+  // row per (machine, session), as the machine's daemon reports them
+  // (convex/browserTabs.ts). Read by the inbox's Browser view. Snapshot: the
+  // feed is the viewer's complete set. Never persisted: a cached tab list is
+  // stale the moment the page reloads.
+  browserTabs: {
+    sync: {},
+    feeds: ["browserTabs.webList"],
+  },
   callStagePins: {
     sync: {},
     localFirst: true,
@@ -2493,6 +2502,8 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   // feeders), like the liveRooms roster it is split from.
   callRooms: "local",
   callStagePins: "local",
+  // Fed by the host (HostFeeders), like notifications.
+  browserTabs: "shared",
   roomKnocks: "local",
   guestsWaiting: "local",
   guestLinks: "local",
