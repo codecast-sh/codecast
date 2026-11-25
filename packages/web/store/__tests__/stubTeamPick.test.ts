@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
 
-// The new-session composer's Personal | Team switch (TeamSessionSwitch) stamps
-// the pick on the local stub (setStubTeam) and createSessionFromStub folds it
-// into the create: Team as `team`; Personal and no pick send neither, so the
-// folder rule decides on the server. A pick lost on this hop would start a
+// The new-session composer's Private | Shared | Team switch (TeamSessionSwitch)
+// stamps the pick on the local stub (setStubTeam) and createSessionFromStub
+// folds it into the create: Private as `private`, Team as `team`; Shared and
+// no pick send neither, so the folder rule decides on the server. A pick lost on this hop would start a
 // session the person said was theirs as the team's, or the other way round.
 
 const STUB = "stubteampick1";
@@ -37,7 +37,7 @@ async function createOpts(): Promise<any> {
   return calls[0];
 }
 
-describe("the new-session Personal | Team pick", () => {
+describe("the new-session audience pick", () => {
   it("no pick sends neither, so the folder rule decides", async () => {
     seedStub();
     const opts = await createOpts();
@@ -45,7 +45,15 @@ describe("the new-session Personal | Team pick", () => {
     expect(opts.team).toBeUndefined();
   });
 
-  it("Team sends team; Personal sends nothing, so the folder rule still decides", async () => {
+  it("Private sends private and never team", async () => {
+    seedStub();
+    useInboxStore.getState().setStubTeam(STUB, "private");
+    const opts = await createOpts();
+    expect(opts.private).toBe(true);
+    expect(opts.team).toBeUndefined();
+  });
+
+  it("Team sends team; Shared sends nothing, so the folder rule still decides", async () => {
     seedStub();
     useInboxStore.getState().setStubTeam(STUB, "team");
     expect((useInboxStore.getState().sessions[STUB] as any)._team).toBe("team");

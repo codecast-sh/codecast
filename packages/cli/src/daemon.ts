@@ -22157,6 +22157,32 @@ export function heartbeatHealthCheckBucket(sessionId: string, mod: number): numb
 // One flush per HEARTBEAT_FLUSH_INTERVAL_MS for the WHOLE fleet: collapses N
 // per-session heartbeat transactions into ⌈N/25⌉ batched ones, so the inbox
 // subscription recomputes ~once per flush instead of ~once per session.
+// The browser tabs each live session has open, for the web inbox's Browser
+// view (browser/sessionBrowserTabs.ts). Rides the heartbeat cadence on its own
+// guard; loaded on first use, off the daemon's boot graph.
+let browserTabsReporter: import("./browser/sessionBrowserTabs.js").BrowserTabsReporter | null = null;
+let browserTabsInFlight = false;
+async function browserTabsTick(): Promise<void> {
+  const sync = syncServiceRef;
+  if (!sync || browserTabsInFlight) return;
+  browserTabsInFlight = true;
+  try {
+    if (!browserTabsReporter) {
+      const { BrowserTabsReporter } = await import("./browser/sessionBrowserTabs.js");
+      browserTabsReporter = new BrowserTabsReporter((sessions) => sync.reportBrowserTabs(sessions));
+    }
+    const sessions = [...managedHeartbeatSessions].map((id) => {
+      const file = findSessionFile(id, { staleOk: true });
+      return { id, transcript: file?.agentType === "claude" ? file.path : null };
+    });
+    await browserTabsReporter.tick(sessions);
+  } catch (err) {
+    log(`[BROWSER-TABS] report failed: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    browserTabsInFlight = false;
+  }
+}
+
 async function flushManagedHeartbeats(): Promise<void> {
   if (!syncServiceRef || managedHeartbeatSessions.size === 0) return;
   // The liveness send and the maintenance pass are guarded SEPARATELY. The send
@@ -22176,6 +22202,7 @@ async function flushManagedHeartbeats(): Promise<void> {
       heartbeatFlushInProgress = false;
     }
   }
+  void browserTabsTick();
   // Fire-and-forget: a maintenance pass must never delay the next send. Its own
   // guard skips ticks while the prior pass is still in flight so passes don't
   // pile up; the next tick resumes the cadence.

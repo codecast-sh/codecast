@@ -1,45 +1,54 @@
 "use client";
 
-// Personal or Team, chosen before a new session starts (team sessions spec).
-// Personal: it is yours, as every session is today. Team: the team owns it,
-// so it sits in everyone's inbox and anyone on the team answers it. The pick
-// is local to the not-yet-started session (setStubTeam) until the first send
-// folds it into the create (createSessionFromStub → createSession `team`).
+// Who a new session is for, chosen before it starts. Private: only you, locked
+// so no folder rule can share it later. Shared: yours, and the folder's sharing
+// rule shows it to the team. Team (team sessions spec): the team owns it, so it
+// sits in everyone's inbox and anyone on the team answers it. The pick is
+// local to the not-yet-started session (setStubTeam) until the first send
+// folds it into the create (createSessionFromStub → createSession).
 //
 // It names the team the session will land on, which its folder decides
-// (sessionVisibilityPreview.creationTeam, the resolve createSession runs), and
-// shows only where that team has Team sessions on, so Team never quietly fails.
-import { Users } from "lucide-react";
+// (sessionVisibilityPreview.creationTeam, the resolves createSession runs),
+// and offers only the choices that change something there: Shared where the
+// folder would share, Team where that team has Team sessions on. With neither,
+// a new session is already private and the switch is not drawn.
+import { Lock, Eye, Users } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { useInboxStore } from "../../store/inboxStore";
+import { useInboxStore, type StubAudience } from "../../store/inboxStore";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
-import { OwnerAvatar } from "../OwnersBadge";
+
+type Choice = "private" | "shared" | "team";
 
 export function TeamSessionSwitch({ conversationId }: { conversationId: string }) {
   const sig = useInboxStore((s) => {
     const row: any = (s.sessions as any)?.[conversationId] ?? (s.conversations as any)?.[conversationId];
-    const me: any = s.currentUser;
-    return [row?._team === "team" ? "team" : "personal", row?.git_root || row?.project_path || "", me?.name ?? me?.email ?? "", me?.image ?? me?.github_avatar_url ?? ""].join("\u0001");
+    return [row?._team ?? "", row?.git_root || row?.project_path || ""].join("\u0001");
   });
   const setStubTeam = useInboxStore((s) => s.setStubTeam);
-  const [pick, path, myName, myImage] = sig.split("\u0001");
+  const [stored, path] = sig.split("\u0001");
   const destination = useQueryNoThrow(api.sessionVisibilityPreview.creationTeam, { path: path || undefined }).data;
-  if (!destination?.team_sessions) return null;
-  const team = pick === "team";
+  if (!destination || !(destination.shared || destination.team_sessions)) return null;
+  const choices: Choice[] = ["private", ...(destination.shared ? ["shared" as const] : []), ...(destination.team_sessions ? ["team" as const] : [])];
+  const pick: Choice = stored === "team" && destination.team_sessions ? "team"
+    : stored === "private" || !destination.shared ? "private"
+    : "shared";
+  const audience: Record<Choice, StubAudience> = { private: "private", shared: "mine", team: "team" };
+  const label: Record<Choice, string> = { private: "Private", shared: "Shared", team: "Team" };
+  const Icon = { private: Lock, shared: Eye, team: Users }[pick];
+  const reach = { private: "Only you", shared: `Visible to ${destination.team_name}`, team: `Everyone on ${destination.team_name}` }[pick];
   const seg = (active: boolean) =>
-    `px-2 py-0.5 rounded-full text-meta font-medium transition-colors ${active ? "bg-sol-bg text-sol-text shadow-sm" : "text-sol-text-dim hover:text-sol-text"}`;
+    `px-1.5 py-px rounded-full text-meta transition-colors ${active ? "bg-sol-bg text-sol-text-muted" : "text-sol-text-dim/70 hover:text-sol-text-muted"}`;
   return (
-    <span data-team-session-switch={pick} className="ml-2 inline-flex items-center gap-2">
-      <span role="radiogroup" aria-label="Who this session is for" className="inline-flex items-center rounded-full bg-sol-bg-alt p-0.5 border border-sol-border/40">
-        <button type="button" role="radio" aria-checked={!team} onClick={() => setStubTeam(conversationId, "mine")} className={seg(!team)}>Personal</button>
-        <button type="button" role="radio" aria-checked={team} onClick={() => setStubTeam(conversationId, "team")} className={seg(team)}>Team</button>
+    <span data-team-session-switch={pick} className="ml-2 inline-flex items-center gap-1.5 text-sol-text-dim">
+      <span role="radiogroup" aria-label="Who this session is for" className="inline-flex items-center rounded-full p-px border border-sol-border/30">
+        {choices.map((c) => (
+          <button key={c} type="button" role="radio" aria-checked={pick === c} onClick={() => setStubTeam(conversationId, audience[c])} className={seg(pick === c)}>
+            {label[c]}
+          </button>
+        ))}
       </span>
-      <span className="inline-flex items-center gap-1.5 text-meta text-sol-text-dim">
-        {team ? (
-          <><span className="w-4 h-4 rounded-full bg-sol-violet/15 text-sol-violet flex items-center justify-center"><Users className="w-2.5 h-2.5" /></span>Everyone on {destination.team_name}</>
-        ) : (
-          <><OwnerAvatar name={myName || "You"} image={myImage || undefined} />Yours</>
-        )}
+      <span className="inline-flex items-center gap-1 text-meta">
+        <Icon className="w-3 h-3" />{reach}
       </span>
     </span>
   );
