@@ -209,6 +209,8 @@ export const DATA_SCOPE = {
   // recording is the viewer's wherever it started.
   callRooms: "viewer",
   callStagePins: "entity",
+  // The viewer's own sessions' tabs, on every machine.
+  browserTabs: "viewer",
   roomKnocks: "viewer",
   guestsWaiting: "viewer",
   guestLinks: "entity",

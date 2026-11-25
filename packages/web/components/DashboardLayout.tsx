@@ -22,6 +22,7 @@ import { useConvex, useMutation } from "convex/react";
 import { startWarmLoop } from "../hooks/inboxWarm";
 import { useAuthGate } from "@platform/auth/web";
 import { api } from "@codecast/convex/convex/_generated/api";
+import { useSyncCollection } from "../hooks/useSyncCollection";
 import { Panel, Group, Separator, usePanelRef } from "react-resizable-panels";
 import { Sidebar } from "./Sidebar";
 import { MobileDrawer } from "./MobileDrawer";
@@ -503,6 +504,8 @@ function HostFeeders() {
   useSyncIssueSyncSources();
   // Codecast mods: every mod the viewer can see; ModRuntimes runs the enabled ones.
   useSyncMods();
+  // The browser tabs the viewer's sessions have open: the inbox's Browser view.
+  useSyncCollection("browserTabs", api.browserTabs.webList, {});
   // The workspace's metric series: the live numbers goals and projects read
   // wherever they are drawn (hooks/useMetricSeries), one subscription for all.
   useSyncMetricSeries();
