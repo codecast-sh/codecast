@@ -77,7 +77,9 @@ function ShipButton({ conversationId, sessionTitle }: { conversationId: string; 
             <span className="cq-sq2">{chip.words}</span>
           </button>
         </PopoverTrigger>
-        <PopoverContent align="end" className="w-[600px] max-w-[calc(100vw-2rem)] p-0 border-sol-border bg-sol-bg overflow-hidden" data-run-through-pool>
+        <PopoverContent align="end" className="w-[600px] max-w-[calc(100vw-2rem)] max-h-[var(--radix-popover-content-available-height)] p-0 border-sol-border bg-sol-bg overflow-x-hidden overflow-y-auto outline-none" data-run-through-pool
+          // Focus lands on the panel, not its first stage: a ring on a stage read as that stage being picked.
+          onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement | null)?.focus({ preventScroll: true }); }} tabIndex={-1}>
           {showRun ? (
             <RunPanel run={run} flow={runFlow!} journey={journey!} onAgain={() => setAgain(true)} />
           ) : askedAt !== null && !again ? (
