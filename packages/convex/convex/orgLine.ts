@@ -19,7 +19,7 @@ import { verifyApiToken } from "./apiTokens";
 import { lineSlugOf } from "./orgRoles";
 import { isLineRunSlug, lineRouteFor } from "./workflows";
 import { seatPlace } from "./lib/seatPlace";
-import { deviceWorking, holdsSlot, linePoolFor, poolCap, poolDeviceIds, poolFree, poolWorking, runsWaitingOnAPerson, slotRuns, takeSlot, WORKING_RUN_STATUSES, type LinePool } from "./lib/linePlacement";
+import { deviceWorking, holdsSlot, linePoolFor, type PassReads, poolCap, poolDeviceIds, poolFree, poolWorking, readOnce, runsWaitingOnAPerson, slotRuns, takeSlot, WORKING_RUN_STATUSES, type LinePool } from "./lib/linePlacement";
 import { allRolesInBoundary, projectLeadRole, resolveRoleRef, userCanAccessRole } from "./lib/orgAccess";
 import { taskWork } from "./lib/orgOwnership";
 import { ownerOf, projectLeadOf } from "@codecast/shared/contracts/orgLead";
@@ -238,6 +238,15 @@ export async function runnerLoad(ctx: Ctx, runner: string, roles?: any[]): Promi
 export type LineLoad = RunnerLoad & { pool: LinePool | null };
 /** Loads read once per pass and shared by every start in it, keyed by runner and folder. */
 export type LineLoads = Map<string, LineLoad>;
+/** The machine and runner counts under a pass's loads, which every key of it shares (linePlacement PassReads). */
+const passReads = new WeakMap<LineLoads, PassReads>();
+const readsOf = (loads: LineLoads): PassReads => {
+  let reads = passReads.get(loads);
+  if (!reads) passReads.set(loads, (reads = new Map()));
+  return reads;
+};
+/** The pass reads a load was built from, so a claim on it can drop the count it changed. */
+const readsOfLoad = new WeakMap<LineLoad, PassReads>();
 
 /**
  * The load a role's next run meets: its pool's slots when a machine of its runner, else of its team, offers its
@@ -249,10 +258,12 @@ export async function lineLoadFor(ctx: Ctx, role: any, now: number, loads: LineL
   const key = `${seat.runner}|${seat.project_path ?? ""}|${role.team_id ?? ""}|${needs?.join(",") ?? ""}`;
   const known = loads.get(key);
   if (known) return known;
-  const pool = await linePoolFor(ctx, seat.runner, seat.project_path, now, role.team_id ? String(role.team_id) : null, needs);
+  const reads = readsOf(loads);
+  const pool = await linePoolFor(ctx, seat.runner, seat.project_path, now, role.team_id ? String(role.team_id) : null, needs, reads);
   const load: LineLoad = pool
     ? { runner: seat.runner, working: poolWorking(pool), cap: poolCap(pool), pool }
-    : { ...await runnerLoad(ctx, seat.runner, roles), pool: null };
+    : { ...await readOnce(reads, `runner:${seat.runner}`, () => runnerLoad(ctx, seat.runner, roles)), pool: null };
+  readsOfLoad.set(load, reads);
   loads.set(key, load);
   return load;
 }
@@ -262,7 +273,14 @@ export const freeSlots = (load: LineLoad): number => (load.pool ? poolFree(load.
 /** Takes a slot for one run: the pool machine it goes to, or none (the runner's own machine). Counts the run on the load. */
 export function claimSlot(load: LineLoad): RunPlace | undefined {
   load.working++;
-  return load.pool ? takeSlot(load.pool) ?? undefined : undefined;
+  const place = load.pool ? takeSlot(load.pool) ?? undefined : undefined;
+  // A pass plans its starts before inserting any run, so a re-read would miss this one: count it on the shared read
+  // instead, and every later key of the pass that names this machine (or runner) sees it without reading again.
+  const reads = readsOfLoad.get(load);
+  const key = place ? `device:${place.device}` : `runner:${load.runner}`;
+  const known = reads?.get(key) as Promise<any> | undefined;
+  if (reads && known) reads.set(key, known.then((n) => (place ? n + 1 : { ...n, working: n.working + 1 })));
+  return place;
 }
 
 /**
