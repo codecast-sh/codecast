@@ -3389,6 +3389,11 @@ cliRoute("/cli/org/tree", async (ctx, body) => {
 cliRoute("/cli/org/roles", async (ctx, body) => ctx.runQuery(api.org.roles, body));
 // Where the calling session sits (`cast org where`, the session-start org context).
 cliRoute("/cli/org/where", async (ctx, body) => ctx.runQuery((api as any).orgWhere.where, body));
+// One person's profile and place in the chart (`cast org person`), and its edit.
+cliRoute("/cli/org/person", async (ctx, body) => ctx.runQuery((api as any).orgPeople.person, body));
+cliRoute("/cli/org/person/set", async (ctx, body) => ctx.runMutation((api as any).orgPeople.setProfile, body));
+cliRoute("/cli/org/reparent-person", async (ctx, body) => ctx.runMutation((api as any).orgPeople.reparentPerson, body));
+cliRoute("/cli/org/role-managers", async (ctx, body) => ctx.runMutation((api as any).orgRoles.setManagers, body));
 cliRoute("/cli/org/sessions-under", async (ctx, body) => {
   return await ctx.runQuery(api.org.sessionsUnder, body);
 });
@@ -4255,6 +4260,7 @@ cliRoute("/cli/vault/request", async (ctx, body) => ctx.runMutation((api as any)
 cliRoute("/cli/vault/fulfill", async (ctx, body) => ctx.runAction((api as any).secrets.fulfill, body));
 cliRoute("/cli/vault/rm", async (ctx, body) => ctx.runMutation((api as any).secrets.remove, body));
 cliRoute("/cli/vault/ask-first", async (ctx, body) => ctx.runMutation((api as any).secrets.setAskFirst, body));
+cliRoute("/cli/vault/touch-id", async (ctx, body) => ctx.runMutation((api as any).secrets.setTouchId, body));
 cliRoute("/cli/vault/versions", async (ctx, body) => ctx.runQuery((api as any).secrets.versions, body));
 cliRoute("/cli/vault/restore", async (ctx, body) => ctx.runAction((api as any).secrets.restore, body));
 cliRoute("/cli/vault/redaction-values", async (ctx, body) => ctx.runAction((api as any).secrets.redactionValues, body));
