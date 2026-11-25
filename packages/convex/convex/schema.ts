@@ -1394,7 +1394,6 @@ export default defineSchema({
     // "Move to remote" flips this from the local device to the Mac's device.
     owner_device_id: v.optional(v.string()),
     register_only: v.optional(v.boolean()),
-    registered_at: v.optional(v.number()),
     delivery_target: v.optional(deliveryTargetValidator),
     ended_at: v.optional(v.number()),
     // DENORMALIZED CACHE of the PRIMARY (first-added, still-present) owner. The
@@ -1574,7 +1573,6 @@ export default defineSchema({
     // The Closed shelf's closes (listClosedSessions), newest-first.
     .index("by_user_closed", ["user_id", "inbox_closed_at"])
     .index("by_owner_device", ["user_id", "owner_device_id"])
-    .index("by_owner_device_register_only", ["user_id", "owner_device_id", "register_only", "ended_at"])
     // A device's live rows (cloud.hostSessions): a host that has run thousands
     // of stations reads only the ones still active, not its whole history.
     .index("by_owner_device_status", ["user_id", "owner_device_id", "status"])
@@ -3521,12 +3519,6 @@ export default defineSchema({
     .index("by_user_id", ["user_id"])
     .index("by_user_device", ["user_id", "device_id"]),
 
-  relay_heartbeats: defineTable({
-    user_id: v.id("users"),
-    device_id: v.string(),
-    last_seen: v.number(),
-  }).index("by_user_device", ["user_id", "device_id"]),
-
   // The last transfer outcome per ordered pair of one owner's machines
   // (peerLinks.ts): from = the source that served, to = the requester.
   peer_links: defineTable({
@@ -3695,9 +3687,6 @@ export default defineSchema({
     // commits a millisecond apart): what orders main, so a target's waiting
     // queue is the commits after its live sha (deploys.md DP12).
     main_at: v.optional(v.number()),
-    // The GitHub login that pushed it onto the default branch (the push webhook's pusher, which GitHub
-    // authenticates; author_login is derived from an email anyone can set). Red main wakes only its sessions.
-    pushed_by: v.optional(v.string()),
   })
     .index("by_repository_main", ["repository", "main_at"])
     .index("by_conversation_id", ["conversation_id"])
@@ -8708,11 +8697,6 @@ export default defineSchema({
     line: v.optional(v.string()),
     // Its number in the row's history (`v<seq>`), from ct-98653 on.
     seq: v.optional(v.number()),
-    // A library version's segments (`flow="<slug>"`) the workspace keeps in its library, each at the version that was
-    // current when this one was saved (flowVersions.ts segmentPins): a run on it records them and its runner reads
-    // each segment from there, never a host's index or checkout. Unset on versions saved before, and on a flow none of
-    // whose segments the library holds: those resolve their segments on the host, as before.
-    segments: v.optional(v.array(v.object({ slug: v.string(), workflow_id: v.id("workflows"), version_id: v.id("workflow_versions") }))),
   })
     .index("by_workflow_at", ["workflow_id", "at"])
     .index("by_workflow_line", ["workflow_id", "line", "at"]),
@@ -8932,15 +8916,6 @@ export default defineSchema({
     // wrote it and its words, the runner's account, and the attempt (runAttempt). Valid only in that attempt; every
     // resume, reask and land-again drops it.
     merge_cleared: v.optional(v.object({ at: v.number(), node_id: v.string(), why: v.string(), by: v.id("users"), attempt: v.number() })),
-    // The CI station's verdict as it reported it from its own running node (orgLineMerge.recordCiVerdict): green or
-    // not on which pull-request head, in which attempt. A clearance to land needs a green one on the head it merges.
-    // `ci_changed`: the pull request edits CI's own config, so a clearance also needs a person's Ship on the run's card.
-    ci_verdict: v.optional(v.object({ node_id: v.string(), green: v.boolean(), head_sha: v.string(), ci_changed: v.optional(v.boolean()), at: v.number(), attempt: v.number() })),
-    // The reviewer's verdict as its own session reported it (orgLineMerge.recordReviewVerdict): on which head, in which round.
-    review_verdict: v.optional(v.object({ node_id: v.string(), verdict: v.string(), head_sha: v.string(), round: v.optional(v.string()), at: v.number(), attempt: v.number() })),
-    // The Merge station's own rebases of a reviewed head, pushed to be tested again (orgLineMerge.recordStationRebase):
-    // a review of `from` covers `to`, which differs only by the default branch it sits on. The newest few.
-    station_rebases: v.optional(v.array(v.object({ from: v.string(), to: v.string(), at: v.number(), attempt: v.number() }))),
     graph_hash: v.optional(v.string()), // LE14: content hash of the graph the runner executed (parser.graphHash)
     graph_nodes: v.optional(v.array(v.object({ id: v.string(), h: v.string() }))), // LE14: each station's hash in that graph (parser.graphNodeHashes)
     // The machine whose runner drives the run (its device id): where the run
@@ -8990,8 +8965,6 @@ export default defineSchema({
     .index("by_workspace_updated", ["workspace", "updated_at"])
     // A status asked of a workspace reads that status's runs, never the newest few filtered.
     .index("by_workspace_status_updated", ["workspace", "status", "updated_at"])
-    // A flow's runs standing at given stations, all of them (workflow_runs.runsAtStations): a line's queue reads who waits.
-    .index("by_workspace_status_node", ["workspace", "status", "current_node_id"])
     .index("by_task", ["task_id"])
     .index("by_plan", ["plan_id"])
     // LE6: a role's line runs still in flight hold its card slots.
