@@ -129,6 +129,7 @@ import { useLocalAuth } from "../lib/localAuth";
 import { ModRuntimes } from "./mods/ModRuntimes";
 import { useSyncMods } from "../lib/mods/useMods";
 import { resolveCommentsEnabled } from "../lib/uiPrefDefaults";
+import { InstalledAppsFacts } from "./installedApps/InstalledAppsFacts";
 
 const SettingsModal = lazy(() =>
   import("./settings/SettingsModal").then((module) => ({ default: module.SettingsModal })),
@@ -546,7 +547,8 @@ function HostFeeders() {
   // Every run the store holds as live, checked against the server's live runs, so no surface shows an ended run as
   // live; a leaf of its own, so its wakes re-render nothing here.
   // Machine resource reports (one feeder per device): the pressure notice and /resources read them.
-  return <><LiveRunsCheck /><PendingAgentFeatures /><MachineResourceFeeders /><SessionCardPullRequestsFeeder /></>;
+  // Installed apps: each one's page facts (version, relation, policy) handed to the desktop's main process, which has no sign-in.
+  return <><LiveRunsCheck /><PendingAgentFeatures /><MachineResourceFeeders /><SessionCardPullRequestsFeeder /><InstalledAppsFacts /></>;
 }
 
 // The pull requests every session card draws as chips (lib/sessionPullRequests):
