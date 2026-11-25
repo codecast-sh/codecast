@@ -88,6 +88,8 @@ describe("a stuck level tells each writer about its own files, once", () => {
     expect(sent.map(([p, x]) => [p, x.to ?? null])).toEqual([["/cli/messages/send", "conv_a"], ["/cli/messages/send", "conv_b"], ["/cli/signal/add", null]]);
     const toA: string = sent[0][1].body;
     expect(toA.split("\n")[0]).toBe("app on laptop: 100 of your files conflict with origin/main");
+    // No session sends it, so it names the sweep, or the card reads "another session".
+    expect(sent[0][1].name).toBe("Checkout sweep on laptop");
     expect(toA).toContain("+92 more");
     expect(toA).toContain("The other 23 conflicting files belong to other sessions, which are told separately: leave them alone.");
     // Short: eight paths inline, never one of B's or the unwritten ones, never the whole list.
