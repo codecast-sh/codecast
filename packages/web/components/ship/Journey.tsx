@@ -72,7 +72,7 @@ function StageFace({ s, finished = false }: { s: JourneyStage; finished?: boolea
       {s.inside ? <span className="sj-hint" data-journey-hint><span>{insideWords(s.inside)}</span><ChevronDown className="sj-hint-caret" aria-hidden /></span> : null}
       <span className="sj-who">
         {finished ? (s.round ? `round ${s.round}` : "") : s.state === "back" ? "This session" : s.role === "live" || s.state === "skipped" ? "" : WHO_WORDS[s.who]}
-        {!finished && s.round ? <span className="sj-round">· round {s.round}</span> : null}
+        {!finished && s.round ? <span className="sj-round">round {s.round}</span> : null}
       </span>
     </>
   );
@@ -236,11 +236,12 @@ export function JourneyNowBar({ now, run, now_ms, children, again }: { now: Jour
         <div className="sj-now" data-kind={now.mine ? "you" : "gate"}>
           <i className="sj-wait" aria-hidden />
           <b>{now.mine ? "Your call" : gateWaitWords(now.holder, now.who)}</b>
-          <span className="sj-what">{now.prompt ?? now.stage}</span>
+          {/* The decision under the bar carries the question; the bar says only where the run waits. */}
+          <span className="sj-what">{now.mine && run?.gate_decision_id ? `at ${now.stage}` : now.prompt ?? now.stage}</span>
           {since(now.since)}
           {!now.mine && now.decisionId ? <Link className="sj-act" href={`/decisions/${run?.gate_decision_short_id ?? now.decisionId}`} data-journey-open-card>Open card</Link> : null}
           {children}
-          {now.mine && run?.gate_decision_id ? <div className="sj-gate"><RunGate run={run} className="w-full" /></div> : null}
+          {now.mine && run?.gate_decision_id ? <div className="sj-gate"><RunGate run={run} className="w-full" embedded /></div> : null}
         </div>
       );
     case "landed":
