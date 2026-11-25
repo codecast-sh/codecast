@@ -7,6 +7,7 @@ import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import {
   callAnchorKey,
   callPathRef,
+  hasVoiceSpeakers,
   humanizeConvexError,
   isMeetRoomKey,
   isRecRoomKey,
@@ -243,7 +244,9 @@ export const RoomThread = memo(function RoomThread({
   // flat turn list from the same server rows, and a pending row's client
   // clock would move the indices under a selection until the echo landed.
   const breakAts = useMemo(() => chatRows.filter((r) => !r.pending).map((r) => r.at), [chatRows]);
-  const passages = useMemo(() => buildPassages(segments ?? [], breakAts, { recording }), [segments, breakAts, recording]);
+  // A voice note whose lines carry voice keys reads as turns by speaker.
+  const voices = recording && hasVoiceSpeakers(segments);
+  const passages = useMemo(() => buildPassages(segments ?? [], breakAts, { recording: recording && !voices }), [segments, breakAts, recording, voices]);
   // Find (the page's header field, Cmd/Ctrl+F): the passages holding a match
   // open and show whatever the words control says, and the hook below
   // highlights and steps through the matches in the rendered thread.
@@ -462,7 +465,7 @@ export const RoomThread = memo(function RoomThread({
   const isOpen = (p: Passage) =>
     hits.has(p.index) ||
     (activeIndex !== null && p.turns.some((t) => t.index === activeIndex)) ||
-    (!recording && p.turns.length === 1) ||
+    ((!recording || voices) && p.turns.length === 1) ||
     (overrides[p.index] ?? (density === "full" || (transcribing && p.index === newestIndex)));
   const toggle = (p: Passage) => {
     const opening = !isOpen(p);
@@ -818,7 +821,7 @@ export const RoomThread = memo(function RoomThread({
               isSelected={selection?.isSelected}
               onTurnClick={selection?.onTurnClick}
               onTurnHold={selection?.onTurnHold}
-              compact
+              compact={!voices}
               activeIndex={activeIndex}
               activeSeq={selection?.activeSeq}
               filmed={selection?.filmed}
@@ -862,6 +865,7 @@ export const RoomThread = memo(function RoomThread({
                   live={transcribing && item.index === newestIndex}
                   fresh={item.at > mountedAt.current}
                   recording={recording}
+                  voices={voices}
                   dayOf={anchorAt}
                   onToggle={onTogglePassage}
                   selection={selection}

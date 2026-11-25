@@ -6,6 +6,7 @@
 #   1. iss-fix  — OAuth callback "unexpected iss response parameter" (RFC 9207)
 #   2. reuse-window — widen refresh-token reuse window 10s -> 30 days
 #   3. ios-oauth — Chrome iOS GitHub sign-in (see convex-auth-ios-oauth.mjs)
+#   4. refresh — keep the refresh token through a failed refresh (see convex-auth-refresh.mjs)
 #
 # ---------------------------------------------------------------------------
 # Patch 1: OAuth callback "unexpected iss (issuer) response parameter value"
@@ -119,3 +120,10 @@ done
 # The rewrite lives in convex-auth-ios-oauth.mjs (multi-line, idempotent).
 
 bun "$(dirname "$0")/convex-auth-ios-oauth.mjs"
+
+# ---------------------------------------------------------------------------
+# Patch 4: a failed token refresh signs the phone out, then the next sign-in
+# never reaches Convex (stuck on the login screen until the app is killed).
+# The rewrite lives in convex-auth-refresh.mjs.
+
+bun "$(dirname "$0")/convex-auth-refresh.mjs"

@@ -1567,13 +1567,17 @@ export function newPageCommentClientId(): string {
  *  row carried by a push is readable, so its tombstone is lifted and the row
  *  lands. Runs after the merge, which skipped the row on the tombstone. */
 export function liftExcludesForIncoming(collection: string) {
-  return (draft: any, _table: any, incoming: Array<{ _id: string }>) => {
+  return (draft: any, table: Record<string, unknown>, incoming: Array<{ _id: string }>) => {
     let lifted: Record<string, unknown> | null = null;
     for (const row of incoming) {
       const key = `${collection}:${row._id}`;
       if (draft.pending[key]?.type !== "exclude") continue;
       delete draft.pending[key];
-      (lifted ??= { ...draft[collection] })[row._id] = row;
+      // Copy the plain table syncTable committed, never draft[collection]: when
+      // the push changed nothing else that is still the base object, and
+      // spreading it through the draft yields row drafts that mutative cannot
+      // finalize inside the frozen copy, so they land in state revoked.
+      (lifted ??= { ...table })[row._id] = row;
     }
     // A synced collection is a frozen whole (inboxStore.syncTable), so a lifted
     // row lands by replacing the object, never by writing into it.
