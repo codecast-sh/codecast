@@ -23,6 +23,24 @@ export type LinePool = { origin: string; subpath: string; slots: LineSlot[]; off
 // running but blocked on a person's answer, uses no machine.
 export const WORKING_RUN_STATUSES = ["pending", "running"] as const;
 
+/**
+ * Reads one pass shares: a pass places many roles, and every role keyed by its
+ * own folder, team and flow agents builds its own pool, yet a machine's runs
+ * and an account's open decisions are the same for all of them. Reading them
+ * per key read each pool machine's runs and their tasks dozens of times
+ * (`cast flow show` hit the 100 MB read cap at ~200 running runs on 5 machines,
+ * 2026-11-21). A pass (orgLine's LineLoads) holds one; each count is read once
+ * and copied into every pool that names the machine.
+ */
+export type PassReads = Map<string, Promise<unknown>>;
+
+export function readOnce<T>(reads: PassReads | undefined, key: string, read: () => Promise<T>): Promise<T> {
+  if (!reads) return read();
+  let known = reads.get(key) as Promise<T> | undefined;
+  if (!known) reads.set(key, (known = read()));
+  return known;
+}
+
 /** Runs of `runner` that wait on a blocking decision: they hold no slot. */
 export async function runsWaitingOnAPerson(ctx: Ctx, runner: string): Promise<Set<string>> {
   const asked: any[] = await ctx.db
@@ -123,7 +141,7 @@ async function teamMemberIds(ctx: Ctx, teamId: string): Promise<string[]> {
  * and the run stays on the runner's own machine. A machine that cannot start one of the agents the run's flow needs
  * (`needs`: flowAgents) is no slot of it, so a runner whose own machines all lack one takes the team's pool.
  */
-export async function linePoolFor(ctx: Ctx, runner: string, projectPath: string | undefined, now: number, teamId?: string | null, needs?: readonly string[]): Promise<LinePool | null> {
+export async function linePoolFor(ctx: Ctx, runner: string, projectPath: string | undefined, now: number, teamId?: string | null, needs?: readonly string[], reads?: PassReads): Promise<LinePool | null> {
   if (!projectPath) return null;
   const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", runner)).collect();
   let checkout: { root: string; origin: string } | null = null;
@@ -136,7 +154,7 @@ export async function linePoolFor(ctx: Ctx, runner: string, projectPath: string 
   const origin = checkout && normalizeGitOrigin(checkout.origin);
   if (!checkout || !origin) return null;
   const subpath = projectPath.slice(checkout.root.length).replace(/^\/+/, "");
-  const own = await slotsFor(ctx, devices, origin, now, needs);
+  const own = await slotsFor(ctx, devices, origin, now, needs, reads);
   const offline = (ds: any[]) => ds.filter((d) => (d.line_slots ?? []).some((s: any) => s.origin === origin) && (!isDeviceOnline(d, now) || missingAgentOn(d, needs))).length;
   if (own.length) return { origin, subpath, slots: own, offline: offline(devices) };
   if (!teamId) return null;
@@ -145,12 +163,11 @@ export async function linePoolFor(ctx: Ctx, runner: string, projectPath: string 
     if (member === runner) continue;
     team.push(...await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", member)).collect());
   }
-  const shared = await slotsFor(ctx, team, origin, now, needs);
+  const shared = await slotsFor(ctx, team, origin, now, needs, reads);
   return shared.length ? { origin, subpath, slots: shared, offline: offline(devices) + offline(team) } : null;
 }
 
-async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, needs?: readonly string[]): Promise<LineSlot[]> {
-  const waiting = new Map<string, Set<string>>();
+async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, needs?: readonly string[], reads?: PassReads): Promise<LineSlot[]> {
   const slots: LineSlot[] = [];
   for (const d of devices) {
     if (!isDeviceOnline(d, now) || missingAgentOn(d, needs)) continue;
@@ -160,9 +177,11 @@ async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, n
     const slot = (d.line_slots ?? []).find((s: any) => s.origin === origin);
     if (!slot) continue;
     const user = String(d.user_id);
+    const device = String(d.device_id);
     // A run's decisions are asked by its sessions, which run as the machine's account.
-    if (!waiting.has(user)) waiting.set(user, await runsWaitingOnAPerson(ctx, user));
-    slots.push({ device: String(d.device_id), user, root: slot.root, runs: slotRuns(d, slot), working: await deviceWorking(ctx, String(d.device_id), waiting.get(user)!) });
+    const working = await readOnce(reads, `device:${device}`, async () =>
+      deviceWorking(ctx, device, await readOnce(reads, `waiting:${user}`, () => runsWaitingOnAPerson(ctx, user))));
+    slots.push({ device, user, root: slot.root, runs: slotRuns(d, slot), working });
   }
   return slots;
 }

@@ -159,7 +159,7 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   // A card whose run went on without it can be asked again while it is still the cause's newest run.
   const cause = causeRow;
   const askAgain = !!closedWords?.askAgain && !!cause?._id && (cause.status === "open" || cause.status === "backlog") && (!cause.workflow_run_id || cause.workflow_run_id === decision.workflow_run_id);
-  const banner: ReactNode = decision.status === "pending" && detail.superseded ? <SupersededNote superseded={detail.superseded} /> : closedWords && !act ? (
+  const banner: ReactNode = decision.status === "pending" && detail.superseded ? <SupersededNote superseded={detail.superseded} runId={decision.workflow_run_id} /> : closedWords && !act ? (
     <b className="font-semibold text-sol-text" data-banner-state>{closedWords.headline.split(":")[0]}{decision.resolved_at ? ` · ${settledAgo(decision.resolved_at, now)}` : ""}</b>
   ) : closedWords ? (
     <>

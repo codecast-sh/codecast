@@ -56,7 +56,7 @@ function StageFace({ s, finished = false }: { s: JourneyStage; finished?: boolea
       <span className="sj-label">{s.label}</span>
       <span className="sj-who">
         {finished ? (s.round ? `round ${s.round}` : "") : s.state === "back" ? "This session" : s.id === "live" ? "" : WHO_WORDS[s.who]}
-        {!finished && s.round ? <span className="sj-round">· round {s.round}</span> : null}
+        {!finished && s.round ? <span className="sj-round">round {s.round}</span> : null}
       </span>
     </>
   );
@@ -123,9 +123,10 @@ export function JourneyNowBar({ now, run, now_ms, children }: { now: JourneyNow;
         <div className="sj-now" data-kind="you">
           <i className="sj-wait" aria-hidden />
           <b>Your call</b>
-          <span className="sj-what">{now.prompt ?? now.stage}</span>
+          {/* The decision under the bar carries the question; the bar says only where the run waits. */}
+          <span className="sj-what">{run?.gate_decision_id ? `at ${now.stage}` : now.prompt ?? now.stage}</span>
           {children}
-          {run?.gate_decision_id ? <div className="sj-gate"><RunGate run={run} className="w-full" /></div> : null}
+          {run?.gate_decision_id ? <div className="sj-gate"><RunGate run={run} className="w-full" embedded /></div> : null}
         </div>
       );
     case "landed":
