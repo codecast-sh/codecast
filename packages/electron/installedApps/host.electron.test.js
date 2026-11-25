@@ -257,6 +257,16 @@ test("install, call, republish and uninstall an app in the Electron-window host"
     await until("grants for version 8", async () => (await shellPage.eval("window.__CODECAST_ELECTRON__.apps.list()"))[0].grantedVersion === 8);
     assert.equal(await reloaded.eval(`cast.app.fs.readText(${JSON.stringify(scratch)})`), "written by the app");
 
+    // Signed out, the app window shows the cover instead of the page; signed back in, the page returns.
+    await shellPage.eval("window.__CODECAST_ELECTRON__.apps.setSignedIn(false); true");
+    const coverTarget = await target("the signed-out cover", (t) => t.url.startsWith("data:text/html"));
+    const cover = await open(coverTarget);
+    assert.match(await cover.eval("document.body.innerText"), /Codecast is signed out[\s\S]*Sign in to Codecast to use Test App\./);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(userData, "settings.json"), "utf8")).installedAppsSignedIn, false);
+    await shellPage.eval("window.__CODECAST_ELECTRON__.apps.setSignedIn(true); true");
+    const back = await open(await target("the page after sign-in", (t) => t.url.startsWith(`${page.origin}/${SLUG}?host=app&surface=window`)));
+    await until("the page after sign-in", () => back.eval("window.__loadedVersion === 8"));
+
     // Uninstall: the window goes, and so does the record.
     assert.equal(await shellPage.eval(`window.__CODECAST_ELECTRON__.apps.uninstall(${JSON.stringify(SLUG)})`), true);
     await until("the app window to close", async () => !(await targets()).some((t) => t.url.startsWith(`${page.origin}/${SLUG}`)));
