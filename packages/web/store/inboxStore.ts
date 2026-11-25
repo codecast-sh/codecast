@@ -262,6 +262,7 @@ import { pathOnMyMachines, savedDefaultProject, wakesOnUse, type MachineCandidat
 import type { DeviceNameSource } from "@codecast/shared/contracts";
 import { machineChipKey, projectAxisLabel, projectAxisNoun, projectChipLabel, workProjectChipKey, workProjectOf, type WorkProjectSource } from "./workProjects";
 import { pendingJoinRow } from "../lib/teamMachines";
+import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from "./browserTabsView";
 import { projectRootOf } from "../lib/recentProjectPaths";
 import { cloudPlacementFor, CLOUD_SESSION_SOURCES, isHostedAgentType, type CloudSessionSource } from "@codecast/shared/contracts";
 import { promptTitle } from "@codecast/shared/contracts/assistant";
@@ -6063,6 +6064,8 @@ export function computeVisualOrder(state: {
   collapsedSections?: Record<string, boolean>;
   // The viewer's machines: the machine lens groups only these.
   machineRoster?: Array<Pick<MachineCandidate, "device_id">>;
+  // Open browser tabs per session: the Browser view lists only those sessions.
+  browserTabs?: Record<string, BrowserTabRow>;
   // What the org lenses group by (orgLensSourcesOf); optional for callers
   // (tests) that model no org.
 } & Partial<Omit<OrgLensState, "sessions" | "currentUser">> & {
@@ -6145,6 +6148,9 @@ export function computeVisualOrder(state: {
       ...planGroups.flatMap((g) => (collapsed[`plan_${g.key}`] || planTierFolded(planTierOf(g.standing.state), collapsed) ? [] : g.items)),
       ...projectGroups.flatMap((g) => (collapsed[`planproj_${g.name}`] ? [] : g.items)),
     ];
+  }
+  if (mode === "browser") {
+    return collapsed.browser ? [] : groupSessionsByBrowser(base, browserTabsByConversation(state.browserTabs, Date.now()));
   }
   if (mode === "machine") {
     const roster = new Set((state.machineRoster ?? []).map((d) => d.device_id));
