@@ -200,7 +200,7 @@ export function askFiles(r: Pick<CheckoutReport, "device_id" | "path">, who: str
 }
 
 /** The words of one ask (contracts/checkouts levelAskWords), on this machine: the list file it names is written here. */
-export function conflictWords(r: Pick<CheckoutReport, "path" | "upstream" | "behind">, level: Pick<Extract<CheckoutLevel, { state: "stuck" }>, "files" | "since">, mine: string[], files: { list: string; patch: string }, opts: { host?: string; whose: "session" | "nobody" }): { title: string; body: string } {
+export function conflictWords(r: Pick<CheckoutReport, "path" | "upstream" | "behind">, level: Pick<Extract<CheckoutLevel, { state: "stuck" }>, "files" | "since">, mine: string[], files: { list: string; patch: string }, opts: { host?: string; whose: "session" | "nobody" }): { title: string; body: string; sender: string } {
   return levelAskWords(r, level, mine, files, { host: opts.host ?? os.hostname(), whose: opts.whose });
 }
 
@@ -221,8 +221,8 @@ export async function tellWriters(post: Post, report: CheckoutReport, level: Ext
   };
   for (const [conversation, mine] of writers) {
     if (asked.has(conversation)) continue;
-    const { title, body } = conflictWords(report, level, mine, listed(conversation, mine), { host: opts.host, whose: "session" });
-    await post("/cli/messages/send", { to: conversation, body: `${title}\n\n${body}`, intent: "request", wake: true });
+    const { title, body, sender } = conflictWords(report, level, mine, listed(conversation, mine), { host: opts.host, whose: "session" });
+    await post("/cli/messages/send", { to: conversation, body: `${title}\n\n${body}`, name: sender, intent: "request", wake: true });
     out.push({ at, files: mine.length, to: "session", conversation_id: conversation });
   }
   if (nobody.length && !asked.has("")) {

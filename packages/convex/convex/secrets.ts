@@ -52,6 +52,7 @@ import {
   envNameProblem,
   payloadFingerprint,
   pickSecretByName,
+  REDACTION_RULES_VERSION,
   redactionValuesOf,
   secretEnvProblem,
   secretNameProblem,
@@ -323,7 +324,7 @@ const nextValueVersion = (row: SecretRow, now: number) => Math.max(now + 1, valu
 const metaStamp = (row: SecretRow, by: Id<"users">) => ({ updated_by: by, updated_at: Date.now(), value_updated_at: valueVersion(row) });
 
 async function redactionVersionFor(ctx: any, userId: Id<"users">): Promise<string> {
-  const parts: string[] = [];
+  const parts: string[] = [`rules=${REDACTION_RULES_VERSION}`];
   for (const key of [...(await heldKeysFor(ctx, userId))].sort()) {
     const row = await ctx.db.query("counters").withIndex("by_name", (q: any) => q.eq("name", redactionCounter(key))).unique();
     parts.push(`${key}=${row?.value ?? 0}`);
