@@ -46,7 +46,7 @@ function MarkGlyph({ mark, accent }: { mark: Mark; accent: ExternalEventAccent }
   const color = accentVar(accent);
   if (mark === "x") return <X aria-hidden data-pr-mark="x" strokeWidth={3.5} className="w-2.5 h-2.5 shrink-0" style={{ color }} />;
   if (mark === "check") return <Check aria-hidden data-pr-mark="check" strokeWidth={3.5} className="w-2.5 h-2.5 shrink-0" style={{ color }} />;
-  if (mark === "alert") return <span aria-hidden data-pr-mark="alert" className="shrink-0 font-extrabold leading-none" style={{ color }}>!</span>;
+  if (mark === "alert") return <span aria-hidden data-pr-mark="alert" className="shrink-0 ml-0.5 font-extrabold leading-none" style={{ color }}>!</span>;
   const ring = mark === "ring";
   return (
     <span
