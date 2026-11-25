@@ -6,11 +6,17 @@ Work directly in the main checkout. Other sessions may have uncommitted work in 
 
 ## Vendored platform packages
 
-`platform/packages/` is a GENERATED mirror of the shared `@platform/*` packages whose canonical home is `~/src/platform`. Never edit it by hand: change the canonical copy, then run `scripts/vendor-platform.sh` to refresh the mirror (`--check` reports drift). The script also purges bun's `node_modules/.bun/@platform+*` copies and `packages/web/node_modules/.vite` and reinstalls, because bun keeps serving the stale copy and vite the stale module graph otherwise. A running dev server restarts itself when that cache disappears (`plugins/depsCacheGuard.ts`); never delete the cache under a live server without that plugin, or every dep it has not served yet answers 504 "Outdated Optimize Dep". The mirror exists because Railway, the CLI release workflow and the desktop build all run from a fresh clone, so every `@platform` dep must point inside the checkout (`file:../../platform/packages/<name>`), never at `~/src/platform`. The package set is derived from the workspace `package.json` files, so adopting a new platform package is one dep line plus a rerun. A real vendor run also rewrites `platform/package.json`, the mirror's own workspace root generated from the canonical repo's root, and `platform/vendor-manifest.txt`, a content hash per mirrored package and of that root; commit both with the mirror. CI cannot run `--check`, because a runner has no `~/src/platform`, so the `test-platform` job runs `--check-manifest` instead: it re-hashes the mirror against that manifest and re-reads the dep lines the mirror was generated from, which catches a hand-edited mirror, a package adopted without a rerun, and a dep pointing outside the checkout. The same job runs `scripts/vendor-platform.sh --test`: it installs the mirror once as that workspace, the way the canonical repo installs, so a package's `@platform` peer resolves to its mirrored sibling rather than npm and the shared test tooling sits at the root; then it runs every mirrored package's own `bun test` and names each red one. The repo's own lockfile never sees the mirror's workspace.
+`platform/packages/` is a GENERATED mirror of the shared `@platform/*` packages whose canonical home is `~/src/platform`. Never edit it by hand: change the canonical copy, then run `scripts/vendor-platform.sh` to refresh the mirror (`--check` reports drift). The script also purges bun's `node_modules/.bun/@platform+*` copies and `packages/web/node_modules/.vite` and reinstalls, because bun keeps serving the stale copy and vite the stale module graph otherwise. A running dev server restarts itself when that cache disappears (`plugins/depsCacheGuard.ts`); never delete the cache under a live server without that plugin, or every dep it has not served yet answers 504 "Outdated Optimize Dep". The mirror exists because Railway, the CLI release workflow and the desktop build all run from a fresh clone, so every `@platform` dep must point inside the checkout (`file:../../platform/packages/<name>`), never at `~/src/platform`. The package set is derived from the workspace `package.json` files, so adopting a new platform package is one dep line plus a rerun. A real vendor run also rewrites `platform/package.json`, the mirror's own workspace root generated from the canonical repo's root, `platform/tsconfig.base.json`, the base every mirrored tsconfig extends, and `platform/vendor-manifest.txt`, a content hash per mirrored package and of those root files; commit them with the mirror. CI cannot run `--check`, because a runner has no `~/src/platform`, so the `test-platform` job runs `--check-manifest` instead: it re-hashes the mirror against that manifest and re-reads the dep lines the mirror was generated from, which catches a hand-edited mirror, a package adopted without a rerun, and a dep pointing outside the checkout. The same job runs `scripts/vendor-platform.sh --test`: it installs the mirror once as that workspace, the way the canonical repo installs, so a package's `@platform` peer resolves to its mirrored sibling rather than npm and the shared test tooling sits at the root; then it runs every mirrored package's own `bun test` and names each red one. The repo's own lockfile never sees the mirror's workspace.
 
 ## Typechecking
 
 Typecheck with `cast check`; never run `tsc --noEmit` yourself. This tree's programs are listed in `.codecast/check.toml`: `cli`, `web`, `convex`, `mobile`, `sim`, `evals` and `playground`. `cast check` runs all seven, and `cast check web` runs one. A fresh `tsc` for each session builds the same program again every time: thirty of them across two repos on 2026-09-17 put this machine into swap and stalled everything on it, Chrome's extension included. Run test files directly (`bun test <file>`), and keep whole suite runs rare, because they are the other load the machine cannot absorb in parallel. `cast install check` adds the full command reference to your global instructions.
+
+A watcher built while other sessions were editing several packages keeps checking the half-written tree it first saw: it reports "has no exported member 'X'" for exports present on disk (once 9 errors in `cli` and 25 in `mobile` while `convex` was clean on the same files). When a check is red with errors nobody wrote, confirm the code on disk, then run `cast check <project> --fresh` before changing anything.
+
+## Tests
+
+Each package's test guidance is in its own `AGENTS.md` (`packages/web`, `packages/cli`, `packages/convex`, `packages/mobile`). A flaky test is fixed or deleted within 14 days of being quarantined; the policy and the list are in `QUARANTINE.md`.
 
 ## Git history
 
@@ -20,7 +26,7 @@ Keep history flat — rebase, never merge. Pull with `git pull --rebase` (never 
 
 Convex deploys push whole-tree snapshots: a tree behind origin/main doesn't just lack new code — it DELETES newer functions and routes from prod on push (three separate prod outages on 2026-07-15).
 
-- Deploy ONLY via `packages/convex/deploy.sh`. It fetches origin, hard-fails if the tree is behind origin/main (naming the missing commits), moves the repo-root `.env.local` aside for the deploy (its `CONVEX_DEPLOYMENT=anonymous` pointer hijacks the CLI away from prod) and restores it after, and holds a lock (`.git/convex-deploy.lock`) so overlapping runs wait instead of pushing out of order. **Raw `npx convex deploy` is banned.**
+- Deploy ONLY via `packages/convex/deploy.sh`. It fetches the `codecast-sh/codecast` remote (`scripts/convex-base-remote.sh` picks it: `$CONVEX_FRESHNESS_REMOTE`, else whichever remote fetches codecast-sh/codecast, else origin, so a fork clone's stale origin never passes), hard-fails if the tree is behind its main (naming the missing commits), moves the repo-root `.env.local` aside for the deploy (its `CONVEX_DEPLOYMENT=anonymous` pointer hijacks the CLI away from prod) and restores it after, and holds a lock (`.git/convex-deploy.lock`) so overlapping runs wait instead of pushing out of order. **Raw `npx convex deploy` is banned.**
 - The dev watcher pushes to prod the same way. It is `packages/convex/scripts/gated-push.ts` (behind `bun run dev`), never a raw `convex dev`: a push waits for 3s of quiet in `convex/`, refuses a tree behind origin/main, runs the whole-program typecheck, pushes once, and pushes again if files moved under it. A raw `convex dev` bundles the tree and typechecks the disk afterwards, so two saves seconds apart shipped a `ReferenceError` to prod on 2026-09-21. `dev.sh` refuses to start the pusher from a stale tree and prints the pull instruction (web keeps running; it starts automatically after the pull). Don't start it by hand from `packages/convex`.
 - A clean `git status` is NOT a freshness check — deploy only from a tree that is a superset of origin/main. If you're testing unpushed functions, push them early: any other superset deploy reverts whatever isn't on origin/main.
 
@@ -81,6 +87,7 @@ Most people use codecast through the app (web, desktop, phone), not the CLI. Use
 
 - **A screen is an app, not a document.** State lives in structure, numbers, color, grouping and a control's own state; each element's words fit a glance: a name, a value, a state. A sentence on a screen means the structure that should carry it is missing. Find that structure, or cut the sentence; reading belongs in a doc, a report or a message, never in a panel, a row, a cell or a dialog.
 - **Show the real thing, whole.** When a screen is about something (a conversation, a finding, a fix, a decision), the person can open that thing itself, complete, in one step. Summaries, truncated quotes and labels that name it without opening it are not a view of it.
+- **Every page about one thing has its own address and a Share button.** A task, plan, doc, conversation, call, replay, issue, run or any other object a person might send to someone opens at a URL that names it (and the moment or view inside it, when the page has one), and its header carries `ShareControl` (`components/ShareControl.tsx`), which copies that address and sends it to chat. A page drawn as a pane under another route shares the object's canonical path, never the address bar. `lib/__tests__/objectPageShare.guard.test.ts` maps every entity type to the file that draws its page and fails when that page drops the control or a new type has no entry.
 - **Every place that says something waits on the person lets them act on it right there.** A label, badge, count or step that says "you decide", "waiting", "for you" or "failing" with no way to act or open is a dead end, and a dead end is a bug.
 - **Nothing on a screen without a job.** Pills, chips, tiles, captions, legends, hint lines and explanatory copy each answer to the person's job or go. Explanatory copy is a last resort for something genuinely complex, never the fix for a control that misleads: change the control. Text written for another reader (an agent-facing manifest or tool description, a prompt, a full error, a route, an id, a CLI command) is data, kept behind the element that names it and opened on demand, never the label.
 - **A consequential press is never one bare click.** Anything that spends money, starts agents or runs, grants a capability, shares or publishes, ships or merges, or is hard to undo goes through the shared confirm flow (`components/consequential`), which shows in structure what starts, how much, at what cost, what stays with the person and how to stop it, and asks for a deliberate confirm. Turning such a thing off stays one press.
@@ -99,6 +106,14 @@ Most people use codecast through the app (web, desktop, phone), not the CLI. Use
 **Metro applies mobile's `@/` alias to every file it reads, shared web files included.** Inside `packages/web`, a file that mobile can reach must import by relative path: `@/lib/x` there means `packages/mobile/lib/x` on the phone, which either fails the export or binds to a different module. `packages/mobile/lib/bundleGraph.guard.test.ts` walks the native import graph the way Metro does, in seconds, and fails on an unresolvable alias, on an `@/` import in a reachable web file, and on any web route or desktop stage file that reaches the bundle.
 
 **Build simulator binaries with signing allowed.** A simulator build carries its entitlements in a `__TEXT,__entitlements` section of the binary. A build made with `CODE_SIGNING_ALLOWED=NO` has none, every keychain call fails ("A required entitlement isn't present"), and nobody can sign in on it. Check with `otool -s __TEXT __entitlements <App>.app/<App>`.
+
+## Render gallery (every transcript rendering in one conversation)
+
+`packages/web/lib/renderGallery.ts` is one conversation that holds a row of every kind a transcript draws: each user-row kind the classifier returns, markdown blocks and all four phone table layouts, every fence, references alone on a line, each tool family, every `cast` command card, failure banners, compaction progress, workflow events and system subtypes. Both apps draw it, so a renderer change is checked against everything at once, and web against mobile side by side.
+
+- **Look at it.** Open any conversation, then `bun packages/web/scripts/render-gallery.ts --web` (your cast browser tab) or `--mobile [metro port]` (the app on a simulator). The rows go into the local store only and never reach the server; `--clear` removes them. On a simulator, the store shots build (`packages/mobile/store-shots/relaunch.sh`) gives a fixture conversation to load it into.
+- **Keep it complete.** When a renderer learns something new (a row kind, fence, tool card, `cast` card, banner, system subtype), add its row to the gallery in the same change. `packages/web/lib/__tests__/renderGallery.test.ts` fails when the classifier, `renderFence`, the tool families, the `cast` card categories, the system subtypes either app checks, or the failure-banner kinds name something the gallery lacks; `packages/mobile/lib/markdown.test.ts` fails when its tables stop covering every phone layout. Fix the gallery, never the test.
+- **Build rows with the real producers.** Use a wire format's builder (`formatSessionMessage`, `formatDecisionAnswer`, the banner prefixes, …) when one exists, so the gallery follows the format when it changes.
 
 ## Store (inboxStore)
 
@@ -191,6 +206,26 @@ __navLog()                                  // audit trail of every view change 
 ```
 
 Raw `setState` writes to `currentSessionId`/`pendingNavigateId` are reverted by the view-motion guard (`store/viewNav.ts`): every change of the visible conversation must declare a source, and machine-initiated sources can't move the view mid-session. If a "random session jump" is ever reported, read `__navLog()` first — it names the writer.
+
+## Typing budget
+
+Typing in the composer stays as cheap as typing in a bare text field, with the
+cache a busy account holds (thousands of sessions). `packages/web/scripts/typing-guard.sh`
+holds the budget and runs before every ship that touches web, shared or platform
+code (`.codecast/workspace.toml`) and in CI: a keystroke into a box with text
+commits React once, writes nothing to the store, changes nothing in the DOM
+tree and reads no layout. React rewrites a controlled textarea's text node on
+every change, and on a page of `:has()` rules that re-styles the page (60 ms a
+key on a long transcript), so a typing box takes its ref from
+`useHeldTextareaRef` (`lib/holdTextareaTextNode.ts`). No store subscription
+compares a long string (a wake signature is a digest: `makeCollectionSig`,
+never the rows spelled out); a write nothing reads
+re-renders nothing; list rows run no infinite animation (one pulsing dot per
+running agent re-layers the page every frame); transcript rows are not
+compositor layers; a typed key that matches no shortcut never queries the DOM.
+Background bulk work (a coalesced inbox apply, a coarse clock tick) waits for a
+pause in typing through `lib/inputQuiet.ts`. When the guard fails, fix the cost
+it names; never loosen the budget to get past it.
 
 ## Prompt evals (`evals`)
 

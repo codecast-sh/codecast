@@ -7,10 +7,10 @@ onward.
 
 ## LW1. One app over the process
 
-`/line` is the app. A project is a filter on it, never a line of its own:
+`/flows` is the app. A project is a filter on it, never a line of its own:
 every project's problems run through the same processes (the graphs that
 exist: codecast's line, and a product's own such as Union's AgentWatch).
-`/line/<project>` opens `/line?project=<project>`, and a project's Line tab
+`/line/<project>` (an address from before) opens `/flows?project=<project>`, and a project's Flow tab
 draws the same app pinned to that project.
 
 The header holds the process picker (each graph with how many runs it has),
@@ -40,7 +40,7 @@ The left nav opens six views, on keys 1 to 6:
   what Retry does.
 - **Sources**: where problems come from. Each source with what it filed, and
   its findings; a finding opens its problem.
-- **Problems**, the home (`/line` opens here): a strip of the fixes waiting
+- **Problems**, the home (`/flows` opens here): a strip of the fixes waiting
   for you (into the Inbox), then one chart of every problem's findings over
   24h, 7d or 30d, stacked by problem (the busiest six colored, the rest gray),
   what came back after a close hatched red, and closes and shipped fixes
@@ -70,6 +70,10 @@ The left nav opens six views, on keys 1 to 6:
   weight by how often runs took them, a run's path lit with step numbers;
   Essence and All steps). Notebook reads it as one calm document, a step at a
   time: its job, where it sends work, its runs, its prompt, improve it.
+- **Flows**: the team's pool of flows a change can run through, lines and
+  segments, each with its path and its runs; one opens drawn, with what it is
+  made of, what it is part of, and the changes that ran through it
+  (docs/architecture/flows.md FL6).
 - **Chat**: a conversation with the line. Replies carry live widgets, not
   walls of text.
 
@@ -116,7 +120,7 @@ diff or a before/after table, live and actionable.
 
 - **Edit a prompt**: writes the prompt file the graph names, in the repo that
   holds the graph, through the machine that published it (the line edit path,
-  generalized from `.codecast/line/` to any published graph). Every save is a
+  generalized from a repo's `<repo>/.codecast/line/` to any published graph). Every save is a
   version of the step.
 - **Try**: runs the edited step on chosen past cases in a sandbox that refuses
   writes, on the publishing machine: the case's recorded input with the edit
