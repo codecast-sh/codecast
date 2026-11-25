@@ -8,7 +8,7 @@ final class StatusOverlay: NSVisualEffectView {
         material = .windowBackground
         blendingMode = .withinWindow
 
-        let icon = NSImageView(image: NSApp.applicationIconImage ?? NSImage())
+        let icon = FullColorImageView(image: StatusOverlay.appIcon())
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.widthAnchor.constraint(equalToConstant: 64).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 64).isActive = true
@@ -46,6 +46,19 @@ final class StatusOverlay: NSVisualEffectView {
 
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
+    /// The app's own icon in color: the bundle's app.icns, else what Finder
+    /// shows for the bundle.
+    static func appIcon() -> NSImage {
+        let image = Bundle.main.image(forResource: "app") ?? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+        image.isTemplate = false
+        return image
+    }
+
     // Swallow clicks so the page underneath cannot be used.
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) ?? self }
+}
+
+/// An image view the vibrant overlay does not tint: it draws the icon as is.
+final class FullColorImageView: NSImageView {
+    override var allowsVibrancy: Bool { false }
 }

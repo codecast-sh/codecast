@@ -33,7 +33,7 @@ export function PermissionToggles({ rows, platform, onFlip, highlight, dense, id
             <span className="min-w-0 flex-1">
               <span id={id} className={`flex items-center gap-1.5 text-[13px] ${full && !block ? "font-semibold text-sol-orange" : block ? "text-sol-text-dim" : "text-sol-text"}`}>
                 {full && <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden />}
-                <span className="truncate">{permissionLabel(perm)}</span>
+                <span className="truncate">{permissionLabel(perm, platform)}</span>
                 {highlight?.has(perm) && <span className="rounded-sm bg-sol-blue/15 px-1 text-mark font-semibold text-sol-blue" data-permission-new>New</span>}
               </span>
               <span className={`block truncate text-meta ${full && !block ? "text-sol-orange/80" : "text-sol-text-muted"}`}>{permissionEffect(perm, platform)}</span>
