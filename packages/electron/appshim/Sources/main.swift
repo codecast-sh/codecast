@@ -13,6 +13,11 @@ struct ShimConfig {
     /// The Codecast version that wrote or last re-sealed this bundle.
     let hostVersion: String
     let windowSize: NSSize
+    /// The manifest's window.minWidth / minHeight; zero leaves AppKit's minimum.
+    let minSize: NSSize
+    let resizable: Bool
+    /// window.titleBar "hidden": the page runs under a transparent title bar.
+    let titleBarHidden: Bool
     let traySize: NSSize
 
     static func load(_ info: [String: Any] = Bundle.main.infoDictionary ?? [:]) -> ShimConfig {
@@ -32,6 +37,9 @@ struct ShimConfig {
             pageUrl: page, socketPath: socket,
             hostVersion: info["CodecastHostVersion"] as? String ?? "0",
             windowSize: size("CodecastWindowWidth", "CodecastWindowHeight", 1000, 720),
+            minSize: size("CodecastMinWidth", "CodecastMinHeight", 0, 0),
+            resizable: (info["CodecastResizable"] as? NSNumber)?.boolValue ?? true,
+            titleBarHidden: info["CodecastTitleBar"] as? String == "hidden",
             traySize: size("CodecastTrayWidth", "CodecastTrayHeight", 360, 480))
     }
 
@@ -67,6 +75,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     var loadedVersion: [String: Int] = [:]
     var hostState: HostState = .ready
     var statusView: StatusOverlay?
+    /// Under a hidden title bar: the strip at the top that moves the window.
+    var dragStrip: DragStrip?
     lazy var clientScript: String? = Bundle.main.url(forResource: "client", withExtension: "js")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
 
@@ -110,10 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         installDebugSignals()
 
         webView = makeWebView(surface: "window")
-        window = NSWindow(contentRect: NSRect(origin: .zero, size: config.windowSize),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = config.name
-        window.contentView = webView
+        makeWindow()
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.center()
@@ -123,6 +130,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         NSApp.activate(ignoringOtherApps: true)
         if hostInstalled { engine.connect() } else { setHostState(.missing) }
         shimLog("ready \(config.slug) pid=\(getpid())")
+    }
+
+    /// The app's window from the manifest's window options: its size, minimum
+    /// size and resizability, and with titleBar "hidden" a transparent title
+    /// bar over the page with the traffic lights kept. WKWebView ignores
+    /// `-webkit-app-region`, so under a hidden title bar a 28 px strip across
+    /// the top (DragStrip, above the page) moves the window and zooms it on a
+    /// double click; the page keeps that band free of controls.
+    func makeWindow() {
+        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
+        if config.resizable { style.insert(.resizable) }
+        if config.titleBarHidden { style.insert(.fullSizeContentView) }
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: config.windowSize),
+                          styleMask: style, backing: .buffered, defer: false)
+        window.title = config.name
+        if config.minSize.width > 0 || config.minSize.height > 0 {
+            window.contentMinSize = NSSize(width: max(config.minSize.width, 1), height: max(config.minSize.height, 1))
+        }
+        let content = NSView(frame: NSRect(origin: .zero, size: config.windowSize))
+        webView.frame = content.bounds
+        webView.autoresizingMask = [.width, .height]
+        content.addSubview(webView)
+        if config.titleBarHidden {
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            let strip = DragStrip(frame: NSRect(x: 0, y: content.bounds.height - DragStrip.height,
+                                                width: content.bounds.width, height: DragStrip.height))
+            strip.autoresizingMask = [.width, .minYMargin]
+            content.addSubview(strip)
+            dragStrip = strip
+        }
+        window.contentView = content
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -158,7 +197,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let overlay = StatusOverlay(state: state, appName: config.name, target: self, action: #selector(statusAction))
         overlay.frame = content.bounds
         overlay.autoresizingMask = [.width, .height]
-        content.addSubview(overlay)
+        // Under the drag strip, so a covered window still moves.
+        content.addSubview(overlay, positioned: .below, relativeTo: dragStrip)
         statusView = overlay
     }
 
@@ -575,6 +615,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             .separator(),
             item("Quit \(name)", #selector(NSApplication.terminate(_:)), "q"),
         ])
+        // AppKit's own Start Dictation and Emoji & Symbols are turned off (main,
+        // below): it appends them on several passes after launch and repeats
+        // them each time. These two are the only copies.
         _ = submenu("Edit", [
             item("Undo", Selector(("undo:")), "z"),
             item("Redo", Selector(("redo:")), "z", [.command, .shift]),
@@ -583,6 +626,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             item("Copy", #selector(NSText.copy(_:)), "c"),
             item("Paste", #selector(NSText.paste(_:)), "v"),
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
+            .separator(),
+            item("Start Dictation…", Selector(("startDictation:"))),
+            item("Emoji & Symbols", #selector(NSApplication.orderFrontCharacterPalette(_:)), " ", [.command, .control]),
         ])
         let reload = item("Reload", #selector(reloadPage), "r")
         reload.target = self
@@ -607,7 +653,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     /// Asks once here, then Codecast removes the bundle, its data and its
-    /// record; this process quits so nothing writes the data back.
+    /// record and replies when that finished. Meanwhile the window and menu
+    /// bar item are hidden; on ok this process exits at once (no state saved
+    /// on the way out, and Codecast sweeps the data again after it is gone),
+    /// and on a failure the window comes back with the reason in an alert.
     @objc func uninstallApp() {
         let alert = NSAlert()
         alert.messageText = "Uninstall \(config.name)?"
@@ -616,20 +665,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         alert.addButton(withTitle: "Uninstall")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        engine.hostCall("uninstall") { reply in
+        window.isRestorable = false
+        window.orderOut(nil)
+        popover.close()
+        statusItem?.isVisible = false
+        engine.hostCall("uninstall") { [weak self] reply in
+            guard let self else { return }
             if reply["ok"] as? Bool == true {
-                NSApp.terminate(nil)
-                return
+                shimLog("uninstalled")
+                exit(0)
             }
+            let message = reply["message"] as? String ?? "Codecast did not answer."
+            shimLog("uninstall failed: \(message)")
+            self.statusItem?.isVisible = true
+            self.showWindow()
             let failed = NSAlert()
             failed.messageText = "Couldn't uninstall \(self.config.name)"
-            failed.informativeText = reply["message"] as? String ?? "Codecast did not answer."
-            failed.runModal()
+            failed.informativeText = message
+            failed.alertStyle = .warning
+            failed.beginSheetModal(for: self.window)
         }
     }
 }
 
 signal(SIGPIPE, SIG_IGN)
+// AppKit's automatic Edit menu items, replaced by buildMenu's own (see there).
+UserDefaults.standard.register(defaults: ["NSDisabledDictationMenuItem": true, "NSDisabledCharacterPaletteMenuItem": true])
 let app = NSApplication.shared
 let delegate = MainActor.assumeIsolated { AppDelegate(config: ShimConfig.load()) }
 app.delegate = delegate
