@@ -52,8 +52,10 @@ with no `app` block installs with the defaults.
 - **`tray.icon`**: a monochrome PNG used as a macOS template image. Without
   one, a dot is drawn from the app icon.
 - **`titleBar`**: `default` or `hidden`. With `hidden` the page draws its own
-  title bar and marks drag regions with `-webkit-app-region: drag`. On macOS
-  the traffic lights stay.
+  title bar. On Windows it marks drag regions with `-webkit-app-region: drag`.
+  On macOS the traffic lights stay, and since `WKWebView` ignores that CSS,
+  the top 28 px of the window is a drag strip over the page instead; the page
+  keeps that band free of controls.
 - **`permissions`**: what the app will ask for. The install sheet shows them
   up front. An app can still ask later through `cast.app.permissions.request`.
 - Each published version records the parsed manifest (`artifact_versions.app`)
@@ -137,7 +139,7 @@ is `convex/lib/appIcon.ts`.
 | Tier | Grant | What it allows |
 |---|---|---|
 | Default | always | Everything a browser tab can do, plus `cast.app.window.*`, `cast.app.badge`, `cast.app.info`, `cast.app.permissions.*`, `cast.app.on(...)` |
-| App permission | each granted separately | `notifications`: native notifications under the app's name and icon. `menu-bar`: a menu bar (macOS) or tray (Windows) item with a popover. `shortcuts`: global shortcuts, which need at least two modifiers and are ignored while the screen is locked. `overlay`: always on top, visible on all workspaces, click-through. `agent`: ask the person's agent a question (runs as them and counts toward their usage). `login`: open at login. |
+| App permission | each granted separately | `notifications`: native notifications under the app's name and icon. `menu-bar`: a menu bar (macOS) or tray (Windows) item with a popover. `shortcuts`: global shortcuts, which need at least two modifiers and are ignored while the screen is locked. `overlay`: always on top, visible on all workspaces, click-through. `agent`: ask the person's agent a question (runs as them through their `cast exec --permission-mode default`, from their home directory, with a first line naming the app; the agent gets no tool that needs approval, so it can answer but cannot run commands or edit files; at most 5 minutes; counts toward their usage). `login`: open at login. |
 | Full access | `full-access` | `cast.app.fs.*` (read, write, list, stat, remove, watch, anywhere the person can reach), `cast.app.process.run` (run a program with args, cwd, env and a timeout; returns exit code, stdout and stderr), `cast.app.shell.open` (open a path or URL with its default app) |
 
 Rules:
@@ -187,6 +189,7 @@ so on) alone.
 
 ```js
 cast.app.info()                       // {slug, name, version, surface: "window"|"tray", platform, grants, requested}
+                                      //   + on macOS {notifications, notificationSettingsUrl}
 cast.app.permissions.request(["notifications"])  // shows the host's consent sheet; resolves to the new grants
 cast.app.notify({title, body, tag, silent})      // click focuses the app; fires cast.app.on("notification-click", {tag})
 cast.app.tray.set({title, tooltip, badge})       // shows the item; clicking it opens the popover (the same page at surface "tray")
@@ -278,7 +281,11 @@ implement the same adapter interface, documented at the top of
 - Navigation is locked to `https://a.codecast.sh/<slug>` and paths under it.
   Everything else opens in the default browser.
 - Notifications are toasts shown through the app's AUMID, so they carry the
-  app's name and icon.
+  app's name and icon. Each app shows one toast at a time (one PowerShell process),
+  keeps at most three waiting (the oldest is dropped), and may call
+  `notify` at most ten times a minute; past that the call fails with
+  "too many notifications". A toast process still alive after 45 seconds
+  is killed so the next one can show.
 - The tray item is an Electron `Tray` with the app's icon. Its popover is a
   frameless window anchored to the tray.
 
@@ -290,7 +297,12 @@ implement the same adapter interface, documented at the top of
   - a generated `Info.plist` with `CodecastAppSlug` and `CodecastHostBundleId`,
     plus optional `CodecastPageUrl` (defaults to `https://a.codecast.sh/<slug>`),
     `CodecastSocketPath` (defaults to `<userData>/apps.sock`),
-    `CodecastWindowWidth`/`Height` and `CodecastTrayWidth`/`Height`;
+    `CodecastHostVersion` and `CodecastSealKey` (what re-sealing compares),
+    `CodecastTrayWidth`/`Height`, and the manifest's window options:
+    `CodecastWindowWidth`/`Height`, `CodecastMinWidth`/`MinHeight`,
+    `CodecastResizable` (a boolean) and `CodecastTitleBar` (`default` or
+    `hidden`). An option the manifest leaves out has no key, and the shim uses
+    its default;
   - a generated `app.icns`;
   - `Resources/client.js`, the page client (`protocol.clientSource()`), which
     the shim injects at document start in the main frame.
@@ -300,17 +312,62 @@ implement the same adapter interface, documented at the top of
 - The bundle is sealed ad hoc at install time and registered with Launch
   Services. Files Codecast writes carry no quarantine flag.
 - The shim owns its process. That gives it its own Dock tile, Cmd-Tab entry,
-  menu bar (About, Hide, Quit, Edit, Window), and notifications through
-  `UNUserNotificationCenter` under its own bundle id. It also owns its tray
-  item (`NSStatusItem` with an `NSPopover`), its global shortcuts and its
-  window level.
+  menu bar (About, Settings…, Show in Codecast, Uninstall, Services, Hide,
+  Quit; File > Close Window; Edit; View > Reload Page, Actual Size, Zoom In,
+  Zoom Out, Enter Full Screen; Window), a Dock menu with Show in Codecast,
+  and notifications through `UNUserNotificationCenter` under its own
+  bundle id. It also owns its tray item (`NSStatusItem` with an `NSPopover`),
+  its global shortcuts and its window level. The Edit menu carries its own
+  Start Dictation and Emoji & Symbols, with AppKit's automatic copies turned
+  off (`NSDisabledDictationMenuItem`, `NSDisabledCharacterPaletteMenuItem`),
+  because AppKit appends those on several passes after launch and repeats them.
+- Settings… (Cmd-,) opens Codecast's Settings > Installed apps on this app
+  through `codecast://open/settings/installed-apps?app=<slug>`, which also
+  starts Codecast when it is not running. About shows the app's name and
+  icon, the page version it loaded, the page's address without its query (the
+  gate keys) and "Made with Codecast". Page zoom (Cmd-+, Cmd--, Cmd-0) is kept
+  per app. Window tabbing is off.
+- The first launch centers the window on the screen under the pointer; after
+  that it opens where it was left (the frame autosave), unless that place is
+  on no screen. Until the page paints, the web view is transparent over the
+  window's background, which is the color the page had last time (WebKit's
+  theme color, else its background, kept in the app's preferences) and the
+  system window color the first time, so the window never flashes white.
+  When that color suits the system's light or dark look, the title bar wears
+  it too.
+- When the page itself does not load, the window is covered the same way:
+  "You're offline" when this Mac has no connection, "The page didn't load"
+  otherwise, with Try Again. The shim retries every 4 seconds and when the
+  app comes forward, and the cover goes once the page loads. Codecast's own
+  state (not installed, not running, signed out) takes the cover first.
+- The tray popover is the manifest's tray size, closes on a click outside it
+  or Esc, and its window is a non-activating panel, so it takes the keyboard
+  without bringing the app's main window forward.
+- The window follows the manifest's window options: its size, minimum size
+  and resizability. With `titleBar: "hidden"` the page fills the window under
+  a transparent title bar (`fullSizeContentView`, no title), the traffic
+  lights stay, and a 28 px strip across the top moves the window and zooms it
+  on a double click.
+- The shim sets `applicationNameForUserAgent`, so WebKit's own user agent
+  ends in ` CodecastApp/<CodecastHostVersion> (<slug>)` on every request,
+  the document's included.
 - The shim renders the page in a `WKWebView`. It reaches the engine in
   Codecast's main process over a Unix socket at
   `<userData>/apps.sock` (mode 0600, newline-delimited JSON,
   `protocol.serveSocket`). It sends
   `{app, frame: {version, surface}, msg: {id, module, method, args}}` and
   reads the reply envelope; host events arrive as `{event, data}` lines on
-  the same connection. For what the shim owns (notifications, tray,
+  the same connection. The shim's own requests go as
+  `{app, host: <action>, data, msg: {id}}`, a shape only the shim builds (the
+  page reaches the socket only through calls the shim wraps in the first
+  envelope). The actions are `report` (notification authorization, the
+  window's frame, which Codecast centers the consent sheet on, and that the
+  app came forward), `open-in-codecast`, and `uninstall`. Three host events
+  stay with the shim and never reach the page: `host-state` `{signedIn}`
+  (sent when it connects and whenever sign-in changes; signed out covers the
+  page), `host-reload` (after a new version's `version` event), and
+  `host-quit` (Codecast is uninstalling the app and removes its data once the
+  process is gone). For what the shim owns (notifications, tray,
   shortcuts, window, badge) it asks the engine, then performs the OS action
   itself when the engine allows it. Files, programs, `agent.ask` and consent
   run in Codecast's main process.
@@ -331,9 +388,22 @@ implement the same adapter interface, documented at the top of
   `app.info` at once, because the host learns which app a connection belongs
   to only from its first message, and hands the page a `grants` event with
   the reply's `grants` and `version`. With Codecast signed out, it says so and offers to open Codecast.
+  That cover, like "isn't running" and "isn't installed", shows the app's
+  own icon in color, one line, and the one button that fixes it.
+- `app.info` gains two fields only the shim knows: `notifications`, macOS's
+  answer for this bundle (`not-determined`, `denied`, `authorized`,
+  `provisional` or `ephemeral`), and `notificationSettingsUrl`, the
+  Notifications pane of System Settings opened at this app.
+- Uninstall from the app's own menu asks once in a native alert, hides the
+  window and asks Codecast, which removes the bundle, data and record and
+  replies when that is done. On success the shim exits at once, and Codecast
+  removes the data again once the process is gone, in case it wrote any on
+  the way out. On a failure the window comes back with the reason in an
+  alert.
 - When Codecast updates, every installed bundle gets the new shim binary and
   page client and is re-sealed on Codecast's next launch, before any app
-  connects.
+  connects. A bundle whose window keys no longer match its app's manifest is
+  rewritten and re-sealed at the same point.
 - macOS keeps each app's data under its bundle id, outside the bundle:
   `~/Library/WebKit/<id>`, `Caches/<id>`, `HTTPStorages/<id>`, `Saved
   Application State/<id>.savedState` and its preferences, which hold the window
@@ -352,7 +422,8 @@ An installed app is the page itself, not the page inside codecast's chrome.
 
 - **Who the server serves as a host.** Both hosts send a user agent that
   ends in ` CodecastApp/<desktop version> (<slug>)`: Electron through the
-  partition's `setUserAgent`, the shim through `WKWebView.customUserAgent`. A
+  partition's `setUserAgent`, the shim through
+  `WKWebViewConfiguration.applicationNameForUserAgent`. A
   web page cannot set the user agent of a navigation or a frame, so a
   browser never gets the host response. The edge
   (`infra/artifact-edge/worker.js`) bypasses its cache for that user agent.
@@ -394,15 +465,24 @@ app. `packages/web/lib/desktop.ts` wraps it as `desktopApps()`, which returns
 null elsewhere.
 
 ```ts
-apps.list(): Promise<InstalledApp[]>          // {slug, name, iconUrl, version, grantedVersion, grants, requested, needsReview, platform}
+apps.list(): Promise<InstalledApp[]>          // {slug, name, iconUrl, version, grantedVersion, grants, requested, needsReview, platform, gate}
+                                              //   + on macOS {running, notifications, notificationSettingsUrl}
 apps.install(info: AppInfo): Promise<void>    // opens the install sheet for that page; resolves when the sheet closes
 apps.open(slug): Promise<void>
 apps.uninstall(slug): Promise<void>
 apps.setGrants(slug, grants: string[]): Promise<void>  // for the current version
 apps.facts(slug, info: AppInfo): void         // the facts feed above
-apps.onChange(cb: (apps: InstalledApp[]) => void): () => void
+apps.setSignedIn(signedIn: boolean): void     // Codecast's sign-in, whenever it changes
+apps.onChange(cb: (apps: InstalledApp[]) => void): () => void  // also fires when a shim connects, leaves or reports
 apps.consent: { get(id): Promise<ConsentRequest>, answer(id, {approve, grants}): Promise<void> }
 ```
+
+`gate` holds the install's `k`, `e` and `m`, so the facts feed can read a
+gated page; the identity token stays in main. Main keeps the last
+`setSignedIn` value in `settings.json` (`installedAppsSignedIn`; a computer
+that never heard counts as signed in). While it is false every app covers its
+page with "Codecast is signed out" and an Open Codecast control: the shim's
+own overlay on macOS, a cover page in the app window on the Electron host.
 
 **The consent sheet is one web route** in codecast, `/apps/consent/<id>`,
 shown in a small, focused shell window that main opens over the app asking
@@ -414,10 +494,20 @@ macOS beyond Codecast's). The same route serves all three moments: install,
 It renders with the shared consequential flow and answers through
 `apps.consent.answer`. Closing the window counts as a refusal: `denied` for
 a request, nothing installed for an install.
+The window is as tall as the sheet: the route reports its natural height with
+`apps.consent.resize(id, height)`, and main sets that content height, clamped
+to the display's work area (the footer stays pinned while the rest scrolls),
+keeps it centered on the asking app, and shows the window on that first
+report (or after 400 ms for a route that never reports).
 
 `codecast://install/<slug>?k=…&m=…` (from a browser or `cast publish install`)
 makes main ask the shell web app for `appInfo` (the web app handles the deep
 link, fetches the info signed in, and calls `apps.install`).
+`codecast://uninstall/<slug>` is answered in main: Codecast asks with a
+native dialog ("Uninstall Vitals?", Uninstall or Cancel) and uninstalls on
+Uninstall. A link that arrives while Codecast starts waits for the host;
+a repeat link for a slug whose dialog is open is ignored, and a link whose
+path is not a plain slug is refused.
 - An app works only while Codecast is installed and signed in. Uninstalling
   removes the bundle or shortcut, the partition's storage and the registry
   record. It never touches the page's shared state.
@@ -440,6 +530,9 @@ link, fetches the info signed in, and calls `apps.install`).
 - **Settings > Installed apps** lists every app with its icon, version, grants
   (each a toggle), Open, and Uninstall. A pending re-ask shows as a "Review"
   state on its row.
+- A `codecast://uninstall/<slug>` link (from a browser, or
+  `cast publish uninstall`) asks on the desktop with a native "Uninstall
+  <Name>?" dialog before anything is removed.
 - Agents use `cast publish install|uninstall|apps <target>`. Install opens the
   same sheet on the person's desktop, so an agent can never grant a
   permission.

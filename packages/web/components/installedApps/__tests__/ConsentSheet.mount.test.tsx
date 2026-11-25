@@ -80,7 +80,10 @@ test("install: full access the team does not allow is locked with the reason, an
   try {
     const full = q('[data-permission="full-access"]')!;
     assert.equal(full.dataset.permissionBlock, "Off for your team");
-    assert.equal(full.querySelector("[role=switch]"), null, "no switch to press");
+    assert.match(full.querySelector("[data-permission-reason]")!.textContent!, /Off for your team/);
+    const locked = full.querySelector("[role=switch]") as HTMLButtonElement;
+    assert.equal(locked.disabled, true, "the switch is locked off");
+    assert.equal(locked.getAttribute("aria-checked"), "false");
     await React.act(async () => q("[data-switch-cancel]")!.click());
     assert.deepEqual(answers, [{ approve: false, grants: [] }]);
   } finally {

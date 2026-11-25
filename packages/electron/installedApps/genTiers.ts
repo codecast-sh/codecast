@@ -29,6 +29,8 @@ const METHODS: Record<string, string> = {
   "shortcuts.register": "shortcuts",
   "shortcuts.unregister": "shortcuts",
   "window.setAlwaysOnTop": "overlay",
+  "window.setVisibleOnAllWorkspaces": "overlay",
+  "window.setIgnoreMouseEvents": "overlay",
   "agent.ask": "agent",
   "login.set": "login",
   "fs.readText": "full-access",
