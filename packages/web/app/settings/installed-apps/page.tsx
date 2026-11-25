@@ -18,6 +18,7 @@ import { AppIcon } from "../../../components/installedApps/AppIcon";
 import { PermissionToggles } from "../../../components/installedApps/PermissionToggles";
 import { ConsentSheet } from "../../../components/installedApps/ConsentSheet";
 import { DESKTOP_DOWNLOADS } from "../../../lib/nativeApps";
+import { openExternalUrl } from "../../../lib/desktop";
 import { useDesktopApps, useInstalledApps } from "../../../hooks/useInstalledApps";
 import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
 import { useInboxStore } from "../../../store/inboxStore";
@@ -97,10 +98,20 @@ function AppRow({ app: a, bridge }: { app: InstalledApp; bridge: DesktopAppsBrid
         <AppIcon src={a.iconUrl} name={a.name} size={40} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-sm font-medium text-sol-text">{a.name}</span>
-          <span className="flex min-w-0 items-center gap-2 text-meta">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-meta [&>*]:whitespace-nowrap">
             <span className="tabular-nums text-sol-text-dim">v{a.version}</span>
             <span className={`rounded-sm px-1.5 py-px font-medium ${STATE_TONE[state]}`} data-installed-state-label>{INSTALLED_APP_STATE_LABEL[state]}</span>
             {state === "review" && <span className="tabular-nums text-sol-text-dim">granted for v{a.grantedVersion}</span>}
+            {notificationsBlocked(a) && (
+              <button
+                type="button"
+                className="rounded-sm bg-sol-red/12 px-1.5 py-px font-medium text-sol-red hover:bg-sol-red/20"
+                onClick={() => openExternalUrl(a.notificationSettingsUrl!)}
+                data-installed-notifications-off
+              >
+                Notifications off in macOS
+              </button>
+            )}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -144,6 +155,11 @@ function AppRow({ app: a, bridge }: { app: InstalledApp; bridge: DesktopAppsBrid
       )}
     </li>
   );
+}
+
+/** Granted in Codecast but refused by macOS: the grant does nothing until the person turns it on there. */
+function notificationsBlocked(a: InstalledApp): boolean {
+  return a.grants.includes("notifications") && a.notifications === "denied" && !!a.notificationSettingsUrl;
 }
 
 /** No apps yet: where installing starts, drawn as the menu entry itself, and the way to the pages. */

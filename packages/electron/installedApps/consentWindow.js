@@ -4,6 +4,10 @@
 // it in a small focused shell window centered over the app asking, the route
 // reads its request with apps.consent.get(id) and answers with
 // apps.consent.answer(id, {approve, grants}). Closing the window is a refusal.
+// The route reports its natural height with apps.consent.resize(id, height):
+// the window takes that content height, never taller than the work area, and
+// stays centered over the app asking. It shows on the first report (or after a
+// short wait, for a route that never reports), so it never jumps on screen.
 //
 // createConsentWindows({createWindow, url, display})
 //   createWindow(options) -> a BrowserWindow built as a shell window (the
@@ -19,6 +23,10 @@
 const crypto = require("node:crypto");
 
 const SIZE = { width: 460, height: 620 };
+/** The shortest sheet: a header, one row and the footer. */
+const MIN_HEIGHT = 240;
+/** How long a window waits for the route's first height before showing anyway. */
+const SHOW_FALLBACK_MS = 400;
 
 /** Where a window of `size` sits centered on `anchor`, kept inside `area`. */
 function centeredOn(anchor, size, area) {
@@ -32,6 +40,18 @@ function centeredOn(anchor, size, area) {
   return { x, y };
 }
 
+/**
+ * Where a consent window of `height` content pixels goes: the content height
+ * clamped to [MIN_HEIGHT, what fits the work area under the window's own
+ * chrome], and the outer frame centered on `anchor` inside `area`.
+ */
+function fitConsent({ height, width, chrome = 0, anchor, area }) {
+  const room = area ? area.height - chrome : Infinity;
+  const contentHeight = Math.max(Math.min(MIN_HEIGHT, room), Math.min(Math.ceil(height), room));
+  const { x, y } = centeredOn(anchor, { width, height: contentHeight + chrome }, area);
+  return { contentHeight, x, y };
+}
+
 const uniq = (list) => [...new Set(Array.isArray(list) ? list.filter((p) => typeof p === "string") : [])];
 
 function createConsentWindows({ createWindow, url, display, newId = () => crypto.randomBytes(9).toString("base64url") }) {
@@ -41,11 +61,21 @@ function createConsentWindows({ createWindow, url, display, newId = () => crypto
     const entry = pending.get(id);
     if (!entry) return false;
     pending.delete(id);
+    clearTimeout(entry.fallback);
     entry.resolve(answer);
     // Closed on the next turn, so the route's own answer() call gets its reply.
     const win = entry.win;
     if (win && !win.isDestroyed()) setTimeout(() => !win.isDestroyed() && win.close(), 0);
     return true;
+  }
+
+  function reveal(entry) {
+    clearTimeout(entry.fallback);
+    const win = entry.win;
+    if (entry.shown || !win || win.isDestroyed()) return;
+    entry.shown = true;
+    win.show();
+    win.focus();
   }
 
   /**
@@ -74,11 +104,13 @@ function createConsentWindows({ createWindow, url, display, newId = () => crypto
     const entry = { request: full, resolve, win: null, key, promise };
     pending.set(id, entry);
 
-    const { x, y } = centeredOn(anchor, SIZE, display(anchor));
+    const area = display(anchor);
+    const { x, y } = centeredOn(anchor, SIZE, area);
     const win = createWindow({
       ...SIZE,
       x,
       y,
+      useContentSize: true,
       show: false,
       resizable: false,
       minimizable: false,
@@ -88,11 +120,10 @@ function createConsentWindows({ createWindow, url, display, newId = () => crypto
       alwaysOnTop: true,
       title: request.info && request.info.app ? request.info.app.name : "Install app",
     });
-    entry.win = win;
+    Object.assign(entry, { win, anchor, area, shown: false, fallback: null });
     win.setAlwaysOnTop(true, "floating");
     win.once("ready-to-show", () => {
-      win.show();
-      win.focus();
+      entry.fallback = setTimeout(() => reveal(entry), SHOW_FALLBACK_MS);
     });
     // Closing it any way at all is a refusal.
     win.on("closed", () => settle(id, null));
@@ -111,6 +142,19 @@ function createConsentWindows({ createWindow, url, display, newId = () => crypto
       if (!answer || answer.approve !== true) return settle(id, null);
       return settle(id, { grants: uniq(answer.grants) });
     },
+    /** The route's natural content height: the window fits it, centered over the asking app, and shows. */
+    resize(id, height) {
+      const entry = pending.get(id);
+      const win = entry && entry.win;
+      if (!win || win.isDestroyed() || !Number.isFinite(height) || height <= 0) return false;
+      const outer = win.getBounds();
+      const chrome = Math.max(0, outer.height - win.getContentBounds().height);
+      const fit = fitConsent({ height, width: outer.width, chrome, anchor: entry.anchor, area: entry.area });
+      win.setContentSize(win.getContentBounds().width, fit.contentHeight);
+      win.setPosition(fit.x, fit.y);
+      reveal(entry);
+      return true;
+    },
     /** Refuses everything open (the app quitting, or the asking app going away). */
     cancelAll(slug) {
       for (const [id, entry] of [...pending]) if (!slug || entry.key.startsWith(`${slug}:`)) settle(id, null);
@@ -119,4 +163,4 @@ function createConsentWindows({ createWindow, url, display, newId = () => crypto
   };
 }
 
-module.exports = { createConsentWindows, centeredOn, CONSENT_SIZE: SIZE };
+module.exports = { createConsentWindows, centeredOn, fitConsent, CONSENT_SIZE: SIZE, CONSENT_MIN_HEIGHT: MIN_HEIGHT };
