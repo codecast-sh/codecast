@@ -16,7 +16,7 @@ import { RunFallbackLine } from "./RunFallbackLine";
 import { DecisionOptionList, RecommendedMark } from "./DecisionOptionList";
 import { DecisionDiscussion } from "./DecisionDiscussion";
 import { DecisionBody, DecisionFacts, DecisionLadder, DecisionReport, LeadRecommendation } from "./DecisionSections";
-import { GateRunChip } from "./DecisionCompactCard";
+import { FlowContext } from "../FlowContext";
 import { DeployedIn } from "../line/widgets/DeployedIn";
 import { OriginTrail } from "../line/widgets/OriginTrail";
 import "../line/workspace/workspace.css";
@@ -109,14 +109,14 @@ function DocumentBody({ decision, detail, answerable, pager }: { decision: Sessi
             )}
             <span>{!outcome && !banner && "· "}asked {formatTimeAgo(decision.created_at, now)}</span>
             {decision.resolved_at && !outcome && !banner && <span>· resolved {formatTimeAgo(decision.resolved_at, now)}</span>}
-            {/* A gate on the line (the-line.md L4): the run this question pauses. */}
-            {decision.workflow_run_id && <GateRunChip runId={decision.workflow_run_id} nodeId={decision.gate_node_id} />}
             {/* A line card answered Ship: the deploy that put its fix live (deploys.md). */}
             {decision.workflow_run_id && decision.status === "answered" && <DeployedIn taskId={decision.task_id} />}
             {/* The id is for citing, so it trails the line. */}
             <span className="font-mono opacity-70">{decision.short_id ?? "decision"}</span>
             <ShareControl label="decision" path={`/decisions/${decision.short_id ?? decision._id}`} publicShare={{ kind: "decision", id: decision._id, token: (decision as any).share_token }} className="ml-auto" />
           </div>
+          {/* A gate on a flow: the whole flow around the station that asks, every station one click away. */}
+          {decision.workflow_run_id && <FlowContext runId={decision.workflow_run_id} focus={{ decisionId: decision._id, nodeId: decision.gate_node_id }} className="mt-3" />}
           {/* A change card leads with what changed, and its cause and goal under
               it, so the first line says what and the second says why. */}
           {decision.card ? <ChangeCardHeadline card={decision.card} question={decision.question} questionFirst className="mt-3" /> : (
