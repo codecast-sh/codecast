@@ -47,7 +47,7 @@ describe("asking about a stuck checkout from the page", () => {
     sent.length = 0;
     expect(await askCheckoutCore(ctx, ME as any, id, "conv_1")).toEqual({ told: 1 });
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ userId: ME, to: "conv_1", intent: "request", wake: true });
+    expect(sent[0]).toMatchObject({ userId: ME, to: "conv_1", name: "Checkout sweep on Mac-mini", intent: "request", wake: true });
     expect(sent[0].body.split("\n")[0]).toBe("app on Mac-mini: 1 of your files conflicts with origin/main");
     expect(sent[0].body).toContain("  x.ts\n");
     const [row] = await (forTeam as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: "acme/app" });

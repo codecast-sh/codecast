@@ -5,6 +5,7 @@ import { typedPollAnswerTexts } from "../lib/pollPayload";
 import type { SentFileData } from "../components/tools/SentFileBlock";
 import type { ImageData, Message, ToolResult } from "../components/conversation/types";
 import type { ConversationData } from "../components/conversation/types";
+import { useConversationOwnerDevice } from "./useConversationOwnerDevice";
 import { ToolCallMemo, keepIfSameRecord, sameElements } from "./toolCallMemo";
 
 // Every tool result by its call id, with the typed answer of a declined poll.
@@ -119,8 +120,10 @@ export function useToolResultMaps({ conversation, codeRepository, pullRequestIds
     () => knownPathsKeyOf(conversation?.messages ?? [], home, knownPathsMemo),
     [conversation?.messages, home, knownPathsMemo],
   );
+  const deviceId = useConversationOwnerDevice(conversation?._id);
   const filePathCtx = useMemo(
     () => ({
+      deviceId,
       base: filePathBase,
       home,
       repository: codeRepository,
@@ -128,7 +131,7 @@ export function useToolResultMaps({ conversation, codeRepository, pullRequestIds
       gitRoot,
       knownPaths: knownPathsKey ? knownPathsKey.split("\n") : [],
     }),
-    [filePathBase, home, codeRepository, pullRequestIds, gitRoot, knownPathsKey],
+    [deviceId, filePathBase, home, codeRepository, pullRequestIds, gitRoot, knownPathsKey],
   );
 
   return { globalToolResultMap, globalImageMap, globalFileMap, filePathBase, filePathCtx };
