@@ -23,7 +23,14 @@ export type FlowStation = {
   sessionId?: string;
   started_at?: number;
   completed_at?: number;
+  /** What the station said it did: its result as written (a command's output, an agent's reply), else what it was doing. */
+  output?: string;
+  /** The verdict it routed on, when one differs from plain success. */
+  outcome?: string;
 };
+
+/** Where the run's work came from, read before its first station: the session the task was filed from, then the task. */
+export type FlowOrigin = { key: "session" | "task"; label: string; ref?: string; href: string };
 
 export type FlowFocus = { conversationId?: string | null; decisionId?: string | null; nodeId?: string | null };
 
@@ -81,7 +88,7 @@ const took = (r: RunNodeRow) => (r.started_at != null && r.completed_at != null 
  * once the line was republished without it, the run's own history is the only true order.
  */
 export function flowContext(
-  run: { _id?: string; status?: string; current_node_id?: string; gate_node_id?: string; gate_decision_id?: string; gate_decision_short_id?: string; node_statuses?: any[] } | null | undefined,
+  run: { _id?: string; status?: string; current_node_id?: string; gate_node_id?: string; gate_decision_id?: string; gate_decision_short_id?: string; fail_reason?: string; node_statuses?: any[] } | null | undefined,
   graph?: { nodes?: Array<{ id: string; label?: string; type?: string }> } | null,
   focus: FlowFocus = {},
 ): FlowContext {
@@ -115,6 +122,8 @@ export function flowContext(
       ...(handle ? { href: `/conversation/${handle}`, sessionId } : decision ? { href: `/decisions/${decision}` } : {}),
       started_at: r.started_at,
       completed_at: r.completed_at,
+      output: r.result_preview || r.activity || (r.status === "failed" && r.id === run.current_node_id ? run.fail_reason : undefined) || undefined,
+      ...(r.outcome && r.outcome !== "success" && r.outcome !== "failure" ? { outcome: r.outcome } : {}),
     });
   }
   const at = stations.findIndex((s) => s.current);
@@ -125,10 +134,23 @@ export function flowContext(
   return { stations, at, focus: mine >= 0 ? mine : at >= 0 ? at : stations.length - 1, lineChanged };
 }
 
-/** The nearest station before or after `from` that opens somewhere: what the step arrows go to. */
+/** The station before or after `from`: what the step arrows go to. One with a session or decision opens it; one
+ *  without opens in place, so every station of the run can be read, back to the first. */
 export function stepTarget(ctx: FlowContext, from: number, dir: -1 | 1): number {
-  for (let i = from + dir; i >= 0 && i < ctx.stations.length; i += dir) if (ctx.stations[i].href) return i;
-  return -1;
+  const i = from + dir;
+  return i >= 0 && i < ctx.stations.length ? i : -1;
+}
+
+/** Where the run's work came from: the session its task was filed from (with its title when known), then the task. */
+export function flowOrigin(
+  run: { task_short_id?: string; task_title?: string; task_origin_conversation_id?: string } | null | undefined,
+  originTitle?: string | null,
+): FlowOrigin[] {
+  const out: FlowOrigin[] = [];
+  if (!run) return out;
+  if (run.task_origin_conversation_id) out.push({ key: "session", label: originTitle?.trim() || "Where it started", href: `/conversation/${run.task_origin_conversation_id}` });
+  if (run.task_short_id) out.push({ key: "task", label: run.task_title?.trim() || run.task_short_id, ref: run.task_short_id, href: `/tasks/${run.task_short_id}` });
+  return out;
 }
 
 const RUN_WORDS: Record<string, string> = { pending: "starting", running: "running", paused: "waiting", completed: "finished", failed: "stopped" };
