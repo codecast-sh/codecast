@@ -26,6 +26,10 @@ export type AppInfo = {
   relation: AppRelation;
   policy: AppsPolicy;
   gate?: GateKeys;
+  /** macOS: the app's notification authorization ("authorized", "denied", "notDetermined", …), when its shim reported one. */
+  notifications?: string | null;
+  /** macOS: System Settings › Notifications for this app. */
+  notificationSettingsUrl?: string;
 };
 
 /** One install on this computer, as the desktop's registry reports it (apps.list). */
@@ -70,6 +74,8 @@ export type DesktopAppsBridge = {
   uninstall(slug: string): Promise<void>;
   setGrants(slug: string, grants: string[]): Promise<void>;
   facts(slug: string, info: AppInfo): void;
+  /** Whether Codecast is signed in; absent on desktop builds that predate it. */
+  setSignedIn?(signedIn: boolean): void;
   onChange(cb: (apps: InstalledApp[]) => void): () => void;
   consent: {
     get(id: string): Promise<ConsentRequest | null>;

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { flowContext, stationName, stepTarget } from "../flowContext";
+import { flowContext, flowOrigin, stationName, stepTarget } from "../flowContext";
 
 const t = (s: number, e: number) => ({ started_at: s * 1000, completed_at: e * 1000 });
 // The Change run behind sd-4198, as the server holds it: paused at decide__decide.
@@ -35,12 +35,27 @@ describe("flowContext", () => {
     expect(ctx.stations.find((s) => s.id === "intent")?.href).toBe("/conversation/jx7b7zg");
   });
 
-  test("focus follows the viewer's session, and the arrows skip stations that open nowhere", () => {
+  test("focus follows the viewer's session, and the arrows reach every station back to the first", () => {
     const ctx = flowContext(run, null, { conversationId: "convReview" });
     expect(ctx.stations[ctx.focus].id).toBe("review__review");
     expect(ctx.stations[stepTarget(ctx, ctx.focus, 1)].id).toBe("intent");
-    expect(stepTarget(ctx, ctx.focus, -1)).toBe(-1);
-    expect(ctx.stations[stepTarget(ctx, ctx.stations.findIndex((s) => s.id === "intent"), 1)].id).toBe("decide__decide");
+    expect(ctx.stations[stepTarget(ctx, ctx.focus, -1)].id).toBe("check__verify");
+    expect(stepTarget(ctx, 0, -1)).toBe(-1);
+  });
+
+  test("a station with no session carries what it printed, so it reads in place", () => {
+    const failed = { ...run, node_statuses: run.node_statuses.map((n) => n.node_id === "ship__rebase" ? { ...n, result_preview: "CONFLICT (content): evalCatalog.json", outcome: "conflict" } : n) };
+    const rebase = flowContext(failed, null).stations.find((s) => s.id === "ship__rebase")!;
+    expect(rebase).toMatchObject({ state: "failed", output: "CONFLICT (content): evalCatalog.json", outcome: "conflict" });
+    expect(rebase.href).toBeUndefined();
+  });
+
+  test("the origin leads: the session the task was filed from, then the task", () => {
+    expect(flowOrigin({ task_short_id: "ct-98224", task_title: "Counterpart fee", task_origin_conversation_id: "c1" }, "Eval requests dashboard")).toEqual([
+      { key: "session", label: "Eval requests dashboard", href: "/conversation/c1" },
+      { key: "task", label: "Counterpart fee", ref: "ct-98224", href: "/tasks/ct-98224" },
+    ]);
+    expect(flowOrigin({})).toEqual([]);
   });
 
   test("with a current graph, stations not reached yet show in graph order", () => {

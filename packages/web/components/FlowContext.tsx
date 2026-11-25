@@ -8,11 +8,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useLayoutEffect, useMemo, useRef } from "react";
-import { CheckCircle2, ChevronLeft, ChevronRight, Circle, CircleDot, GitBranch, Loader2, Pause, XCircle } from "lucide-react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { CheckCircle2, ChevronLeft, ChevronRight, Circle, CircleDot, GitBranch, Loader2, Pause, X, XCircle } from "lucide-react";
 import { flowName } from "@codecast/shared/contracts/flowPool";
 import { useRunGraph, useSessionRun, useWorkflowRun } from "../hooks/useSyncWorkflows";
-import { flowContext, runStanding, stepTarget, type FlowFocus, type FlowStation, type StationState } from "../lib/flowContext";
+import { flowContext, flowOrigin, runStanding, stepTarget, type FlowFocus, type FlowOrigin, type FlowStation, type StationState } from "../lib/flowContext";
+import { formatRunDuration } from "../lib/workflowRun";
+import { useCoarseNow } from "../hooks/useCoarseNow";
+import { useInboxStore } from "../store/inboxStore";
 import { runHref } from "../lib/decisionLinks";
 
 const MARK: Record<StationState, { icon: React.ComponentType<{ className?: string }>; color: string; ring: string }> = {
@@ -35,27 +38,45 @@ export function FlowContextOf({ run, focus, className }: { run: any; focus?: Flo
   const router = useRouter();
   const graph = useRunGraph(run._id, run.workflow_id);
   const ctx = useMemo(() => flowContext(run, graph, focus), [run, graph, focus?.conversationId, focus?.decisionId, focus?.nodeId]);
-  if (!ctx.stations.length) return null;
-  const name = flowName({ label: graph?.label ?? run.workflow_label, name: graph?.name ?? run.workflow_name }) || "Flow";
-  const prev = stepTarget(ctx, ctx.focus, -1);
-  const next = stepTarget(ctx, ctx.focus, 1);
-  const go = (i: number) => { const h = ctx.stations[i]?.href; if (h) router.push(h); };
-  const standing = runStanding(run, ctx);
-  // The viewer's station is in view however narrow the pane: the row scrolls itself, never the page.
+  const originId: string | undefined = run.task_origin_conversation_id;
+  const originTitle = useInboxStore((s) => (originId ? ((s.sessions as any)[originId]?.title ?? (s.conversations as any)[originId]?.title) : undefined) as string | undefined);
+  const origin = useMemo(() => flowOrigin(run, originTitle), [run.task_short_id, run.task_title, originId, originTitle]);
+  // A station that ran no session (a command, a check) opens here, under the strip; one that did opens its page.
+  const [peek, setPeek] = useState<number | null>(null);
+  const here = peek ?? ctx.focus;
+  // The station in view is in view however narrow the pane: the row scrolls itself, never the page.
   const rowRef = useRef<HTMLOListElement>(null);
   useLayoutEffect(() => {
     const row = rowRef.current;
-    const chip = row?.querySelector<HTMLElement>("[data-focus]");
+    const chip = row?.querySelector<HTMLElement>("[data-here]");
     if (!row || !chip) return;
     const left = chip.offsetLeft;
     if (left < row.scrollLeft || left + chip.offsetWidth > row.scrollLeft + row.clientWidth) row.scrollLeft = left - (row.clientWidth - chip.offsetWidth) / 2;
-  }, [ctx.focus, ctx.stations.length]);
+  }, [here, ctx.stations.length]);
+  if (!ctx.stations.length) return null;
+  const name = flowName({ label: graph?.label ?? run.workflow_label, name: graph?.name ?? run.workflow_name }) || "Flow";
+  const prev = stepTarget(ctx, here, -1);
+  const next = stepTarget(ctx, here, 1);
+  // Your own station closes what is open; another one with a page opens it; one without opens here.
+  const go = (i: number) => {
+    const h = ctx.stations[i]?.href;
+    if (i === ctx.focus && h) setPeek(null);
+    else if (h) { setPeek(null); router.push(h); }
+    else setPeek(i);
+  };
+  const standing = runStanding(run, ctx);
+  const open = peek != null ? ctx.stations[peek] : null;
 
   return (
     <nav
       className={`rounded-lg border border-sol-border/40 bg-sol-bg-alt/30 text-meta ${className ?? ""}`}
       aria-label={`${name} flow`}
       data-flow-context={run._id}
+      onKeyDown={(e) => {
+        if (e.key === "ArrowLeft" && prev >= 0) { e.preventDefault(); go(prev); }
+        else if (e.key === "ArrowRight" && next >= 0) { e.preventDefault(); go(next); }
+        else if (e.key === "Escape" && open) { e.stopPropagation(); setPeek(null); }
+      }}
     >
       <div className="flex items-center gap-2 px-2 pt-1.5">
         <GitBranch className="w-3.5 h-3.5 shrink-0 text-sol-violet" />
@@ -67,39 +88,75 @@ export function FlowContextOf({ run, focus, className }: { run: any; focus?: Flo
           </span>
         )}
         <span className="ml-auto flex items-center gap-0.5 shrink-0">
-          <span className="tabular-nums text-sol-text-dim mr-1">{ctx.focus + 1}/{ctx.stations.length}</span>
+          <span className="tabular-nums text-sol-text-dim mr-1">{here + 1}/{ctx.stations.length}</span>
           <StepButton dir="prev" target={ctx.stations[prev]} onClick={() => go(prev)} />
           <StepButton dir="next" target={ctx.stations[next]} onClick={() => go(next)} />
         </span>
       </div>
       <ol ref={rowRef} className="relative flex items-center gap-0 px-2 pt-1 pb-1.5 overflow-x-auto [scrollbar-width:thin]">
+        {origin.map((o) => (
+          <li key={o.key} className="flex items-center shrink-0" data-flow-origin={o.key}>
+            <OriginChip o={o} />
+            <span className="w-2.5 h-px shrink-0 bg-sol-border/60" aria-hidden />
+          </li>
+        ))}
         {ctx.stations.map((s, i) => (
-          <li key={`${s.id}:${i}`} className="flex items-center shrink-0" data-station={s.id} data-focus={i === ctx.focus || undefined}>
+          <li key={`${s.id}:${i}`} className="flex items-center shrink-0" data-station={s.id} data-focus={i === ctx.focus || undefined} data-here={i === here || undefined}>
             {i > 0 && <span className={`w-2.5 h-px shrink-0 ${s.state === "next" ? "bg-sol-border/40" : "bg-sol-border"}`} aria-hidden />}
-            <StationChip s={s} focused={i === ctx.focus} />
+            <StationChip s={s} here={i === here} onPeek={() => setPeek(peek === i ? null : i)} />
           </li>
         ))}
       </ol>
+      {open && <StationPeek s={open} onClose={() => setPeek(null)} />}
     </nav>
   );
 }
 
-function StationChip({ s, focused }: { s: FlowStation; focused: boolean }) {
+function OriginChip({ o }: { o: FlowOrigin }) {
+  return (
+    <Link href={o.href} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-dashed border-sol-border/60 whitespace-nowrap text-sol-text-muted hover:text-sol-text hover:bg-sol-bg-alt max-w-[14rem]" title={o.key === "session" ? `Where it started: ${o.label}` : `${o.ref}: ${o.label}`}>
+      {o.ref ? <span className="font-mono text-sol-text-dim">{o.ref}</span> : <span className="truncate">{o.label}</span>}
+    </Link>
+  );
+}
+
+function StationChip({ s, here, onPeek }: { s: FlowStation; here: boolean; onPeek: () => void }) {
   const m = MARK[s.state];
   const Icon = s.current && s.state !== "waiting" ? CircleDot : m.icon;
-  const tone = focused ? `${m.ring} text-sol-text font-medium` : "border-transparent text-sol-text-muted";
-  const title = [s.segment && s.segment !== s.label ? `${s.segment} · ${s.label}` : s.label, s.current ? "the run is here" : null, s.href ? (s.href.startsWith("/decisions") ? "open the decision" : "open its session") : null].filter(Boolean).join(" · ");
+  const tone = here ? `${m.ring} text-sol-text font-medium` : "border-transparent text-sol-text-muted";
+  const title = [s.segment && s.segment !== s.label ? `${s.segment} · ${s.label}` : s.label, s.current ? "the run is here" : null, s.href ? (s.href.startsWith("/decisions") ? "open the decision" : "open its session") : "show what it did"].filter(Boolean).join(" · ");
   const body = (
     <>
       <Icon className={`w-3.5 h-3.5 shrink-0 ${m.color}`} />
       {s.label}
     </>
   );
-  const cls = `inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border whitespace-nowrap ${tone}`;
+  const cls = `inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border whitespace-nowrap hover:bg-sol-bg-alt hover:text-sol-text ${tone}`;
   return s.href ? (
-    <Link href={s.href} className={`${cls} hover:bg-sol-bg-alt hover:text-sol-text`} title={title} aria-current={focused ? "step" : undefined}>{body}</Link>
+    <Link href={s.href} className={cls} title={title} aria-current={here ? "step" : undefined}>{body}</Link>
   ) : (
-    <span className={cls} title={title} aria-current={focused ? "step" : undefined}>{body}</span>
+    <button type="button" onClick={onPeek} className={cls} title={title} aria-current={here ? "step" : undefined} aria-expanded={here}>{body}</button>
+  );
+}
+
+/** A station that ran no session, read in place: when, how long, its verdict and what it printed. */
+function StationPeek({ s, onClose }: { s: FlowStation; onClose: () => void }) {
+  const now = useCoarseNow(30_000);
+  const took = s.started_at ? formatRunDuration(s.started_at, s.completed_at, now) : null;
+  return (
+    <div className="mx-2 mb-2 rounded-md border border-sol-border/50 bg-sol-bg" data-station-peek={s.id}>
+      <div className="flex items-center gap-2 px-2 py-1">
+        <span className={`font-medium ${MARK[s.state].color}`}>{s.label}</span>
+        {s.segment && s.segment !== s.label && <span className="text-sol-text-dim">{s.segment}</span>}
+        {s.outcome && <span className="px-1 rounded bg-sol-bg-alt text-sol-text-muted">{s.outcome}</span>}
+        {took && <span className="tabular-nums text-sol-text-dim">{took}</span>}
+        {s.started_at && <span className="tabular-nums text-sol-text-dim">{new Date(s.started_at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>}
+        <button type="button" onClick={onClose} className="ml-auto p-0.5 rounded text-sol-text-dim hover:text-sol-text" aria-label="Close"><X className="w-3 h-3" /></button>
+      </div>
+      {s.output
+        ? <pre className="max-h-60 overflow-auto px-2 pb-2 whitespace-pre-wrap break-words font-mono text-[11.5px] leading-snug text-sol-text-muted">{s.output}</pre>
+        : <div className="px-2 pb-2 text-sol-text-dim">{s.state === "next" ? "Not reached yet" : "Printed nothing"}</div>}
+    </div>
   );
 }
 
