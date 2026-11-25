@@ -101,7 +101,7 @@ function rig({ records, signedIn = true } = {}) {
   for (const key of HOST_METHODS) if (typeof host[key] === "function") adapter[key] = host[key];
   engine = createEngine({
     registry,
-    page: () => ({ version: 3, relation: "own", policy: { install: true, fullAccess: false }, requested: [] }),
+    page: () => ({ version: 3, relation: "owner", policy: { install: true, fullAccess: false }, requested: [] }),
     adapter, ops: { watch: () => "w1", unwatch: () => null, unwatchAll: (slug) => released.push(slug) }, platform: "darwin",
   });
   return { dir, socketPath, host, engine, store, calls, statuses, focused, released, setSignedIn: (v) => { isSignedIn = v; host.setSignedIn(v); } };

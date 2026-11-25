@@ -14,12 +14,20 @@
 //   createPlatform(d)   builds the platform host from the deps below (d):
 //                         {call(slug, frame, msg), onFocus(slug), onClosed(slug),
 //                          pageUrl(slug, surface), pageOrigin, registry,
-//                          uninstallApp(slug)}
+//                          uninstallApp(slug), signedIn(), onStatus(slug),
+//                          openInCodecast(slug)}
 //   pageOrigin          https://a.codecast.sh (a from-source run may point elsewhere)
 //   appsDir             <userData>/apps: per-app icons
 //   imaging             icons.nativeImaging(nativeImage)
 //   shell               electron.shell (cast.app.shell.open)
-//   askAgent(slug, prompt) -> {answer}  (cast.app.agent.ask); absent refuses
+//   askAgent(slug, prompt, {name}) -> {answer}  (cast.app.agent.ask); absent refuses
+//   openInCodecast(slug) shows the page inside Codecast's main window
+//   showCodecast()      brings Codecast's main window forward (a launch for an
+//                       app that is not installed here)
+//   confirmUninstall(name) -> Promise<boolean>  the native "Uninstall <Name>?"
+//                       question a codecast://uninstall/<slug> link asks
+//   settings            settingsFile.js's load/update: keeps the last sign-in
+//                       state the web app reported (installedAppsSignedIn)
 //   shellAlive()        whether a shell window is up to feed facts
 //   fetchImpl           fetch, for the icon and the ?app=1 fallback
 //
@@ -29,7 +37,9 @@
 //   -> record patch, uninstall(record), closeAll(), and every engine host
 //   method (engine.HOST_METHODS) except agent.ask and shell.open, which run
 //   here for both. Optional: resealAll(), serve() (the mac host's shim socket,
-//   <userData>/apps.sock, mode 0600), stop(), reregisterShortcuts().
+//   <userData>/apps.sock, mode 0600), stop(), reregisterShortcuts(),
+//   setSignedIn(on) (Codecast's sign-in changed), status(slug) -> {running,
+//   notifications, notificationSettingsUrl, ...} (what Settings shows).
 const fs = require("node:fs");
 const path = require("node:path");
 const { createEngine, grantsFor, HOST_METHODS } = require("./engine");
@@ -40,16 +50,17 @@ const { fetchPng, writeIconSet } = require("./icons");
 
 const APP_ARG = "--codecast-app=";
 const POLL_MS = 60_000;
-
-/** appInfo's relation in the engine's words. */
-const RELATION = { owner: "own", team: "team", other: "outside", anonymous: "outside" };
+const SIGNED_IN_KEY = "installedAppsSignedIn";
+/** What Settings shows from a platform's status(slug), beside the record. */
+const STATUS_FIELDS = ["running", "notifications", "notificationSettingsUrl"];
+const RELATIONS = new Set(["owner", "team", "other", "anonymous"]);
 
 /** The facts the engine decides by, from a stored appInfo answer. */
 function engineFacts(info) {
   if (!info) return null;
   return {
     version: Number(info.version) || 0,
-    relation: RELATION[info.relation] || "outside",
+    relation: RELATIONS.has(info.relation) ? info.relation : "anonymous",
     policy: info.policy && typeof info.policy === "object" ? info.policy : { install: true, fullAccess: false },
     requested: (info.app && Array.isArray(info.app.permissions)) ? info.app.permissions : [],
   };
@@ -72,6 +83,18 @@ function appFromArgv(argv) {
   return isSlug(slug) ? slug : null;
 }
 
+/** The slug a codecast://uninstall/<slug> link names, or null. */
+function uninstallSlugFromUrl(url) {
+  if (typeof url !== "string" || !URL.canParse(url)) return null;
+  const u = new URL(url);
+  if (u.protocol !== "codecast:" || u.hostname !== "uninstall") return null;
+  const slug = decodeURIComponent(u.pathname.replace(/^\/+|\/+$/g, ""));
+  return isSlug(slug) ? slug : null;
+}
+
+/** The gate keys appInfo takes (k, e, m); the identity token stays in main. */
+const pickGate = (gate) => Object.fromEntries(["k", "e", "m"].filter((k) => gate[k]).map((k) => [k, gate[k]]));
+
 const gateQuery = (gate, keys) => keys.filter((k) => gate[k]).map((k) => `&${k}=${encodeURIComponent(gate[k])}`).join("");
 
 function createAppsHost(deps) {
@@ -80,6 +103,18 @@ function createAppsHost(deps) {
   const reviewAsked = new Map(); // slug -> version a review was opened for
   let engine = null;
   let platform = null;
+  let pendingUrls = [];
+  // The web app reports Codecast's sign-in (apps.setSignedIn). Until it has,
+  // the last value it reported holds, and a computer that never heard counts
+  // as signed in, so a first launch does not cover every app.
+  let signedIn = (() => {
+    try {
+      const stored = deps.settings && deps.settings.load()[SIGNED_IN_KEY];
+      return typeof stored === "boolean" ? stored : true;
+    } catch {
+      return true;
+    }
+  })();
 
   const pageUrl = (slug, surface = "window") =>
     `${pageOrigin}/${slug}?host=app&surface=${surface}${gateQuery(registry.gateOf(slug), ["k", "e", "m"])}`;
@@ -90,7 +125,7 @@ function createAppsHost(deps) {
     emit: (slug, event, data) => platform.emit(slug, event, data),
     "agent.ask": async (ctx, prompt) => {
       if (!deps.askAgent) throw new AppError("failed", "asking your agent is not available in this version of Codecast");
-      return deps.askAgent(ctx.slug, prompt);
+      return deps.askAgent(ctx.slug, prompt, { name: ctx.record.name });
     },
     "shell.open": async (_ctx, target) => {
       if (/^(https?|mailto):/i.test(target)) return void (await deps.shell.openExternal(target));
@@ -171,6 +206,17 @@ function createAppsHost(deps) {
   }
 
   // ── the shell's view: apps.list and onChange ──
+  function statusOf(slug) {
+    if (!platform || typeof platform.status !== "function") return {};
+    try {
+      const status = platform.status(slug) || {};
+      return Object.fromEntries(STATUS_FIELDS.filter((k) => k in status).map((k) => [k, status[k]]));
+    } catch (err) {
+      log(`status for ${slug}: ${err.message}`);
+      return {};
+    }
+  }
+
   function list() {
     return registry.list().map((record) => {
       const facts = record.facts || {};
@@ -186,19 +232,23 @@ function createAppsHost(deps) {
         requested: engineFacts(facts).requested,
         needsReview: grants.length > 0 && (Number(record.grantedVersion) || 0) < version,
         platform: process.platform,
+        // The page's gate keys, so the shell's facts feed can read a gated page.
+        gate: pickGate(registry.gateOf(record.slug)),
+        ...statusOf(record.slug),
       };
     });
   }
 
   let changeQueued = false;
-  registry.onChange(() => {
+  function queueChange() {
     if (changeQueued) return;
     changeQueued = true;
     setImmediate(() => {
       changeQueued = false;
       broadcast("apps:changed", list());
     });
-  });
+  }
+  registry.onChange(queueChange);
 
   // ── install, open, uninstall ──
   async function makeIcons(slug, info) {
@@ -220,6 +270,11 @@ function createAppsHost(deps) {
     if (info.policy && info.policy.install === false) throw new Error("your team does not allow installing apps");
     const slug = info.slug;
     if (registry.get(slug)) {
+      // The new answer may carry rotated gate keys and newer facts.
+      if (info.gate && typeof info.gate === "object" && Object.keys(info.gate).length) {
+        registry.update(slug, { gate: { ...registry.gateOf(slug), ...info.gate } });
+      }
+      takeFacts(slug, info);
       await open(slug);
       return { installed: true, already: true };
     }
@@ -266,6 +321,36 @@ function createAppsHost(deps) {
     return engine.grant(slug, grants, Number(record.facts.version) || 0, engineFacts(record.facts));
   }
 
+  /** The web app reported Codecast's sign-in. Open apps cover or uncover their page. */
+  function setSignedIn(on) {
+    const next = !!on;
+    if (next === signedIn) return;
+    signedIn = next;
+    try {
+      if (deps.settings) deps.settings.update({ [SIGNED_IN_KEY]: next });
+    } catch (err) {
+      log(`saving sign-in state: ${err.message}`);
+    }
+    if (platform && typeof platform.setSignedIn === "function") platform.setSignedIn(next);
+  }
+
+  /** codecast://uninstall/<slug>: ask the person natively, then uninstall. */
+  async function confirmAndUninstall(slug) {
+    const record = registry.get(slug);
+    if (!record) return log(`uninstall link for ${slug}: not installed here`);
+    if (typeof deps.confirmUninstall !== "function" || !(await deps.confirmUninstall(record.name))) return;
+    await uninstall(slug);
+  }
+
+  /** A codecast:// link this host answers itself. True when it took the link. */
+  function handleUrl(url) {
+    const slug = uninstallSlugFromUrl(url);
+    if (!slug) return false;
+    if (!engine) pendingUrls.push(url);
+    else confirmAndUninstall(slug).catch((err) => log(`uninstall ${slug}: ${err.message}`));
+    return true;
+  }
+
   // ── wiring ──
   /** Builds the platform host and the engine. Call once, when Electron is ready. */
   function start() {
@@ -274,6 +359,12 @@ function createAppsHost(deps) {
       pageOrigin,
       pageUrl,
       uninstallApp: (slug) => uninstall(slug),
+      signedIn: () => signedIn,
+      onStatus: () => queueChange(),
+      openInCodecast: (slug) => {
+        if (typeof deps.openInCodecast !== "function") throw new Error("Codecast cannot open pages yet");
+        return deps.openInCodecast(slug);
+      },
       call: (slug, frame, msg) => engine.handle(slug, frame, msg),
       onFocus: (slug) => {
         if (!shellAlive()) fetchFacts(slug);
@@ -303,6 +394,9 @@ function createAppsHost(deps) {
     }, POLL_MS);
     if (timer.unref) timer.unref();
     if (platform.serve) platform.serve().catch((err) => log(`shim socket: ${err.message}`));
+    const held = pendingUrls;
+    pendingUrls = [];
+    for (const url of held) handleUrl(url);
     return api;
   }
 
@@ -319,15 +413,26 @@ function createAppsHost(deps) {
     ipc.on("apps:facts", (_e, slug, info) => {
       if (engine) takeFacts(slug, info);
     });
+    ipc.on("apps:signed-in", (_e, on) => {
+      if (typeof on === "boolean") setSignedIn(on);
+    });
     ipc.handle("apps:consent-get", (_e, id) => consent.get(id));
     ipc.handle("apps:consent-answer", (_e, id, answer) => consent.answer(id, answer));
   }
 
-  /** A launch or second instance carrying --codecast-app=<slug>: open it. True when it asked for an app. */
+  /**
+   * A launch or second instance carrying --codecast-app=<slug>: open it. True
+   * when it asked for an app. A slug not installed here (a stale shortcut)
+   * brings Codecast forward instead of leaving it hidden.
+   */
   function handleArgv(argv) {
     const slug = appFromArgv(argv);
     if (!slug) return false;
     if (engine && registry.get(slug)) open(slug).catch((err) => log(`open ${slug}: ${err.message}`));
+    else if (engine) {
+      log(`launch for ${slug}: not installed here`);
+      if (typeof deps.showCodecast === "function") deps.showCodecast();
+    }
     return true;
   }
 
@@ -342,6 +447,11 @@ function createAppsHost(deps) {
     start,
     installIpc,
     handleArgv,
+    handleUrl,
+    setSignedIn,
+    get signedIn() {
+      return signedIn;
+    },
     stop,
     list,
     install,
@@ -361,4 +471,4 @@ function createAppsHost(deps) {
   return api;
 }
 
-module.exports = { createAppsHost, engineFacts, appInfoProblem, appFromArgv, APP_ARG };
+module.exports = { createAppsHost, engineFacts, appInfoProblem, appFromArgv, uninstallSlugFromUrl, APP_ARG };

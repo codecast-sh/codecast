@@ -88,6 +88,7 @@
     "directories": {
       "buildResources": "assets"
     },
+    "beforePack": "scripts/build-appshim.js",
     "afterSign": "notarize.js",
     "mac": {
       "target": [
