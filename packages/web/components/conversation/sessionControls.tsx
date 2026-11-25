@@ -1,5 +1,6 @@
 import { LogoIcon } from "../Logo";
 import { TeamSessionSwitch } from "./TeamSessionSwitch";
+import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { FolderSyncControl } from "./FolderSyncControl";
 import { policyTeamOf } from "@codecast/shared/contracts";
 import { usePolicyRefusal } from "../../lib/managedPolicy";
@@ -1272,6 +1273,31 @@ function NewSessionProjectToggle({ conversation }: { conversation: ConversationD
   );
 }
 
+/** The new-session composer's private switch: on, the session starts private
+ *  and stays so, whatever the folder's sharing rule says. Shown only before
+ *  the session exists, where that rule would show it to the team
+ *  (sessionVisibilityPreview.creationTeam), and not for a Team pick, which is
+ *  the team's to read. */
+export function NewSessionPrivateToggle({ conversation }: { conversation: ConversationData }) {
+  const id = conversation._id;
+  const sig = useInboxStore((st) => {
+    const row: any = st.sessions[id];
+    return [row?._private ? "1" : "", row?._team === "team" ? "1" : "", row?.git_root || row?.project_path || ""].join("\u0001");
+  });
+  const [on, team, path] = sig.split("\u0001");
+  const destination = useQueryNoThrow(api.sessionVisibilityPreview.creationTeam, { path: path || undefined }).data;
+  if (isConvexId(id) || team || !destination?.shared) return null;
+  return (
+    <ModeSwitch
+      on={!!on}
+      accent="violet"
+      label="private"
+      title={`Keep this session to yourself; otherwise ${destination.team_name} can see it`}
+      onClick={() => useInboxStore.getState().setStubPrivate(id, !on)}
+    />
+  );
+}
+
 /** The new-session composer's foot: the slot NewSessionView fills with the
  *  launch pickers, and attach. The page (ConversationView) and the popup
  *  (ComposeView) both hand it to MessageInput as composerFoot. */
@@ -1418,6 +1444,7 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
             {agentRow && agentSwitcher(true)}
             {!hosted && <div ref={setModeSlot} className="contents" />}
             {!hosted && <span className="ml-2 inline-flex"><NewSessionProjectToggle conversation={conversation} /></span>}
+            {!hosted && <span className="ml-2 inline-flex"><NewSessionPrivateToggle conversation={conversation} /></span>}
             {!hosted && <TeamSessionSwitch conversationId={String(conversation._id)} />}
           </>,
           slots.foot,
@@ -1458,7 +1485,7 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
             <ProjectSwitcher conversation={conversation} handleRef={projectsRef} machineSlot={machineSlot} />
           </ErrorBoundary>
           <div className="flex-1" />
-          <div className="w-full px-4 mb-2 flex items-center"><NewSessionProjectToggle conversation={conversation} /><TeamSessionSwitch conversationId={String(conversation._id)} /></div>
+          <div className="w-full px-4 mb-2 flex items-center"><NewSessionProjectToggle conversation={conversation} /><span className="ml-2 inline-flex"><NewSessionPrivateToggle conversation={conversation} /></span><TeamSessionSwitch conversationId={String(conversation._id)} /></div>
           {contextLine("w-full px-4 mb-4")}
         </>
       )}
