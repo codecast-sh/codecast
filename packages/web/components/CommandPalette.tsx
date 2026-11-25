@@ -14,7 +14,7 @@ import { DocTypeMark } from "./docs/DocTypeMark";
 import { useTeamFeature, useCallsAvailable, useWorkspaceFeature, workspaceHasFeatureNow } from "../lib/teamFeatures";
 import type { TeamFeatureKey } from "@codecast/shared/contracts";
 import { pagePath, palettePages, queryNamesPage } from "../lib/navPages";
-import { useState, useCallback, useDeferredValue, useMemo, useRef, memo, Suspense } from "react";
+import { useState, useCallback, useMemo, useRef, memo, Suspense } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useIdentityPrefs } from "../hooks/useIdentityPrefs";
 import { useShortcuts, isMac, type ShortcutAction } from "../shortcuts";
@@ -52,7 +52,7 @@ import { useOpenRecentVisit } from "../hooks/useOpenRecentVisit";
 import { isNonTabRoute } from "../src/compat/tabRouting";
 import { matchScore } from "../hooks/useMentionQuery";
 import { collapseSameTitle } from "../lib/mentionRanking";
-import { sessionSearchHaystack, mergeSearchRows, rankSessions, sessionStanding, type SessionStanding } from "../lib/instantSessionSearch";
+import { sessionSearchHaystack, mergeSearchRows, narrowSessionScan, rankSessions, sessionStanding, type SessionScan, type SessionStanding } from "../lib/instantSessionSearch";
 import { agentAccent } from "../lib/agentColors";
 import { startHandoff, HANDOFF_EXPLAINER } from "../lib/handoffWeb";
 import { channelDisplayName, dmCounterpart, lineAuthorFor, memberName, type LineAuthorFields } from "../lib/chatViews";
@@ -89,12 +89,14 @@ import { startHostedConversation } from "../lib/startHostedConversation";
 import { openForwardToChat } from "../lib/forwardToChat";
 import { settleComposerAttachments } from "../lib/draftImages";
 import { previewQuery, withFavorites } from "../lib/paletteQuery";
+import { paletteSessionPool } from "../lib/paletteRecents";
 import { selectChatRail, type ChatAttachment } from "../store/chatSlice";
 import { chatFrecency } from "../store/chatFrecency";
 import { ComposerAttachButton } from "./chat/ComposerAttachButton";
 import "./chat/chat.css";
 import "./CommandPalette.css";
 import { PalettePickHeader } from "./PalettePickPreview";
+import { PaletteQueryInput, type PaletteQueryInputHandle } from "./PaletteQueryInput";
 import { groupClass, itemClass, paletteClass, paletteInputClass } from "./paletteStyles";
 import { DecisionPalette } from "./decisions/DecisionPalette";
 import { NavIcon, PaletteSearchBar, PaletteSessionRow, PaletteSearchResultRow, PaletteTaskRow } from "./PaletteRows";
@@ -1556,11 +1558,15 @@ const MARKDOWN_RE = /\.(md|markdown)$/i;
 // severs any parent cascade — combined with snapshotting session data at mount
 // (above), the palette re-renders only on its OWN state, not on session churn.
 function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
-  const [query, setQuery] = useState("");
-  // The result groups rank against a deferred copy: the box shows each key at
-  // once, and ranking the whole cache (sessions, tasks, docs, chat) re-runs
-  // in a background render that the next key interrupts instead of waiting on.
-  const rankQuery = useDeferredValue(query);
+  // The box (PaletteQueryInput) shows each key at once and hands the text
+  // over in a transition, so ranking the whole cache (sessions, tasks, docs,
+  // chat) and drawing the results is one background render per key, which the
+  // next key interrupts instead of waiting on. A change the palette makes
+  // itself goes to both.
+  const [query, setQueryState] = useState("");
+  const queryBox = useRef<PaletteQueryInputHandle>(null);
+  const setQuery = useCallback((value: string) => { setQueryState(value); queryBox.current?.set(value); }, []);
+  const rankQuery = query;
   const [actionSearch, setActionSearch] = useState("");
   const [actionMode, setActionMode] = useState<ActionMode | null>(null);
   // Whether the submenu was reached by drilling down from the root palette
@@ -1662,31 +1668,15 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // team-visible). Shows local sessions immediately, re-merges once when the server
   // result lands, then FREEZES — so heartbeat churn can't re-run this whole-cache
   // sort while the palette is open, and the query above flips to "skip".
-  const [recentSessions, setRecentSessions] = useState<any[]>([]);
+  // The first render already holds the local pool, so the open paints its
+  // recents in one commit; the server rows re-merge when they land.
+  const [recentSessions, setRecentSessions] = useState<any[]>(() => (open ? paletteSessionPool(useInboxStore.getState() as any, undefined) : []));
   useWatchEffect(() => {
     if (!open) { recentFrozenRef.current = false; setRecentSessions([]); return; }
     if (recentFrozenRef.current) return;
-    const byId = new Map<string, any>();
-    for (const c of (recentConversations ?? [])) byId.set(c._id, c);
-    // Scope the local cache like the inbox panel (and the chip counts above):
-    // the store caches sessions across scopes, so an unfiltered merge would
-    // resurface rows from a previously viewed scope as recents.
     // Workers stay in: the ranking sinks them below the sessions they serve
     // rather than hiding a session someone may be reaching for by name.
-    const state = useInboxStore.getState();
-    for (const s of Object.values(filterInboxScopeFromState(state))) {
-      byId.set(s._id, { ...byId.get(s._id), ...(s as any) });
-    }
-    // The session index (hooks/useSyncSessionIndex) holds every session the
-    // viewer owns, past the month the sessions cache keeps, so one from
-    // August answers here too. A row held above stays the live one and only
-    // learns what it began as; the index's own rows fill in the rest.
-    const meId = state.currentUser?._id;
-    for (const row of Object.values(state.sessionIndex as Record<string, any>)) {
-      const held = byId.get(row._id);
-      byId.set(row._id, held ? { ...held, first_prompt: held.first_prompt ?? row.first_prompt } : { ...row, user_id: meId });
-    }
-    setRecentSessions(Array.from(byId.values()).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0)));
+    setRecentSessions(paletteSessionPool(useInboxStore.getState() as any, recentConversations));
     // Server query has landed (undefined = still loading) → freeze.
     if (recentConversations !== undefined) recentFrozenRef.current = true;
   }, [open, recentConversations]);
@@ -1784,27 +1774,45 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // Where each recent stands (who acts next, set aside, a worker, whose),
   // read once per frozen pool: the inbox's own placement when it holds the
   // row, else the row's per-row placement, else its triage stamps.
+  // Read on demand: a ranking stops early and asks for few of them.
   const standingOf = useMemo(() => {
     const state = useInboxStore.getState() as any;
     const meId = state.currentUser?._id ? String(state.currentUser._id) : null;
-    const placements = recentPool.length ? placeInboxRows(state).placements : null;
+    let placements: Map<string, any> | null = null;
     const byId = new Map<string, SessionStanding>();
-    for (const c of recentPool) {
+    return (c: any) => {
       const id = String(c._id);
-      byId.set(id, sessionStanding(c, meId, placements?.get(id) ?? state.sessions[id] ?? null));
-    }
-    return (c: any) => byId.get(String(c._id)) ?? sessionStanding(c, meId, null);
+      let standing = byId.get(id);
+      if (!standing) {
+        // The inbox panel's own arguments, so its memoized placement answers.
+        placements ??= placeInboxRows(state, { focusedId: state.currentSessionId ?? null }).placements;
+        byId.set(id, (standing = sessionStanding(c, meId, placements.get(id) ?? state.sessions[id] ?? null)));
+      }
+      return standing;
+    };
   }, [recentPool]);
+  // Favorites the pool lacks join it in recency order, once per pool, so a
+  // ranking can still read the pool newest first.
+  const searchPool = useMemo(() => {
+    if (!favorites?.length) return recentPool;
+    const pool = withFavorites(recentPool, favorites, pick?.exclude);
+    return pool === recentPool ? pool : [...pool].sort((a: any, b: any) => (b.updated_at || 0) - (a.updated_at || 0));
+  }, [recentPool, favorites, pick]);
+  const lastScan = useRef<(SessionScan<any> & { pool: readonly any[] }) | null>(null);
   const recentMatches = useMemo(() => {
     const q = rankQuery.trim().toLowerCase();
     // A typed query ranks favorites with everything else, by how well the
     // words name them: a favorite is not a reason to outrank a title that
     // starts with what was typed. The Favorites group is the empty palette's.
-    const pool = q && favorites?.length ? withFavorites(recentPool, favorites, pick?.exclude) : recentPool;
     // One ranking for every session search (lib/instantSessionSearch): how
     // directly the words name it, then where it stands and how recent it is.
-    return rankSessions(pool, q, standingOf, q ? RECENT_RENDER_CAP : RECENT_IDLE_CAP);
-  }, [recentPool, rankQuery, standingOf, favorites, pick]);
+    // A query that extends the last one ranks only the last one's matches.
+    const pool = q ? searchPool : recentPool;
+    const out = { q: "", matched: [] as any[], complete: false };
+    const top = rankSessions(narrowSessionScan(pool, q, lastScan.current), q, standingOf, q ? RECENT_RENDER_CAP : RECENT_IDLE_CAP, Date.now(), { newestFirst: true, out });
+    lastScan.current = { ...out, pool };
+    return top;
+  }, [recentPool, searchPool, rankQuery, standingOf]);
   // The machine most recents run on goes unsaid; a row names its machine only
   // when it runs somewhere else (a cloud host, the other laptop).
   const machineRoster = useInboxStore((s) => (open ? s.machineRoster : EMPTY_ROSTER)) as Device[];
@@ -1944,19 +1952,16 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   const goalRows = useWorkspaceCollection<any>("initiatives");
   const goalMatches = picking ? [] : matchGoals(goalRows, rankQuery, 6);
   const roleMatches = picking ? [] : matchRoles(orgRoles, rankQuery, 6);
+  // The six most recently used directories: the pool is newest first, so
+  // they are the first six it names.
   const projects = useMemo(() => {
-    const dirMap = new Map<string, number>();
+    const dirs = new Set<string>();
     for (const c of recentSessions) {
       const dir = c.git_root || c.project_path;
-      if (dir) {
-        const existing = dirMap.get(dir) || 0;
-        if (c.updated_at > existing) dirMap.set(dir, c.updated_at);
-      }
+      if (dir) dirs.add(dir);
+      if (dirs.size === 6) break;
     }
-    return Array.from(dirMap.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6)
-      .map(([path]) => path);
+    return [...dirs];
   }, [recentSessions]);
 
   // Reset state when palette opens
@@ -2052,8 +2057,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
 
   // Hand the current query off to the full /search page — the palette shows a
   // capped preview; the page has filters, pagination, and message context.
-  const openFullSearch = useCallback(() => {
-    const q = query.trim();
+  const openFullSearch = useCallback((typed?: string) => {
+    const q = (typed ?? query).trim();
     navigate(q ? `/search?q=${encodeURIComponent(q)}` : "/search");
   }, [query, navigate]);
 
@@ -2171,6 +2176,20 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     },
     [pick, finishPick, navigate],
   );
+
+  // One onSelect per recent row for the whole open, so a row that stays on
+  // the list as the query changes keeps its memoized render; it runs the
+  // latest chooseSession, which changes with every key.
+  const chooseSessionNow = useRef(chooseSession);
+  chooseSessionNow.current = chooseSession;
+  const selectRecent = useMemo(() => {
+    const byRow = new WeakMap<object, () => void>();
+    return (conv: any) => {
+      let select = byRow.get(conv);
+      if (!select) byRow.set(conv, (select = () => chooseSessionNow.current(conv)));
+      return select;
+    };
+  }, []);
 
   // Sessions go through navigateToSession (it injects rows the store lacks);
   // the palette's own navigate closes the overlay with the move, and a chip
@@ -2802,9 +2821,10 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         </div>
       )}
       <PaletteSearchBar trailing={<KeyCap>Esc</KeyCap>}>
-        <CommandPrimitive.Input
-          value={query}
-          onValueChange={setQuery}
+        <PaletteQueryInput
+          ref={queryBox}
+          initial={query}
+          onQuery={setQueryState}
           placeholder={pick ? (pick.kinds.includes("person") ? "Search people, roles, sessions..." : "Search sessions, docs...") : hasTargets ? "Action or jump to..." : "Jump to..."}
           className={paletteInputClass}
           autoFocus
@@ -2819,7 +2839,9 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
               const index = paletteDigitIndex(e.nativeEvent, rows.length);
               if (index >= 0) { e.preventDefault(); rows[index].click(); return; }
             }
-            if ((e.key === "Backspace" || e.key === "ArrowLeft") && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !query && drilled) { e.preventDefault(); setQuery(drilled.query); setDrilled(null); return; }
+            // The box's own text: the palette's copy can trail it by a render.
+            const typed = e.currentTarget.value;
+            if ((e.key === "Backspace" || e.key === "ArrowLeft") && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !typed && drilled) { e.preventDefault(); setQuery(drilled.query); setDrilled(null); return; }
             if ((e.key === "ArrowRight" || e.key === "Tab") && !e.shiftKey && !picking) {
               const selected = visibleRows().find(row => row.getAttribute("aria-selected") === "true");
               const type = selected?.dataset.paletteType as PaletteTargetType | undefined;
@@ -2831,14 +2853,14 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 // A role has no collection of its own: its row is the stub below, by its short id.
                 const collection = ({ session: store.sessions, task: store.tasks, doc: store.docs, plan: store.plans, project: store.projects, trigger: store.agentTasks, initiative: store.initiatives } as Partial<Record<PaletteTargetType, Record<string, any>>>)[type];
                 const row = collection?.[id] || (type === "session" ? recentSessions.find(row => row._id === id) : undefined) || { _id: id, title: selected?.dataset.paletteTitle, short_id: selected?.dataset.paletteShortId };
-                setDrilled({ type, row, query }); setQuery(""); return;
+                setDrilled({ type, row, query: typed }); setQuery(""); return;
               }
               if (selected?.dataset.paletteAction) { e.preventDefault(); selected.click(); return; }
             }
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
               e.preventDefault();
-              if (askable) navigateToSession({ _id: startHostedConversation(query.trim()) });
-              else openFullSearch();
+              if (askable) navigateToSession({ _id: startHostedConversation(typed.trim()) });
+              else openFullSearch(typed);
             }
           }}
         />
@@ -3189,7 +3211,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         {recentMatches.length > 0 && pickAllows("session") && (
           <CommandPrimitive.Group heading={query.trim() ? "Sessions" : "Recent Sessions"} className={groupClass}>
             {recentMatches.map((conv: any) => (
-              <PaletteSessionRow key={`recent-${conv._id}`} conv={conv} bucket={labelForConv(conv._id)} standing={standingOf(conv)} device={deviceOfRecent(conv)} onSelect={() => chooseSession(conv)} />
+              <PaletteSessionRow key={`recent-${conv._id}`} conv={conv} bucket={labelForConv(conv._id)} standing={standingOf(conv)} device={deviceOfRecent(conv)} onSelect={selectRecent(conv)} />
             ))}
           </CommandPrimitive.Group>
         )}
@@ -3580,7 +3602,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
           <CommandPrimitive.Group className={groupClass}>
             <CommandPrimitive.Item
               value="__search__page"
-              onSelect={openFullSearch}
+              onSelect={() => openFullSearch()}
               className={itemClass}
             >
               <Search className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
