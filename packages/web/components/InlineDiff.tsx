@@ -24,16 +24,13 @@ export { DIFF_FENCE, parseCastDiff };
 export function MessageIdentityProvider({
   conversationId,
   messageId,
-  live,
   children,
 }: {
   conversationId: string;
   messageId: string;
-  /** A reply still being written: its diffs take no comments yet. */
-  live?: boolean;
   children: ReactNode;
 }) {
-  const value = useMemo(() => ({ conversationId, messageId, live }), [conversationId, messageId, live]);
+  const value = useMemo(() => ({ conversationId, messageId }), [conversationId, messageId]);
   return <MessageIdentity.Provider value={value}>{children}</MessageIdentity.Provider>;
 }
 
@@ -83,12 +80,12 @@ function DiffFileCard({
   identity,
 }: {
   file: DiffFileSection;
-  identity: { conversationId: string; messageId: string; live?: boolean } | null;
+  identity: { conversationId: string; messageId: string } | null;
 }) {
   const [expanded, setExpanded] = useState(false);
   const statusMeta = getFileStatus(file.status);
   const language = languageFromPath(file.path);
-  const commentContext = identity && !identity.live
+  const commentContext = identity
     ? {
         conversationId: identity.conversationId,
         anchorKey: `diff:${identity.messageId}:${file.path}`,

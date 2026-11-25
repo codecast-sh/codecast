@@ -19,9 +19,6 @@ const MACHINE = never("machine control: it acts on a running agent or host, whic
 const SHARING = never("sharing: links and membership visibility change who can see something; set them back explicitly");
 const INTERNAL = never("internal: engine or sync plumbing, never a user gesture");
 const DRAFT = never("draft: unsent text or a pick on an unsent session, changed back in the same field");
-// The person's own call on a priority (store/prioritiesSlice): the server marks
-// the field as theirs, and no verb hands it back to the pass that set it before.
-const PRIORITY = never("priority control: a rank, tier or set aside becomes the person's own, and the server has no verb to give it back to the pass; the same control sets it again");
 const LOCAL_ECHO = never("local echo: the store's copy of a send or an answer, which the server's reply settles");
 
 export const NEVER_UNDO_POLICY: UndoPolicy = {
@@ -142,7 +139,6 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   removeQuoteDrafts: INTERNAL,
   setSessionTargetDevice: DRAFT,
   setStableContextPrefs: DRAFT,
-  setStubTeam: DRAFT,
   setSessionNewProject: DRAFT,
 
   // Creates
@@ -272,11 +268,6 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setWalkiePref: SETTINGS,
   setWeeklyCardEnabled: SETTINGS,
   setWeeklyCardOptions: SETTINGS,
-  rankPriority: PRIORITY,
-  setPriorityStepTier: PRIORITY,
-  setPriorityAside: PRIORITY,
-  restorePriority: PRIORITY,
-  runPriorities: MACHINE,
   snoozeWalkie: SETTINGS,
   updateNotificationSettings: SETTINGS,
   updateIssueSyncSource: SETTINGS,
@@ -350,10 +341,6 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   landLineRun: never("machine control: it picks a run up at Rebase on its machine and lands the fix; a revert is the way back"),
   resumeLineRun: never("machine control: it restarts a run's runner on its machine; the run itself is the way back"),
   deployTarget: never("ships code: it deploys, redeploys or rolls back a target; a new deploy of the previous sha is the way back"),
-  pauseProduction: never("production control: it stops sends and cancels what is queued; Lift is the way back, and a cancel is not undone"),
-  liftProductionPause: never("production control: sends go again at once; Pause is the way back"),
-  rollbackProduction: never("ships code: it pauses production, queues a rollback and files its task; deploying again once lifted is the way back"),
-  removeDeployStub: never("internal: takes back a deploy the server refused, which never landed"),
   removeTaskStub: never("internal: takes back a create the server refused, which never landed"),
   askLineAgent: never("machine control: it files the cause and starts its run in one write; cancelling the run is the way back"),
   tryLineStep: never("machine control: the graph's machine runs each chosen case at once; the try's rows are its record"),

@@ -60,7 +60,6 @@ import { orgRoleTokenTables } from "./orgRoleTokensSchema";
 import { liveFlowTables } from "./liveFlowsSchema";
 import { flowMapTables } from "./flowMapSchema";
 import { sessionFlowTables } from "./sessionFlowsSchema";
-import { priorityTables } from "./prioritiesSchema";
 import { landedChangeTables } from "./landedChangesSchema";
 import { slackTables } from "./slackSchema";
 import { callRoomTables } from "./callRoomSchema";
@@ -162,7 +161,6 @@ export default defineSchema({
   ...liveFlowTables,
   ...flowMapTables,
   ...sessionFlowTables,
-  ...priorityTables,
   ...landedChangeTables,
   ...slackTables,
   ...passkeyTables,
@@ -640,9 +638,6 @@ export default defineSchema({
     // (decisionRouting.ts).
     takes_decisions: v.optional(v.boolean()),
     focus_project_ids: v.optional(v.array(v.id("projects"))),
-    // Whether this member may pause, lift and roll back the team's production (deploys.md DP17), granted by an
-    // admin; admins hold it without the flag. Separate from any deploy grant.
-    production_pause: v.optional(v.boolean()),
   })
     .index("by_user_id", ["user_id"])
     .index("by_team_id", ["team_id"])
@@ -723,44 +718,6 @@ export default defineSchema({
     .index("by_conversation", ["conversation_id"])
     // Membership check / dedupe — is this user already an owner of this session?
     .index("by_conversation_user", ["conversation_id", "user_id"]),
-
-  // A session owned by EVERYONE on a team: every person who is a member of
-  // team_id counts as an owner, worked out at read time from team_memberships
-  // (sessionOwners.ts), so a member who joins later is included and one who
-  // leaves drops out with no row to keep in step. Part of the same owner set
-  // as session_owners: it puts the session in every member's inbox, sends them
-  // its notifications and lets them steer and triage it as co-owners do. The
-  // access stamp turns it into a `team:<id>` grant. One row per conversation
-  // and team.
-  session_team_owners: defineTable({
-    conversation_id: v.id("conversations"),
-    team_id: v.id("teams"),
-    added_by: v.id("users"),
-    added_at: v.number(),
-    note: v.optional(v.string()),
-  })
-    .index("by_conversation", ["conversation_id"])
-    .index("by_team", ["team_id", "added_at"]),
-
-  // One person's own triage of a team session (a session_team_owners row
-  // owns it): their dismiss, stash, snooze and pin. Everyone on the team holds
-  // the session, so these are per person, never the conversation's stamps,
-  // which would hide it from the whole team (lib/viewerTriage.ts). Done and
-  // kill stay on the conversation: they end it for everyone.
-  session_viewer_triage: defineTable({
-    user_id: v.id("users"),
-    conversation_id: v.id("conversations"),
-    inbox_dismissed_at: v.optional(v.number()),
-    inbox_closed_at: v.optional(v.number()),
-    inbox_stashed_at: v.optional(v.number()),
-    inbox_stash_hidden: v.optional(v.boolean()),
-    inbox_snoozed_until: v.optional(v.number()),
-    inbox_pinned_at: v.optional(v.number()),
-    updated_at: v.number(),
-  })
-    .index("by_user", ["user_id"])
-    .index("by_user_conversation", ["user_id", "conversation_id"])
-    .index("by_conversation", ["conversation_id"]),
 
   // A viewer's hide of a session they neither run nor own: a teammate's row on
   // the team board. The owner's own triage lives on the conversation
@@ -874,15 +831,6 @@ export default defineSchema({
     // was stalled.
     transcript_revision: v.optional(v.number()),
     is_private: v.boolean(),
-    // The team that owns this session as a whole (a session_team_owners row),
-    // kept by that table's two writers (sessionOwners add/removeSessionTeamOwnerRow).
-    // A copy for one index: the team's inbox window, newest activity first.
-    team_owner_team_id: v.optional(v.id("teams")),
-    // A team session (session_team_owners): who last wrote in it and when, so
-    // the row reads "<name> answered" after everyone was asked for input
-    // (lib/teamSessionAnswer.ts).
-    team_answered_by: v.optional(v.id("users")),
-    team_answered_at: v.optional(v.number()),
     team_visibility: v.optional(v.union(v.literal("summary"), v.literal("full"), v.literal("private"))),
     status: v.union(v.literal("active"), v.literal("completed")),
     share_token: v.optional(v.string()),
@@ -1026,11 +974,6 @@ export default defineSchema({
     // message takes the pin down and leaves the report and its time standing.
     thread_state_result: v.optional(v.string()),
     thread_state_result_at: v.optional(v.number()),
-    // The priority the priorities pass mapped this session to, and the step of
-    // it the session serves (prioritiesSchema.ts). Written only by the pass;
-    // drives the priority line under the pinned state.
-    priority_id: v.optional(v.id("priorities")),
-    priority_step_key: v.optional(v.string()),
     // The page an agent offered as a pane (`cast browser pane <url>`). One
     // latest offer, never a list: an agent that started three dev servers is
     // telling the reader about the newest, and a queue of dead addresses reads
@@ -1630,8 +1573,6 @@ export default defineSchema({
     .index("by_user_killed", ["user_id", "inbox_killed_at"])
     // The Closed shelf's closes (listClosedSessions), newest-first.
     .index("by_user_closed", ["user_id", "inbox_closed_at"])
-    // A team's team sessions by activity: every member's inbox window of them.
-    .index("by_team_owner_updated", ["team_owner_team_id", "inbox_killed_at", "updated_at"])
     .index("by_owner_device", ["user_id", "owner_device_id"])
     .index("by_owner_device_register_only", ["user_id", "owner_device_id", "register_only", "ended_at"])
     // A device's live rows (cloud.hostSessions): a host that has run thousands
@@ -1650,10 +1591,6 @@ export default defineSchema({
     // running and queued rows for one user (subagentFleet.ts).
     .index("by_user_subagent_slot", ["user_id", "subagent_slot", "subagent_slot_at"])
     .index("by_restored_from", ["restored_from_conversation_id"])
-    // Sparse and written only by the priorities pass: the sessions one
-    // priority holds (priorityPassRun.ts, priorities.ts). No updated_at key,
-    // so a heartbeat never rewrites an entry.
-    .index("by_priority", ["priority_id"])
     // `persistent` and `anchor_id` are plain fields with no index: anchors
     // resolve their conversation via anchors.conversation_id, and no query
     // scans conversations by either field. Indexes on written-to tables are
@@ -4488,16 +4425,6 @@ export default defineSchema({
     // The line-deploy run that carries it through its steps (DP8): each
     // step's state is that run's station, read from the run, never copied here.
     run_id: v.optional(v.id("workflow_runs")),
-    // A deploy codecast sends through its GitHub app (deploys.md DP17): queued until nothing runs or waits for the
-    // target's workflow, sending while it dispatches, sent once GitHub took it (the run's webhook then names it).
-    dispatch: v.optional(v.object({
-      state: v.union(v.literal("queued"), v.literal("sending"), v.literal("sent")),
-      at: v.number(),
-      inputs: v.optional(v.record(v.string(), v.string())),
-    })),
-    // A cancel codecast made itself (a pause or a rollback stopping a run before rollout): the only cancel that counts
-    // as a pause. Any other cancelled run is neutral.
-    cancel: v.optional(v.object({ by: v.string(), at: v.number(), why: v.string() })),
     // A deploy still open when a newer one of its target went live, closed as cancelled: that deploy's short id.
     // A later report of its own (live, failed) still lands on it.
     superseded_by: v.optional(v.string()),
@@ -5198,8 +5125,6 @@ export default defineSchema({
       // A deploy took off what the recipient's uncommitted push had put on its
       // target (deploys.noticeDroppedWork). Entity is the dropping deploy.
       v.literal("deploy_dropped_work"),
-      // Production is still paused and the recipient lifts it (deployPause.remindPauses), in working hours.
-      v.literal("production_paused"),
       // The last blocker of a task assigned to the recipient cleared and no
       // session owns it (taskWaits.onUnblocked, task-graph.md TG2).
       v.literal("task_unblocked"),
@@ -8192,25 +8117,6 @@ export default defineSchema({
     view_count: v.number(),
   }).index("by_artifact_email", ["artifact_id", "email"]),
 
-  // The reply Claude Code is writing right now, as its MessageDisplay hook
-  // hands the daemon each finished line (convex/replyStreams.ts; the contract
-  // is @codecast/shared/contracts/replyStream). One row per conversation,
-  // reused, one writer, written only while someone has the conversation open.
-  // Kept apart from `messages`: the web hides it once the real message lands.
-  reply_streams: defineTable({
-    conversation_id: v.id("conversations"),
-    user_id: v.id("users"),
-    message_id: v.string(),
-    text: v.string(),
-    seq: v.number(),
-    started_at: v.number(),
-    updated_at: v.number(),
-    // Until when a page showing the conversation has asked for it
-    // (replyStreamLease.watch); pushes are written only before then, and the
-    // row is pruned an hour after.
-    watch_until: v.optional(v.number()),
-  }).index("by_conversation", ["conversation_id"]).index("by_watch_until", ["watch_until"]),
-
   // Live screen of one tmux pane on one machine — the transport that lets the
   // terminal split watch a pane the browser cannot reach on loopback (an agent
   // running on your Mac mini while you sit at a laptop). See
@@ -9032,9 +8938,6 @@ export default defineSchema({
     // The session that ran `cast workflow run`: session nodes spawn under it
     // (spawned_by, and so its org role) whichever process executes the run.
     spawner_conversation_id: v.optional(v.id("conversations")),
-    // The spawner is only the project lead's standing session, given to a run no session started (createFromCli):
-    // the intent check (flows.md FL11) reads such a run as one no session started.
-    spawner_stand_in: v.optional(v.boolean()),
     // The run is waiting on the session its change came from (flows.md FL4): the station that sent it work, since
     // when, and what it sent, cut short. Cleared when the session settles and when the run ends.
     waiting_on_session: v.optional(v.object({ node_id: v.string(), conversation_id: v.string(), since: v.number(), note: v.string() })),

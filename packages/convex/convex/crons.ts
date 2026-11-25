@@ -183,12 +183,6 @@ crons.interval(
 );
 
 crons.interval(
-  "prune reply streams",
-  { hours: 1 },
-  internal.replyStreams.prune
-);
-
-crons.interval(
   "refresh plan timestamps from session insights",
   { hours: 6 },
   internal.taskMining.refreshPlanTimestamps
@@ -472,8 +466,6 @@ crons.interval("deploy waiting fixes as the line's role", { minutes: 10 }, (inte
 // Deploy targets (deploys.md DP11, DP13): read each json live reader (a release's latest.json), and send the targets that go out by themselves when CI on main is green.
 crons.interval("read deploy targets' live readers", { minutes: 5 }, (internal as any).deployTargets.pollLiveReaders, {});
 crons.interval("deploy targets that go out on green CI", { minutes: 10 }, (internal as any).deployTargets.autoDeployTargets, {});
-crons.interval("codecast's deploy queue: send what waits once nothing is going out", { minutes: 2 }, (internal as any).deployDispatch.sweep, {});
-crons.interval("production pauses: lift what a green commit ended, remind who lifts the rest", { minutes: 5 }, (internal as any).deployRollback.sweep, {});
 
 // Promotions a source's hourly cap held back (ingest.promoteDue): filed as the
 // window has room, so a burst of new groups reaches the line late, never not at all.
@@ -551,21 +543,6 @@ crons.cron(
   "prune moments",
   "35 2 * * *",
   internal.moments.prune,
-  {}
-);
-
-// Each person's priorities follow their work: a pass for every (person,
-// workspace) with the feature on and a typed message or pin since its last
-// pass (priorityPassSweep.ts).
-// On the hour every three hours UTC, so the list can say when the next one runs (SWEEP_EVERY_MS).
-crons.cron("priority pass", "0 */3 * * *", (internal as any).priorityPassSweep.sweep, {});
-
-crons.interval(
-  // Pin trail rows older than 30 days (prioritiesSchema.ts): the priorities
-  // pass reads only what came after its last run.
-  "prune old thread state events",
-  { hours: 24 },
-  (internal as any).threadStateEvents.prune,
   {}
 );
 

@@ -45,7 +45,6 @@ export const DATA_SCOPE = {
   composerSuggestions: "entity",
   decisionStacks: "viewer",
   weeklyCards: "viewer",
-  priorities: "workspace",
   handledDecisions: "viewer",
   decisionDetails: "entity",
   decisionThreads: "entity",
@@ -111,7 +110,6 @@ export const DATA_SCOPE = {
   lineCards: "entity",
   lineDeploys: "workspace",
   deployTargets: "workspace",
-  deployProductions: "workspace",
   pipelines: "workspace",
   checkouts: "workspace",
   teamDeploys: "workspace",
@@ -198,7 +196,6 @@ export const DATA_SCOPE = {
   mySends: "viewer",
   mySendSearch: "viewer",
   mySendText: "entity",
-  replyStreams: "entity",
   machineRoster: "viewer",
   // Team machines on every team the viewer is in, each row naming its team.
   teamMachines: "viewer",

@@ -407,20 +407,6 @@ export const CLIENT_SYNC_REGISTRY = {
     localFirst: true,
     feeds: ["weeklyCards.listMine"],
   },
-  // Each person's priorities in the active workspace (convex priorities.list,
-  // shared/contracts/priorities PriorityRow). A snapshot: list returns the
-  // workspace's complete visible set. Not localFirst: a rank paints new
-  // positions on the owner's other rows, which the server's own ordering may
-  // place differently, so a field lock could never retire; the server's push
-  // settles the paint, and a refused write is put back by its caller
-  // (store/prioritiesSlice). steps, counts and sessions are joined objects.
-  priorities: {
-    persistence: { kind: "collection", key: "priorities" },
-    indexes: "_id, workspace",
-    hydration: { phase: "deferred" },
-    sync: { deepFields: ["steps", "counts", "sessions"] },
-    feeds: ["priorities.list"],
-  },
   // "Handled without you": decisions a role answered under a grant in the
   // last 14 days, with the role and grant for disagree / reopen. Snapshot.
   handledDecisions: {
@@ -1028,24 +1014,7 @@ export const CLIENT_SYNC_REGISTRY = {
     persistence: { kind: "collection", key: "deployTargets" },
     hydration: { phase: "deferred" },
     indexes: "_id, workspace",
-    sync: { isDelta: true, deepFields: ["queue", "paths", "live_reader", "last_read", "rollback_inputs"] },
-    feeds: ["deployTargets.view"],
-  },
-  // Each repository's production (deploys.md DP17), one row per repository
-  // keyed by it, fed beside its targets: its standing pause and whether the
-  // viewer may pause, lift and roll back. Every target of the repository reads
-  // its pause from here. localFirst: Pause, Lift and Roll back paint the row
-  // (lineSlice) and `can_lift` holds until its echo, so a refused write puts it
-  // back. `pause` is unprotected: the server stamps when, what lifts it and the
-  // rollback's dp-N and task, so its echo replaces the painted pause rather
-  // than matching it.
-  deployProductions: {
-    persistence: { kind: "collection", key: "deployProductions" },
-    hydration: { phase: "deferred" },
-    localFirst: true,
-    indexes: "_id, workspace",
-    sync: { isDelta: true, deepFields: ["pause"] },
-    unprotectedFields: ["pause"],
+    sync: { isDelta: true, deepFields: ["queue", "paths", "live_reader", "last_read"] },
     feeds: ["deployTargets.view"],
   },
   // Every deploy of a team's targets the Deploys page shows: live, going out,
@@ -1655,14 +1624,6 @@ export const CLIENT_SYNC_REGISTRY = {
   mySendText: {
     sync: { isDelta: true },
     feeds: ["userSends.fullText"],
-  },
-  // The reply Claude Code is writing in the open conversation
-  // (replyStreams.get), keyed by conversation id, with the browser's receipt
-  // time as `received_at` (hooks/useSyncReplyStream). Never persisted: a
-  // reload asks again, and a cached partial reply is a lie once it lands.
-  replyStreams: {
-    sync: { isDelta: true },
-    feeds: ["replyStreams.get"],
   },
   // The viewer's device roster (listDevices), keyed by device_id. Persisted so
   // /capabilities, device chips and the terminal picker paint at boot. The
@@ -2357,14 +2318,12 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   runGraphs: "shared",
   workflowRuns: "shared",
   weeklyCards: "shared",
-  priorities: "shared",
   signals: "shared",
   lineLabels: "shared",
   stationInputs: "shared",
   lineOccurrences: "shared",
   lineDeploys: "shared",
   deployTargets: "shared",
-  deployProductions: "shared",
   pipelines: "shared",
   checkouts: "shared",
   teamDeploys: "shared",
@@ -2444,8 +2403,6 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   mySends: "shared",
   mySendSearch: "local",
   mySendText: "local",
-  // Fed per view by the window showing the conversation.
-  replyStreams: "local",
   machineRoster: "shared",
   accountPool: "shared",
   teamMachines: "shared",
