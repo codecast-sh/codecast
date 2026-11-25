@@ -1,10 +1,10 @@
 import { replaceGlobals } from "../../../test-helpers/globals";
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 
-// The sidebar said 47, the stepper "2 of 32" and the inbox panel "Decisions 2":
-// three counts over three different sets. The panel's Decisions section is now
-// the queue itself, so its count is the stepper's total, its rows are numbered
-// in the stepper's order, and the row the stepper is on is the lit one.
+// The inbox panel's Decisions section is the queue: its count is the queue's
+// length, its rows open each decision's own page (/decisions/<id>, the one
+// place a decision is answered), and the row whose page is open is lit. A
+// terminal prompt has no page, so its row opens the session.
 
 import { JSDOM } from "jsdom";
 import { closeDomWindow } from "../../../test-helpers/domGlobals";
@@ -28,6 +28,8 @@ const CONV_B = "convbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const item = (key: string, conversationId: string, sessionTitle: string) => ({
   key,
   source: "decide" as const,
+  shortId: `sd-${key}`,
+  decisionId: `id${key}`,
   conversationId,
   sessionTitle,
   question: `question ${key}`,
@@ -36,16 +38,18 @@ const item = (key: string, conversationId: string, sessionTitle: string) => ({
   createdAt: 1,
 });
 
-// Queue order interleaves the two sessions: A, B, A.
-const queue = [item("a1", CONV_A, "Alpha"), item("b1", CONV_B, "Beta"), item("a2", CONV_A, "Alpha")];
+const CONV_C = "convcccccccccccccccccccccccccccc";
+const terminalSession = { _id: CONV_C, title: "Gamma" } as any;
+// Queue order interleaves the two sessions: A, B, A, then a terminal prompt.
+const queue = [
+  item("a1", CONV_A, "Alpha"),
+  item("b1", CONV_B, "Beta"),
+  item("a2", CONV_A, "Alpha"),
+  { key: `ask:${CONV_C}`, source: "permission" as const, conversationId: CONV_C, session: terminalSession, question: "Gamma", options: [], blocking: true, createdAt: 2 },
+];
 
 const realQueueModule = { ...(await import("../../../hooks/useDecisionQueue")) };
 mock.module("../../../hooks/useDecisionQueue", () => ({ ...realQueueModule, useDecisionQueue: () => queue }));
-mock.module("../../../app/inbox/QueuePageClient", () => ({
-  InboxConversation: ({ sessionId }: { sessionId: string }) => <div data-conv={sessionId} />,
-}));
-
-const { DecisionQueue } = await import("../../DecisionQueue");
 const { InboxDecisionQueue } = await import("../InboxDecisionQueue");
 const React = await import("react");
 const { createRoot } = await import("react-dom/client");
@@ -55,9 +59,10 @@ const act: <T>(cb: () => T | Promise<T>) => Promise<T> = (React as any).act;
 const rows = (c: HTMLElement) => [...c.querySelectorAll<HTMLElement>("[data-decision-queue-row]")];
 const litRow = (c: HTMLElement) => rows(c).find((r) => r.getAttribute("data-here") === "true");
 
-describe("the inbox panel's Decisions section is the stepper's queue", () => {
+describe("the inbox panel's Decisions section", () => {
   let container: HTMLElement;
   let root: ReturnType<typeof createRoot>;
+  const selected: string[] = [];
 
   beforeAll(() => {
     container = document.createElement("div");
@@ -69,27 +74,41 @@ describe("the inbox panel's Decisions section is the stepper's queue", () => {
     container.remove();
   });
 
-  const panel = <InboxDecisionQueue collapsed={false} onToggle={() => {}} extraSessions={[]} onSelectSession={() => {}} />;
+  const panel = <InboxDecisionQueue collapsed={false} onToggle={() => {}} extraSessions={[]} onSelectSession={(s) => selected.push(s._id)} />;
+  const at = (path: string) => act(async () => root.render(<MemoryRouter key={path} initialEntries={[path]}>{panel}</MemoryRouter>));
 
   test("the header counts the queue and rows carry queue positions under their session", async () => {
-    await act(async () => root.render(<MemoryRouter>{panel}</MemoryRouter>));
-    expect(container.querySelector("[data-inbox-section=questions]")?.getAttribute("data-inbox-section-count")).toBe("3");
-    expect(rows(container).map((r) => r.getAttribute("data-decision-queue-row"))).toEqual(["1", "3", "2"]);
+    await at("/inbox");
+    expect(container.querySelector("[data-inbox-section=questions]")?.getAttribute("data-inbox-section-count")).toBe("4");
+    expect(rows(container).map((r) => r.getAttribute("data-decision-queue-row"))).toEqual(["1", "3", "2", "4"]);
     expect(container.textContent).toContain("Alpha");
     expect(container.textContent).toContain("Beta");
   });
 
-  test("the row the stepper is on is lit, and it follows a jump to another item", async () => {
-    await act(async () => root.render(<MemoryRouter>{panel}<DecisionQueue key="b1" initialKey="b1" /></MemoryRouter>));
+  test("a decision row opens that decision's page", async () => {
+    await at("/inbox");
+    expect(rows(container).slice(0, 3).map((r) => r.getAttribute("href"))).toEqual(["/decisions/sd-a1", "/decisions/sd-a2", "/decisions/sd-b1"]);
+  });
+
+  test("a terminal prompt's row opens its session", async () => {
+    await at("/inbox");
+    const row = rows(container).find((r) => r.getAttribute("data-decision-queue-row") === "4")!;
+    expect(row.tagName).toBe("BUTTON");
+    await act(async () => row.click());
+    expect(selected).toEqual([CONV_C]);
+  });
+
+  test("the row whose page is open is lit", async () => {
+    await at("/decisions/sd-b1");
     expect(litRow(container)?.getAttribute("data-decision-queue-row")).toBe("2");
     expect(litRow(container)?.closest("[data-session-id]")?.getAttribute("data-active")).toBe("true");
 
-    await act(async () => root.render(<MemoryRouter>{panel}<DecisionQueue key="a2" initialKey="a2" /></MemoryRouter>));
+    await at("/decisions/SD-A2");
     expect(litRow(container)?.getAttribute("data-decision-queue-row")).toBe("3");
   });
 
-  test("leaving the stepper clears the lit row", async () => {
-    await act(async () => root.render(<MemoryRouter>{panel}</MemoryRouter>));
+  test("off a decision page no row is lit", async () => {
+    await at("/decisions");
     expect(litRow(container)).toBeUndefined();
   });
 });
