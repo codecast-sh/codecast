@@ -274,15 +274,6 @@ ok 1 elements written (r138)\n\n`}
           Huddles view, so the follow-up does not depend on anyone remembering the board exists.
         </P>
 
-        <H2>What is still rough</H2>
-        <P>
-          A few things came out of using it that we have not fixed yet. There is no way to remove a
-          voice agent from a call once it is in, short of ending the call. A long call&apos;s board
-          gets crowded, and there is no button that tidies it into a grid of frames; you ask the
-          agent, which works but should not be necessary. And editing a note takes a double click,
-          which more than one of us found awkward mid-conversation.
-        </P>
-
         <H2>Trying it</H2>
         <P>
           Start a huddle, turn on transcription, and add an agent session to the call. The board
