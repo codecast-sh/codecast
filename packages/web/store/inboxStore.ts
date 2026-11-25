@@ -262,6 +262,7 @@ import { pathOnMyMachines, savedDefaultProject, wakesOnUse, type MachineCandidat
 import type { DeviceNameSource } from "@codecast/shared/contracts";
 import { machineChipKey, projectAxisLabel, projectAxisNoun, projectChipLabel, workProjectChipKey, workProjectOf, type WorkProjectSource } from "./workProjects";
 import { pendingJoinRow } from "../lib/teamMachines";
+import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from "./browserTabsView";
 import { projectRootOf } from "../lib/recentProjectPaths";
 import { cloudPlacementFor, CLOUD_SESSION_SOURCES, isHostedAgentType, type CloudSessionSource } from "@codecast/shared/contracts";
 import { promptTitle } from "@codecast/shared/contracts/assistant";
@@ -702,6 +703,10 @@ export type InboxSession = {
   // (TeamSessionSwitch). Team is folded into createSession as `team`;
   // Personal, or no pick, changes nothing.
   _team?: "mine" | "team";
+  // Local only: the new-session composer's private switch. Folded into
+  // createSession as `private` (no folder rule can share it) unless Team is
+  // picked, since a team session is the team's to read.
+  _private?: boolean;
   // Local-only "kept draft" marker for a deferred compose stub the user chose
   // to keep instead of abandoning. It is what makes a 0-message blank VISIBLE
   // in the inbox (placeInboxRows' engaged-blank gate) and immune to the
@@ -6063,6 +6068,8 @@ export function computeVisualOrder(state: {
   collapsedSections?: Record<string, boolean>;
   // The viewer's machines: the machine lens groups only these.
   machineRoster?: Array<Pick<MachineCandidate, "device_id">>;
+  // Open browser tabs per session: the Browser view lists only those sessions.
+  browserTabs?: Record<string, BrowserTabRow>;
   // What the org lenses group by (orgLensSourcesOf); optional for callers
   // (tests) that model no org.
 } & Partial<Omit<OrgLensState, "sessions" | "currentUser">> & {
@@ -6121,6 +6128,13 @@ export function computeVisualOrder(state: {
     // A flat card still wears the bucket verdict (its badge reads from the same
     // placement), so a walk is the same membership in flat order.
     return opts.walk ? flat.filter(walkFilterOf(placed, opts.walk)) : flat;
+  }
+  // The Browser view: every session holding a tab, stashed rows and workers
+  // included, flat (GlobalSessionPanel's browserView).
+  if (mode === "browser") {
+    if (collapsed.browser) return [];
+    const rows = Object.values(state.sessions).filter((s) => chipMatchesSession(s, chipFilterOpts(state, bucketByConv)));
+    return groupSessionsByBrowser(rows, browserTabsByConversation(state.browserTabs, Date.now()));
   }
   // Grouped and the lenses: the placed status sections over the SAME visible
   // set; the lens branches below regroup all of it, pinned rows included (each
@@ -6895,6 +6909,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // in-place switches, reconfigure/create stamps for launches.
   setConversationModel: (id: string, opts: { model?: string | null; effort?: string | null }) => void;
   setStubTeam: (id: string, team: "mine" | "team") => void;
+  setStubPrivate: (id: string, on: boolean) => void;
   // Stamp per-session stable-context launch prefs on a NEW-session stub row
   // (local-only; folded into createSession by createSessionFromStub, same
   // lifecycle as the model/effort stamps). mode: "team" | "solo" | "off";
@@ -12727,8 +12742,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
       project_path: projectPath,
       git_root: gitRoot || undefined,
       session_id: stubId,
-      ...(fallback?.private ? { private: true } : {}),
-      // Team asks for a team session; Personal changes nothing (the folder rule decides who sees it).
+      // Private locks it private from the first write; Team asks for a team
+      // session (and outranks the private switch); neither sends nothing, so
+      // the folder rule decides who sees it.
+      ...(fallback?.private || (cur?._private && cur?._team !== "team") ? { private: true } : {}),
       ...(cur?._team === "team" && !fallback?.private ? { team: true } : {}),
       ...(targetDeviceId ? { target_device_id: targetDeviceId } : {}),
       ...(cur?._linkedObject?.type && cur?._linkedObject?.id
@@ -13719,11 +13736,14 @@ const inboxStoreConfig = (set: any, get: any) => ({
     }
   }),
 
-  // The new-session composer's Personal | Team switch ("mine" is Personal):
-  // local until the first send folds it into createSession
-  // (createSessionFromStub); only Team is sent.
+  // The new-session composer's Personal | Team switch ("mine" is Personal)
+  // and its private switch: local until the first send folds them into
+  // createSession (createSessionFromStub).
   setStubTeam: sync(function (this: Draft, id: string, team: "mine" | "team") {
     for (const row of [this.sessions[id], this.conversations[id]] as any[]) if (row) row._team = team;
+  }),
+  setStubPrivate: sync(function (this: Draft, id: string, on: boolean) {
+    for (const row of [this.sessions[id], this.conversations[id]] as any[]) if (row) row._private = on || undefined;
   }),
 
   setStableContextPrefs: sync(function (this: Draft, id: string, prefs: { mode?: string | null; exclude?: string[] | null }) {
