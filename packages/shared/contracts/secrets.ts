@@ -36,6 +36,8 @@ export const SECRET_EVENT_KINDS = [
   "deleted",
   "ask_first_on",
   "ask_first_off",
+  "touch_id_on",
+  "touch_id_off",
   "approval_requested",
   "approved",
   "denied",
@@ -481,6 +483,9 @@ function redactionChunks(v: string): string[] {
  *  pieces too, a sign-in's session cookies (holdsSession) and the storage
  *  that may hold its token (storagePieces). A key or a file piece too long to
  *  match whole goes in as redactionChunks. Usernames and urls are not secret. */
+/** Bump whenever redactionValuesOf would return different values for the same secret: it is part of the redaction feed's version, so every daemon refetches instead of keeping values the old rules produced. */
+export const REDACTION_RULES_VERSION = 2;
+
 export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): string[] {
   const out: string[] = [];
   const push = (v: string | undefined) => {
@@ -532,12 +537,14 @@ const DOTENV_VALUE_MIN = 8;
 const YAML_PAIR_RE = /^\s*(?:-\s+)?([\w.-]+)\s*:\s+(.+)$/;
 /** The value after a .netrc `password` or `account` keyword, wherever it sits on the line. */
 const NETRC_SECRET_RE = /(?:^|\s)(?:password|account)\s+(\S+)/g;
+/** A .netrc entry starts `machine <host>` or `default`. Only such a text gets NETRC_SECRET_RE: in prose it reads "a password manager" as the password `manager`. */
+const NETRC_ENTRY_RE = /^\s*(?:machine\s+\S+|default)(?:\s|$)/m;
 
 /**
  * The parts of a file secret a command prints on their own: each dotenv or
  * INI value (`grep KEY .env`), each YAML value that is one token or sits
  * under a credential name (`token: …` in a kubeconfig), each .netrc
- * password, each JSON string value (`jq -r .private_key`) and each line that
+ * password (in a file shaped like one), each JSON string value (`jq -r .private_key`) and each line that
  * is one token (a base64 line of a PEM). A value under a credential name
  * counts from SECRET_REDACTION_MIN, any dotenv value from DOTENV_VALUE_MIN,
  * anything else from FILE_PIECE_MIN. PEM armour and urls are the same in
@@ -562,6 +569,7 @@ function filePieces(content: string): string[] {
     } catch {}
   }
   for (const text of texts) {
+    const netrc = NETRC_ENTRY_RE.test(text);
     for (const line of text.split(/\r?\n/)) {
       const env = parseDotenvLine(line);
       if (env) {
@@ -575,7 +583,7 @@ function filePieces(content: string): string[] {
         else if (!/\s/.test(value)) keep(value);
         continue;
       }
-      for (const m of line.matchAll(NETRC_SECRET_RE)) keep(m[1]!, SECRET_REDACTION_MIN);
+      if (netrc) for (const m of line.matchAll(NETRC_SECRET_RE)) keep(m[1]!, SECRET_REDACTION_MIN);
       if (!/\s/.test(line.trim())) keep(line);
     }
   }
@@ -736,6 +744,8 @@ export type SecretMeta = {
   has_otp?: boolean;
   /** An agent's read needs a person's approval per session. */
   ask_first?: boolean;
+  /** Revealing it, approving an Ask first read of it and turning a guard off take Touch ID. */
+  touch_id?: boolean;
   /** Previous values kept for restore (`versions`). */
   version_count?: number;
 };
@@ -766,11 +776,11 @@ export function approvesSecretRead(decision: { category?: string; options: reado
 
 /**
  * What a passkey presence grant unlocks (convex/passkeys.ts): one action on
- * one target, once. The target is the secret id for reveal and ask_first_off,
+ * one target, once. The target is the secret id for reveal, ask_first_off and touch_id_off,
  * the decision id for approve, the passkey id for remove_passkey, and the
  * user's own id for add_passkey.
  */
-export const PRESENCE_ACTIONS = ["reveal", "approve", "ask_first_off", "add_passkey", "remove_passkey"] as const;
+export const PRESENCE_ACTIONS = ["reveal", "approve", "ask_first_off", "touch_id_off", "add_passkey", "remove_passkey"] as const;
 export type PresenceAction = (typeof PRESENCE_ACTIONS)[number];
 
 /** How long a presence challenge waits for its assertion, and then how long the grant it earns stays usable. */
@@ -791,9 +801,10 @@ export const PRESENCE_REQUIRED = "presence_required";
 
 /** What each action does, as a clause after "to": the refusal and the confirm page both say it. */
 export const PRESENCE_PHRASE: Record<PresenceAction, string> = {
-  reveal: "reveal an Ask first secret",
+  reveal: "reveal a Touch ID secret",
   approve: "approve this decision",
   ask_first_off: "turn Ask first off",
+  touch_id_off: "turn Touch ID off",
   add_passkey: "add another passkey",
   remove_passkey: "remove a passkey",
 };
