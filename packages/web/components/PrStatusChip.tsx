@@ -4,8 +4,8 @@
 // so it lives here once. The number says which PR; the word says what the PR
 // is waiting for, and its color says whether that is the reader's problem.
 // Green means nothing is blocking, red means something broke, orange and
-// yellow mean it is waiting on a person or on CI. In the panel, a merged one
-// also says how far it has gone toward production.
+// yellow mean it is waiting on a person or on CI. A merged one is settled and
+// dims; in the panel it also says how far it has gone toward production.
 import React, { useState } from "react";
 import Link from "next/link";
 import { GitPullRequest } from "lucide-react";
@@ -17,6 +17,7 @@ import { KEEP_DRAG_OFF_CARD, KEEP_OFF_CARD } from "../lib/keepOffCard";
 import { repoObjectId } from "../lib/entityLinks";
 import { useDeployReach } from "../hooks/useDeployReach";
 import { REACH_LOOK, type DeployTone } from "../lib/deploys/deployPill";
+import { LiveDot } from "./deploys/deployRefLook";
 
 const TONE_ACCENT: Record<DeployTone, ExternalEventAccent> = { green: "green", yellow: "yellow", red: "red", orange: "orange", muted: "muted", dim: "muted" };
 
@@ -41,7 +42,10 @@ export function PrStatusChip({
   plain?: boolean;
 }) {
   if (!status) return null;
-  const { label, accent } = look ?? shepherdStyle(status.state);
+  const { label } = look ?? shepherdStyle(status.state);
+  // A merged pull request is settled: green like the rest, dimmed like an answered decision. Its live dot stays bright.
+  const merged = status.state === "merged";
+  const accent = merged ? "green" : (look ?? shepherdStyle(status.state)).accent;
   const href = prPath({ repository: status.repository, number: status.number });
   const body = (
     <>
@@ -58,9 +62,9 @@ export function PrStatusChip({
   );
   const chip = `inline-flex items-center gap-0.5 px-1 py-0 rounded border font-semibold text-meta ${className}`;
   const style = {
-    color: accentVar(accent),
-    background: accentSoft(accent, 12),
-    borderColor: accentSoft(accent, 35),
+    color: merged ? accentSoft(accent, 60) : accentVar(accent),
+    background: accentSoft(accent, merged ? 6 : 12),
+    borderColor: accentSoft(accent, merged ? 20 : 35),
   };
   const title = hover ?? `${status.repository} #${status.number}${status.title ? ` — ${status.title}` : ""}`;
   if (!href || plain) {
@@ -89,6 +93,7 @@ export function PrStatusChip({
 function ChipReach({ refId, after }: { refId: string; after: boolean }) {
   const reach = useDeployReach(refId);
   if (!reach) return null;
+  if (reach.state === "live") return <LiveDot />;
   const look = REACH_LOOK[reach.state];
   return <span data-pr-reach={reach.state} style={{ color: accentVar(TONE_ACCENT[look.tone]) }}>{after ? "· " : ""}{look.word}</span>;
 }
@@ -102,7 +107,7 @@ function linkedPrHover(pr: LinkedPr): string {
 
 function LinkedChip({ pr, size, plain }: { pr: LinkedPr; size: "card" | "panel"; plain?: boolean }) {
   const look = LINKED_PR_LOOK[pr.state];
-  // On a card a merged pull request is its number in violet; the word is for
+  // On a card a merged pull request is its number, dimmed; the word is for
   // the ones still moving, and for a closed one, whose gray says nothing alone.
   const settled = size === "card" && !plain && pr.state === "merged";
   return (

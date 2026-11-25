@@ -50,6 +50,7 @@ import { pendingApproval, secretApprovalRefusal, settleSecretApproval } from "./
 import { applyCommandRunReport, commandRunRefusal, settleCommandRun } from "./lib/commandRuns";
 import { RUN_OPTION, RUN_OPTIONS, parseRunCommand, type CommandRun } from "@codecast/shared/contracts/commandRun";
 import { proposalAnswersError } from "@codecast/shared/contracts/expectations";
+import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
 import { reopenTaskWaits, scheduleDecisionSettle } from "./taskWaits";
 import { currentDecisions, decisionSuperseded, newLineMemo, type LineMemo } from "./lib/superseded";
@@ -255,34 +256,45 @@ async function carriedHops(ctx: Ctx, conversationId: Id<"conversations">, taskId
   });
 }
 
-// The ladder (D2): the roles from the asker up to the first person. A paused
-// or retired role is recorded as a skipped hop so the card can show the gap;
-// only active roles may recommend, and only the first is told (routeFor).
+// The ladder (D2): the roles from the asker up to the people its lines end
+// at. A role may report to several managers, all equal (org-people.md P3), so
+// the walk follows every line, nearest first and the drawn line (reports_to)
+// first at each step. A paused or retired role is recorded as a skipped hop so
+// the card can show the gap; only active roles may recommend, and only the
+// first is told (routeFor). `firstPersonId` is the person the drawn line ends
+// at; `people` is every person any line reaches.
 export async function buildLadder(
   ctx: Ctx,
   startRole: Doc<"org_roles"> | null,
   now: number,
-): Promise<{ hops: Hop[]; firstPersonId?: Id<"users">; activeRoles: Doc<"org_roles">[] }> {
+): Promise<{ hops: Hop[]; firstPersonId?: Id<"users">; people: Id<"users">[]; activeRoles: Doc<"org_roles">[] }> {
   const hops: Hop[] = [];
   const activeRoles: Doc<"org_roles">[] = [];
+  const people: Id<"users">[] = [];
   const seen = new Set<string>();
-  let cur = startRole;
   let firstPersonId: Id<"users"> | undefined;
-  while (cur && !seen.has(cur._id) && seen.size < 32) {
-    seen.add(cur._id);
+  // The drawn line first, so its person is found the way it always was.
+  for (let cur = startRole, depth = 0; cur && depth < 32; depth++) {
+    if (cur.reports_to.kind === "user") { firstPersonId = cur.reports_to.user_id; break; }
+    cur = await ctx.db.get(cur.reports_to.role_id);
+  }
+  const queue: Array<Doc<"org_roles"> | null> = [startRole];
+  while (queue.length && seen.size < 32) {
+    const cur = queue.shift();
+    if (!cur || seen.has(String(cur._id))) continue;
+    seen.add(String(cur._id));
     if (cur.status === "active") {
       hops.push({ role_id: cur._id, at: now });
       activeRoles.push(cur);
     } else {
       hops.push({ role_id: cur._id, note: `skipped: ${cur.status}`, at: now });
     }
-    if (cur.reports_to.kind === "user") {
-      firstPersonId = cur.reports_to.user_id;
-      break;
+    for (const p of roleManagers(cur)) {
+      if (p.kind === "user") { if (!people.some((id) => String(id) === String(p.user_id))) people.push(p.user_id); }
+      else queue.push(await ctx.db.get(p.role_id));
     }
-    cur = await ctx.db.get(cur.reports_to.role_id);
   }
-  return { hops, firstPersonId, activeRoles };
+  return { hops, firstPersonId, people, activeRoles };
 }
 
 // The people a decision is visible to — whose question stack it sits on.
@@ -292,11 +304,11 @@ export async function buildLadder(
 // asked: an agent account (users.is_bot) runs sessions but reads no queue, so
 // an unowned session it runs has no people here and routeFor finds them.
 //
-// `firstPersonId` is the person the reporting line ends at, when the caller
-// wants them in (routeFor): the first person above a hand's role, so a
-// manager sees questions from work that reports to them, and the person a
-// lead's role reports to, who may not be the host its seat runs on.
-export async function peopleFor(ctx: Ctx, conversation: any, firstPersonId?: Id<"users">): Promise<Id<"users">[]> {
+// `above` is the people the reporting lines end at, when the caller wants
+// them in (routeFor): every person above a hand's role, so each manager sees
+// questions from work that reports to them, and every person a lead's role
+// reports to, who may not be the host its seat runs on.
+export async function peopleFor(ctx: Ctx, conversation: any, above?: Id<"users"> | Id<"users">[]): Promise<Id<"users">[]> {
   const owners = await listSessionOwnerIds(ctx, conversation._id);
   // The join table is canonical. A stale owner_user_id cache (the runner
   // after the seat was assigned away) must not keep questions on that person.
@@ -305,7 +317,7 @@ export async function peopleFor(ctx: Ctx, conversation: any, firstPersonId?: Id<
     const implicit = conversation.owner_user_id ?? (await humanStarterUser(ctx, conversation))?._id;
     if (implicit) ids.push(implicit);
   }
-  if (firstPersonId) ids.push(firstPersonId);
+  ids.push(...(Array.isArray(above) ? above : above ? [above] : []));
   return Array.from(new Set(ids.map(String))) as Id<"users">[];
 }
 
@@ -355,13 +367,18 @@ async function routeForSession(ctx: Ctx, conversation: any, now: number, task?: 
   const parent = conversation.standing_role_id ? role?.reports_to : undefined;
   const first = parent ? (parent.kind === "role" ? await ctx.db.get(parent.role_id) : null) : role;
   const ladder = await buildLadder(ctx, first, now);
-  const people = await peopleFor(ctx, conversation, parent ? (parent.kind === "user" ? parent.user_id : undefined) : ladder.firstPersonId);
+  // A lead's own question reaches every person its role reports to (a
+  // sub-lead's, none: its parent role reads it first); a hand's, every person
+  // the ladder's lines end at (org-people.md P3).
+  const people = await peopleFor(ctx, conversation, conversation.standing_role_id
+    ? (role ? roleManagers(role).flatMap((p) => (p.kind === "user" ? [p.user_id] : [])) : [])
+    : ladder.people);
   const hears = first && (await reachableRole(ctx, first._id)) ? first : null;
   if (people.length > 0) return { role, ladder, people, hears };
   const lead = await projectLeadRole(ctx, task);
   const leadLadder = lead ? await buildLadder(ctx, lead, now) : null;
-  if (lead && leadLadder?.firstPersonId) {
-    return { role, ladder: leadLadder, people: [leadLadder.firstPersonId], hears: (await reachableRole(ctx, lead._id)) ? lead : null };
+  if (lead && leadLadder?.people.length) {
+    return { role, ladder: leadLadder, people: leadLadder.people, hears: (await reachableRole(ctx, lead._id)) ? lead : null };
   }
   return { role, ladder, people: await workspaceAdmins(ctx, conversation.team_id), hears };
 }
@@ -374,7 +391,7 @@ async function routeForSession(ctx: Ctx, conversation: any, now: number, task?: 
  */
 export async function routeToRole(ctx: Ctx, role: Doc<"org_roles">, now: number) {
   const ladder = await buildLadder(ctx, role, now);
-  const people = ladder.firstPersonId ? [ladder.firstPersonId] : await workspaceAdmins(ctx, role.team_id);
+  const people = ladder.people.length ? ladder.people : await workspaceAdmins(ctx, role.team_id);
   return { ladder, people, hears: (await reachableRole(ctx, role._id)) ? role : null };
 }
 
