@@ -57,6 +57,7 @@ import type * as blameCore from "../blameCore.js";
 import type * as bookmarkViewWrites from "../bookmarkViewWrites.js";
 import type * as bookmarks from "../bookmarks.js";
 import type * as browserStream from "../browserStream.js";
+import type * as browserTabs from "../browserTabs.js";
 import type * as buckets from "../buckets.js";
 import type * as callChat from "../callChat.js";
 import type * as callFace from "../callFace.js";
@@ -918,6 +919,7 @@ declare const fullApi: ApiFromModules<{
   bookmarkViewWrites: typeof bookmarkViewWrites;
   bookmarks: typeof bookmarks;
   browserStream: typeof browserStream;
+  browserTabs: typeof browserTabs;
   buckets: typeof buckets;
   callChat: typeof callChat;
   callFace: typeof callFace;

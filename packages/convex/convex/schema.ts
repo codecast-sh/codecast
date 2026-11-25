@@ -8404,6 +8404,31 @@ export default defineSchema({
     updated_at: v.number(),
   }).index("by_user_device_key", ["user_id", "device_id", "key"]),
 
+  // The browser tabs each session has open right now, as its machine's daemon
+  // sees them (convex/browserTabs.ts): `cast browser` tabs read from the
+  // browser itself, Claude in Chrome tabs from the transcript. One row per
+  // (user, device, session) that has a tab; the daemon's report is that
+  // device's whole set, so a session that closed its last tab loses its row.
+  session_browser_tabs: defineTable({
+    user_id: v.id("users"),
+    device_id: v.string(),
+    session_id: v.string(),
+    conversation_id: v.optional(v.id("conversations")),
+    tabs: v.array(v.object({
+      id: v.string(),
+      title: v.string(),
+      url: v.string(),
+      // "chrome": a cast tab in the person's own Chrome; "agent": the agent
+      // Chrome cast manages; "pane": the desktop app's pane; "claude": a
+      // Claude in Chrome tab.
+      where: v.string(),
+    })),
+    last_used_at: v.number(),
+    // When the daemon last vouched for the row. A row whose daemon stopped
+    // reporting reads as gone after BROWSER_TABS_STALE_MS.
+    reported_at: v.number(),
+  }).index("by_user", ["user_id"]).index("by_user_device", ["user_id", "device_id"]),
+
   // Remote mirror of a local markdown vault: one row per registered vault the
   // user turned mirroring on for (`cast vault mirror <dir> --on`). The daemon on
   // the owning device is the only writer; the browser reads. Mirroring is opt-in
