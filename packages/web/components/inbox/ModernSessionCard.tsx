@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { Star, Rocket, Lock, Users } from "lucide-react";
-import { withSafetyBlock, isClosedSession, isStashHidden, isHostedAgentType } from "@codecast/shared/contracts";
-import { entityRoute } from "@codecast/shared/entities";
+import { withSafetyBlock, isClosedSession, isStashHidden, isHostedAgentType, isClosedHidden } from "@codecast/shared/contracts";
+import { shipHref } from "../../lib/ship/sessionShip";
+import { closedBackWords } from "../../lib/sessionClose";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { drawsNested, formatRowTime, sessionCardTitle } from "../../lib/sessionCard";
 import { sessionCardSummary } from "../../lib/sessionSummary";
@@ -30,7 +31,9 @@ import { badgeVariants } from "../ui/badge";
 import { AssignedPingStrip, FoldedSubagentsMark, ForkCorner, SelectTick } from "./SessionCardParts";
 import { ModernAuthorChip, ModernBranchChip, ModernCardToolbar, ModernCommentsChip, ModernFactChip, ModernLinkChip, ModernPinGlyph, ModernProjectChip, ModernFlowChip } from "./ModernCardParts";
 import { SessionStatusMark, SessionStatusWord } from "./SessionStatusMark";
+import { CoOwnerFaces } from "./CoOwnerFaces";
 import type { SessionCardViewProps } from "./SessionCardView";
+import { withOwnerShown } from "../../lib/withOwner";
 import "./modernSessionCard.css";
 
 // The inbox session card in the Modern style: the same props as SessionCardView
@@ -94,6 +97,8 @@ export function ModernSessionCardView({
   identity: identityProp,
   viewers,
   spawnedByTitle,
+  withOwner: ownerLabel = null,
+  coOwners = null,
   anchorIdentity,
   placeDevice,
   thumbSrc,
@@ -148,6 +153,9 @@ export function ModernSessionCardView({
     hosted,
   });
   const meta = SESSION_STATUS[status];
+  // Under the owners model a wait its agent owner answers says who has it.
+  const shown = withOwnerShown(ownerLabel, status === "working", isPendingSend);
+  const withOwner = shown ? `With ${shown}` : null;
   const line = sessionCardLine({
     row: session,
     status,
@@ -159,6 +167,7 @@ export function ModernSessionCardView({
     draft: liveness.draft,
     hosted,
     stashHidden: isStashed && isStashHidden(session),
+    closedBack: isStashed && isClosedHidden(session) ? closedBackWords(session) : undefined,
   });
 
   const [thumbZoom, setThumbZoom] = useState(false);
@@ -206,7 +215,7 @@ export function ModernSessionCardView({
   const device = chrome.showDeviceIcon !== false && placeDevice
     ? { icon: <DeviceIcon d={placeDevice} className="w-3 h-3 shrink-0" />, name: deviceDisplayName(placeDevice), title: placeDevice.is_remote ? `Runs in the cloud on ${deviceDisplayName(placeDevice)}` : `Runs on ${deviceDisplayName(placeDevice)}, not this machine` }
     : null;
-  const shipHref = ship?.deploy ? entityRoute("deploy", ship.deploy) : null;
+  const shipLink = ship ? shipHref(ship) : null;
   const chips: React.ReactNode[] = [];
   if (!nested) {
     chips.push(
@@ -223,10 +232,10 @@ export function ModernSessionCardView({
       />,
     );
   }
-  if (session.flow_run_id) chips.push(<ModernFlowChip key="flow" session={session} className="shrink-[200]" />);
+  if (session.flow_run_id) chips.push(<ModernFlowChip key="flow" runId={session.flow_run_id} name={session.flow_name} className="shrink-[200]" />);
   if (ship) {
-    chips.push(shipHref
-      ? <Link key="ship" href={shipHref} data-mc-chip="ship" title={ship.words} onClick={(e) => e.stopPropagation()} className={`${chipClass} shrink-[100] hover:text-sol-text`}><Rocket aria-hidden className="w-3 h-3 shrink-0" /><span className="truncate">{ship.words}</span></Link>
+    chips.push(shipLink
+      ? <Link key="ship" href={shipLink} data-mc-chip="ship" title={ship.words} onClick={(e) => e.stopPropagation()} className={`${chipClass} shrink-[100] hover:text-sol-text`}><Rocket aria-hidden className="w-3 h-3 shrink-0" /><span className="truncate">{ship.words}</span></Link>
       : <ModernFactChip key="ship" kind="ship" title={ship.words} className="shrink-[100]"><Rocket aria-hidden className="w-3 h-3 shrink-0" /><span className="truncate">{ship.words}</span></ModernFactChip>);
   } else {
     chips.push(<ModernBranchChip key="branch" session={session} showBranch={chrome.showBranchPill} className="shrink-[100] min-w-[3rem]" />);
@@ -306,9 +315,9 @@ export function ModernSessionCardView({
       <div
         role="button"
         tabIndex={0}
-        aria-label={`${displayTitle}, ${meta.word}${line.reason ? `, ${line.reason}` : ""}${time ? `, ${time}` : ""}`}
+        aria-label={`${displayTitle}, ${withOwner ?? meta.word}${line.reason ? `, ${line.reason}` : ""}${time ? `, ${time}` : ""}`}
         onClick={(e) => onSelect(session, e)}
-        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(session); } }}
+        onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(session); } }}
         className={`block w-full cursor-pointer text-left ${nested ? "py-1.5 pl-6 pr-3" : "py-2 pl-3 pr-3"} outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[color:var(--focus-ring)]`}
       >
         <div data-mc-line1 className="flex min-w-0 items-center gap-2">
@@ -340,13 +349,14 @@ export function ModernSessionCardView({
               </span>
             )}
             {session.is_pinned && <span data-mc-pin title="Pinned" className="flex items-center text-sol-magenta"><ModernPinGlyph filled className="w-3 h-3" /></span>}
+            <CoOwnerFaces owners={coOwners} />
             {time && <span data-mc-time title={details} className="whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{time}</span>}
           </span>
         </div>
         <div data-mc-line2 className={`mt-0.5 flex min-w-0 items-start gap-2 ${hasThumb ? "pr-11" : ""}`}>
           <span className="flex h-[18px] w-5 shrink-0 items-center justify-center"><SessionStatusMark status={status} /></span>
           <p title={lineTitle} className={`min-w-0 flex-1 ${nested ? "text-meta" : "text-ui"} ${expanded ? "line-clamp-2" : "truncate"}`}>
-            <SessionStatusWord status={status} title={meta.meaning} className="font-medium" />
+            <SessionStatusWord status={status} word={withOwner} title={withOwner ? "" : meta.meaning} className="font-medium" />
             {line.reason && <span className={meta.text}><span aria-hidden className="text-sol-text-dim"> · </span>{line.reason}</span>}
             {line.text && (
               <span className="text-sol-text-muted">

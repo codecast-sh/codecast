@@ -1,7 +1,9 @@
-// The Deploys page's focus chip: a link that names a session by its 32-character conversation id reads as the
-// session's short id inside a session pill, never the whole id, and its × still clears the highlight. The pill runs
-// for real; only the Convex transport is faked.
-import { afterAll, expect, mock, test } from "bun:test";
+// The Deploys page's focus chip: the thing a link names reads as the pill a conversation draws for it (a session or
+// task by its title), never a raw conversation id, and its × still clears the highlight; a change on its
+// way (a Ship run in Shipping) reads as on its way. The pill runs for real; only the Convex transport is faked. Below it, the landing a link
+// runs (landFocus): each column brings its highlighted row to the middle, the row flashes once, and the viewer's own
+// move ends it.
+import { afterAll, describe, expect, mock, test } from "bun:test";
 import { act } from "react";
 import { JSDOM } from "jsdom";
 import { replaceGlobals } from "../../../test-helpers/globals";
@@ -15,6 +17,13 @@ const restoreGlobals = replaceGlobals({
   HTMLElement: dom.window.HTMLElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
+  Event: dom.window.Event,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0) as unknown as number,
+  cancelAnimationFrame: (id: number) => clearTimeout(id),
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 
@@ -33,7 +42,8 @@ mock.module("next/link", () => ({
 
 const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router");
-const { FocusChip, Paused } = await import("../DeploysPage");
+const { FocusChip, Paused } = await import("../DeploysBoard");
+const { landFocus } = await import("../../../lib/deploys/landFocus");
 
 afterAll(() => {
   closeDomWindow(dom);
@@ -46,31 +56,76 @@ function mount(focus: any, onClear = () => {}) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  act(() => root.render(<MemoryRouter><FocusChip focus={focus} waiting deploys={[]} live={null} onClear={onClear} /></MemoryRouter>));
+  act(() => root.render(<MemoryRouter><FocusChip focus={focus} repository="acme/app" waiting deploys={[]} live={null} onClear={onClear} /></MemoryRouter>));
   return { host, unmount: () => act(() => root.unmount()) };
 }
 
-test("a session named by its conversation id reads as its short id, in a session pill", () => {
+test("a session named by its conversation id is the app's session pill, never the raw id, and its × clears", () => {
   let cleared = 0;
   const { host, unmount } = mount({ kind: "session", id: CONVERSATION_ID }, () => cleared++);
   const chip = host.querySelector(".dpp-focus")!;
-  expect(chip.textContent).toContain("jx7b0m0");
   expect(chip.textContent).not.toContain(CONVERSATION_ID);
-  expect(chip.querySelector(`a[href*="${CONVERSATION_ID}"]`)).not.toBeNull();
+  expect(chip.querySelector(`.dpp-focus-ref a[href="/conversation/${CONVERSATION_ID}"]`)).not.toBeNull();
   act(() => (chip.querySelector("[data-deploy-focus-clear]") as HTMLButtonElement).click());
   expect(cleared).toBe(1);
   unmount();
 });
 
-test("a session already named by its short id reads the same", () => {
-  const { host, unmount } = mount({ kind: "session", id: "jx7b0m0" });
-  expect(host.querySelector(".dpp-focus")!.textContent).toContain("jx7b0m0");
+test("a task, PR, commit and deploy are each the pill a conversation draws, at their own page", () => {
+  for (const [focus, href] of [
+    [{ kind: "task", id: "ct-98653" }, "/tasks/ct-98653"],
+    [{ kind: "pr", pr: 12 }, "/pr/acme/app/12"],
+    [{ kind: "sha", sha: "abcdef1234" }, "/commit/acme/app/abcdef1234"],
+    [{ kind: "deploy", id: "dp-3080" }, "/deploys?deploy=dp-3080"],
+  ] as const) {
+    const { host, unmount } = mount(focus);
+    expect(host.querySelector(".dpp-focus-ref a")!.getAttribute("href")).toBe(href);
+    unmount();
+  }
+});
+
+test("a branch keeps its plain name", () => {
+  const { host, unmount } = mount({ kind: "branch", name: "jb/x" });
+  expect(host.querySelector(".dpp-focus b")!.textContent).toBe("jb/x");
+  expect(host.querySelector(".dpp-focus a")).toBeNull();
   unmount();
 });
 
-test("a task keeps its plain word", () => {
-  const { host, unmount } = mount({ kind: "task", id: "ct-98653" });
-  expect(host.querySelector(".dpp-focus b")!.textContent).toBe("ct-98653");
+// A link to something on neither the queue nor a deploy: when it is on its way (a Ship run in the left column) the
+// chip says so and reads as waiting; otherwise it is not on this target.
+function mountWhere(coming: "coming" | "parked" | "reading" | null) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => root.render(<MemoryRouter><FocusChip focus={{ kind: "pr", pr: 101 } as any} repository="acme/app" waiting={false} coming={coming} deploys={[]} live={null} onClear={() => {}} /></MemoryRouter>));
+  return { host, unmount: () => act(() => root.unmount()) };
+}
+
+test("a change on its way, on no deploy yet, reads as on its way and waiting", () => {
+  const { host, unmount } = mountWhere("coming");
+  const chip = host.querySelector(".dpp-focus")!;
+  expect(chip.querySelector(":scope > span:not(.dpp-focus-ref)")!.textContent).toBe("on its way");
+  expect(chip.getAttribute("data-state")).toBe("waiting");
+  unmount();
+});
+
+test("a parked change says so, never that it is moving", () => {
+  const { host, unmount } = mountWhere("parked");
+  expect(host.querySelector(".dpp-focus")!.querySelector(":scope > span:not(.dpp-focus-ref)")!.textContent).toBe("parked on its way");
+  unmount();
+});
+
+test("while what is on its way is still being read, the chip says it is looking, never that the thing is not here", () => {
+  const { host, unmount } = mountWhere("reading");
+  expect(host.querySelector(".dpp-focus")!.querySelector(":scope > span:not(.dpp-focus-ref)")!.textContent).toBe("looking…");
+  unmount();
+});
+
+test("a change neither coming nor deployed is not on this target", () => {
+  const { host, unmount } = mountWhere(null);
+  const chip = host.querySelector(".dpp-focus")!;
+  expect(chip.querySelector(":scope > span:not(.dpp-focus-ref)")!.textContent).toBe("not on this target");
+  expect(chip.getAttribute("data-state")).toBe("missing");
   unmount();
 });
 
@@ -115,4 +170,87 @@ test("a rollback's pause names its deploy and task, and a fix forward shows the 
   expect(warn.textContent).toContain("No revert: fix forward");
   expect(warn.textContent).toContain("drizzle/0007_x.sql");
   unmount();
+});
+
+// The landing, against a pane like the page's: two columns that each scroll, rows placed off their column's middle.
+// jsdom lays nothing out, so each element reports the box the test gives it, and a scroll is a recorded call.
+describe("landing a link on the Deploys page", () => {
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+  let scrolled: string[] = [];
+  function pane() {
+    document.body.innerHTML = `<div data-deploy-pane><div class="dpp-body">
+      <div data-deploy-col="before" style="overflow-y: auto"><section><ul class="dpp-ship"></ul></section></div>
+      <div data-deploy-col="after" style="overflow-y: auto"><section><ul class="dpp-list"></ul></section></div>
+    </div></div>`;
+    for (const col of document.querySelectorAll("[data-deploy-col]")) (col as any).getBoundingClientRect = () => ({ top: 0, height: 400 });
+    scrolled = [];
+  }
+  function row(where: "before" | "after", id: string, focus = true) {
+    const el = document.createElement("li");
+    el.className = where === "before" ? "dpp-run" : "dpp-row";
+    el.id = id;
+    if (focus) el.setAttribute("data-focus", "");
+    (el as any).getBoundingClientRect = () => ({ top: 900, height: 20 });
+    (el as any).scrollIntoView = () => scrolled.push(id);
+    document.querySelector(where === "before" ? ".dpp-ship" : ".dpp-list")!.appendChild(el);
+    return el;
+  }
+
+  test("a row that arrives after the page opens is brought to the middle of its own column, and flashes", async () => {
+    pane();
+    const stop = landFocus();
+    await tick();
+    expect(scrolled).toEqual([]);
+    const r = row("after", "c1");
+    await tick();
+    expect(scrolled).toEqual(["c1"]);
+    expect(r.hasAttribute("data-flash")).toBe(true);
+    stop();
+  });
+
+  test("each column centres its own row; one column takes only its most telling one", async () => {
+    pane();
+    row("before", "change");
+    row("after", "commit");
+    row("after", "commit2");
+    const stop = landFocus();
+    await tick();
+    expect(scrolled.sort()).toEqual(["change", "commit"]);
+    stop();
+  });
+
+  test("a row already in the middle is left where it is", async () => {
+    pane();
+    const r = row("after", "c1");
+    (r as any).getBoundingClientRect = () => ({ top: 190, height: 20 });
+    const stop = landFocus();
+    await tick();
+    expect(scrolled).toEqual([]);
+    expect(r.hasAttribute("data-flash")).toBe(true);
+    stop();
+  });
+
+  test("the viewer's own key ends it: a row arriving afterwards is not scrolled to", async () => {
+    pane();
+    const stop = landFocus();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
+    row("after", "late");
+    await tick();
+    expect(scrolled).toEqual([]);
+    stop();
+  });
+
+  test("the flash ends when the row's own animation does, not a child's", async () => {
+    pane();
+    const r = row("after", "c1");
+    const child = document.createElement("span");
+    r.appendChild(child);
+    const stop = landFocus();
+    await tick();
+    child.dispatchEvent(new Event("animationend", { bubbles: true }));
+    expect(r.hasAttribute("data-flash")).toBe(true);
+    r.dispatchEvent(new Event("animationend", { bubbles: true }));
+    expect(r.hasAttribute("data-flash")).toBe(false);
+    stop();
+  });
 });

@@ -7,6 +7,7 @@
 // lib/line/flowEditCard.ts; the phone draws the same one.
 import { memo, useContext, useMemo, useState } from "react";
 import Link from "next/link";
+import { entityRoute } from "@codecast/shared/entities";
 import type { FlowEdit } from "@codecast/shared/contracts/flowEdit";
 import { FlowDiagram } from "./FlowDiagram";
 import { InlineDiff } from "../../InlineDiff";
@@ -14,12 +15,13 @@ import { JourneyView } from "../../ship/Journey";
 import { useNamedFlow, useRunFlow } from "../../../hooks/useFlowObject";
 import { useSessionFlowRuns } from "../../../hooks/useSyncWorkflows";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
+import { useJourneyViewer } from "../../../hooks/useJourneyViewer";
 import { useInboxStore } from "../../../store/inboxStore";
 import { MessageIdentity } from "../../../lib/conversationBlockContexts";
 import { asGitDiff, editDrawing, editLines, editRun, liveDeploy } from "../../../lib/line/flowEditCard";
 import { pipelineHref, repoName } from "../../../lib/line/pipelineModel";
 import { journeyOf } from "../../../lib/ship/journey";
-import { runShip } from "../../../lib/ship/sessionShip";
+import { runShip, shipHref, type SessionShip } from "../../../lib/ship/sessionShip";
 import "../workspace/workspace.css";
 import "./flowEdit.css";
 
@@ -33,6 +35,16 @@ function useMadeAt(conversationId: string | null, ref: string | null): number | 
   }, [conversationId, ref]);
 }
 
+/** Where a shipped edit stands: Live opens its deploy, and a word about a landed commit opens the Deploys page at it. */
+function FlowEditState({ live, dp, ship }: { live: boolean; dp: string | null; ship: SessionShip | null }) {
+  const tone = live ? "passed" : ship?.tone === "bad" ? "failed" : ship?.tone === "you" || ship?.tone === "wait" ? "waiting" : undefined;
+  const words = live ? `Live${dp ? ` · ${dp}` : ""}` : ship?.words ?? "Shipping";
+  const href = live ? (dp ? entityRoute("deploy", dp) : null) : ship ? shipHref(ship) : null;
+  return href
+    ? <Link className="lw-flow-state no-underline hover:underline" data-tone={tone} href={href} title="Open on the Deploys page">{words}</Link>
+    : <span className="lw-flow-state" data-tone={tone}>{words}</span>;
+}
+
 /** `madeBy`: the tool call that printed the edit, when it is a `cast flow edit` card; else the message the fence is in.
  *  `dryRun`: `--dry-run` wrote nothing, so nothing ships; the card is the preview. */
 export const FlowEditCard = memo(function FlowEditCard({ edit, diff = null, conversationId: convProp, madeBy = null, dryRun = false }: { edit: FlowEdit; diff?: string | null; conversationId?: string | null; madeBy?: string | null; dryRun?: boolean }) {
@@ -42,7 +54,8 @@ export const FlowEditCard = memo(function FlowEditCard({ edit, diff = null, conv
   const runs = useSessionFlowRuns(conversationId);
   const run = useMemo(() => (dryRun ? null : editRun(edit, runs ?? [], madeAt)), [edit, runs, madeAt, dryRun]);
   const { flow: runFlow } = useRunFlow(run);
-  const journey = useMemo(() => (run && runFlow ? journeyOf(runFlow, run) : null), [run, runFlow]);
+  const viewer = useJourneyViewer(run);
+  const journey = useMemo(() => (run && runFlow ? journeyOf(runFlow, run, [], viewer) : null), [run, runFlow, viewer]);
   const live = journey?.now.kind === "live";
   // An older fence carries no graph: it draws over the library's backbone.
   const { flow: base } = useNamedFlow(edit.graph ? null : edit.base);
@@ -50,7 +63,7 @@ export const FlowEditCard = memo(function FlowEditCard({ edit, diff = null, conv
   const lines = useMemo(() => editLines(edit), [edit]);
   const now = useCoarseNow(15_000);
   const [fileOpen, setFileOpen] = useState(false);
-  const ship = run ? runShip(run) : null;
+  const ship = run ? runShip(run, viewer.id, null, viewer.ask ?? null) : null;
   const dp = journey && "line" in journey.now ? liveDeploy(journey.now.line) : null;
   return (
     <div className="lw-widget lw-flow fe" data-flow-edit={edit.flow} data-fe-state={run ? (live ? "live" : "running") : "draft"}>
@@ -60,9 +73,7 @@ export const FlowEditCard = memo(function FlowEditCard({ edit, diff = null, conv
         {edit.repository ? <Link className="fe-repo" href={pipelineHref(edit.repository)} title={`${edit.repository}: open its pipeline`}>{repoName(edit.repository)}</Link> : null}
         <span className="fe-grow" />
         {run ? (
-          <span className="lw-flow-state" data-tone={live ? "passed" : ship?.tone === "bad" ? "failed" : ship?.tone === "you" || ship?.tone === "wait" ? "waiting" : undefined}>
-            {live ? `Live${dp ? ` · ${dp}` : ""}` : ship?.words ?? "Shipping"}
-          </span>
+          <FlowEditState live={live} dp={dp} ship={ship} />
         ) : (
           <span className="lw-flow-state fe-draft">{dryRun ? "Dry run" : "Not shipped"}</span>
         )}

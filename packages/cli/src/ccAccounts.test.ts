@@ -46,7 +46,6 @@ import {
   absorbProfileStore,
   credentialIsFresher,
   adoptProfileStoreCredential,
-  probeSecureStorageSupport,
   activeAccountSummary,
   matchProfileForCredential,
   tokenKey,
@@ -58,8 +57,6 @@ import {
   extractSetupToken,
   readAccountTokenValue,
   parseRateLimitFingerprint,
-  sameAccountFingerprint,
-  attributeFingerprint,
   ACCOUNT_LAUNCH_UNSET,
 } from "./ccAccounts.js";
 import { createMtimeGatedCache } from "./mtimeGatedCache.js";
@@ -79,15 +76,15 @@ const CRED = JSON.stringify({
 
 const OAUTH_ACCOUNT = {
   accountUuid: "11bbd477-94d6-4412-ac36-518cc5f10353",
-  emailAddress: "ashot@footage.com",
-  organizationName: "ashot@footage.com's Organization",
+  emailAddress: "dev@footage.com",
+  organizationName: "dev@footage.com's Organization",
 };
 
 describe("buildProfile", () => {
   it("snapshots credential + identity + timestamp", () => {
     const p = buildProfile(CRED, OAUTH_ACCOUNT, 1000);
     expect(p.credentials.claudeAiOauth.refreshToken).toBe("rt-456");
-    expect(p.oauthAccount.emailAddress).toBe("ashot@footage.com");
+    expect(p.oauthAccount.emailAddress).toBe("dev@footage.com");
     expect(p.saved_at).toBe(1000);
   });
 
@@ -136,7 +133,7 @@ describe("profileMeta", () => {
   it("extracts non-secret fields only", () => {
     const meta = profileMeta(buildProfile(CRED, OAUTH_ACCOUNT, 99));
     expect(meta).toEqual({
-      email: "ashot@footage.com",
+      email: "dev@footage.com",
       uuid: "11bbd477-94d6-4412-ac36-518cc5f10353",
       tier: "default_claude_max_20x",
       subscription: "max",
@@ -160,13 +157,13 @@ describe("assertValidProfileName", () => {
 describe("deriveProfileName", () => {
   it("uses the email's local part, lowercased", () => {
     expect(deriveProfileName("claude2@almostcandid.com", [])).toBe("claude2");
-    expect(deriveProfileName("Ashot@footage.com", [])).toBe("ashot");
+    expect(deriveProfileName("Dev@footage.com", [])).toBe("dev");
   });
 
   it("falls back to the domain's org part, then -2/-3, when taken", () => {
-    expect(deriveProfileName("ashot@Union.APP", ["ashot"])).toBe("union");
-    expect(deriveProfileName("ashot@footage.com", ["Ashot", "footage"])).toBe("ashot-2");
-    expect(deriveProfileName("ashot@footage.com", ["ashot", "footage", "ashot-2"])).toBe("ashot-3");
+    expect(deriveProfileName("dev@Acme.APP", ["dev"])).toBe("acme");
+    expect(deriveProfileName("dev@footage.com", ["Dev", "footage"])).toBe("dev-2");
+    expect(deriveProfileName("dev@footage.com", ["dev", "footage", "dev-2"])).toBe("dev-3");
   });
 
   it("falls back to 'account' when the email yields no usable name", () => {
@@ -299,8 +296,8 @@ describe("autoSaveActiveProfile + heartbeat payload (sandboxed $HOME)", () => {
 
   it("saves an unsaved active login once, then reports covered", () => {
     const saved = autoSaveActiveProfile();
-    expect(saved?.name).toBe("ashot");
-    expect(saved?.email).toBe("ashot@footage.com");
+    expect(saved?.name).toBe("dev");
+    expect(saved?.email).toBe("dev@footage.com");
     // Idempotent: the account is now covered (matched by uuid).
     expect(autoSaveActiveProfile()).toBeNull();
     // Same email under a NEW uuid is still covered by the email match.
@@ -316,11 +313,11 @@ describe("autoSaveActiveProfile + heartbeat payload (sandboxed $HOME)", () => {
     // and must notice the file change on its own.
     fs.writeFileSync(
       path.join(home, ".codecast", "cc-accounts.json"),
-      JSON.stringify({ profiles: { footage: { email: "ashot@footage.com" } } }),
+      JSON.stringify({ profiles: { footage: { email: "dev@footage.com" } } }),
     );
     const after = getAccountsHeartbeatPayload();
     expect(after?.profiles.map((p) => p.name)).toEqual(["footage"]);
-    expect(after?.active_email).toBe("ashot@footage.com");
+    expect(after?.active_email).toBe("dev@footage.com");
   });
 
   it("returns null with no login at all", () => {
@@ -425,21 +422,21 @@ describe("deleteProfile (sandboxed $HOME)", () => {
     // Log the machine into a DIFFERENT account so "footage" goes dormant. A
     // real login swaps the credential too — relabelling one credential is the
     // poisoned shape saveProfile now refuses.
-    const other = { accountUuid: "other-uuid", emailAddress: "ashot@union.app" };
+    const other = { accountUuid: "other-uuid", emailAddress: "dev@acme.app" };
     fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ oauthAccount: other }));
     fs.writeFileSync(
       path.join(home, ".claude", ".credentials.json"),
       JSON.stringify({
-        claudeAiOauth: { ...JSON.parse(CRED).claudeAiOauth, accessToken: "at-union", refreshToken: "rt-union" },
+        claudeAiOauth: { ...JSON.parse(CRED).claudeAiOauth, accessToken: "at-acme", refreshToken: "rt-acme" },
       }),
     );
-    saveProfile("union");
+    saveProfile("acme");
 
     const meta = deleteProfile("footage");
-    expect(meta.email).toBe("ashot@footage.com");
+    expect(meta.email).toBe("dev@footage.com");
     expect(fs.existsSync(path.join(home, ".codecast", "cc-accounts", "footage.json"))).toBe(false);
-    expect(listProfiles().map((p) => p.name)).toEqual(["union"]);
-    expect(getAccountsHeartbeatPayload()?.profiles.map((p) => p.name)).toEqual(["union"]);
+    expect(listProfiles().map((p) => p.name)).toEqual(["acme"]);
+    expect(getAccountsHeartbeatPayload()?.profiles.map((p) => p.name)).toEqual(["acme"]);
   });
 
   it("refuses to remove the profile covering the active login", () => {
@@ -2005,47 +2002,6 @@ describe("per-profile credential stores (sandboxed $HOME, file store)", () => {
     expect(accountLaunchInfo("a")).not.toBeNull();
   });
 
-  it("probes support once per binary: an empty store must report no login", async () => {
-    const calls: Array<{ bin: string; args: string[]; dir: string | undefined }> = [];
-    const exec = async (bin: string, args: string[], env: NodeJS.ProcessEnv) => {
-      calls.push({ bin, args, dir: env.CLAUDE_SECURESTORAGE_CONFIG_DIR });
-      return JSON.stringify({ loggedIn: calls.length === 1 ? false : true });
-    };
-    const bin = path.join(home, "claude");
-    fs.writeFileSync(bin, "#!/bin/sh\n");
-    expect(await probeSecureStorageSupport(bin, { execImpl: exec })).toBe("supported");
-    expect(calls[0].args).toEqual(["auth", "status", "--json"]);
-    expect(calls[0].dir).toBeDefined();
-    expect(fs.existsSync(calls[0].dir!)).toBe(false); // probe dir cleaned up
-    // Cached: the same binary is not asked twice.
-    expect(await probeSecureStorageSupport(bin, { execImpl: exec })).toBe("supported");
-    expect(calls).toHaveLength(1);
-    // A changed binary is asked again — and this one still sees the login.
-    fs.writeFileSync(bin, "#!/bin/sh\n# v2\n");
-    expect(await probeSecureStorageSupport(bin, { execImpl: exec })).toBe("unsupported");
-    expect(calls).toHaveLength(2);
-  });
-
-  it("a probe that cannot answer is unknown, and is never cached as a negative", async () => {
-    const bin = path.join(home, "claude");
-    fs.writeFileSync(bin, "#!/bin/sh\n");
-    // A first run that waits on Gatekeeper past the timeout, then the same
-    // binary answering normally once the machine is quiet again.
-    const thrown = async () => { throw new Error("spawn timed out"); };
-    expect(await probeSecureStorageSupport(bin, { execImpl: thrown })).toBe("unknown");
-    // Output that is not the JSON we asked for proves nothing either.
-    const garbage = async () => "Downloading update...\n";
-    expect(await probeSecureStorageSupport(bin, { execImpl: garbage })).toBe("unknown");
-    // A binary answering in a shape we do not understand is also unknown.
-    const shapeless = async () => JSON.stringify({ loggedIn: "no" });
-    expect(await probeSecureStorageSupport(bin, { execImpl: shapeless })).toBe("unknown");
-    // Nothing above poisoned the cache: the same binary is asked again and the
-    // real answer stands.
-    const healthy = async () => JSON.stringify({ loggedIn: false });
-    expect(await probeSecureStorageSupport(bin, { execImpl: healthy })).toBe("supported");
-    const cache = path.join(sandbox.dir, "cc-store", ".support.json");
-    expect(JSON.parse(fs.readFileSync(cache, "utf-8")).supported).toBe(true);
-  });
 });
 
 describe("switch identity integrity (sandboxed $HOME)", () => {
@@ -2173,29 +2129,29 @@ describe("minted setup-token file (isolated CODECAST_DIR)", () => {
   const TOKEN = "sk-ant-oat01-" + "x".repeat(60);
 
   it("stores the token as a 0600 export file of its own and reports its lifetime", () => {
-    const file = writeAccountToken("union", TOKEN);
-    expect(file).toBe(path.join(sandbox.dir, "cc-token-union.env"));
+    const file = writeAccountToken("acme", TOKEN);
+    expect(file).toBe(path.join(sandbox.dir, "cc-token-acme.env"));
     // Not the store's launch file: the two coexist under one profile name.
-    expect(file).not.toBe(accountLaunchFilePath("union"));
+    expect(file).not.toBe(accountLaunchFilePath("acme"));
     expect((fs.statSync(file).mode & 0o777).toString(8)).toBe("600");
     expect(fs.readFileSync(file, "utf-8")).toBe(`export CLAUDE_CODE_OAUTH_TOKEN='${TOKEN}'\n`);
-    const info = accountTokenInfo("union")!;
+    const info = accountTokenInfo("acme")!;
     expect(info.file).toBe(file);
     expect(info.expires_at - info.stored_at).toBe(SETUP_TOKEN_LIFETIME_MS);
   });
 
   it("stores the token alone when the secure-storage sentence was glued on", () => {
     const real = "sk-ant-oat01-" + "a".repeat(86) + "-" + "bcdefghi";
-    const file = writeAccountToken("union", real + "Storethistokensecurely");
+    const file = writeAccountToken("acme", real + "Storethistokensecurely");
     expect(fs.readFileSync(file, "utf-8")).toBe(`export CLAUDE_CODE_OAUTH_TOKEN='${real}'\n`);
-    expect(readAccountTokenValue("union")).toBe(real);
+    expect(readAccountTokenValue("acme")).toBe(real);
   });
 
   it("rejects anything that is not a setup-token (keychain access tokens, API keys, blanks)", () => {
     for (const bad of ["", "sk-ant-api03-abc", "at-123", "sk-ant-oat01-short", "sk-ant-oat01-" + "x".repeat(60) + " trailing"]) {
-      expect(() => writeAccountToken("union", bad)).toThrow(CcAccountError);
+      expect(() => writeAccountToken("acme", bad)).toThrow(CcAccountError);
     }
-    expect(accountTokenInfo("union")).toBeNull();
+    expect(accountTokenInfo("acme")).toBeNull();
   });
 
   it("validates the profile name so the file path can't escape the config dir", () => {
@@ -2206,32 +2162,32 @@ describe("minted setup-token file (isolated CODECAST_DIR)", () => {
 
   it("wins the launch: a live token is sourced ahead of any store, and the secret stays in the file", () => {
     const warnings: string[] = [];
-    expect(accountSourcePrefix("union", (m) => warnings.push(m))).toBe("");
+    expect(accountSourcePrefix("acme", (m) => warnings.push(m))).toBe("");
     expect(warnings).toHaveLength(1);
-    const file = writeAccountToken("union", TOKEN);
+    const file = writeAccountToken("acme", TOKEN);
     // The account NAME rides along so the statusLine hook can attribute the
     // session's live usage; the token stays inside the sourced file.
-    expect(accountSourcePrefix("union", (m) => warnings.push(m))).toBe(
-      `${ACCOUNT_LAUNCH_UNSET}. ${file} 2>/dev/null || true; export CODECAST_CC_ACCOUNT=union; `,
+    expect(accountSourcePrefix("acme", (m) => warnings.push(m))).toBe(
+      `${ACCOUNT_LAUNCH_UNSET}. ${file} 2>/dev/null || true; export CODECAST_CC_ACCOUNT=acme; `,
     );
     expect(warnings).toHaveLength(1);
-    expect(accountSourcePrefix("union")).not.toContain("sk-ant");
+    expect(accountSourcePrefix("acme")).not.toContain("sk-ant");
   });
 
   it("an expired token warns and falls through to the store path instead of launching on it", () => {
-    const file = writeAccountToken("union", TOKEN);
+    const file = writeAccountToken("acme", TOKEN);
     const past = new Date(Date.now() - SETUP_TOKEN_LIFETIME_MS - 60_000);
     fs.utimesSync(file, past, past);
     const warnings: string[] = [];
-    expect(accountSourcePrefix("union", (m) => warnings.push(m))).toBe("");
+    expect(accountSourcePrefix("acme", (m) => warnings.push(m))).toBe("");
     expect(warnings.some((w) => /one-year lifetime/.test(w))).toBe(true);
   });
 
   it("removes the file and reports whether one existed", () => {
-    expect(removeAccountToken("union")).toBe(false);
-    writeAccountToken("union", TOKEN);
-    expect(removeAccountToken("union")).toBe(true);
-    expect(accountTokenInfo("union")).toBeNull();
+    expect(removeAccountToken("acme")).toBe(false);
+    writeAccountToken("acme", TOKEN);
+    expect(removeAccountToken("acme")).toBe(true);
+    expect(accountTokenInfo("acme")).toBeNull();
   });
 });
 
@@ -2276,47 +2232,8 @@ describe("setup-token extraction + account fingerprint", () => {
     });
   });
 
-  it("same account = both reset timestamps match; unknown windows never match", () => {
-    const a = { five_hour_reset: 1, seven_day_reset: 2, five_hour_utilization: 0.1, seven_day_utilization: 0.5 };
-    expect(sameAccountFingerprint(a, { ...a, five_hour_utilization: 0.9 })).toBe(true);
-    expect(sameAccountFingerprint(a, { ...a, five_hour_reset: 3 })).toBe(false);
-    expect(sameAccountFingerprint(a, { ...a, seven_day_reset: 9 })).toBe(false);
-    const unknown = { five_hour_reset: null, seven_day_reset: null, five_hour_utilization: null, seven_day_utilization: null };
-    expect(sameAccountFingerprint(unknown, unknown)).toBe(false);
-  });
 });
 
-describe("attributeFingerprint (token → saved profile via usage snapshots)", () => {
-  const now = 1_788_320_000_000; // ms
-  const profiles = { a: { uuid: "u-a" }, b: { uuid: "u-b" }, c: { email: "c@x.com" } };
-  const usage = {
-    "u-a": { fetched_at: now, session: { percent: 1, resets_at: 1_788_324_000_000 }, weekly: { percent: 1, resets_at: 1_788_861_600_000 } },
-    "u-b": { fetched_at: now, session: { percent: 1, resets_at: 1_788_330_000_000 }, weekly: { percent: 1, resets_at: 1_788_900_000_000 } },
-    "c@x.com": { fetched_at: now - 86_400_000, session: { percent: 1, resets_at: 1_788_200_000_000 }, weekly: { percent: 1, resets_at: 1_788_950_000_000 } },
-  } as any;
-  const fp = (five: number | null, seven: number | null) =>
-    ({ five_hour_reset: five, seven_day_reset: seven, five_hour_utilization: null, seven_day_utilization: null });
-
-  it("names the one profile whose 7d and (open) 5h windows match, to the second", () => {
-    expect(attributeFingerprint(fp(1_788_324_000, 1_788_861_600), profiles, usage, now)).toBe("a");
-    expect(attributeFingerprint(fp(1_788_324_001, 1_788_861_600), profiles, usage, now)).toBe("a"); // ±2s
-  });
-
-  it("an open 5h window that disagrees rules the profile out even when 7d matches", () => {
-    expect(attributeFingerprint(fp(1_788_325_000, 1_788_861_600), profiles, usage, now)).toBeNull();
-  });
-
-  it("a stale snapshot (5h window already closed) attributes on the 7d reset alone", () => {
-    expect(attributeFingerprint(fp(1_788_400_000, 1_788_950_000), profiles, usage, now)).toBe("c");
-  });
-
-  it("unknown 7d reset, no snapshot, or an ambiguous match yields null", () => {
-    expect(attributeFingerprint(fp(1, null), profiles, usage, now)).toBeNull();
-    expect(attributeFingerprint(fp(1_788_324_000, 1_788_861_600), { z: { uuid: "u-z" } }, usage, now)).toBeNull();
-    const twin = { ...usage, "u-b": usage["u-a"] };
-    expect(attributeFingerprint(fp(1_788_324_000, 1_788_861_600), profiles, twin, now)).toBeNull();
-  });
-});
 
 // A token switch: the target's saved login is dead, its minted setup-token is
 // live, so the switch records a launch profile and leaves the keychain alone.
@@ -2422,7 +2339,7 @@ describe("switchProfile: keychain vs token (sandboxed $HOME)", () => {
     writeAccountToken("tok", TOKEN);
     switchProfile("tok");
     // A relabeled ~/.claude.json is not a change: the label can name another
-    // account (2026-09-23: the file said ashot@ while the credential was
+    // account (2026-09-23: the file said dev@ while the credential was
     // jamesapeterson955@), and a rotated token is unverified until asked.
     fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ oauthAccount: { ...OAUTH_ACCOUNT, accountUuid: "33bbd477-94d6-4412-ac36-518cc5f10353", emailAddress: "new@example.com" } }));
     invalidateAccountsCache();

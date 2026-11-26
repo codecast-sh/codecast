@@ -9,8 +9,10 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { freezeCheckoutChange, freezeSessionChange, frozenChangeContext, NoSessionChange, previewCheckoutChange, previewSessionChange, refreezeSessionChange, writeFrozenChange } from "./flowChange";
+import { freezeCheckoutChange, freezeSessionChange, frozenChangeContext, NoSessionChange, previewCheckoutChange, previewSessionChange, putChangeInWorktree, refreezeSessionChange, snapshotRunTree, writeFrozenChange } from "./flowChange";
 import { behindWords, readFrozenChange } from "./flowChangeFile";
+import { acquireWorkspace } from "../workspace/lifecycle";
+import { readState } from "../workspace/contract";
 import { parseWorkflowSource } from "./parser";
 import { lineRunDir, runSlug, runWorkflow } from "./runner";
 
@@ -209,12 +211,14 @@ describe("a named branch's fix comes back to the run", () => {
     const home = await refreezeSessionChange(here, runDir, worktree);
     expect(home.change.tip).toBe(local);
 
-    // Origin still holds the earlier fix, behind what the run froze: nothing moved.
+    // The session pushes it: origin now holds what the run froze, and nothing moved.
+    git(worktree, "push", "--quiet", "origin", "feat");
     const still = await refreezeSessionChange(here, runDir, worktree);
     expect(still.moved).toBe(false);
     expect(still.change.tip).toBe(local);
 
-    // The conflict fix: rebuilt there on an older base and force-pushed, so it descends from nothing the run holds.
+    // The conflict fix: rebuilt there on an older base and force-pushed. Origin held all the run froze, so nothing
+    // of it is replayed: the force-push replaces it.
     git(there, "fetch", "--quiet", "origin");
     git(there, "reset", "--quiet", "--hard", base);
     write(there, "a.txt", "rebased there\n");
@@ -225,7 +229,7 @@ describe("a named branch's fix comes back to the run", () => {
     expect(forced.moved).toBe(true);
     expect(forced.change.tip).toBe(rebased);
     expect(git(worktree, "rev-parse", "HEAD")).toBe(rebased);
-  });
+  }, 180_000);
 
   // Rebased here before the run, while origin still holds the push from before it: that older copy is not a fix.
   test("a branch rebased here keeps its tip when origin holds the copy from before the rebase and nothing was fixed", async () => {
@@ -253,7 +257,61 @@ describe("a named branch's fix comes back to the run", () => {
     expect(again.moved).toBe(false);
     expect(again.change.tip).toBe(amended);
     expect(fs.readFileSync(path.join(worktree, "a.txt"), "utf-8")).toBe("v2\n");
-  });
+  }, 180_000);
+
+  // ct-101654 on Nov 26: the run's worktree, named per flow and task, still held the first run's -ledger branch when a
+  // second run on the task brought -checks, and the refreeze stopped the run on the mismatch (ct-101845). Each run here
+  // puts its change in the workspace as `cast flow run` does: acquire on the change's branch, then the earlier tree.
+  test("each run on the task with a new branch gets the workspace on that branch, its record agreeing, and the old branch keeps its work", async () => {
+    const here = path.join(sandbox, "here-reused");
+    fs.mkdirSync(here);
+    git(here, "init", "-q", "-b", "main");
+    write(here, ".codecast/workspace.toml", "[setup]\ninstall = []\n");
+    write(here, ".gitignore", ".codecast/worktrees/\n.codecast/workspaces/\n.codecast/logs/\n");
+    write(here, "a.txt", "base\n");
+    git(here, "add", "-A");
+    git(here, "commit", "-qm", "base");
+    const tips: Record<string, string> = {};
+    for (const b of ["ledger", "checks", "model"]) {
+      git(here, "switch", "-qc", `ct-1-${b}`, "main");
+      write(here, `${b}.txt`, `${b}\n`);
+      git(here, "add", "-A");
+      git(here, "commit", "-qm", b);
+      tips[b] = git(here, "rev-parse", "HEAD");
+    }
+    git(here, "switch", "-q", "main");
+    const slug = "change-ct-1";
+    const run = async (b: string) => {
+      const earlier = readState(here, slug)?.path;
+      await putChangeInWorktree(here, slug, earlier && fs.existsSync(earlier) ? earlier : null, { branch: `ct-1-${b}`, tip: tips[b] }, "ct-1", async () => {
+        await acquireWorkspace(here, slug, { branch: `ct-1-${b}`, skipPool: true });
+      });
+      const tree = readState(here, slug)!.path;
+      expect(readState(here, slug)!.branch).toBe(`ct-1-${b}`);
+      expect(git(tree, "symbolic-ref", "--short", "HEAD")).toBe(`ct-1-${b}`);
+      expect(git(tree, "rev-parse", "HEAD")).toBe(tips[b]);
+      return tree;
+    };
+
+    // The first run leaves work it never committed.
+    const first = await run("ledger");
+    write(first, "ledger.txt", "ledger, unfinished\n");
+    write(first, "notes.md", "left behind\n");
+    const second = await run("checks");
+    // The old branch only gained its leftovers, on top of where it was.
+    expect(git(here, "rev-parse", "ct-1-ledger^")).toBe(tips.ledger);
+    expect(git(here, "show", "ct-1-ledger:ledger.txt")).toBe("ledger, unfinished");
+    expect(git(here, "show", "ct-1-ledger:notes.md")).toBe("left behind");
+    expect(git(second, "status", "--porcelain")).toBe("");
+    const third = await run("model");
+    expect(git(here, "rev-parse", "ct-1-checks")).toBe(tips.checks);
+
+    const runDir = path.join(sandbox, "run-dir-reused");
+    writeFrozenChange(runDir, { source: "branch", session: "jx7aaaa", base: tips.model, tip: tips.model, branch: "ct-1-model", worktree: slug, paths: ["model.txt"], shared: [], held: [] });
+    const refrozen = await refreezeSessionChange(here, runDir, third);
+    expect(refrozen.moved).toBe(false);
+    expect(refrozen.change.tip).toBe(tips.model);
+  }, 120_000);
 });
 
 // A shared checkout whose HEAD lags its upstream: the change is cut on HEAD,
@@ -426,6 +484,37 @@ describe("a session's change is cut on fresh upstream", () => {
     expect(levelled.landed).toBe(fresh);
     expect(levelled.tip).toBe(change.tip);
     expect(moved).toBe(false);
+  }, 180_000);
+
+  test("a landed refreeze with nothing new in the run's worktree keeps the change as it was; landed only once upstream holds what the worktree carried (ct-99118)", async () => {
+    const { root, upstream, session } = lagging("upff");
+    const runDir = path.join(root, ".git", "run-landed-carry");
+    writeFrozenChange(runDir, await freezeSessionChange(root, session, { branch: "codecast/landed-carry", worktree: "landed-carry" }));
+    const tree = path.join(sandbox, "upff-wt");
+    git(root, "worktree", "add", "--quiet", tree, "codecast/landed-carry");
+    await snapshotRunTree(tree, runDir);
+    write(tree, "b.ts", "export const b = 'from the worktree';\n");
+    const carried = (await refreezeSessionChange(root, runDir, tree)).change;
+    expect(carried.carried).toEqual(["b.ts"]);
+    const level = () => { git(root, "fetch", "-q", "origin"); git(root, "reset", "-q", "--hard", "origin/main"); };
+
+    // Upstream lands the session's a.ts and the checkout levels with it, but upstream lacks the worktree's b.ts.
+    upstream("a.ts", "export const a = 2;\n");
+    level();
+    await snapshotRunTree(tree, runDir);
+    const kept = await refreezeSessionChange(root, runDir, tree);
+    expect(kept.change.landed).toBeUndefined();
+    expect(kept.change.tip).toBe(carried.tip);
+    expect(kept.moved).toBe(false);
+
+    // Once upstream holds b.ts too, the change has landed, as it was.
+    const all = upstream("b.ts", "export const b = 'from the worktree';\n");
+    level();
+    await snapshotRunTree(tree, runDir);
+    const landed = await refreezeSessionChange(root, runDir, tree);
+    expect(landed.change.landed).toBe(all);
+    expect(landed.change.tip).toBe(carried.tip);
+    expect(landed.change.carried).toEqual(["b.ts"]);
   }, 180_000);
 });
 

@@ -98,6 +98,9 @@ import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { ConversationAssignmentBadge } from "./AssignmentBadge";
 import { LocalMirrorChip } from "./LocalMirror";
 import { AssignedToYouBanner, useOwnersFromStore, type HandoffInfo } from "./OwnersBadge";
+import { useSyncSessionOwners } from "../hooks/useSyncSessionOwners";
+import { SessionAgentsBand } from "./conversation/SessionAgentsBand";
+import { OwnersMenuItem, OwnersSheet } from "./OwnersMenu";
 import { ThreadSuggestions } from "./org/SuggestionSet";
 import { TmuxAttachPill } from "./TmuxAttachPill";
 import { useAttachCopy } from "../hooks/useAttachCopy";
@@ -1229,6 +1232,10 @@ const ConversationViewInner = (
   // timeline.length. Every viewer sees every handoff; the assignee's own
   // "Got it" strip is the header banner.
   const ownersApi = useOwnersFromStore(pendingConvId);
+  // The owners model's read and agents band (session_owners): fed while open.
+  useSyncSessionOwners(pendingConvId);
+  // The owners menu as a sheet, from the session menu on a narrow header.
+  const [ownersSheetOpen, setOwnersSheetOpen] = useState(false);
   const handoffMeId = ownersApi.currentUser?._id?.toString?.();
   const handoffsByIndex = useMemo(() => {
     const byIndex = new Map<number, HandoffInfo[]>();
@@ -2358,6 +2365,9 @@ const ConversationViewInner = (
   const scopeConvId = conversation?._id ? String(conversation._id) : null;
   const scopeToken = getShareTokenScope(scopeConvId);
   const viaShare = !!scopeToken || conversation?.access_level === "shared";
+  // The owner shares this session with the viewer as a summary: the summary
+  // replaces the transcript, whatever rows this window still holds locally.
+  const summaryOnly = (conversation as any)?.content_access === "summary";
   const referenceScope = useMemo(
     () => (scopeConvId && viaShare ? { conversationId: scopeConvId, shareToken: scopeToken } : null),
     [scopeConvId, viaShare, scopeToken],
@@ -4386,6 +4396,26 @@ const ConversationViewInner = (
   // keeps a readout and takes the control back only when the composer is gone.
   // The new-session page picks these in its own foot (NewSessionView).
   const composerHostsControl = ownerComposerMounted && !(inRevealBand && !bandComposerOpen) && !newSessionPage && !isHostedConv;
+  // The past-messages navigator hangs over the top of the feed, never inside
+  // the header: a hidden header (hideHeader, a role seat folded at rest) must
+  // not take it along. The drop clears the sticky prompt card, so a feed
+  // without one keeps it near the top. z-20: over the sticky card (z-15),
+  // under the Ask panel (z-25) whose close button it would otherwise cover.
+  const messageNav = conversation ? (
+    <div data-cc-message-nav className={`absolute top-0 right-3 z-20 ${stickyDisabled ? "mt-3" : "mt-24"}`}>
+      <MessageNavButton
+        conversationId={conversation._id}
+        senders={senderContext}
+        currentMessageId={navigatorCurrentId ?? activeStickyMsg?.id ?? null}
+        loadedMessages={messages}
+        scrollProgress={navScrollProgress}
+        onScrollToMessage={(messageId) => {
+          setNavigatorCurrentId(messageId);
+          scrollToMessageById(messageId);
+        }}
+      />
+    </div>
+  ) : null;
   const threadStatePanel = conversation ? (
     <div data-cc-thread-state>
       <SessionGoalPill conversationId={conversation._id.toString()} sessionTitle={conversation.title || "This session"} canSteer={effectiveIsOwner} />
@@ -4737,6 +4767,9 @@ const ConversationViewInner = (
                     <MenuTarget ids={conversation?._id ? [String(conversation._id)] : []} foreign={!isOwner || guest} open={sessionMenuOpen} onDone={() => setSessionMenuOpen(false)} />
                     {/* The full command surface: what the header squeeze sheds
                         (globals.css, cq-sq*) stays reachable here. */}
+                    {/* Under the owners model, when the header is too narrow
+                        for the owners segment (a phone). */}
+                    {!guest && conversation?._id && <OwnersMenuItem conversationId={String(conversation._id)} onOpen={() => setOwnersSheetOpen(true)} />}
                     <DropdownMenuLabel className="text-mark uppercase tracking-wide text-sol-text-dim">Copy</DropdownMenuLabel>
                     <DropdownMenuItem onSelect={copyConversationLink}>
                       <svg className="w-3 h-3 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -5027,21 +5060,6 @@ const ConversationViewInner = (
           {conversation?._id && !guest && isOwner && <PeerTransferStrip conversationId={conversation._id} onRetry={handleRestartSession} />}
         </>}
       >
-        {conversation && (
-          <div className="absolute top-full right-3 mt-24 z-30">
-            <MessageNavButton
-              conversationId={conversation._id}
-              senders={senderContext}
-              currentMessageId={navigatorCurrentId ?? activeStickyMsg?.id ?? null}
-              loadedMessages={messages}
-              scrollProgress={navScrollProgress}
-              onScrollToMessage={(messageId) => {
-                setNavigatorCurrentId(messageId);
-                scrollToMessageById(messageId);
-              }}
-            />
-          </div>
-        )}
         {/* Live tmux view (opened from the tmux pill), docked across the top,
             above the trigger/plan/workflow strips in subHeaderContent.
             INSIDE the header on purpose: headerHeight's ResizeObserver counts
@@ -5056,6 +5074,9 @@ const ConversationViewInner = (
             <BrowserWatchSplit convKey={conversation._id.toString()} sessionUuid={managedSession?.session_id} tmuxSession={managedSession?.tmux_session} lastPage={lastBrowserPage} />
           </ErrorBoundary>
         )}
+        {ownersSheetOpen && conversation?._id && <OwnersSheet conversationId={String(conversation._id)} open onOpenChange={setOwnersSheetOpen} />}
+        {/* Under the owners model: the agents this session owns. */}
+        {conversation && !guest && <SessionAgentsBand conversationId={conversation._id.toString()} />}
         {/* What this session belongs to, on one row: the task it owns (the
             task page carries this session the same way, so each face holds
             the other), then the trigger, plan and workflow strips in
@@ -5208,6 +5229,7 @@ const ConversationViewInner = (
         </ErrorBoundary>
       )}
       <div className={`flex-1 min-h-0 relative flex ${isImageLightboxActive ? "invisible" : ""}`}>
+      {messageNav}
       {(isJumpingToTarget || (targetMessageId && timeline.length === 0)) && (
         <div
           className="absolute inset-x-0 z-20 flex justify-center pt-3 sm:pt-4 pointer-events-none"
@@ -5236,12 +5258,12 @@ const ConversationViewInner = (
       )}
       <div ref={containerRef} data-sv-feed data-cc-density={feedDensity} className="flex-1 min-h-0 overflow-y-auto" style={{ overflowAnchor: "none" }}>
         <div className="flex flex-col min-h-full">
-        {conversation && timeline.length === 0 && leadNode && !leadPinned ? (
+        {conversation && !summaryOnly && timeline.length === 0 && leadNode && !leadPinned ? (
           <div className="flex-1">{leadNode}</div>
-        ) : (!conversation || timeline.length === 0) ? (
+        ) : (!conversation || summaryOnly || timeline.length === 0) ? (
           <div className={`flex-1 flex flex-col items-center gap-3 ${newSessionPage ? "justify-end pt-6 pb-5" : hideHeader ? "justify-start pt-6" : "justify-start pt-16"}`}>
             {conversation && (
-              (conversation as any).content_access === "summary" ? (
+              summaryOnly ? (
                 <SummaryOnlyState conversation={conversation as any} />
               ) : (conversation.fork_status === "copying" || (conversation.message_count ?? 0) > 0) ? (
                 <MessagesUnavailableState

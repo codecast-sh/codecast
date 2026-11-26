@@ -54,8 +54,10 @@ export function ComposerShell({
   metaEnd?: ReactNode;
   /** Between the status line and the field (thread state, menus). */
   between?: ReactNode;
-  /** Drawn on the field's top edge, taking no height of its own: a handle
-   *  for what opens upward into the field (the branch map's layers). */
+  /** Drawn on the field's top edge, in a band as tall as its raised height,
+   *  so whatever sits above (the pinned state, the pull request strip) never
+   *  touches it: a handle for what opens upward into the field (the branch
+   *  map's layers). */
   tab?: ReactNode;
   /** Inside the field, above the text row (queue, images, review quotes). */
   fieldTop?: ReactNode;
@@ -72,7 +74,10 @@ export function ComposerShell({
   // "MODERN · COMPOSER"): only the conversation's docked one changes shape.
   const variant = bare ? "bare" : inline ? "inline" : hero ? "hero" : "dock";
   return (
-    <div ref={rootRef} data-sv-composer className={`shrink-0 pointer-events-none ${inline || hero ? "" : "sticky bottom-0"} ${lightboxOpen ? "z-[10002]" : "z-10"}`}>
+    // The z-index lifts the composer over an opened picture's backdrop only on
+    // a positioned box: the docked composer is sticky, and the hero and inline
+    // ones take `relative` while a picture is open, or the backdrop dims them.
+    <div ref={rootRef} data-sv-composer className={`shrink-0 pointer-events-none ${inline || hero ? (lightboxOpen ? "relative" : "") : "sticky bottom-0"} ${lightboxOpen ? "z-[10002]" : "z-10"}`}>
       {!lightboxOpen && !inline && !hero && <ComposerFade />}
       <div data-cc-composer-frame={variant} className={`${inline || hero ? "" : bare ? "pb-4" : "pb-3"} pointer-events-auto ${!lightboxOpen && !inline && !hero ? "bg-sol-bg" : ""}`}>
         <div data-cc-composer-stack={variant} className="relative">
@@ -93,10 +98,11 @@ export function ComposerShell({
           )}
           {between}
           <form onSubmit={onSubmit} className={bare ? "w-full" : `mx-auto ${colClass}`}>
-            {/* A zero-height anchor at the field's top edge: positioning the
-                form itself would paint the field over the status controls
-                that Modern lays into its footer. */}
-            {!bare && tab && <div className="relative h-0">{tab}</div>}
+            {/* An anchor at the field's top edge, as tall as the tab's raised
+                layer (9px) so the tab keeps clear of what sits above it.
+                Positioning the form itself would paint the field over the
+                status controls that Modern lays into its footer. */}
+            {!bare && tab && <div className="relative h-[9px]">{tab}</div>}
             <div data-composer-field={composeMode ? "" : undefined} data-cc-composer-box={variant} className={`flex flex-col ${bare ? "" : "border"} transition-colors duration-150 ${bare ? "px-2.5 py-0.5 rounded-lg bg-sol-text/[0.04] focus-within:bg-sol-text/[0.07]" : inline ? "border px-3 py-1.5 rounded-xl bg-sol-bg-alt" : hero ? "border px-4 pt-3 pb-1 rounded-2xl shadow-lg bg-sol-bg-alt focus-within:border-sol-cyan/50 [&_textarea]:min-h-[4.5rem]" : `border px-4 py-2 shadow-lg bg-sol-bg-alt ${expanded ? "rounded-2xl" : "rounded-full"}`} ${composeMode ? "min-h-[min(40vh,var(--composer-max-h,40vh))] max-h-[var(--composer-max-h,45vh)]" : ""} ${selectionActive ? "border-sol-cyan/40 ring-1 ring-sol-cyan/20" : composeMode ? "border-sol-cyan/20" : bare ? "" : hero ? "border-sol-border/60" : "border-sol-border"}`}>
               {fieldTop}
               {children}
@@ -171,6 +177,11 @@ export function ComposerFoot({ start, end }: { start?: ReactNode; end: ReactNode
 /**
  * The autosizing composer textarea. `dim` greys the text while a rewrite
  * still holds the original message unedited.
+ *
+ * The one-line min-height is load-bearing. Deleting a whole draft makes Chrome
+ * lay the empty field-sizing box out at zero lines for an instant, before the
+ * placeholder line comes back; the transcript above grows by that line, clamps
+ * its scrollTop, and is left a line above the bottom when the box regrows.
  */
 export const ComposerTextarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement> & { dim?: boolean }>(
   function ComposerTextarea({ dim = false, ...props }, ref) {
@@ -180,7 +191,7 @@ export const ComposerTextarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttr
         {...props}
         rows={1}
         style={FIELD_SIZING_STYLE}
-        className={`block w-full [grid-area:1/1] bg-transparent text-sm placeholder:text-sol-text-dim focus:outline-none disabled:opacity-50 resize-none overflow-y-auto max-h-[var(--composer-max-h,45vh)] leading-relaxed py-1 ${dim ? "text-sol-text-dim italic" : "text-sol-text"}`}
+        className={`block w-full [grid-area:1/1] bg-transparent text-sm placeholder:text-sol-text-dim focus:outline-none disabled:opacity-50 resize-none overflow-y-auto min-h-[calc(1lh+0.5rem)] max-h-[var(--composer-max-h,45vh)] leading-relaxed py-1 ${dim ? "text-sol-text-dim italic" : "text-sol-text"}`}
       />
     );
   },

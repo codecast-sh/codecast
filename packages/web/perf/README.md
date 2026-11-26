@@ -16,7 +16,12 @@ Both drive `harness.tsx`: the real components mounted in jsdom over a synthetic 
 | the same two, Modern style (`inbox-load-modern`, `inbox-heartbeat-modern`; budgets only) | The panel under the Modern theme context, drawing `ModernSessionCardView` and its section header | the same counts: 51 cards, 2 subscriptions; 0 commits, 0 DOM mutations, 0 layout reads |
 | open a long diff | A 1,560-line TypeScript file with 52 changed lines, shown whole and highlighted, in a warm app, mounted at the top of a scroller a viewport (800px) tall | 2 commits, 18 DOM mutation records, 32 layout reads, 0 store writes, 150 of 1,612 rows drawn |
 
+| open the command palette | `PaletteHost` over a busy account's cache (2,700 sessions, 29,000 session-index rows, 52,000 tasks, 20,000 docs, 640 plans, 4,500 routines); twenty sessions beat and a task changes between opens | timed only |
+| type into the command palette | "sync review" typed a key at a time into the open palette (`PALETTE_QUERY` overrides); `palette-idle` (budgets/scripts only) is the open palette while sessions beat | timed only |
+
 The budgets also check that a rename arriving through the feed reaches its card.
+
+`bun perf/palette.ts [open|type|idle] [runs]` times the palette workloads in one process (CPU, React render, the first commit, counts); run it under `bun --cpu-prof` to profile. `PALETTE_SAMPLE=<file>` clones real rows from a JSON of `{ sessions, sessionIndex, tasks, docs, plans, agentTasks: [...] }` up to the same counts; that file holds private data, so it lives outside the repo. `PERF_COMMITS=1` logs what each commit rendered, and `PERF_HOOKS=<Component>` which of its state hooks changed.
 
 DOM mutations are counted under the mounted tree and inside every shadow root from the moment it is attached (the harness wraps `attachShadow`). The diff viewer draws its lines in a shadow root outside React, so the diff's 18 records are its host going in plus the viewer's own draw; a redraw would add to them. A diff over 200 rows draws windowed (`components/diff/virtualizer.ts`): the harness gives that diff's scroller (`data-perf-viewport`) the viewport's height and reports each element the Virtualizer observes as on screen, as a browser's IntersectionObserver does on observe. The 32 layout reads are the windowing's own: finding the scroller and measuring it and the file's offset in it.
 

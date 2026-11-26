@@ -4,6 +4,8 @@ import { TextInput, Text as RNText } from '@/components/Themed';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { Component, type ReactNode, useState, useCallback, useRef, useMemo, useEffect } from 'react';
+import { useViewableOwnerCards } from '@/hooks/useViewableOwnerCards';
+import { pendingSendIdsOf } from '@codecast/web/store/inboxOverlays';
 import { useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme, useAppearanceKey } from '@/constants/Theme';
@@ -12,7 +14,7 @@ import {
 } from '@/components/SessionItem';
 import {
   useInboxStore, type InboxSession, type BucketItem,
-  chipMatchesSession, getProjectName, resolveInboxViewMode, resolveShowSubagents, flatViewSessions, convBucketMap,
+  chipMatchesSession, getProjectName, resolveInboxViewMode, resolveInboxOldestFirst, resolveShowSubagents, flatViewSessions, convBucketMap,
   groupSessionsForLabelView, groupSessionsByPlan, sortLabels,
   sessionUnreadMap, sessionUnreadWakeSig, sectionHeaderCount,
 } from '@codecast/web/store/inboxStore';
@@ -27,7 +29,8 @@ import { TriggerDock } from '@/components/TriggerDock';
 import { useQuery } from 'convex/react';
 import { mobileCreateErrorMessage, mobileCreateFailureDisposition } from '@/lib/durableCreatePolicy';
 import { bootMark } from '@/lib/bootProfile';
-import { setInboxDrawerOpen } from '@/lib/inboxDrawer';
+import { setAppMenuOpen } from '@/lib/appMenu';
+import { MenuButton } from '@/components/nav/MenuButton';
 import { holdKill, showNotice, useUndoBar } from '@/lib/undoBar';
 import { appAlert, appPrompt, showActionSheet, type SheetItem } from '@/lib/popups';
 import { closeDetail, reviewedKill } from '@/lib/sessionVerbs';
@@ -84,12 +87,14 @@ const inboxItemKey = (item: InboxListItem) => item.key;
 /** The inbox list. The tab shows it whole; a conversation's slide-out panel
  *  shows it as `panel`, where a row opens in place of the conversation
  *  (`onOpenSession`) and `currentId`'s row is marked as the one on screen. */
-export function InboxView({ panel = false, currentId, onOpenSession, onExit }: {
+export function InboxView({ panel = false, currentId, onOpenSession, onExit, onOpenMenu }: {
   panel?: boolean;
   currentId?: string;
   onOpenSession?: (conversationId: string, messageId?: string) => void;
   /** The panel's title leaves for the inbox tab. */
   onExit?: () => void;
+  /** The panel's ☰ leaves for the app menu. */
+  onOpenMenu?: () => void;
 } = {}) {
   if (PERF_PROBE) probeRender('InboxView');
   const Theme = useTheme();
@@ -115,7 +120,14 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit }: {
   // The rows as the shared chokepoint places them (hooks/useInboxPlacement):
   // the same computation the slide-out panel's counts and web run. The body
   // reads the raw sessions map off the store at render, gated by sessionsSig.
-  const { placed, sessionsSig, coarseNow, currentSessionId, sessionsWithQueuedMessages } = useInboxPlacement();
+  const { placed, sessionsSig, pendingSendSig, coarseNow, currentSessionId, sessionsWithQueuedMessages } = useInboxPlacement();
+  // A send of yours still waiting locally (the outbox), per row: a row that
+  // waits on it reads working, as web's card reads it.
+  const pendingSendIds = useMemo(
+    () => pendingSendIdsOf(useInboxStore.getState(), coarseNow),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the signatures stand in for the churny refs
+    [pendingSendSig, sessionsWithQueuedMessages, coarseNow],
+  );
   const inboxPainted = useRef(false);
   useEffect(() => {
     if (inboxPainted.current) return;
@@ -165,6 +177,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit }: {
   // its wake rides a stringified key (ref may flip without content change).
   const viewMode = useInboxStore((s) => resolveInboxViewMode(s.clientState?.ui));
   const showSubagents = useInboxStore((s) => resolveShowSubagents(s.clientState?.ui));
+  const oldestFirst = useInboxStore((s) => resolveInboxOldestFirst(s.clientState?.ui));
   const manualOrderKey = useInboxStore((s) => JSON.stringify(s.clientState?.ui?.inbox_manual_order ?? null));
   const bucketByConv = useMemo(() => convBucketMap(bucketAssignments), [bucketAssignments]);
 
@@ -356,12 +369,15 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit }: {
       onOpenRole={openRole}
       clock={rowMinute}
       reviveAt={reviveByConv[s._id]}
+      placedBucket={placed.placements.get(s._id)?.bucket}
+      placedState={placed.placements.get(s._id)?.work_state}
+      pendingSend={pendingSendIds.has(s._id)}
     />
     );
     return s._id === heldKillId
       ? <RNView key={s._id} style={styles.heldKill} pointerEvents="none">{row}</RNView>
       : row;
-  }, [openSession, currentId, handleClose, handleSessionLongPress, openRole, rowMinute, reviveByConv, unreadByConv, roleSessionsByLead, heldKillId]);
+  }, [openSession, currentId, handleClose, handleSessionLongPress, openRole, rowMinute, reviveByConv, unreadByConv, roleSessionsByLead, heldKillId, placed, pendingSendIds]);
 
   // Collapsible section — collapse state lives in the shared store's
   // collapsedSections. Grouped-view sections keep their historical label keys;
@@ -485,6 +501,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit }: {
         focusedId: currentSessionId,
         manualOrder: useInboxStore.getState().clientState?.ui?.inbox_manual_order,
         chipMatches,
+        oldestFirst,
       });
       return renderSection("All", flat, Theme.cyan, "all");
     }
@@ -526,7 +543,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit }: {
     sections.push(renderSection('Dormant', statusDormant, Theme.blue, "Dormant", countOf(statusDormant, dormant, placed.counts.dormant)));
     return sections.flat();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sessionsSig gates the sessions map; manualOrderKey gates the getState() manual-order read
-  }, [activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusNeedsInput, statusDone, statusDormant, filteredNew, renderSection, viewMode, sortedAll, subsByParent, showSubagents, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, placed.counts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
+  }, [activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusNeedsInput, statusDone, statusDormant, filteredNew, renderSection, viewMode, sortedAll, subsByParent, showSubagents, oldestFirst, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, placed.counts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
 
   // Stashed (agent alive, kill-all) and Closed buckets — the web panel's two
   // hidden sections, collapsed by default behind count toggles.
@@ -624,6 +641,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit }: {
   const SEARCH_REVEAL_HEIGHT = 44;
   const [listHeight, setListHeight] = useState(0);
   const listRef = useRef<FlatList<InboxListItem>>(null);
+  const onViewableItemsChanged = useViewableOwnerCards<InboxListItem>();
   // contentOffset applies only at mount, before the list is measured, so a
   // short list would open with the search row showing. Tuck it once the list
   // has a height, and again whenever a new filter replaces the rows.
@@ -633,32 +651,16 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit }: {
   }, [listHeight > 0, activeProjectFilter, activeBucketFilter]);
 
   return (
-    <InboxRowEnvProvider>
+    <InboxRowEnvProvider viewableOwners>
     <SafeAreaView style={styles.container} edges={panel ? ['top', 'bottom', 'left'] : ['top']}>
       <RNView style={styles.header}>
-        {panel ? <TouchableOpacity
-          style={styles.menuBtn}
-          onPress={() => { void Haptics.selectionAsync(); onExit?.(); }}
-          activeOpacity={0.6}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 4 }}
-          accessibilityRole="button"
-          accessibilityLabel="Open the full inbox"
-        >
-          <Feather name="maximize-2" size={19} color={Theme.text} />
-        </TouchableOpacity> : <TouchableOpacity
-          style={styles.menuBtn}
-          onPress={() => { void Haptics.selectionAsync(); setInboxDrawerOpen(true); }}
-          activeOpacity={0.6}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 4 }}
-          accessibilityRole="button"
-          accessibilityLabel="Projects, labels and views"
-        >
-          <Feather name="menu" size={21} color={Theme.text} />
-        </TouchableOpacity>}
+        {/* The ☰ opens the app menu. In a conversation's panel the menu sits
+            behind the tabs, so it leaves for the inbox tab with it open. */}
+        <MenuButton onPress={panel ? onOpenMenu : undefined} />
         {filterName ? (
           <RNView style={styles.filterTitle}>
             <RNView style={[styles.filterDot, { backgroundColor: filterColor }]} />
-            <RNText style={[styles.headerTitle, styles.headerTitleShrink]} numberOfLines={1} onPress={panel ? onExit : () => setInboxDrawerOpen(true)}>{filterName}</RNText>
+            <RNText style={[styles.headerTitle, styles.headerTitleShrink]} numberOfLines={1} onPress={panel ? onExit : () => setAppMenuOpen(true)}>{filterName}</RNText>
             {shownCount > 0 && !isSearching && <RNText style={styles.headerCount}>{shownCount}</RNText>}
             <TouchableOpacity onPress={clearFilter} hitSlop={10} accessibilityLabel="Show all sessions">
               <Feather name="x-circle" size={17} color={Theme.textMuted0} />
@@ -737,6 +739,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit }: {
           data={listData}
           keyExtractor={inboxItemKey}
           renderItem={renderListItem}
+          onViewableItemsChanged={onViewableItemsChanged}
           initialNumToRender={FIRST_PAINT_ROWS}
           maxToRenderPerBatch={10}
           windowSize={7}
@@ -798,13 +801,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     fontWeight: '500',
     color: Theme.textMuted0,
     fontVariant: ['tabular-nums'],
-  },
-  menuBtn: {
-    width: 32,
-    height: 32,
-    marginLeft: -6,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   filterTitle: {
     flexDirection: 'row',

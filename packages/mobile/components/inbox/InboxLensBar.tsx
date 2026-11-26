@@ -8,7 +8,7 @@ import { labelHexColor } from '@/lib/labelColors';
 import { projectColor } from '@/components/sessionFormat';
 import { useInboxPlacement } from '@/hooks/useInboxPlacement';
 import {
-  useInboxStore, computeChipCounts, convBucketMap, sortLabels, resolveInboxViewMode, type InboxViewMode,
+  useInboxStore, computeChipCounts, convBucketMap, sortLabels, resolveInboxViewMode, resolveInboxOldestFirst, type InboxViewMode,
 } from '@codecast/web/store/inboxStore';
 
 // The lens names as a segment says them. The two everyday lenses are always
@@ -16,7 +16,7 @@ import {
 // it is the one in use, so the switch never hides what the list is showing.
 const SEGMENT: Partial<Record<InboxViewMode, string>> = {
   grouped: 'Status',
-  recent: 'Recent',
+  recent: 'Updated',
   time: 'Created',
   bucket: 'Label',
   plan: 'Plan',
@@ -51,11 +51,15 @@ export function useInboxFilterCounts() {
 export function InboxLensBar({ stacked = false, accessory }: { stacked?: boolean; accessory?: ReactNode }) {
   const Theme = useTheme();
   const viewMode = useInboxStore((s) => resolveInboxViewMode(s.clientState?.ui));
+  const oldestFirst = useInboxStore((s) => resolveInboxOldestFirst(s.clientState?.ui));
   const activeBucketFilter = useInboxStore((s) => s.activeBucketFilter);
   const activeProjectFilter = useInboxStore((s) => s.activeProjectFilter);
   const { labels, bucketCounts, projectCounts } = useInboxFilterCounts();
   const projects = stacked ? projectCounts : [];
-  const segments: InboxViewMode[] = viewMode === 'grouped' || viewMode === 'recent' ? ['grouped', 'recent'] : ['grouped', 'recent', viewMode];
+  // Status and the two time orders are always one press away; a grouping
+  // picked from the app menu's View (label, plan) joins them while it holds.
+  const BASE: InboxViewMode[] = ['grouped', 'recent', 'time'];
+  const segments: InboxViewMode[] = BASE.includes(viewMode) ? BASE : [...BASE, viewMode];
   const store = useInboxStore.getState;
 
   const segmentControl = (
@@ -76,6 +80,9 @@ export function InboxLensBar({ stacked = false, accessory }: { stacked?: boolean
             accessibilityState={{ selected }}
           >
             <Text style={[styles.segmentText, selected && styles.segmentTextSelected]}>{SEGMENT[mode] ?? mode}</Text>
+            {selected && oldestFirst && (mode === 'recent' || mode === 'time') && (
+              <Feather name="arrow-up" size={12} color={Theme.text} accessibilityLabel="oldest first" />
+            )}
           </TouchableOpacity>
         );
       })}
@@ -195,7 +202,9 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     paddingHorizontal: 10,
     height: 28,
     borderRadius: 7,
-    justifyContent: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
   },
   segmentSelected: {
     backgroundColor: Theme.bg,

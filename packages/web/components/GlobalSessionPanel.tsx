@@ -20,9 +20,9 @@ import type { ThreadStateStatus } from "@codecast/shared/contracts";
 import { ORG_STATE_META } from "./org/orgMeta";
 import { StatusDot } from "./StatusDot";
 import type { WorkState } from "@codecast/shared/contracts";
-import { useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, chipMatchesSession, chipFilterSection, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, freshReviveRequestIds, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, projectAxisKeys, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, selectFavoriteSessions, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem } from "../store/inboxStore";
+import { useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, chipMatchesSession, chipFilterSection, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, freshReviveRequestIds, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, projectAxisKeys, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem } from "../store/inboxStore";
 import { hiddenBucketTree, killAllIds } from "../store/hiddenBucketTree";
-import { sessionsWakeSig, teamInboxIdsOf, resolveInboxViewMode, resolveShowOld, resolveShowSubagents, sectionHeaderCount, classifySession, inboxNestParentOf, isSpawnedWorker, nestsWorkers, NEW_SESSION_HOLD_MS, ensureHydrated } from "../store/inboxStore";
+import { sessionsWakeSig, teamInboxIdsOf, resolveInboxViewMode, resolveInboxOldestFirst, manualOrderKeysForDrop, resolveShowOld, resolveShowSubagents, sectionHeaderCount, classifySession, inboxNestParentOf, isSpawnedWorker, nestsWorkers, NEW_SESSION_HOLD_MS, ensureHydrated } from "../store/inboxStore";
 import { loadMoreKilledSessions } from "../hooks/killedShelf";
 import { makeCollectionSig } from "../store/wakeSig";
 import { useCoarseNow } from "../hooks/useCoarseNow";
@@ -65,7 +65,7 @@ import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest } from 
 import { soundKill } from "../lib/sounds";
 import { latestSessionCommand, requestAccountSwitchCommand, switchPending } from "../lib/sessionCommands";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
-import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown } from "lucide-react";
+import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown, Globe } from "lucide-react";
 import { InboxViewPicker } from "./InboxViewPicker";
 import { BlockedLaneRow } from "./BlockedLaneRow";
 import { blockedLanes, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
@@ -76,6 +76,8 @@ import { CardWorkersLine } from "./inbox/SessionCardParts";
 import { foldedRunning } from "../lib/foldedSubagents";
 import { resolveCardBars } from "../lib/uiPrefDefaults";
 import { inboxViewModes } from "../store/inboxViewModes";
+import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from "../store/browserTabsView";
+import { SessionBrowserTabs } from "./inbox/SessionBrowserTabs";
 import { SessionCard } from "./inbox/SessionCard";
 import { SectionHeader } from "./inbox/SectionHeader";
 import { hostedStopOf, hostedStopsSig, lastAskOf, lastNoticeKind, splitHostedStops } from "../lib/hostedNotice";
@@ -1576,6 +1578,9 @@ const DISMISSED_VISIBLE_MS = 45 * 24 * 60 * 60 * 1000;
 // (fires on scroll AND container resize with zero per-frame work); a
 // per-render node check re-attaches it when a resort replaces the card's DOM
 // node without any scroll event.
+// A move of the open row this soon after a send from here counts as caused by it.
+const SEND_MOVE_WINDOW_MS = 15_000;
+
 function SessionBeacon({
   containerRef,
   targetId: activeSessionId,
@@ -1599,6 +1604,17 @@ function SessionBeacon({
   // where it was.
   const inViewRef = useRef(false);
   const observedIdRef = useRef<string | null | undefined>(null);
+  // When the person last sent into the target from this window. A move that
+  // their own send caused (Needs input to Working) leaves the list where it
+  // is: the pill points at the row instead, so the list does not jump under
+  // the reader the moment they press Enter.
+  const sentAtRef = useRef(0);
+  useMountEffect(() => useInboxStore.subscribe((st, prev) => {
+    const id = observedIdRef.current;
+    if (!id || st.pendingMessages[id] === prev.pendingMessages[id]) return;
+    const before = new Set((prev.pendingMessages[id] ?? []).map((m) => m._id));
+    if ((st.pendingMessages[id] ?? []).some((m) => m._isOptimistic && !m._isLocalQueue && !before.has(m._id))) sentAtRef.current = Date.now();
+  }));
 
   // No dep array on purpose: the parent re-renders exactly when the list
   // restructures, which is when the active card's node can change identity.
@@ -1611,7 +1627,8 @@ function SessionBeacon({
       : null;
     if (el === observedRef.current) return;
     ioRef.current?.disconnect();
-    const follow = !!el && !!container && observedIdRef.current === activeSessionId && inViewRef.current;
+    const movedBySend = Date.now() - sentAtRef.current < SEND_MOVE_WINDOW_MS;
+    const follow = !!el && !!container && observedIdRef.current === activeSessionId && inViewRef.current && !movedBySend;
     observedRef.current = el;
     observedIdRef.current = activeSessionId;
     if (!el || !container) {
@@ -1741,6 +1758,8 @@ function SessionListPanelImpl({
     s => orgLensWakeSig(s),
     // Every plan a "By plan" group may name, from any workspace: only while the lens is up.
     s => (resolveInboxViewMode(s.clientState.ui) === "plan" ? allPlansSig(s.plans) : ""),
+    // Open browser tabs per session (the Browser view): changes only when a daemon reports.
+    s => s.browserTabs,
   ]);
   const titlebarRef = useTitlebarHead<HTMLDivElement>();
   const router = useRouter();
@@ -2370,6 +2389,7 @@ function SessionListPanelImpl({
   const flatView = viewMode === "time" || viewMode === "recent";
   // Manual drag-order overlay, only consulted in "time" mode (see comparator).
   const manualOrder = s.clientState.ui?.inbox_manual_order;
+  const oldestFirst = resolveInboxOldestFirst(s.clientState.ui);
   // The two flat views reuse the already-computed sortedSessions (every
   // non-dismissed session) and only swap the comparator: "recent" ranks by last
   // activity (updated_at, reshuffles as work happens), "time" by creation
@@ -2391,10 +2411,11 @@ function SessionListPanelImpl({
         focusedId: activeSessionId,
         manualOrder,
         freezeOrder: viewMode === "recent" ? recentFreezeOrder : null,
+        oldestFirst,
         chipMatches: (sess) =>
           chipMatchesSession(sess, chipFilterOpts(s, bucketByConv)),
       }),
-    [sortedSessions, showSubagents, globalSubByParent, activeSessionId, viewMode, manualOrder, recentFreezeOrder, s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv],
+    [sortedSessions, showSubagents, globalSubByParent, activeSessionId, viewMode, manualOrder, recentFreezeOrder, oldestFirst, s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv],
   );
   const totalSubagentCount = useMemo(() => {
     let count = 0;
@@ -2452,6 +2473,15 @@ function SessionListPanelImpl({
     if (viewMode !== "machine") return null;
     return groupSessionsByMachine(lensRows, namedMachine);
   }, [viewMode, lensRows, namedMachine]);
+  // "Browser" view: only the sessions with a browser tab open, most recently
+  // driven first, each card followed by its tabs.
+  const browserTabsByConv = useMemo(() => browserTabsByConversation(s.browserTabs as Record<string, BrowserTabRow>, coarseNow), [s.browserTabs, coarseNow]);
+  // Whichever session holds the tab is listed, stashed rows and workers
+  // included (they are most of the browser work), flat; the chips still narrow it.
+  const browserView = useMemo(
+    () => (viewMode === "browser" ? groupSessionsByBrowser(Object.values(s.sessions).filter((x) => chipMatchesSession(x, chipFilterOpts(s, bucketByConv))), browserTabsByConv) : null),
+    [viewMode, browserTabsByConv, s.sessions, s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv],
+  );
   // Offer the "By plan" option only when a plan is actually in play, mirroring how
   // "By label" appears only with buckets.
   const hasPlanSessions = useMemo(() => activeSessions.some((x) => !!x.active_plan), [activeSessions]);
@@ -2476,7 +2506,7 @@ function SessionListPanelImpl({
     let count = 0;
     for (const row of items) {
       for (const x of [row, ...(globalSubByParent.get(row._id) ?? [])]) {
-        const ws = sessionWorkState(x);
+        const ws = personSessionWorkState(x);
         states[ws] = (states[ws] ?? 0) + 1;
         count++;
       }
@@ -2500,8 +2530,8 @@ function SessionListPanelImpl({
   // The groupings offered as tabs, published so Ctrl+, cycles exactly these.
   const showViewTabs = !favoritesView;
   const viewModes = useMemo(
-    () => inboxViewModes({ hasLabels: visibleBuckets.length > 0, hasPlans: hasPlanSessions, orgLenses, hasTriggers: scheduleRowsView.length > 0, hasMachines: namedMachineCounts.length > 1 }),
-    [visibleBuckets.length, hasPlanSessions, orgLenses, scheduleRowsView.length, namedMachineCounts.length],
+    () => inboxViewModes({ hasLabels: visibleBuckets.length > 0, hasPlans: hasPlanSessions, orgLenses, hasTriggers: scheduleRowsView.length > 0, hasMachines: namedMachineCounts.length > 1, hasBrowser: browserTabsByConv.size > 0 || viewMode === "browser" }),
+    [visibleBuckets.length, hasPlanSessions, orgLenses, scheduleRowsView.length, namedMachineCounts.length, browserTabsByConv.size > 0 || viewMode === "browser"],
   );
   const viewModesKey = showViewTabs ? viewModes.join(",") : "";
   useWatchEffect(() => {
@@ -2581,24 +2611,9 @@ function SessionListPanelImpl({
     // one block, in their on-screen order.
     const moving = new Set(selectionIdsFor(draggedId));
     if (moving.has(targetId)) return;
-    const block = flatList.filter((sess) => moving.has(sess._id) && !nestedUnder(sess));
-    const targetRow = flatList.find((sess) => sess._id === targetId);
-    if (!targetRow) return;
-    const targetParent = nestedUnder(targetRow);
-    const rest = flatList.filter((sess) => !moving.has(sess._id) && !nestedUnder(sess));
-    const restKeys = rest.map((sess) => manualOrder?.[sess._id] ?? sess.started_at ?? sess.updated_at ?? 0);
-    const targetIdx = rest.findIndex((sess) => sess._id === (targetParent ?? targetId));
-    if (targetIdx < 0) return;
-    let insertIndex = (targetParent ? "after" : pos) === "before" ? targetIdx : targetIdx + 1;
-    // One write for the whole block, so the drag is one undo entry.
-    const keys: Record<string, number> = {};
-    for (const sess of block) {
-      const key = computeManualSortKey(restKeys, insertIndex);
-      keys[sess._id] = key;
-      restKeys.splice(insertIndex++, 0, key);
-    }
-    useInboxStore.getState().setSessionManualOrders(keys);
-  }, [flatList, manualOrder]);
+    const keys = manualOrderKeysForDrop(flatList, { moving, targetId, pos, manualOrder, nestedUnder, oldestFirst });
+    if (keys) useInboxStore.getState().setSessionManualOrders(keys);
+  }, [flatList, manualOrder, oldestFirst]);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const scrolledToRef = useRef<string | null>(null);
 
@@ -2709,11 +2724,11 @@ function SessionListPanelImpl({
     killManyWithNotice(killAllIds(filteredStashed));
   }, [killAllArmed, filteredStashed, killManyWithNotice]);
 
-  // A new grouping is a new list: it opens at its first group, not at the
-  // scroll offset the old layout happened to have.
+  // A new grouping or direction is a new list: it opens at its first row, not
+  // at the scroll offset the old layout happened to have.
   useWatchEffect(() => {
     scrollContainerRef.current?.scrollTo({ top: 0 });
-  }, [viewMode]);
+  }, [viewMode, oldestFirst]);
 
   // Auto-scroll to active session, retrying when sessions load and revealing hidden sections
   useWatchEffect(() => {
@@ -2749,6 +2764,8 @@ function SessionListPanelImpl({
             ...planView.planGroups.map(({ key, items }) => [items, `plan_${key}`] as [InboxSession[], string]),
             ...planView.projectGroups.map(({ name, items }) => [items, `planproj_${name}`] as [InboxSession[], string]),
           ]
+        : viewMode === "browser" && browserView
+        ? [[browserView, "browser"] as [InboxSession[], string]]
         : viewMode === "machine" && machineView
         ? [
             ...machineView.machineGroups.map(({ deviceId, items }) => [items, `machine_${deviceId}`] as [InboxSession[], string]),
@@ -3139,6 +3156,9 @@ function SessionListPanelImpl({
                   isFavorite={cardIsFavorite(session)}
                   {...foldedRunning(standingRoleIdOf(session) ? undefined : globalSubByParent.get(session._id), showSubagents, coarseNow, activeSessionId)}
                 />
+                {key === "browser" && browserTabsByConv.has(session._id) && (
+                  <SessionBrowserTabs tabs={browserTabsByConv.get(session._id)!.tabs} sessionUuid={session.session_id ?? null} />
+                )}
                 {/* The bars stack under their card the way subagent rows do —
                     schedule rows keep the dock roster's full anatomy (name,
                     gist, cadence, countdown, hover verbs); click selects the
@@ -3238,7 +3258,7 @@ function SessionListPanelImpl({
             <X className="w-3 h-3 text-sol-text-dim group-hover:text-sol-text" />
           </button>
         )}
-        {showViewTabs && <InboxViewPicker value={viewMode} onChange={s.setInboxViewMode} modes={viewModes} />}
+        {showViewTabs && <InboxViewPicker value={viewMode} onChange={s.setInboxViewMode} modes={viewModes} oldestFirst={oldestFirst} onOldestFirstChange={s.setInboxOldestFirst} />}
         {/* Modern focused: one Filter menu (labels, projects, the folders
             worked in most, every folder one step away); every other style
             keeps the chip row. */}
@@ -3485,6 +3505,8 @@ function SessionListPanelImpl({
           </div>
         ))}
         </>
+        ) : viewMode === "browser" && browserView ? (
+          renderSection("Browser", browserView, "text-sol-cyan", undefined, true, { key: "browser", icon: <Globe className="w-3 h-3 shrink-0" /> })
         ) : viewMode === "machine" && machineView ? (
         <>
         {machineView.machineGroups.map(({ deviceId, items }) => {

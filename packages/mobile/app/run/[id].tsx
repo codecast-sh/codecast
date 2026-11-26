@@ -6,7 +6,7 @@
 // run (stop, resume, rebase and land), and the other runs on the same task.
 //
 // Store-fed like the web page: useWorkflowRun feeds and reads the run,
-// useWorkflow its graph, useSyncDecisionDetail its card, useSyncRuns the
+// useWorkflow its graph, useSyncDecisionDetail its card, useTaskRuns the
 // task's other runs. Every verb is a store action, so the run repaints on the press.
 import { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
@@ -17,9 +17,10 @@ import { costParts, costUsd, isLineRun } from '@codecast/shared/contracts/change
 import { publicUrl } from '@codecast/shared/entities';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { useRunWorkflow, useWorkflowRun, useWorkflowRuns } from '@codecast/web/hooks/useSyncWorkflows';
-import { useSyncRuns } from '@codecast/web/hooks/useSyncRuns';
+import { useRunWorkflow, useWorkflowRun } from '@codecast/web/hooks/useSyncWorkflows';
+import { useTaskRuns } from '@codecast/web/hooks/useSyncRuns';
 import { useDecisionDetail, useSyncDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
+import { useJourneyViewer } from '@codecast/web/hooks/useJourneyViewer';
 import { answererNameOf } from '@codecast/web/lib/decisionLinks';
 import { formatRunDuration, runNodeCounts, runNodeRows, wfFmtTokens } from '@codecast/web/lib/workflowRun';
 import {
@@ -110,10 +111,9 @@ export default function RunScreen() {
     return cid ? ((s.conversations as Record<string, { title?: string }>)[cid]?.title ?? (s.sessions as Record<string, { title?: string }>)[cid]?.title ?? null) : null;
   });
 
-  // Every run on the same task, newest first (the web's useCauseRuns).
-  useSyncRuns(run?.task_id ? { task_id: run.task_id, limit: 20 } : {}, !!run?.task_id);
-  const causeWhere = useMemo(() => (r: any) => !!run?.task_id && r.task_id === run.task_id && r._id !== run._id, [run?.task_id, run?._id]);
-  const others = useWorkflowRuns(causeWhere) as Run[];
+  // Every other run on the same task, newest first.
+  const taskRuns = useTaskRuns<Run>(run?.task_id);
+  const others = useMemo(() => taskRuns.filter((r) => r._id !== run?._id), [taskRuns, run?._id]);
   const [allOthers, setAllOthers] = useState(false);
 
   const answeredBy = detail?.decision?.status === 'answered' ? answererNameOf(detail, meId) : null;
@@ -121,6 +121,8 @@ export default function RunScreen() {
 
   const [gateText, setGateText] = useState('');
   const respondToGate = useInboxStore((s) => s.respondToGate);
+  // The session the run waits on asks a person: its card, answered on the decision's own screen.
+  const ask = useJourneyViewer(run as any).ask ?? null;
 
   // The run row paints alone; its graph (step labels) fills in when the workflow arrives.
   if (!run) return <ObjectMissing what="Run" loading={run === undefined} />;
@@ -128,7 +130,11 @@ export default function RunScreen() {
   const line = isLineRun(run as any);
   const live = run.status === 'running' || run.status === 'paused' || run.status === 'pending';
   const ended = run.status === 'completed' || run.status === 'failed';
-  const outcome = runOutcome(run, task, now);
+  const outcome = runOutcome(run, task, now, false, ask);
+  // The session the run waits on asks a person: whom it waits on and what, as the run's card says it.
+  const asking = live && run.waiting_on_session?.blocked && ask?.open !== false
+    ? { head: ask?.mine ? 'Waiting on you' : 'Waiting for a person', body: [ask?.question, run.waiting_on_session.note].filter(Boolean).join('\n') }
+    : null;
   const st = statusVisual(run.status, Theme);
   const flow = flowName({ label: workflow?.label ?? run.workflow_label, name: workflow?.name ?? run.workflow_name });
   const title = run.task_title ?? task?.title ?? flow;
@@ -187,6 +193,12 @@ export default function RunScreen() {
         </RNView>
 
         <RNText style={[styles.outcome, { color: outcomeColor(outcome.tone, Theme) }]} testID="run-outcome">{outcome.text}</RNText>
+        {asking ? (
+          <RNView style={[styles.gate, { borderColor: Theme.yellow + '55', backgroundColor: Theme.yellow + '10' }]} testID="run-session-asks">
+            <RNText style={[styles.gatePrompt, { fontWeight: '600' }]}>{asking.head}</RNText>
+            {asking.body ? <RNText style={styles.gatePrompt}>{asking.body}</RNText> : null}
+          </RNView>
+        ) : null}
 
 
         {run.status === 'paused' && run.gate_prompt && !run.gate_decision_id ? (
@@ -219,6 +231,7 @@ export default function RunScreen() {
         {live || behind ? (
           <RNView style={objectStyles.verbs}>
             {waitingOnCard ? <ActionButton icon="question-circle" label="Answer it" color={Theme.yellow} filled onPress={() => go(`/decisions/${run.gate_decision_short_id ?? run.gate_decision_id}`)} testID="run-answer" /> : null}
+            {ask?.open ? <ActionButton icon="question-circle" label={ask.mine ? 'Answer it' : 'Open card'} color={Theme.yellow} filled={ask.mine} onPress={() => go(`/decisions/${ask.id}`)} testID="run-session-ask" /> : null}
             {behind ? <ActionButton icon="code-fork" label={`Rebase and land on ${behind}`} color={Theme.green} filled onPress={land} testID="run-land" /> : null}
             {live ? <ActionButton icon="stop" label="Stop the run" color={Theme.red} onPress={stop} testID="run-stop" /> : null}
           </RNView>

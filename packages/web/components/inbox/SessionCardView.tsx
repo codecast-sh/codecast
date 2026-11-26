@@ -1,10 +1,10 @@
 import React, { useState, useMemo } from "react";
 import { SessionWorkProject } from "../projects/SessionWorkProject";
 import { SessionTaskChip } from "../work/SessionTaskChip";
-import { Pin, Star, Clock, EyeOff, Square, Workflow } from "lucide-react";
+import { Pin, Star, Clock, EyeOff, Square, Workflow, X } from "lucide-react";
 import { runHref } from "../../lib/decisionLinks";
 import Link from "next/link";
-import { withSafetyBlock, isClosedSession, isStashHidden, type UserRest } from "@codecast/shared/contracts";
+import { withSafetyBlock, isClosedSession, isClosedHidden, isStashHidden, type UserRest } from "@codecast/shared/contracts";
 import { NOTICE_DOT, NOTICE_ROW_WORD } from "../../lib/hostedNotice";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { drawsNested, formatIdleDuration, formatRowTime, sessionCardTitle } from "../../lib/sessionCard";
@@ -37,6 +37,7 @@ import { ACTIVE_CARD_CLASS } from "./sessionCardTypes";
 import { BrowserPaneOfferGlyph } from "../browser/BrowserPaneOfferChip";
 import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
 import { useSessionCardDrag } from "../../hooks/useSessionCardDrag";
+import { CoOwnerFaces, WithOwnerMark } from "./CoOwnerFaces";
 import {
   AssignedPingStrip,
   CardHoverToolbar,
@@ -88,6 +89,7 @@ export function SessionCardView({
   identity: identityProp,
   viewers,
   spawnedByTitle,
+  withOwner = null, coOwners = null,
   anchorIdentity,
   runHost,
   placeDevice,
@@ -279,7 +281,7 @@ export function SessionCardView({
           role="button"
           tabIndex={0}
           onClick={(e) => onSelect(session, e)}
-          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(session); } }}
+          onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(session); } }}
           className="w-full text-left cursor-pointer px-2 py-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sol-cyan/60"
         >
           <div className="flex items-center gap-1.5">
@@ -457,7 +459,7 @@ export function SessionCardView({
         // state words nested in it never pile into the name a reader hears.
         aria-label={isHostedAgentType(session.agent_type) ? `${displayTitle}, ${formatRowTime(session.updated_at, true)}` : undefined}
         onClick={(e) => onSelect(session, e)}
-        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(session); } }}
+        onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(session); } }}
         className="w-full text-left cursor-pointer px-2.5 sm:px-3 py-1.5 sm:py-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sol-cyan/60"
       >
       <div className="flex items-center gap-2.5">
@@ -500,8 +502,8 @@ export function SessionCardView({
             </span>
           )}
           {isStashed && isStashHidden(session) && (
-            <span className="flex-shrink-0 flex items-center text-sol-text-dim" title="Stashed and hidden — trigger wakes don't bring it back; only an ask does">
-              <EyeOff className="w-3 h-3" />
+            <span className="flex-shrink-0 flex items-center text-sol-text-dim" title={isClosedHidden(session) ? "Closed" : "Stashed and hidden: wakes don't bring it back; only an ask does"}>
+              {isClosedHidden(session) ? <X className="w-3 h-3" aria-label="Closed" /> : <EyeOff className="w-3 h-3" />}
             </span>
           )}
           {/* Unread sits in the card's left margin, beside the title, so it
@@ -744,6 +746,7 @@ export function SessionCardView({
             <CommentThreadsChip session={session} viewerId={viewerId} onOpenComments={onOpenComments} />
             <FoldedSubagentsMark count={hiddenRunningSubagents} onOpen={foldedSubagentId && onOpenParent ? () => onOpenParent(foldedSubagentId) : undefined} />
             <CardPinMark session={session} onPin={onPin} />
+            <WithOwnerMark withOwner={withOwner} working={isWorking} pendingSend={isPendingSend} />
             <CardStatusSignals
               session={session}
               showBlockedBadge={showBlockedBadge}
@@ -753,8 +756,8 @@ export function SessionCardView({
               isPendingWorking={isPendingWorking}
               isRowRestarting={isRowRestarting}
             />
-            {/* Every row keeps its time column, so the list scans down one
-                edge. */}
+            <CoOwnerFaces owners={coOwners} />
+            {/* Every row keeps its time column, so the list scans down one edge. */}
             <span data-sv-time className="flex-shrink-0 whitespace-nowrap text-meta text-sol-text-dim tabular-nums">
               {formatRowTime(session.updated_at, isHostedAgentType(session.agent_type))}
             </span>

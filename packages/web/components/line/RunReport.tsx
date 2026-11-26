@@ -6,8 +6,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowUpRight, Check, ChevronRight, Hand, Loader2, Pause, X } from "lucide-react";
-import { useSyncRuns } from "../../hooks/useSyncRuns";
-import { useWorkflowRuns } from "../../hooks/useSyncWorkflows";
+import { useTaskRuns } from "../../hooks/useSyncRuns";
 import { causeRunEntries, runOutcome, shortDay, type OutcomeTone, type ReportPhase, type ReportRun, type ReportStep, type ReportTask, type StepState } from "../../lib/line/runReport";
 import { cn } from "../../lib/utils";
 import { runHref } from "../../lib/decisionLinks";
@@ -29,8 +28,8 @@ export const outcomeToneClass = (tone: OutcomeTone) => TONE[tone];
 /** The run's outcome in one sentence, in its tone. `muted` draws a run that
  *  no longer speaks for the cause (a later run followed it): red is kept for
  *  the cause's state now. `brief` is a row's version (runOutcome). */
-export function RunOutcomeText({ run, task, className, muted, brief }: { run: ReportRun; task?: ReportTask | null; className?: string; muted?: boolean; brief?: boolean }) {
-  const o = runOutcome(run, task, undefined, brief);
+export function RunOutcomeText({ run, task, className, muted, brief, ask }: { run: ReportRun; task?: ReportTask | null; className?: string; muted?: boolean; brief?: boolean; ask?: { mine: boolean; open: boolean } | null }) {
+  const o = runOutcome(run, task, undefined, brief, ask ?? null);
   return <span className={cn(muted ? "text-sol-text-dim" : TONE[o.tone], className)} data-run-outcome={o.end ?? run.status}>{o.text}</span>;
 }
 
@@ -135,15 +134,8 @@ function StepRow({ step: s }: { step: ReportStep }) {
   );
 }
 
-const newestFirst = (a: ReportRun, b: ReportRun) => b.created_at - a.created_at;
-
-/** Feeder and reader: every run on one cause, newest first. */
-export function useCauseRuns(taskId: string | null | undefined): ReportRun[] {
-  useSyncRuns(taskId ? { task_id: taskId, limit: 20 } : {}, !!taskId);
-  const where = useMemo(() => (r: any) => !!taskId && r.task_id === taskId, [taskId]);
-  const rows = useWorkflowRuns(where) as ReportRun[];
-  return useMemo(() => [...rows].sort(newestFirst), [rows]);
-}
+/** Every run on one cause, newest first. */
+export const useCauseRuns = (taskId: string | null | undefined): ReportRun[] => useTaskRuns<ReportRun>(taskId);
 
 /** The runs on a cause, each its own row with its outcome, linked to its
  *  report. `current` marks the run the reader is on; `newest` is the cause's
