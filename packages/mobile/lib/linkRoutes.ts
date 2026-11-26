@@ -233,7 +233,7 @@ export function mobileRouteForUrl(url: string): string | null {
   if (issue) return `/issue/${issue[1]}`;
   // The Flows library with one flow open (`/flows?view=flows&item=change`, entityRoute's form for `flow:change`).
   const flowItem = /^\/flows\/?$/.test(path) ? /[?&]item=([^&#]+)/.exec(url)?.[1] : null;
-  if (flowItem) return mobileEntityRoute('flow', decodeURIComponent(flowItem));
+  if (flowItem) return mobileEntityRoute('flow', safeDecode(flowItem));
   const moved = laneRedirectTarget(path);
   if (moved) return mobileRouteForUrl(moved);
   // The web's other names for its pages (/approvals, /plan, /mail, /routines)
@@ -309,8 +309,13 @@ export function mobileNotificationRoute(n: {
     n.conversation_id ? `/conversation/${n.conversation_id}` : undefined,
   ];
   for (const href of candidates) {
-    const route = href ? mobileRouteForUrl(href) : null;
-    if (route) return route;
+    if (!href) continue;
+    try {
+      const route = mobileRouteForUrl(href);
+      if (route) return route;
+    } catch {
+      // A malformed link falls through to the entity / conversation / inbox.
+    }
   }
   return '/(tabs)/inbox';
 }
