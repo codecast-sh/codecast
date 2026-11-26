@@ -319,3 +319,89 @@ describe("a newer write and another window's parked forced row (mid per-row 3002
     expect(sent).toEqual(["z"]);
   });
 });
+
+// RC26: a forced (same-value) cell never delays a real write, on any path.
+describe("a forced cell holds no real write (RC26)", () => {
+  const B = "b".repeat(32);
+  const C = "c".repeat(32);
+  const store2 = (seed?: ReadonlyMap<string, OutboxEntry>, retryDelays: number[] = []) => {
+    const platform = createLocalFirstStore<any>(CONFIG, () => ({
+      items: {},
+      pending: {},
+      retitle: action(function (this: any, id: string, title: string) { this.items[id].title = title; }),
+      both: action(function (this: any, a: string, ta: string, b: string, tb: string) { this.items[a].title = ta; this.items[b].title = tb; }),
+      push: sync(function (this: any, rows: any[]) { platform.syncEngine.syncTable(this, "items", rows); }),
+    }), { retryDelays, lockManager: null, stampClock: null });
+    const store = platform.useStore;
+    const outbox = new Map<string, OutboxEntry>(seed);
+    store.getState()._setOutbox(
+      async (e: OutboxEntry) => { outbox.set(e.id, structuredClone(e)); },
+      async (id: string) => { outbox.delete(id); },
+      async () => [...outbox.values()].map((e) => structuredClone(e)).sort((a, b) => a.ts - b.ts),
+    );
+    return { store, outbox };
+  };
+
+  it("a row whose own forced cell another window's parked row writes goes out at once (sweep@promote-km 162)", async () => {
+    const t0 = Date.now() - 2000;
+    const dead = new Map<string, OutboxEntry>([
+      // The front row hangs, so no drain reaches the other window's parked write of B's title.
+      ["front-1", { id: "front-1", action: "retitle", args: [C, "f"], ts: t0, owner: "dead", patches: { item_rows: { [C]: { title: "f" } } } } as any],
+      ["other-1", { id: "other-1", action: "retitle", args: [B, "s"], ts: t0 + 1, owner: "dead", patches: { item_rows: { [B]: { title: "s" } } }, locks: [{ key: `items:${B}:title`, storeKey: "items", recordId: B, field: "title", value: "s", lock: "dead.1" }] } as any],
+    ]);
+    const { store } = store2(dead);
+    await sleep(5);
+    store.getState().push([{ _id: A, title: "a", updated_at: 1 }, { _id: B, title: "s", updated_at: 1 }, { _id: C, title: "c", updated_at: 1 }]);
+    const sent: any[] = [];
+    store.getState()._setDispatch(async (_a: string, _args: any, grouped: any) => {
+      if (grouped?.item_rows?.[C]) return new Promise(() => {});
+      if (grouped?.item_rows?.[A]) sent.push(grouped.item_rows[A].title);
+      return null;
+    });
+    await sleep(40);
+    // A real title on A, and B's title again at the value it shows (forced: a write of it is pending).
+    store.getState().both(A, "z", B, "s");
+    await sleep(40);
+    expect(sent).toEqual(["z"]);
+  });
+
+  it("a newer real write is not held behind a retrying send's forced cell", async () => {
+    const { store } = store2(undefined, [200]);
+    await sleep(5);
+    store.setState({ items: { [A]: { _id: A, title: "x", updated_at: 1 } }, pending: {} } as any);
+    const sent: string[] = [];
+    let first = true;
+    store.getState()._setDispatch(async (_a: string, _args: any, grouped: any) => {
+      const t = grouped?.item_rows?.[A]?.title;
+      if (t === "x" && first) { first = false; throw new Error("transient"); }
+      if (t !== undefined) sent.push(t);
+      return null;
+    });
+    store.getState().retitle(A, "x"); // forced (no push since boot), fails once and retries in 200 ms
+    await sleep(20);
+    store.getState().retitle(A, "z"); // real, newer
+    await sleep(40);
+    expect(sent).toContain("z");
+  });
+
+  it("the drain holds no row on an `after` it shares only forced cells with (a row an earlier build parked)", async () => {
+    const t0 = Date.now() - 2000;
+    const cell = `item_rows\u0000${A}\u0000title`;
+    const dead = new Map<string, OutboxEntry>([
+      ["forced-1", { id: "forced-1", action: "retitle", args: [A, "s"], ts: t0, owner: "dead", patches: { item_rows: { [A]: { title: "s" } } }, forced: [cell] } as any],
+      ["real-1", { id: "real-1", action: "retitle", args: [A, "z"], ts: t0 + 1, owner: "dead", after: ["forced-1"], patches: { item_rows: { [A]: { title: "z" } } }, locks: [{ key: KEY, storeKey: "items", recordId: A, field: "title", value: "z", lock: "dead.2" }] } as any],
+    ]);
+    const { store } = store2(dead);
+    await sleep(5);
+    const sent: string[] = [];
+    // The forced row cannot get through; the real row behind it must go out anyway.
+    store.getState()._setDispatch(async (_a: string, args: any, grouped: any) => {
+      if (args?.[1] === "s") throw new Error("unreachable"); // the forced row's call, whatever its patch
+      const t = grouped?.item_rows?.[A]?.title;
+      if (t !== undefined) sent.push(t);
+      return null;
+    });
+    await sleep(60);
+    expect(sent).toContain("z");
+  });
+});

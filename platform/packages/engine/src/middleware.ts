@@ -1448,8 +1448,29 @@ export function mutativeMiddleware(
         } else if (!shares(cells, wrote)) continue;
         out.push(id);
       }
-      for (const [id, s] of liveSends) if ((s.waiting || s.retrying) && shares(cells, s.writes)) out.push(id);
+      for (const [id, s] of liveSends) {
+        if (!(s.waiting || s.retrying)) continue;
+        const forced = forcedOf.get(id);
+        if (shares(cells, forced ? new Set([...s.writes].filter((c) => !forced.has(c))) : s.writes)) out.push(id);
+      }
       return out;
+    };
+    // A row's `after` target it shares only forced cells with (on either side):
+    // nothing to follow, whatever page wrote the `after` (an earlier build
+    // parked rows behind forced ones, 300284, 162). A target this page knows
+    // nothing of, or shares no cell with (an explicit order, an undo's), still
+    // holds the row.
+    const forcedOnlyAfter = (entry: OutboxEntry, targetId: string): boolean => {
+      const target = knownRows.get(targetId);
+      if (!target) return false;
+      const mine = knownRows.get(entry.id)?.cells ?? cellsOfSend(entry.patches, entry.locks);
+      if (!shares(mine, target.cells)) return false;
+      return !shares(realCellsOf(entry.id, mine), realCellsOf(targetId, target.cells));
+    };
+    // A row's real cells: its cells without its forced (same-value) ones.
+    const realCellsOf = (id: string, cells: ReadonlySet<string>): ReadonlySet<string> => {
+      const forced = forcedOf.get(id);
+      return forced ? new Set([...cells].filter((c) => !forced.has(c))) : cells;
     };
     // Live sends still on their first attempt whose every cell the new write
     // writes again. They left first, but a transient failure would retry one
@@ -3547,7 +3568,7 @@ export function mutativeMiddleware(
           }
           // A row it must follow is undelivered: failed in this pass, or still
           // on disk for another window (or a later pass) to deliver.
-          if (entry.after?.some((id) => undelivered.has(id) || (onDisk.has(id) && !retiredOutboxIds.has(id)))) {
+          if (entry.after?.some((id) => (undelivered.has(id) || (onDisk.has(id) && !retiredOutboxIds.has(id))) && !forcedOnlyAfter(entry, id))) {
             undelivered.add(entry.id);
             continue;
           }
@@ -3816,7 +3837,12 @@ export function mutativeMiddleware(
       // An element write (pushTag) carries no other write's value of the
       // array, so it supersedes nothing there (note/tag 198).
       const superseded = supersededInFlight(wholeCells(writes, grouped), after);
-      const behindHeld = heldOverlapping(writes);
+      // A forced cell orders nothing behind it: this row's own forced cells
+      // hold it behind no other write (sweep@promote-km 162), as a held row's
+      // forced cells hold nothing (300284). It still outranks older writes of
+      // the cell as a registered writer (noteWriter, laterOwned).
+      const holdCells = realCellsOf(outboxId, writes);
+      const behindHeld = heldOverlapping(holdCells);
       if (behindHeld.length > 0) after = [...new Set([...(after ?? []), ...behindHeld])];
       if (superseded.length > 0) {
         after = [...new Set([...(after ?? []), ...superseded])];
@@ -3913,7 +3939,7 @@ export function mutativeMiddleware(
         const pendingRead = firstRead;
         const waiting = pendingRead
           ? pendingRead.then(() => {
-              const behind = heldOverlapping(writes).filter((id) => id !== outboxId);
+              const behind = heldOverlapping(holdCells).filter((id) => id !== outboxId);
               if (behind.length > 0) {
                 // Parked behind them: the drain sends it after them, and holds
                 // it while one of them is undelivered (its durable `after`).
