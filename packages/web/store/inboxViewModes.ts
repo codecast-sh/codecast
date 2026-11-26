@@ -4,13 +4,15 @@
 import type { InboxViewMode } from "./clientPrefsTypes";
 import type { OrgLensMode } from "./orgLens";
 
-export function inboxViewModes({ hasLabels, hasPlans, orgLenses, hasTriggers, hasMachines }: {
+export function inboxViewModes({ hasLabels, hasPlans, orgLenses, hasTriggers, hasMachines, hasBrowser = false }: {
   hasLabels: boolean;
   hasPlans: boolean;
   orgLenses: readonly OrgLensMode[];
   hasTriggers: boolean;
   /** Sessions run on more than one machine. */
   hasMachines: boolean;
+  /** A session has a browser tab open. */
+  hasBrowser?: boolean;
 }): InboxViewMode[] {
   return [
     "grouped", "recent", "time",
@@ -19,5 +21,6 @@ export function inboxViewModes({ hasLabels, hasPlans, orgLenses, hasTriggers, ha
     ...orgLenses,
     ...(hasTriggers ? ["trigger" as const] : []),
     ...(hasMachines ? ["machine" as const] : []),
+    ...(hasBrowser ? ["browser" as const] : []),
   ];
 }

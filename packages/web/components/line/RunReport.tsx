@@ -6,8 +6,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowUpRight, Check, ChevronRight, Hand, Loader2, Pause, X } from "lucide-react";
-import { useSyncRuns } from "../../hooks/useSyncRuns";
-import { useWorkflowRuns } from "../../hooks/useSyncWorkflows";
+import { useTaskRuns } from "../../hooks/useSyncRuns";
 import { causeRunEntries, runOutcome, shortDay, type OutcomeTone, type ReportPhase, type ReportRun, type ReportStep, type ReportTask, type StepState } from "../../lib/line/runReport";
 import { cn } from "../../lib/utils";
 import { runHref } from "../../lib/decisionLinks";
@@ -135,15 +134,8 @@ function StepRow({ step: s }: { step: ReportStep }) {
   );
 }
 
-const newestFirst = (a: ReportRun, b: ReportRun) => b.created_at - a.created_at;
-
-/** Feeder and reader: every run on one cause, newest first. */
-export function useCauseRuns(taskId: string | null | undefined): ReportRun[] {
-  useSyncRuns(taskId ? { task_id: taskId, limit: 20 } : {}, !!taskId);
-  const where = useMemo(() => (r: any) => !!taskId && r.task_id === taskId, [taskId]);
-  const rows = useWorkflowRuns(where) as ReportRun[];
-  return useMemo(() => [...rows].sort(newestFirst), [rows]);
-}
+/** Every run on one cause, newest first. */
+export const useCauseRuns = (taskId: string | null | undefined): ReportRun[] => useTaskRuns<ReportRun>(taskId);
 
 /** The runs on a cause, each its own row with its outcome, linked to its
  *  report. `current` marks the run the reader is on; `newest` is the cause's
