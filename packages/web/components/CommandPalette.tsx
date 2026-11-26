@@ -44,7 +44,7 @@ import { useVaultStore } from "../store/vaultStore";
 import { filesHref, isFilesPath } from "../lib/vault/vaultHref";
 import { openFiles } from "../lib/filesPane";
 import { rankPaletteFiles } from "../lib/paletteFiles";
-import { EDITOR_PALETTE_COMMANDS, editorCommandsLead, runEditorPaletteCommand } from "../lib/editorPaletteCommands";
+import { EDITOR_PALETTE_COMMANDS, editorCommandsLead, editorPaletteLabel, runEditorPaletteCommand } from "../lib/editorPaletteCommands";
 import { useInboxStore, isConvexId, InboxSession, TaskItem, DocItem, BucketItem, BucketAssignmentItem, placeInboxRows, lastPlacedInbox, filterInboxScopeFromState, convBucketMap, sortLabels, computeChipCounts, projectOfFromState, getProjectName, RecentVisit, selectSessionRailOpen, sessionRowFromSummary } from "../store/inboxStore";
 import { projectChipLabel } from "../store/workProjects";
 import { resolveRecentVisits, visitTimeAgo, visitObjectLabel, type ResolvedVisit } from "../lib/recentVisits";
@@ -2742,7 +2742,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       {EDITOR_PALETTE_COMMANDS.map((c) => (
         <CommandPrimitive.Item
           key={`editor-${c.id}`}
-          value={`editor ${c.label} ${c.keywords}`}
+          value={`editor ${editorPaletteLabel(c)} ${c.keywords}`}
           onSelect={() => {
             closePalette();
             runEditorPaletteCommand(c);
@@ -2750,7 +2750,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
           className={itemClass}
         >
           <c.icon className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
-          <span className="truncate flex-1">{c.label}</span>
+          <span className="truncate flex-1">{editorPaletteLabel(c)}</span>
           {c.shortcut && <MenuKeyCaps action={c.shortcut} />}
           {c.editorKey && (
             <span className="ml-auto flex items-center gap-[2px]">
