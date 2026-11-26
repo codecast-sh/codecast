@@ -192,6 +192,18 @@ describe("new-session launch options", () => {
     ]);
     expect(muse.efforts).toEqual(["default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
   });
+
+  it("offers the current Antigravity Gemini models without superseded Argon", () => {
+    const agy = launchRailOptions(AGENT_CLIENTS.antigravity.modelConfig!);
+    expect(agy.models.map((model) => model.key)).toEqual([
+      "default",
+      "gemini-4-neon",
+      "gemini-4-carbon",
+      "gemini-4-hydrogen",
+      "gemini-3.8-flash",
+    ]);
+    expect(agy.efforts).toEqual(["default", "low", "medium", "high", "xhigh"]);
+  });
 });
 
 // capabilitySupport is derived from agentFileTargets — the same slots a driver
