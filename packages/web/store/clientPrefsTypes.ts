@@ -81,8 +81,9 @@ export type SavedViewRow = {
 // stable chronology that doesn't move; "bucket" = sections per manual label;
 // "plan" = sections per plan; "trigger" = trigger-first — every armed trigger
 // (and loop/subagent) is a group header with the sessions it drives beneath;
-// "machine" = sections per machine the session runs on.
-export type InboxViewMode = "grouped" | "recent" | "time" | "bucket" | "plan" | "project" | "goal" | "reports" | "trigger" | "machine";
+// "machine" = sections per machine the session runs on; "browser" = only the
+// sessions with a browser tab open, each with its tabs.
+export type InboxViewMode = "grouped" | "recent" | "time" | "bucket" | "plan" | "project" | "goal" | "reports" | "trigger" | "machine" | "browser";
 
 export type ClientLayouts = {
   dashboard?: { sidebar: number; main: number };

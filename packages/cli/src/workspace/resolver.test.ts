@@ -366,6 +366,27 @@ describe("withAgentConfigCopies", () => {
     expect(AGENT_CONFIG_COPY_CANDIDATES).toContain(".mcp.json");
   });
 
+  test("a home folder an instruction file names is never walked or sized: the copy list is the project's own", () => {
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ws-home-")));
+    const data = path.join(home, ".local", "share", "evals");
+    fs.mkdirSync(data, { recursive: true });
+    // Sparse: past the mirror's 256 MiB upload cap, no disk spent.
+    fs.closeSync(fs.openSync(path.join(data, "big.json"), "w"));
+    fs.truncateSync(path.join(data, "big.json"), 300 * 1048576);
+    fs.writeFileSync(path.join(data, "notes.md"), "eval notes\n");
+    commit("README.md");
+    write("CLAUDE.local.md", `Eval data lives in ${data}/ (see ${data}/notes.md).\n`);
+    const previous = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const m = withAgentConfigCopies(emptyManifest(), repo, { isInputRoot: false, warn });
+      expect(copyOf(m)).toEqual(["CLAUDE.local.md"]);
+    } finally {
+      if (previous === undefined) delete process.env.HOME; else process.env.HOME = previous;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("a path in the user's cloud_mirror_exclude stays out of the worktree copy list", () => {
     commit(".gitignore", ".sim/\n");
     write(".sim/run/notes.md");

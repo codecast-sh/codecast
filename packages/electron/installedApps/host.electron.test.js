@@ -15,6 +15,11 @@
 //   shell   apps.facts with a new version reloads the app and re-asks; apps.list
 //           shows the review; apps.uninstall removes it all
 //
+// On Windows it also checks what the host writes outside the profile: the
+// Start menu shortcut, which must carry the app's AUMID and launch it, and a
+// toast shown through that AUMID (the PowerShell the host runs, run here so
+// its result can be read).
+//
 // CODECAST_APPS_SHOW=1 shows the app window (it is off screen by default);
 // CODECAST_APPS_SHOTS=<dir> saves screenshots of the app window there.
 const { test } = require("node:test");
@@ -26,6 +31,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { solidPng } = require("./testPng");
+const { windowsToastScript, aumid } = require("./electronHost");
 
 const SLUG = "apptest01";
 const ELECTRON_DIR = path.join(__dirname, "..");
@@ -45,6 +51,34 @@ function freePort() {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Runs a PowerShell script (Windows only); resolves {code, stdout, stderr}. */
+function powershell(script, env = {}) {
+  return new Promise((resolve) => {
+    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { env: { ...process.env, ...env }, windowsHide: true });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("close", (code) => resolve({ code, stdout: stdout.trim(), stderr: stderr.trim() }));
+  });
+}
+
+/** A .lnk file's AUMID, target and arguments, read the way the shell reads them. */
+async function readShortcut(file) {
+  const r = await powershell(
+    [
+      "$ErrorActionPreference = 'Stop'",
+      "$f = Get-Item -LiteralPath $env:LNK",
+      "$item = (New-Object -ComObject Shell.Application).NameSpace($f.DirectoryName).ParseName($f.Name)",
+      "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($f.FullName)",
+      "[pscustomobject]@{ aumid = $item.ExtendedProperty('System.AppUserModel.ID'); target = $s.TargetPath; arguments = $s.Arguments } | ConvertTo-Json -Compress",
+    ].join("\n"),
+    { LNK: file },
+  );
+  assert.equal(r.code, 0, `reading ${file}: ${r.stderr}`);
+  return JSON.parse(r.stdout);
+}
 async function until(what, fn, timeoutMs = 30_000) {
   const end = Date.now() + timeoutMs;
   let last;
@@ -105,7 +139,7 @@ async function attach(wsUrl) {
   };
 }
 
-test("install, call, republish and uninstall an app in the Electron-window host", { skip: process.platform === "linux" ? "main.js boots only on macOS and Windows" : false, timeout: 120_000 }, async () => {
+test("install, call, republish and uninstall an app in the Electron-window host", { skip: process.platform === "linux" ? "main.js boots only on macOS and Windows" : false, timeout: process.platform === "win32" ? 240_000 : 120_000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apps-e2e-"));
   const userData = path.join(dir, "profile");
   const scratch = path.join(dir, "scratch.txt");
@@ -238,6 +272,25 @@ test("install, call, republish and uninstall an app in the Electron-window host"
     assert.ok(fs.existsSync(record.iconPath), "the icon was fetched");
     assert.ok(fs.existsSync(record.icons.tray), "a tray image was drawn");
 
+    if (process.platform === "win32") {
+      assert.ok(record.shortcutPath && fs.existsSync(record.shortcutPath), `the Start menu shortcut exists (${record.shortcutPath})`);
+      assert.ok(fs.existsSync(record.icons.ico), "an .ico was written for the shortcut and the taskbar");
+      const lnk = await readShortcut(record.shortcutPath);
+      assert.equal(lnk.aumid, aumid(SLUG), "the shortcut carries the app's own AUMID");
+      const real = (p) => fs.realpathSync.native(p).toLowerCase();
+      assert.equal(real(lnk.target), real(require("electron")), "the shortcut starts this Codecast");
+      assert.match(lnk.arguments, new RegExp(`--codecast-app=${SLUG}$`));
+      // The page's own call goes through (it is queued, so this proves the
+      // grant and the pacing); the script it runs is checked on its own below.
+      await appPage.eval("cast.app.notify({ title: 'From the test', body: 'via cast.app.notify' })");
+      // A toast through the AUMID the shortcut carries: a curly quote in the
+      // title must reach the toast as text, and the toast must not fail.
+      const toast = await powershell(windowsToastScript({ appId: aumid(SLUG), title: "Test App\u2019s toast", body: "<b>&</b>", tag: "e2e", silent: true }));
+      assert.equal(toast.code, 0, `the toast script failed: ${toast.stderr}`);
+      assert.equal(toast.stderr, "");
+      assert.match(toast.stdout.split(/\s+/).pop(), /^(act|dis|timeout)$/, `the toast reported ${toast.stdout}`);
+    }
+
     // A republish: the app reloads to version 8, its grants go stale, and it re-asks.
     version = 8;
     await shellPage.eval(`window.__CODECAST_ELECTRON__.apps.facts(${JSON.stringify(SLUG)}, ${JSON.stringify(info(8))}); true`);
@@ -257,11 +310,23 @@ test("install, call, republish and uninstall an app in the Electron-window host"
     await until("grants for version 8", async () => (await shellPage.eval("window.__CODECAST_ELECTRON__.apps.list()"))[0].grantedVersion === 8);
     assert.equal(await reloaded.eval(`cast.app.fs.readText(${JSON.stringify(scratch)})`), "written by the app");
 
+    // Signed out, the app window shows the cover instead of the page; signed back in, the page returns.
+    await shellPage.eval("window.__CODECAST_ELECTRON__.apps.setSignedIn(false); true");
+    const coverTarget = await target("the signed-out cover", (t) => t.url.startsWith("data:text/html"));
+    const cover = await open(coverTarget);
+    // The target is listed before its document has parsed.
+    assert.match(await until("the cover's text", () => cover.eval("document.body?.innerText")), /Codecast is signed out[\s\S]*Sign in to Codecast to use Test App\./);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(userData, "settings.json"), "utf8")).installedAppsSignedIn, false);
+    await shellPage.eval("window.__CODECAST_ELECTRON__.apps.setSignedIn(true); true");
+    const back = await open(await target("the page after sign-in", (t) => t.url.startsWith(`${page.origin}/${SLUG}?host=app&surface=window`)));
+    await until("the page after sign-in", () => back.eval("window.__loadedVersion === 8"));
+
     // Uninstall: the window goes, and so does the record.
     assert.equal(await shellPage.eval(`window.__CODECAST_ELECTRON__.apps.uninstall(${JSON.stringify(SLUG)})`), true);
     await until("the app window to close", async () => !(await targets()).some((t) => t.url.startsWith(`${page.origin}/${SLUG}`)));
     assert.deepEqual(await shellPage.eval("window.__CODECAST_ELECTRON__.apps.list()"), []);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(userData, "settings.json"), "utf8")).installedApps, {});
+    if (process.platform === "win32") assert.equal(fs.existsSync(record.shortcutPath), false, "uninstall removed the Start menu shortcut");
   } catch (err) {
     err.message += `\n--- electron output ---\n${output.slice(-4000)}`;
     throw err;
@@ -272,6 +337,9 @@ test("install, call, republish and uninstall an app in the Electron-window host"
     if (child.exitCode === null) child.kill("SIGKILL");
     shell.server.close();
     page.server.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    // Electron's helper processes can hold the profile open on Windows for a moment after the main one exits.
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+    } catch {}
   }
 });
