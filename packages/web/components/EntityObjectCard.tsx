@@ -1,27 +1,5 @@
 import React, { useCallback, useId, useRef, useState } from "react";
-import {
-  ChevronDown,
-  FileText,
-  Flag,
-  Folder,
-  FolderOpen,
-  GitBranch,
-  GitCommitHorizontal,
-  GitPullRequest,
-  MessageSquare,
-  Network,
-  Phone,
-  Film,
-  Rocket,
-  Workflow,
-  Signpost,
-  Radio,
-  Target,
-  Zap,
-  Hexagon,
-  UserRound,
-  KeyRound,
-} from "lucide-react";
+import { ChevronDown, FileText, Flag, Folder, FolderOpen, GitBranch, GitCommitHorizontal, GitPullRequest, MessageSquare, Network, Phone, Film, Rocket, Workflow, Signpost, Radio, Target, Zap, Hexagon, UserRound, KeyRound, Bug, BellRing } from "lucide-react";
 import { taskVisual } from "./TaskStatusBadge";
 import { stripMarkdown, docContentPreview, docBodyMarkdown } from "../lib/notificationText";
 import { flowSlugOf, parseCallRef, parseReplayRef, replayRefStart, type EntityType } from "../lib/entityLinks";
@@ -100,6 +78,8 @@ const TYPE_ICON: Record<EntityType, any> = {
   commit: GitCommitHorizontal,
   call: Phone,
   replay: Film,
+  issue: Bug,
+  metric: BellRing,
   deploy: Rocket,
   source: Radio,
   role: Hexagon,
