@@ -197,3 +197,21 @@ test("a refused rename back returns text that never reached a buffer", () => {
   adoptMovedEdits(shown);
   expect(currentState(shown).doc.toString()).toBe("edited one\n");
 });
+
+test("a rename onto a path with a leftover buffer keeps the moved text the store holds there", async () => {
+  const { useVaultStore } = await import("../../../store/vaultStore");
+  const prevVault = useVaultStore.getState();
+  reset(openTab(emptyWorkspace(), "a.ts"));
+  const leftover = openOffscreen("b.ts", "an earlier file\n", "old");
+  dirtyBuffer("a.ts");
+  // The store already moved a.ts's body to b.ts (applyMoves).
+  useVaultStore.setState({ activeVaultId: V, bodies: { ...prevVault.bodies, "b.ts": { content: "one\n", mtime: 2, etag: "moved" } } });
+  try {
+    // b.ts was deleted earlier; its clean buffer stayed in the cache.
+    _reconcileForTests(V, { "b.ts": row("b.ts") }, { "a.ts": row("a.ts") }, false, (p) => (p === "a.ts" ? "b.ts" : null));
+    expect(codeBuffers.get(leftover.key)).not.toBe(leftover);
+    expect(useVaultStore.getState().bodies["b.ts"]?.etag).toBe("moved");
+  } finally {
+    useVaultStore.setState({ activeVaultId: prevVault.activeVaultId, bodies: prevVault.bodies });
+  }
+});
