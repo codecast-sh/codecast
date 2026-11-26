@@ -1,6 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import {
   activeGroup,
+  alternateTab,
+  cycleGroup,
+  equalizeGroups,
+  exchangeGroup,
+  focusGroupId,
+  maximizeGroup,
+  moveGroupToEdge,
+  previousGroup,
+  resizeGroup,
+  rotateGroups,
+  MIN_GROUP_SIZE,
   closeOthers,
   closeTab,
   closeToRight,
@@ -124,6 +135,47 @@ describe("groups", () => {
     ws = onlyGroup(ws, "g1");
     expect(ws.groups.map((g) => g.id)).toEqual(["g1"]);
     expect(ws.closed[0].path).toBe("b");
+  });
+
+  test("vim's window commands: cycle, previous, exchange, rotate, edges", () => {
+    let ws = openTab(emptyWorkspace(), "a");
+    ws = splitTo(ws, "g1", "b", "right");
+    ws = splitTo(ws, "g2", "c", "right");
+    expect(ws.groups.map((g) => g.id)).toEqual(["g1", "g2", "g3"]);
+    expect(cycleGroup(ws, 1)).toBe("g1");
+    expect(cycleGroup(ws, -1)).toBe("g2");
+    ws = focusGroupId(ws, "g1");
+    expect(previousGroup(ws)).toBe("g3");
+    // <C-w>x in the first place swaps with the next; focus stays in place.
+    const x = exchangeGroup(ws);
+    expect(x.groups.map((g) => g.id)).toEqual(["g2", "g1", "g3"]);
+    expect(x.activeGroup).toBe("g2");
+    expect(rotateGroups(ws, 1).groups.map((g) => g.id)).toEqual(["g3", "g1", "g2"]);
+    expect(rotateGroups(ws, -1).groups.map((g) => g.id)).toEqual(["g2", "g3", "g1"]);
+    const k = moveGroupToEdge(ws, "bottom");
+    expect([k.orientation, k.groups.map((g) => g.id)]).toEqual(["vertical", ["g2", "g3", "g1"]]);
+  });
+
+  test("vim's window sizes: resize, maximize along the layout only, equalize", () => {
+    let ws = openTab(emptyWorkspace(), "a");
+    ws = splitTo(ws, "g1", "b", "down");
+    expect(resizeGroup(ws, "width", 5)).toBe(ws);
+    ws = resizeGroup(ws, "height", -10);
+    expect(ws.sizes!.map(Math.round)).toEqual([60, 40]);
+    ws = maximizeGroup(ws, "height");
+    expect(ws.sizes!.map(Math.round)).toEqual([MIN_GROUP_SIZE, 100 - MIN_GROUP_SIZE]);
+    expect(maximizeGroup(ws, "width")).toBe(ws);
+    expect(equalizeGroups(ws).sizes).toBeNull();
+  });
+
+  test("the alternate file is the tab used before, in this group first", () => {
+    let ws = openTab(emptyWorkspace(), "a");
+    ws = openTab(ws, "b");
+    ws = splitTo(ws, "g1", "c", "right");
+    expect(alternateTab(ws)).toEqual({ groupId: "g1", path: "b" });
+    ws = focusGroupId(ws, "g1");
+    expect(alternateTab(ws)).toEqual({ groupId: "g1", path: "a" });
+    expect(alternateTab(openTab(emptyWorkspace(), "a"))).toBeNull();
   });
 
   test("mru lists every open tab, the focused first", () => {
