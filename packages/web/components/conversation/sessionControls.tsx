@@ -1,7 +1,8 @@
 import { LogoIcon } from "../Logo";
 import { TeamSessionSwitch } from "./TeamSessionSwitch";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
-import { SegmentedChoice, TEAM_SHARE_MODES } from "../TeamShareModePicker";
+import { SegmentedChoice } from "../TeamShareModePicker";
+import { TEAM_SHARE_MODES } from "../../lib/teamShareModes";
 import type { TeamShareMode } from "../../lib/teamFeedRows";
 import { FolderSyncControl } from "./FolderSyncControl";
 import { policyTeamOf } from "@codecast/shared/contracts";
@@ -140,7 +141,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   const storeSession = useInboxStore(useShallow((s) => {
     const sess = s.sessions[s.resolveLiveSessionId(conversation._id)];
     if (!sess) return undefined;
-    return { _id: sess._id, project_path: sess.project_path, git_root: sess.git_root, owner_device_id: sess.owner_device_id, target_device_id: sess.target_device_id, cloud_placement: sess.cloud_placement };
+    return { _id: sess._id, project_path: sess.project_path, git_root: sess.git_root, owner_device_id: sess.owner_device_id, target_device_id: sess.target_device_id, picked_device_id: sess.picked_device_id, cloud_placement: sess.cloud_placement };
   }));
   const isolatedToggle = useInboxStore((s) => s.isolatedWorktreeMode);
   // The composer's new project switch (NewSessionProjectToggle) words the question.
@@ -193,7 +194,9 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   const devices = useSessionMachines();
   // listDevices comes back sorted by last_seen; chips hold still instead.
   const machineChips = useMemo(() => [...devices].sort(compareMachineChips), [devices]);
-  const [pickedDeviceId, setPickedDeviceId] = useState<string | null>(null);
+  // A machine chosen on purpose for this stub (by its launcher, or a chip click
+  // before a remount) holds over the defaults; a defaulted stamp does not.
+  const [pickedDeviceId, setPickedDeviceId] = useState<string | null>(() => (storeSession?.owner_device_id ? null : (storeSession?.picked_device_id ?? null)));
   // Machine picker rests as a single pill showing where the session will run;
   // clicking it unfolds the full chip row for an explicit pick.
   const [machinesOpen, setMachinesOpen] = useState(false);
