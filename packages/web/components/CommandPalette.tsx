@@ -13,7 +13,7 @@ import { docTypeIcon } from "../lib/docTypeStyle";
 import { DocTypeMark } from "./docs/DocTypeMark";
 import { useTeamFeature, useCallsAvailable, useWorkspaceFeature, workspaceHasFeatureNow } from "../lib/teamFeatures";
 import { meetingLinkIn } from "@codecast/shared/contracts/meetingLinks";
-import { sendBotToMeeting } from "./calls/MeetingBotField";
+import { sendBotToMeeting } from "../lib/meetingBots";
 import type { TeamFeatureKey } from "@codecast/shared/contracts";
 import { pagePath, palettePages, queryNamesPage } from "../lib/navPages";
 import { useState, useCallback, useMemo, useRef, memo, startTransition, Suspense } from "react";
@@ -2736,7 +2736,10 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     queryNamesPage(createKinds.map((k) => ({ page: { aliases: [k.noun] }, label: k.label })), commandQuery, 4);
   // The editor's commands lead the same way while Files has the stage and the
   // query starts one's name ("quote", "split", "instruct").
-  const editorLeads = !picking && filesFocused && !!commandQuery && !pageLeads &&
+  // With Files focused the editor's own commands outrank the app's pane and
+  // page commands that share a word ("split", "close", "search"): the group
+  // paints first.
+  const editorLeads = !picking && filesFocused && !!commandQuery &&
     queryNamesPage(EDITOR_PALETTE_COMMANDS.map((c) => ({ page: {}, label: c.label })), commandQuery, 4);
   const editorGroup = (
     <CommandPrimitive.Group heading="Editor" className={groupClass}>
@@ -3006,6 +3009,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             data-value, which holds the heading, while it tracks the group by
             its useId), so groups paint in this order whatever their items score. */}
 
+        {editorLeads && editorGroup}
+
         {!standalone && !picking && namedCommands.length > 0 && (
           <CommandPrimitive.Group heading="Commands" className={groupClass}>
             {namedCommands.map(renderCommand)}
@@ -3029,8 +3034,6 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         {pageLeads && pagesGroup}
 
         {createLeads && createGroup}
-
-        {editorLeads && editorGroup}
 
         {askLeads && askHostedRow && (
           <CommandPrimitive.Group className={groupClass}>{askHostedRow}</CommandPrimitive.Group>

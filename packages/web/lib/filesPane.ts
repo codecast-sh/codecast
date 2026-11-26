@@ -46,6 +46,9 @@ export interface EditorTarget {
   column?: number;
   /** The last line of a range the editor flashes on arrival. */
   endLine?: number;
+  /** With no `line`: text the file holds, tried in order. The editor lands on
+   *  the first found and flashes it (a MultiEdit's result names no lines). */
+  find?: string[];
   /** The conversation the path was written in, which resolves a relative one. */
   ctx?: FilePathContextValue | null;
 }
@@ -87,6 +90,16 @@ export function openInEditor(target: EditorTarget, opts: OpenInEditorOptions = {
     // nothing takes it (the file is in another vault), the address opens it.
     const args = { path: abs, line: target.line, column: target.column, split: "right" };
     void retryCommand("file.open", () => args).then((ok) => ok || tabNavigate(href, "push"));
+  }
+  if (!target.line && target.find?.length && abs.startsWith("/")) {
+    const find = target.find;
+    void whenEditorShows(abs).then(async (view) => {
+      const doc = (view as { state?: { doc: { toString(): string } } } | null)?.state?.doc;
+      const at = doc ? findTextRange(doc.toString(), find) : undefined;
+      if (!at) return;
+      const { revealTarget } = await import("./code/editorHost");
+      revealTarget(view as never, at);
+    });
   }
   if (opts.diffAgainst) {
     const { ref, label } = opts.diffAgainst;
@@ -203,6 +216,22 @@ export function firstChangedLine(patch: string | undefined): number | undefined 
     if (!next) continue;
     if (row.startsWith("+") || row.startsWith("-")) return Math.max(1, next);
     if (!row.startsWith("\\")) next++;
+  }
+  return undefined;
+}
+
+/** Where the first of `candidates` found in `text` sits, as whole lines.
+ *  Blank candidates are skipped; a candidate's surrounding blank lines don't
+ *  count toward its range. */
+export function findTextRange(text: string, candidates: readonly string[]): { line: number; endLine?: number } | undefined {
+  for (const raw of candidates) {
+    const want = raw.replace(/^\s*\n/, "").replace(/\n\s*$/, "");
+    if (!want.trim()) continue;
+    const at = text.indexOf(want);
+    if (at < 0) continue;
+    const line = text.slice(0, at).split("\n").length;
+    const endLine = line + want.split("\n").length - 1;
+    return endLine > line ? { line, endLine } : { line };
   }
   return undefined;
 }
