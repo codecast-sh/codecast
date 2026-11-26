@@ -302,6 +302,10 @@ export const LOCAL_ONLY_UNDO_KEYS: Record<string, string> = {
     "A per-window view of a call's recording facts; written by setCallShareVideo, a sharing change, and deleteCallRecording's local mark, a delete; neither is undoable.",
   callFrameShares:
     "A per-window view of the pictures of a call on public links; written only by deleteCallFrameShare, which takes a picture off its link and is never undoable.",
+  callDetails:
+    "Written by setCallAgentFace, a setting, assignCallSpeaker, confirmCallSpeaker and moveCallLineSpeaker, speaker corrections changed back in the same picker, and deleteCall, a delete; none of them undoable.",
+  myVoiceprint: "Written only by setVoiceIdEnabled and deleteMyVoiceprints, which delete the viewer's voice samples; never undoable.",
+  orgPersonDetails: "Written only by setOrgPersonProfile, whose spec carries an inverse: the same call with the prior about.",
   roomKnocks:
     "Who is waiting at the door right now; written only by admitGuestKnock, denyGuestKnock and removeCallGuest, answers to a person at the door that are never undoable.",
   teams: "Team create, delete and membership visibility are never undoable.",

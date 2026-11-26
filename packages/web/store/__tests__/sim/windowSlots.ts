@@ -424,6 +424,8 @@ const SEAMS: Record<string, () => SlotSeam> = {
     load<typeof import("../../../hooks/useDecisionQueue")>("../../../hooks/useDecisionQueue").__decisionQueueSimSlots() as SlotSeam,
   "hooks/reconcileCrawl.ts": () =>
     load<typeof import("../../../hooks/reconcileCrawl")>("../../../hooks/reconcileCrawl").__reconcileCrawlSimSlots() as SlotSeam,
+  "hooks/useDecisionQueue.ts": () =>
+    load<typeof import("../../../hooks/useDecisionQueue")>("../../../hooks/useDecisionQueue").__decisionQueueSimSlots() as SlotSeam,
 };
 
 // Memo bindings, by file: each entry loads its module and returns the existing reset that drops them.

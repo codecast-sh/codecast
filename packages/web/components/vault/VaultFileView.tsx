@@ -15,6 +15,7 @@ import { VaultFileHeader, RevealButton } from "./VaultFileHeader";
 import { CodeFileBar } from "../code/CodeFileBar";
 import { useVaultEntryState } from "./useVaultEntry";
 import { buttonVariants } from "../ui/button";
+import { lazyNamed } from "../../lib/lazyNamed";
 
 /** Bytes, in the unit a person would say out loud. */
 function formatSize(bytes: number): string {

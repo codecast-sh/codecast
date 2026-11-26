@@ -7,6 +7,7 @@ import { sendBotToMeeting } from "../../lib/meetingBots";
 import { useInboxStore } from "../../store/inboxStore";
 import { useMeetingBots } from "../../hooks/useMeetingBots";
 import { MeetingCalendarList } from "./MeetingCalendarList";
+import { sendBotToMeeting } from "../../lib/calls/sendBotToMeeting";
 import { MEETING_BOT_FINAL, type MeetingBot, type MeetingBotStatus } from "../../store/meetingBotsSlice";
 
 // A Recall.ai bot sent to a meeting on another platform (convex meetingBots.ts).

@@ -250,7 +250,7 @@ export const TabBar = memo(function TabBar({
       dragStart: (e, path) => {
         startTabDrag({ groupId: latest.current.group.id, path });
         e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData(DRAG_TYPE, path);
+        e.dataTransfer.setData(TAB_DRAG_TYPE, path);
         e.dataTransfer.setData("text/plain", path);
       },
       dragOver: (e, path) => {
