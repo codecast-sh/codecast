@@ -5,7 +5,7 @@
 
 import type { ComponentType } from "react";
 import { Columns2, FileSearch, GitCompare, Link2, MessageSquareCode, Quote, Rows2, Search, Settings2, SquarePlus, SquareTerminal, SquareX, UserSquare2, X } from "lucide-react";
-import { runCodeCommand, type CodeCommandId } from "./code/commands";
+import { codeCommandLabel, runCodeCommand, type CodeCommandId } from "./code/commands";
 import type { ShortcutAction } from "../shortcuts/registry";
 import { useInboxStore } from "../store/inboxStore";
 import { queryNamesPage } from "./navPages";
@@ -21,6 +21,12 @@ export interface EditorPaletteCommand {
    *  accelerator ("CommandOrControl+L"). */
   editorKey?: string;
   args?: Record<string, unknown>;
+}
+
+/** The name a command shows now: its state-aware name once the editor has
+ *  registered one ("Vim: turn on"), else the fixed one. */
+export function editorPaletteLabel(cmd: EditorPaletteCommand): string {
+  return codeCommandLabel(cmd.id) ?? cmd.label;
 }
 
 /** With Files focused, the Editor group paints first when the query starts
@@ -43,7 +49,7 @@ export const EDITOR_PALETTE_COMMANDS: readonly EditorPaletteCommand[] = [
   { id: "split.down", label: "Split editor down", keywords: "split group below", icon: Rows2 },
   { id: "file.close", label: "Close file", keywords: "close tab buffer", icon: X, shortcut: "code.closeTab" },
   { id: "split.close", label: "Close split", keywords: "close group pane", icon: SquareX },
-  { id: "vim.toggle", label: "Toggle vim", keywords: "vim mode keys modal", icon: SquareTerminal },
+  { id: "vim.toggle", label: "Vim: turn on or off", keywords: "vim mode keys modal", icon: SquareTerminal },
   { id: "settings.open", label: "Editor settings", keywords: "preferences vimrc options language servers", icon: Settings2 },
 ];
 
