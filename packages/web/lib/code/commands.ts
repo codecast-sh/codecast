@@ -131,3 +131,15 @@ export function runCodeCommand(id: CodeCommandId, args?: Record<string, unknown>
 export function hasCodeCommand(id: CodeCommandId): boolean {
   return (handlers.get(id)?.length ?? 0) > 0;
 }
+
+const labels = new Map<CodeCommandId, () => string>();
+
+/** A command whose name depends on state (vim on or off) says what running it
+ *  would do now; menus read it through codeCommandLabel when they draw. */
+export function registerCodeCommandLabel(id: CodeCommandId, label: () => string): void {
+  labels.set(id, label);
+}
+
+export function codeCommandLabel(id: CodeCommandId): string | undefined {
+  return labels.get(id)?.();
+}
