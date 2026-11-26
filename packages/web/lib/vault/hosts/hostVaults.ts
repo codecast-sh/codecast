@@ -30,6 +30,21 @@ export function vaultsOn<V extends { id: string }>(vaults: ReadonlyArray<V>, dev
 }
 
 /**
+ * The host path for `rel` in a local checkout that stood in for a host link
+ * naming `hostAbs`: the host's folder is `hostAbs` with the part the remap
+ * carried over (sameNamedCheckoutPaths) taken off, and `rel` goes under it.
+ * `hostAbs` itself when the checkout is not where the remap put it.
+ */
+export function hostPathFor(hostAbs: string, localRoot: string, rel: string | null): string {
+  const root = localRoot.replace(/\/+$/, "");
+  const mapped = hostAbs === root || hostAbs.startsWith(`${root}/`) ? hostAbs : sameNamedCheckoutPaths(hostAbs, [root])[0];
+  if (!mapped) return hostAbs;
+  const rest = mapped.slice(root.length);
+  const hostRoot = rest ? hostAbs.slice(0, hostAbs.length - rest.length) : hostAbs;
+  return rel ? `${hostRoot}/${rel}` : hostRoot;
+}
+
+/**
  * Where `abs` (a path inside a vault on one machine) sits on the other side:
  * a host path maps into this machine's same-named checkout, a local path into
  * the same-named checkout on a host whose vault this window holds. Only roots

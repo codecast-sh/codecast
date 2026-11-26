@@ -14,7 +14,7 @@ import { Loader2, Lock } from "lucide-react";
 import { DeviceDot, DeviceIcon, deviceAccentClasses, useRosterDevice, type Device } from "../../../components/DeviceBadge";
 import { localEndpointOf, useVaultStore } from "../../../store/vaultStore";
 import { filesHref } from "../vaultHref";
-import { counterpartPath, hostLabel } from "./hostVaults";
+import { counterpartPath, hostLabel, hostPathFor } from "./hostVaults";
 import { hostOfVault } from "./routes";
 
 type SegmentState = "live" | "connecting" | "unreachable" | "mirror";
@@ -71,7 +71,7 @@ export function VaultMachineBar({ activePath, onNavigate }: { activePath: string
       other = {
         deviceId: hostId,
         state: s.hostStates[hostId] === "connected" ? "live" : (s.hostStates[hostId] ?? "unreachable"),
-        href: filesHref({ localPath: onHost?.abs ?? abs, device: hostId }),
+        href: filesHref({ localPath: onHost?.abs ?? (fallback ? hostPathFor(fallback.hostAbs, vault.root, activePath) : abs), device: hostId }),
       };
     }
   }
