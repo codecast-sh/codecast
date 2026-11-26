@@ -7,13 +7,11 @@ import { EntityIdPill } from "../../EntityIdPill";
 import { AgentTypeIcon, formatAgentType } from "../../AgentTypeIcon";
 import { Button } from "../../ui/button";
 import { useInboxStore } from "../../../store/inboxStore";
-import { blameViaLabel, type BlameVia } from "../../../lib/repoView";
+import { blameViaLabel, isBlameVia } from "../../../lib/repoView";
 import { copyToClipboard, formatDateFull, formatRelative } from "../../../lib/utils";
 import { openBlameMessage, openBlameSession } from "../../../lib/code/blame/actions";
 import { closeBlameHover, type BlameHover } from "../../../lib/code/blame/hover";
 import { runName } from "../../../lib/code/blame/model";
-
-const VIAS: readonly string[] = ["edit", "trailer", "nearby", "commit", "hash", "subject", "overlap"];
 
 export function BlameHoverCard({ hover }: { hover: BlameHover }) {
   const { run, hue } = hover;
@@ -23,7 +21,7 @@ export function BlameHoverCard({ hover }: { hover: BlameHover }) {
   const agent = useInboxStore((s) => (conversationId ? s.sessions[conversationId]?.agent_type : undefined)) ?? session?.agent;
   const [copied, setCopied] = useState(false);
   const lines = run.toLine - run.fromLine + 1;
-  const via = session?.via && VIAS.includes(session.via) ? blameViaLabel(session.via as BlameVia) : undefined;
+  const via = isBlameVia(session?.via) ? blameViaLabel(session.via) : undefined;
 
   return (
     <div className="relative flex flex-col gap-2 py-2.5 pl-4 pr-3 text-xs" style={{ "--blame-hue": hue } as React.CSSProperties}>
