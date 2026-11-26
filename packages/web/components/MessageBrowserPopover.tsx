@@ -705,7 +705,7 @@ export function MessageNavButton({
           authorship={authorship}
           comments={topLevelComments}
           conversationId={conversationId}
-          currentMessageId={effectiveId}
+          currentMessageId={processed[activeIndex]?._id ?? effectiveId}
           triggerRect={triggerRect}
           onClose={handleClose}
           onMouseEnter={cancelClose}
