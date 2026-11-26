@@ -1053,6 +1053,10 @@ function ensureDaemonRunning(): void {
           // of this repo run the same CLI at different commits, so a build id
           // that could START a restart would let a worktree bounce the main
           // daemon into its own tree on every edit.
+          // A CLI run from source carries no id, and its daemon restarts itself
+          // when the code on disk changes (checkDiskVersionMismatch), so the
+          // bounce is the daemon's to make.
+          if (!DAEMON_BUILD_ID) return;
           if (daemonBuildUnchanged(readRunningBuildId(), DAEMON_BUILD_ID)) return;
           if (!ownsDaemonInstallation()) return;
           const pid = getDaemonPid();
@@ -2961,7 +2965,7 @@ function groupDeps(): GroupDeps {
   return {
     getCliEndpoint, detectCurrentSessionId, resolveProjectId,
     flow: {
-      cliPost, callingSession, realCwd: getRealCwd,
+      cliPost, callingSession, subjectSession, realCwd: getRealCwd,
       // Where a flow command reads (the team named, else the one this shell reads) and where a switch writes.
       readWorkspace, writeWorkspace: (team?: string) => writeWorkspace(team, { teamRequired: true }),
       directoryTeam: async () => {
@@ -3095,10 +3099,12 @@ program
     "Moves the session to the Stashed bucket: out of the active inbox, agent\n" +
     "alive and resumable. Use it to tidy finished or parked workers out of the\n" +
     "human's view without killing them. A stashed session returns to the inbox\n" +
-    "when a trigger fires into it (something happened, so show it), when a settle\n" +
+    "when a trigger fires into it or another session writes to it (something\n" +
+    "happened, so show it), when a settle\n" +
     "is declared --status blocked, a run completes --needs-attention, or it\n" +
     "stalls (permission prompt, open question, dead process). Pass --hide to\n" +
-    "keep it out of sight through trigger wakes: only the asks bring it back.\n" +
+    "keep it out through trigger wakes and other sessions' messages: only the\n" +
+    "asks bring it back.\n" +
     "An empty never-used session is cleaned up entirely. Reverse with cast\n" +
     "restore.\n\n" +
     "Examples:\n" +
@@ -3107,7 +3113,7 @@ program
     "  cast stash               # current session (tidy yourself away when done)"
   )
   .argument("[session]", "Session short ID (default: current session)")
-  .option("--hide", "Stash and stay hidden: trigger wakes don't bring the session back, only asks do")
+  .option("--hide", "Stash and stay hidden: trigger wakes and session messages don't bring it back, only asks do")
   .action(async (session: string | undefined, opts: { hide?: boolean }) => {
     const target = session || detectCurrentSessionId();
     if (!target) {
@@ -3118,7 +3124,7 @@ program
     const grouped = result.cascaded_children
       ? ` with ${result.cascaded_children} nested worker${result.cascaded_children === 1 ? "" : "s"}`
       : "";
-    const wake = opts.hide ? "stays hidden through trigger wakes" : "returns on the next trigger wake";
+    const wake = opts.hide ? "stays hidden through trigger wakes and session messages" : "returns on the next trigger wake or session message";
     if (result.outcome === "viewer_hide") {
       // A teammate's session: out of YOUR board only; the runner still sees it.
       console.log(`${c.green}ok${c.reset} hid ${c.cyan}${result.short_id}${c.reset}${c.dim}: a teammate's session, hidden from your team board only; their inbox and the agent are untouched (cast restore ${result.short_id} to bring back)${c.reset}`);
@@ -4167,15 +4173,10 @@ labelCmd
     console.log(`${c.green}ok${c.reset} removed label ${c.yellow}${result.label}${c.reset}${note}`);
   });
 
-// Render an owner set as a comma-separated list of names, or "nobody".
-const formatOwners = (owners: Array<{ name?: string | null; email?: string | null }> | undefined) =>
-  owners?.length
-    ? owners.map((o) => o.name || o.email || "?").join(", ")
-    : "nobody";
-
 // Split `own`/`disown` positionals into their two slots (see ownTarget.ts): a
-// lone argument that is unmistakably a person targets the CURRENT session,
-// rather than being read as a session id that cannot resolve.
+// lone argument that is unmistakably an owner (a person, an @role, parent)
+// targets the CURRENT session, rather than being read as a session id that
+// cannot resolve.
 function resolveOwnerTarget(
   first: string,
   second: string | undefined,
@@ -4192,89 +4193,113 @@ function resolveOwnerTarget(
   return { sessionId: r.sessionId, member: r.member };
 }
 
+const OWNERS_MODEL_HELP =
+  "A session is in the inbox of each person who owns it, or of the person\n" +
+  "who started it while nobody does.\n\n" +
+  "With the Session owners team feature:\n" +
+  "  A session is in the inbox of each of its owners, and only theirs. Its\n" +
+  "  owners are people, at most one role, and the session that started it\n" +
+  "  (a sub-agent's or a spawned session's parent). The person who started\n" +
+  "  it owns it while nothing else does, unless a role started it. An agent\n" +
+  "  owner (the role, else the parent session) answers what the session\n" +
+  "  asks. Owners, and the account that runs it, change its owners; anyone\n" +
+  "  who can see it can add themselves. @role, parent and --take-over need it.";
+
 program
   .command("own")
   .description(
-    "Add an owner to a session — a team member responsible for steering it\n\n" +
-    "A session has a SET of owners: it can sit in several teammates' inboxes at\n" +
-    "once, and each owner gets a notification when they're added. `own` ADDS an\n" +
-    "owner without displacing the existing ones (use `disown` to remove one).\n\n" +
-    "An owner is distinct from whose account RUNS the session, and from which\n" +
-    "DEVICE it runs on — all three move independently. An agent account (e.g. a\n" +
-    "bot on a shared machine) can park a session on a human reviewer; it then\n" +
-    "surfaces in the OWNER's inbox (web NEEDS YOU + cast sessions/feed) marked\n" +
-    "with who runs it. Owners reply with cast send or the web composer.\n\n" +
-    "Ownership decides whose inbox it is in. A session you run but own no part\n" +
-    "of leaves your inbox and stops notifying you, whatever state it is in; name\n" +
-    "its id to read it anyway. An owned session stays in the owner's inbox with\n" +
-    "no recency limit, and a handoff clears a dismiss, stash or snooze so it\n" +
-    "lands where they can see it.\n\n" +
-    "You can own any session you can see in the feed (your own, or one shared\n" +
-    "with a team you're in). Scripts should pass an exact email.\n\n" +
+    "Add an owner to a session: a teammate, or a role with @handle\n\n" +
+    OWNERS_MODEL_HELP + "\n\n" +
+    "Adding a person keeps the other people; they get a notification.\n" +
+    "Scripts should pass an exact email. With the feature, adding a role\n" +
+    "replaces the role it had, and --take-over takes every agent owner off\n" +
+    "(its role and its parent session) and makes you an owner.\n\n" +
     "Examples:\n" +
-    "  cast own jx7c6zk jason@example.com   # hand off to a teammate (notifies them)\n" +
-    "  cast own jason@example.com           # …hand off the CURRENT session\n" +
-    "  cast own jx7c6zk                     # claim it yourself\n" +
+    "  cast own jx7c6zk                     # add yourself\n" +
+    "  cast own jx7c6zk jason@example.com   # add a teammate\n" +
+    "  cast own jason@example.com           # ...to the CURRENT session\n" +
+    "  cast own jx7c6zk @eval               # make @eval its role\n" +
     "  cast owners jx7c6zk                  # who owns it\n" +
-    "  cast disown jx7c6zk                  # step off it yourself\n" +
-    "  cast disown jx7c6zk --all            # clear every owner"
+    "  cast own jx7c6zk --take-over         # take it over from its agent owners\n" +
+    "  cast own jx7c6zk --pass-up           # an agent owner hands its wait to the people"
   )
-  .argument("<session_or_member>", "Session short ID (e.g. jx7c6zk), UUID, or full ID — or a member email/name, to use the CURRENT session")
-  .argument("[member]", "Team member email (exact) or name; defaults to you")
-  .action(async (first: string, second: string | undefined) => {
+  .argument("<session_or_owner>", "Session short ID (e.g. jx7c6zk), UUID, or full ID — or an owner, to use the CURRENT session")
+  .argument("[owner]", "Team member email (exact) or name, or @role; defaults to you")
+  .option("--take-over", "Take every agent owner off (its role, its parent session) and become an owner")
+  .option("--pass-up", "As its agent owner: pass what the session waits on up to its people, instead of answering it")
+  .action(async (first: string, second: string | undefined, opts: { passUp?: boolean; takeOver?: boolean }) => {
+    const { ownersLine } = await import("./ownersView.js");
     const { sessionId, member } = resolveOwnerTarget(first, second, "own");
+    if (opts.takeOver) {
+      const res = await cliPost("/cli/sessions/owners/apply", { session_id: sessionId, take_over: true, from_session: callingSession() });
+      const read = await cliPost("/cli/sessions/owners", { session_id: sessionId });
+      console.log(`${c.green}✓${c.reset} ${c.cyan}${res.short_id || sessionId}${c.reset} ${c.dim}taken over; owners →${c.reset} ${c.magenta}${ownersLine(read ?? res)}${c.reset}`);
+      return;
+    }
+    if (opts.passUp) {
+      const res = await cliPost("/cli/sessions/pass-up", { session: sessionId, from_session: callingSession() });
+      console.log(`${c.green}✓${c.reset} ${c.cyan}${res?.short_id || sessionId}${c.reset} ${c.dim}passed up to its people${c.reset}`);
+      return;
+    }
     const result = await cliPost("/cli/sessions/own", {
       session_id: sessionId,
       owner: member?.trim() || "me",
       from_session: callingSession(),
     });
-    const added = result.added?.length > 0;
-    const note = added ? "" : ` ${c.dim}(already an owner)${c.reset}`;
+    const read = await cliPost("/cli/sessions/owners", { session_id: sessionId });
+    const note = result.added?.length > 0 || member?.trim().startsWith("@") ? "" : ` ${c.dim}(already an owner)${c.reset}`;
     console.log(
       `${c.green}✓${c.reset} ${c.cyan}${result.short_id || sessionId}${c.reset} ` +
-      `${c.dim}owners →${c.reset} ${c.magenta}${formatOwners(result.owners)}${c.reset}${note}${toldSuffix(result.told)}`
+      `${c.dim}owners →${c.reset} ${c.magenta}${ownersLine(read ?? result)}${c.reset}${note}${toldSuffix(result.told)}`
     );
   });
 
 program
   .command("disown")
-  .description("Remove an owner from a session — defaults to you (see: cast own)")
-  .argument("<session_or_member>", "Session short ID (e.g. jx7c6zk), UUID, or full ID — or a member email/name, to use the CURRENT session")
-  .argument("[member]", "Team member email (exact) or name; defaults to you")
-  .option("--all", "Clear EVERY owner, not just one")
+  .description(
+    "Remove an owner from a session: a person (defaults to you), its @role, or parent\n\n" +
+    OWNERS_MODEL_HELP + "\n\n" +
+    "Removing its @role or its parent session removes only that owner (to\n" +
+    "take it over from both, cast own --take-over). With the feature a\n" +
+    "session always keeps an owner, so the last one cannot leave.\n\n" +
+    "Examples:\n" +
+    "  cast disown jx7c6zk                  # leave it yourself\n" +
+    "  cast disown jx7c6zk ashot@x.ai       # remove a teammate\n" +
+    "  cast disown jx7c6zk @eval            # its role no longer owns it\n" +
+    "  cast disown jx7c6zk parent           # the session that started it no longer owns it"
+  )
+  .argument("<session_or_owner>", "Session short ID (e.g. jx7c6zk), UUID, or full ID — or an owner, to use the CURRENT session")
+  .argument("[owner]", "Team member email (exact) or name, @role, or parent; defaults to you")
+  .option("--all", "Remove every person owner")
   .action(async (first: string, second: string | undefined, opts: { all?: boolean }) => {
+    const { ownersLine } = await import("./ownersView.js");
     const { sessionId, member } = resolveOwnerTarget(first, second, "disown");
+    const ref = member?.trim() || "me";
+    const agentOwner = ref.startsWith("@") || ref.toLowerCase() === "parent";
     const result = opts.all
       ? await cliPost("/cli/sessions/owners/set", { session_id: sessionId, owners: [], from_session: callingSession() })
-      : await cliPost("/cli/sessions/disown", {
-          session_id: sessionId,
-          owner: member?.trim() || "me",
-          from_session: callingSession(),
-        });
-    // Owners are a set, so "remove the owner" is ambiguous — you name the one you
-    // mean. When the named target (or you, by default) isn't actually an owner,
-    // nothing is removed; a green ✓ there hid a no-op (e.g. a bot disowning a
-    // session it parked on someone else). Fail loudly and name the current
-    // owners so the fix is just re-running with the right target.
-    if (!opts.all && !(result.removed?.length > 0)) {
+      : await cliPost("/cli/sessions/disown", { session_id: sessionId, owner: ref, from_session: callingSession() });
+    const read = (await cliPost("/cli/sessions/owners", { session_id: sessionId })) ?? result;
+    // Naming someone who is not an owner removes nothing: say so and name the
+    // owners, so the fix is re-running with the right one.
+    if (!opts.all && !agentOwner && !(result.removed?.length > 0)) {
       const target = member?.trim() ? `"${member.trim()}"` : "you are";
       console.error(
         `${c.red}✗${c.reset} ${c.cyan}${result.short_id || sessionId}${c.reset} ` +
         `${target} not an owner — nothing removed. ` +
-        `${c.dim}current owners →${c.reset} ${c.magenta}${formatOwners(result.owners)}${c.reset}` +
-        `${result.owners?.length ? " (re-run naming one of them, or --all to clear every owner)" : ""}`
+        `${c.dim}current owners →${c.reset} ${c.magenta}${ownersLine(read)}${c.reset}`
       );
       process.exit(1);
     }
     console.log(
       `${c.green}✓${c.reset} ${c.cyan}${result.short_id || sessionId}${c.reset} ` +
-      `${c.dim}owners →${c.reset} ${c.magenta}${formatOwners(result.owners)}${c.reset}`
+      `${c.dim}owners →${c.reset} ${c.magenta}${ownersLine(read)}${c.reset}`
     );
   });
 
 program
   .command("owners")
-  .description("List a session's owners — whose inboxes it sits in (see: cast own)")
+  .description("List a session's owners: people, its role, the session that started it (see: cast own)")
   .argument("<session_id>", "Session short ID (e.g. jx7c6zk), session UUID, or full ID")
   .action(async (sessionId: string) => {
     const result = await cliPost("/cli/sessions/owners", { session_id: sessionId });
@@ -4282,10 +4307,14 @@ program
       console.error(notFoundLine("session", sessionId, SESSION_ID_HINT));
       process.exit(1);
     }
-    console.log(
-      `${c.cyan}${result.short_id || sessionId}${c.reset} ` +
-      `${c.dim}owners:${c.reset} ${c.magenta}${formatOwners(result.owners)}${c.reset}`
-    );
+    const { ownersLine, ownersView } = await import("./ownersView.js");
+    const lines = ownersView(result);
+    if (!result.session_owners) {
+      console.log(`${c.cyan}${result.short_id || sessionId}${c.reset} ${c.dim}owners:${c.reset} ${c.magenta}${ownersLine(result)}${c.reset}`);
+      return;
+    }
+    console.log(`${c.cyan}${result.short_id || sessionId}${c.reset} ${c.dim}owners${c.reset}`);
+    for (const line of lines) console.log(`  ${line}`);
   });
 
 program
@@ -5641,11 +5670,15 @@ program
     "after",
     `
 Projects are named in the tree's ${CHECK_CONFIG_REL_PATH} ([projects] name = "path/tsconfig.json");
-with no project given, all of them. Without that file, the tsconfig nearest this directory.
-A project can also be a directory or a tsconfig path. One watcher serves every session on the
-tree and re-checks only what changed, so an answer takes seconds.
+with no project given, the ones this tree's changes reach: those whose program holds a file
+changed since the fork point from origin's default branch (committed, staged, unstaged or
+untracked), or one in the same folder, and every one when nothing changed. Without that file, the tsconfig nearest this
+directory. A project can also be a directory or a tsconfig path. One watcher serves every
+session on the tree and re-checks only what changed, so an answer takes seconds. checker = "bun"
+at its top runs one \`bun check\` per ask instead (\`cast guide check\`).
 
-  cast check                            every project
+  cast check                            the projects this tree's changes reach
+  cast check --all                      every project
   cast check cli web                    two projects by name
   cast check cli --fresh                restart the watcher first (it reports errors not on disk)
   cast check --changed-since origin/main
@@ -5658,71 +5691,21 @@ Whenever a failure has a next action, the last stderr line is "cast: hint: <next
   )
   .option("--fresh", "Restart the watcher before asking (the escape hatch for a watcher that lost track)")
   .option("--changed-since <ref>", "Only the projects whose program holds a file changed since <ref> (committed or not)")
+  .option("--all", "Every project, whatever this tree changed")
   .option("--json", "Machine-readable: { project, errors, diagnostics } per project")
-  .action(async (projects: string[], o: { fresh?: boolean; json?: boolean; changedSince?: string }) => {
-    const { checkProject, gitLines, projectsTouching, repoRoot, resolveProjects, watchDir } = await import("./check.js");
-    const root = repoRoot();
-    let wanted;
-    try {
-      wanted = resolveProjects(root, projects);
-      if (o.changedSince) {
-        const changed = [
-          ...gitLines(root, ["diff", "--name-only", o.changedSince, "--"]),
-          ...gitLines(root, ["ls-files", "--others", "--exclude-standard"]),
-        ].filter(Boolean);
-        wanted = projectsTouching(root, wanted, changed);
-        if (!wanted.length) {
-          if (o.json) console.log("[]");
-          else console.log(`${fmt.success("✓")} no project's program changed since ${o.changedSince}`);
-          return;
-        }
-      }
-    } catch (err) {
-      console.error(`${fmt.error("✗")} ${(err as Error).message}`);
-      process.exit(2);
-    }
-    const { CheckFailure, summarize } = await import("./checkOutcome.js");
-    const { printHint } = await import("./infraExit.js");
-    const results = [];
-    const outcomes: import("./checkOutcome.js").ProjectOutcome[] = [];
-    const phantomExamples: string[] = [];
-    // This run needs all of these programs: making room for one never stops another.
-    const protect = new Set(wanted.map((t) => watchDir(root, t.name)));
-    for (const target of wanted) {
-      const project = target.name;
-      try {
-        const r = await checkProject(target, root, { fresh: o.fresh, protect, note: (line) => { if (!o.json) console.error(fmt.muted(`  ${line}`)); } });
-        results.push(r);
-        // A watcher's first pass (whoever started it) was built from the tree as it is, so errors
-        // that look phantom there are real: suggesting --fresh again would only restart it in a loop.
-        const phantomCount = r.started || o.fresh || r.firstPass ? 0 : r.phantom;
-        outcomes.push({ project, errors: r.errors, phantom: phantomCount, globalTsc: r.globalTsc });
-        if (phantomCount) phantomExamples.push(...r.phantomExamples);
-        if (!o.json) {
-          if (r.diagnostics.trim()) console.log(r.diagnostics.trimEnd());
-          const age = r.passAgeMs < 60_000 ? `${Math.round(r.passAgeMs / 1000)}s` : `${Math.round(r.passAgeMs / 60_000)}m`;
-          const phantom = phantomCount ? `, ${phantomCount} name${phantomCount === 1 ? "s" : ""} what exists on disk` : "";
-          console.log(`${r.errors === 0 ? fmt.success("✓") : fmt.error("✗")} ${project}: ${r.errors} error${r.errors === 1 ? "" : "s"} ${fmt.muted(`(pass ${age} old${r.started ? ", watcher started by this call" : ""}${phantom})`)}`);
-        }
-      } catch (err) {
-        const failure = err instanceof CheckFailure ? err : new CheckFailure((err as Error).message, "infra");
-        outcomes.push({ project, failure });
-        if (o.json) results.push({ project, error: failure.message, kind: failure.kind });
-        else console.error(`${fmt.error("✗")} ${project}: ${failure.message}`);
-      }
-    }
-    const { exit, hint } = summarize(outcomes, phantomExamples);
-    if (o.json) console.log(JSON.stringify(results, null, 2));
-    if (hint) printHint(hint);
-    process.exit(exit);
+  .action(async (projects: string[], o: { fresh?: boolean; json?: boolean; changedSince?: string; all?: boolean }) => {
+    const { runCheckCommand } = await import("./checkCommand.js");
+    await runCheckCommand(projects, o);
   });
 
 program
   .command("check-watch <root> <project> <tsconfig>", { hidden: true })
   .description("Run one typecheck watcher in the foreground (internal; `cast check` starts these detached)")
-  .action(async (root: string, project: string, tsconfig: string) => {
-    const { runWatcher } = await import("./check.js");
-    await runWatcher(root, project, tsconfig);
+  .option("--bun <bin>", "One bun check run instead")
+  .option("--run <id>", "Its id")
+  .action(async (root: string, project: string, tsconfig: string, o: { bun?: string; run?: string }) => {
+    const { runCheckProcess } = await import("./checkBun.js");
+    await runCheckProcess(root, project, tsconfig, o);
   });
 
 program
@@ -7457,7 +7440,7 @@ program
       const sessions = (feed.conversations || []).map((c: any) => ({
         id: c.id, session_id: c.session_id, title: c.title, project_path: c.project_path,
         updated_at: c.updated_at, message_count: c.message_count, agent_type: c.agent_type,
-        agent_status: c.agent_status, work_state: c.work_state || "idle", is_pinned: !!c.is_pinned,
+        agent_status: c.agent_status, work_state: c.work_state || "idle", with_owner: c.with_owner ?? null, is_pinned: !!c.is_pinned,
         bucket: c.bucket ?? null, below_fold: !!c.below_fold,
         is_killed: !!c.is_killed,
         is_live: !!c.is_live, is_unresponsive: false, awaiting_input: false,
@@ -7467,7 +7450,9 @@ program
       // reports fold rows as their own figure, mirroring inboxForCLI's counts.
       const counts: any = { working: 0, needs_input: 0, done: 0, dormant: 0, idle: 0, pinned: 0, live: 0, below_fold: 0, total: 0 };
       for (const s of sessions) {
-        counts.total++; counts[s.work_state] = (counts[s.work_state] || 0) + 1;
+        // A person's figures: a wait its agent owner answers counts as working.
+        const shown = s.with_owner ? "working" : s.work_state;
+        counts.total++; counts[shown] = (counts[shown] || 0) + 1;
         if (s.is_pinned) counts.pinned++; if (s.is_live) counts.live++;
         if (s.below_fold) counts.below_fold++;
       }
@@ -7644,12 +7629,17 @@ program
     //   new        — session entered the set (spawned, or started matching the query)
     //   transition — a member's work_state changed
     //   gone       — session left the set (stopped matching --state, or dismissed)
-    let prevRows: Record<string, { state: string; title: string | null; session_id: string | null }> = {};
+    // `owner`: under the owners model, the agent owner a wait is with (the
+    // row's with_owner). Its change is a transition too: an agent passing a
+    // wait up to its people moves nothing in work_state, which stays the
+    // session's own for the agents watching it.
+    let prevRows: Record<string, { state: string; owner: string | null; title: string | null; session_id: string | null }> = {};
     let firstFrame = true;
     let seenAny = false;
-    const emit = (ev: { event: string; id: string; session_id: string | null; title: string | null; from: string | null; to: string | null; is_pinned?: boolean; is_live?: boolean; label?: string | null }) => {
-      if (options.json) console.log(JSON.stringify({ ts: new Date().toISOString(), ...ev, is_pinned: !!ev.is_pinned, is_live: !!ev.is_live, label: ev.label ?? null }));
-      else console.log(formatSessionChangeLine({ id: ev.id, title: ev.title, from: ev.from, to: ev.to, is_pinned: !!ev.is_pinned, is_live: !!ev.is_live }));
+    const emit = (ev: { event: string; id: string; session_id: string | null; title: string | null; from: string | null; to: string | null; is_pinned?: boolean; is_live?: boolean; label?: string | null; with_owner?: string | null }) => {
+      if (options.json) console.log(JSON.stringify({ ts: new Date().toISOString(), ...ev, is_pinned: !!ev.is_pinned, is_live: !!ev.is_live, label: ev.label ?? null, with_owner: ev.with_owner ?? null }));
+      // An owner-only change keeps its state, so the text line would read "x → x": JSON carries it.
+      else if (ev.event !== "transition" || ev.from !== ev.to) console.log(formatSessionChangeLine({ id: ev.id, title: ev.title, from: ev.from, to: ev.to, is_pinned: !!ev.is_pinned, is_live: !!ev.is_live }));
     };
     const onSessions = (sessions: any[]) => {
       if (process.env.CAST_DEBUG) process.stderr.write(`[push: ${sessions.length} sessions]\n`);
@@ -7664,12 +7654,13 @@ program
         // leaves the "gone" pass below to announce it exactly once, with the
         // state it left from.
         if (s.is_killed) continue;
-        cur[s.id] = { state: s.work_state, title: s.title ?? null, session_id: s.session_id ?? null };
+        const owner = s.with_owner ?? null;
+        cur[s.id] = { state: s.work_state, owner, title: s.title ?? null, session_id: s.session_id ?? null };
         if (firstFrame) continue;
         const prev = prevRows[s.id];
         const isNew = prev === undefined;
-        if (!isNew && prev.state === s.work_state) continue; // unchanged — skip
-        emit({ event: isNew ? "new" : "transition", id: s.id, session_id: s.session_id ?? null, title: s.title ?? null, from: isNew ? null : prev.state, to: s.work_state, is_pinned: !!s.is_pinned, is_live: !!s.is_live, label: s.label ?? null });
+        if (!isNew && prev.state === s.work_state && prev.owner === owner) continue; // unchanged — skip
+        emit({ event: isNew ? "new" : "transition", id: s.id, session_id: s.session_id ?? null, title: s.title ?? null, from: isNew ? null : prev.state, to: s.work_state, is_pinned: !!s.is_pinned, is_live: !!s.is_live, label: s.label ?? null, with_owner: owner });
       }
       if (!firstFrame) {
         for (const [id, p] of Object.entries(prevRows)) {
@@ -14316,6 +14307,17 @@ roleGroup
 const callingSession = (): string | undefined =>
   process.env.CODECAST_SESSION_ID || process.env.CODECAST_MANAGED_SESSION || ownSessionId(getRealCwd()) || undefined;
 
+// A Task-tool subagent's Bash runs in its parent's process with its parent's
+// session id, so only the transcripts tell which agent ran this command
+// (subagentCaller.ts). A subagent is no session of its own: what it starts
+// (a run, a task) adopts none from the process tree (ct-101911).
+async function callingSubagent(): Promise<string | null> {
+  const own = ownSessionId(getRealCwd());
+  return own ? (await import("./subagentCaller.js")).subagentOf(own) : null;
+}
+/** The calling session; false when a subagent of it runs this, so nothing may stand in for it. */
+const subjectSession = async (): Promise<string | false | undefined> => ((await callingSubagent()) ? false : callingSession());
+
 // What a reparent told (org-staffing.md S11): the moved session, or the role
 // and the hands that ride its frame. Nothing to say when nobody was told.
 function toldSuffix(told: { sessions?: number; roles?: number } | null | undefined): string {
@@ -15378,9 +15380,10 @@ chat
     const teamId = workspaceArgs(await readWorkspace(options.team)).team_id;
     if (options.channel.startsWith("@")) {
       // From inside a session, @person opens the session's own room with them,
-      // not the person's DM: say so, or an empty room reads as "no messages".
-      const room = await openChatDm(options.channel, teamId);
-      if (room.room_of === "session" && !options.json) console.log(`${c.dim}this session's own conversation with ${room.with.join(", ")}, not your person's direct message${c.reset}`);
+      // unless its person let their sessions read their DMs (Settings, Agents):
+      // say which, or an empty room reads as "no messages".
+      const room = await openChatDm(options.channel, teamId, { read: true });
+      if (room.room_of === "session" && !options.json) console.log(`${c.dim}this session's own conversation with ${room.with.join(", ")}, not your person's direct message (your person can let sessions read their DMs: Settings, Agents)${c.reset}`);
       options.channel = String(room.channel_id);
     } else {
       options.channel = await resolveChatChannelId(options.channel, teamId);
@@ -17246,9 +17249,20 @@ async function listChatChannels(teamId?: string): Promise<any[]> {
 
 // The direct message room with these people ("@a,@b" or "a,b"), found or
 // opened. Returns the room id and the names of the others in it.
-async function openChatDm(people: string, teamId?: string): Promise<{ channel_id: string; with: string[]; room_of?: "session" | "role" | "person" }> {
+// `read`: opened to read, so a session its person let read their DMs gets the
+// person's room (a server without the field answers with the session's room).
+async function openChatDm(people: string, teamId?: string, opts: { read?: boolean } = {}): Promise<{ channel_id: string; with: string[]; room_of?: "session" | "role" | "person" }> {
   const handles = people.split(",").map((h) => h.trim().replace(/^@/, "")).filter(Boolean);
-  return await cliPost("/cli/chat/open-dm", { team_id: teamId, handles, ...chatSendOrigin() });
+  const body = { team_id: teamId, handles, ...chatSendOrigin() };
+  if (!opts.read || !body.origin) return await cliPost("/cli/chat/open-dm", body);
+  try {
+    return await cliPost("/cli/chat/open-dm", { ...body, read: true }, { throwOnError: true });
+  } catch (err) {
+    const message = (err as Error).message;
+    if (/(extra field|Unexpected field) `read/.test(message)) return await cliPost("/cli/chat/open-dm", body);
+    console.error(`Error: ${message}`);
+    process.exit(1);
+  }
 }
 
 // A channel by id, by #name, or a direct message by @person[,@person] (found
@@ -18053,9 +18067,12 @@ work
     // The caller's own session, never a guess (taskClaim.ts): the server hands
     // the task to the session's role, so a wrong session hands it to the wrong
     // party. Same for done, handoff, verdict and drop below.
-    const sessionId = ownSessionId(getRealCwd());
-    const result = await cliPost("/cli/work/update", buildTaskStartBody(shortId, sessionId, { take: options.take }));
+    // A subagent's start binds no session: its parent never asked for the task (ct-101911).
+    const subagent = await callingSubagent();
+    const sessionId = subagent ? null : ownSessionId(getRealCwd());
+    const result = await cliPost("/cli/work/update", buildTaskStartBody(shortId, sessionId, { take: options.take, unclaimed: !!subagent }));
     console.log(`${c.green}ok${c.reset} Started ${c.cyan}${shortId}${c.reset}`);
+    if (subagent) console.log(`${c.dim}Bound to no session: a subagent's start binds none${c.reset}`);
     await afterTaskStarted(shortId, sessionId, result);
     // The server owns the spawn (it shares spawnSessionForTask with the board's
     // assign-to-agent action), so --spawn needs no local session and no daemon
@@ -18599,6 +18616,7 @@ work
     filters.project_path = getRealCwd();
     const sessionId = ownSessionId(getRealCwd());
     if (options.claim) {
+      if (await callingSubagent()) { console.error("A subagent has no session of its own to claim for: pick a task with cast task ready, then cast task start <id>"); process.exit(1); }
       const claim = await cliPost("/cli/work/claim", buildTaskClaimBody(filters, sessionId, { stale: options.stale }));
       if (options.json) {
         // The pulse and the plan binding are the claim's, not the output's.
@@ -20254,6 +20272,7 @@ plan
   .description("Bind current session to a plan and inject context")
   .argument("<plan_id>", "Plan short ID")
   .action(async (planId: string) => {
+    if (await callingSubagent()) { console.error("A subagent has no session of its own to bind: its parent session binds plans"); process.exit(1); }
     const sessionId = detectCurrentSessionId();
     if (!sessionId) {
       console.error("Could not detect current session. Set CLAUDE_CODE_SESSION_ID or run from within a Claude Code session.");
@@ -22483,6 +22502,8 @@ workflow
   .option("--json", "With --detach: print {run_id, task} as JSON")
   .option("--device <name>", "With --detach: hand the whole run to this machine of yours (id, label or hostname), in its checkout of this repository; refused when it is offline")
   .addOption(new Option("--change <file>", "With --device: the frozen change (JSON) that machine fetches and freezes before the run starts (cast flow run writes it)").hideHelp())
+  .option("--no-subject", "No session is behind the run: its hands spawn under none, and its gates ask the project lead's session, else the run's own log")
+  .addOption(new Option("--spawner <session>", "The session behind the run, named by the cast flow run that started it").hideHelp())
   .action(async (fileArg: string | undefined, options: any) => {
     const { parseWorkflowSource } = await import("./workflow/parser.js");
     const { resolveWorkflowSource } = await import("./workflow/templates.js");
@@ -22580,8 +22601,10 @@ workflow
       cwd: projectPath,
       convexSiteUrl: siteUrl,
       apiToken,
-      spawnerSession: ownSessionId(getRealCwd()) || undefined,
+      // No spawner when told (--no-subject) or when a subagent runs this: its parent never asked (ct-101911).
+      spawnerSession: options.spawner ?? (options.subject && !(await callingSubagent()) ? ownSessionId(getRealCwd()) || undefined : undefined),
     };
+    const noSubject = !runOpts.spawnerSession && (!options.subject || !!(await callingSubagent()));
 
     if (options.task) {
       const task = await cliPost("/cli/work/get", { short_id: options.task });
@@ -22638,6 +22661,8 @@ workflow
           // The session behind the run: hands spawn under it (and its role)
           // even when the daemon executes the run later.
           spawner_session: runOpts.spawnerSession,
+          // Nobody's run: its gates never fall back to the session the task's change came from.
+          ...(noSubject ? { no_subject: true } : {}),
           ...(options.force ? { force: true } : {}),
           ...(options.detach ? { detach: true, run_on_device: deviceId() } : {}),
           ...(placeOn ? { place_device: placeOn.device_id, place_origin: (await import("./workflow/placedChange.js")).originOf(projectPath) ?? undefined, ...(placedChange ? { placed_change: placedChange } : {}) } : {}),
@@ -22736,7 +22761,9 @@ workflow
         return { code: r.status ?? 1, out: r.stdout ?? "", err: r.stderr ?? "" };
       };
       try {
-        const change = await preparePlacedChange(projectPath, lineRunDir(projectPath, run.placed_change.worktree), run.placed_change, castRun, runId);
+        const { runHandsVia } = await import("./lineTrialBranch.js");
+        const hands = runHandsVia((route, body) => cliPost(route, body, { throwOnError: true }));
+        const change = await preparePlacedChange(projectPath, lineRunDir(projectPath, run.placed_change.worktree), run.placed_change, castRun, runId, { task: run.task_short_id ?? undefined, hands });
         console.log(`On ${change.branch} at ${change.tip.slice(0, 10)}, fetched from origin into worktree ${change.worktree}`);
       } catch (err) {
         const why = err instanceof Error ? err.message : String(err);
@@ -22886,13 +22913,16 @@ workflow
 workflow
   .command("reask <task>")
   .description("Ask a line run's decision again on the stations as they are now: the run picks up at the station that presents the decision (the one its gate names as asker), which posts its own question, and the old decision is withdrawn. For a run waiting on a decision, or one that failed while standing at it. Run it on the machine that holds the run")
-  .option("--at <node>", "Pick the run up at this station instead (needed when the gate it waits at is gone from the graph)")
+  .option("--at <node>", "Pick the run up at this station instead (needed when the gate it waits at is gone from the graph and no one gate took its place under a renamed step)")
+  .option("--run <id>", "Ask this run of the problem's again rather than its newest (the app's Re-ask names the run it checked)")
   .option("--json", "Machine-readable output")
-  .action(async (task: string, options: { at?: string; json?: boolean }) => {
+  .action(async (task: string, options: { at?: string; run?: string; json?: boolean }) => {
     const fail = (message: string): never => { console.error(message); process.exit(2); };
-    const listed = await cliPost("/cli/workflow-runs/list", { task_id: task, limit: 1 });
-    const row = Array.isArray(listed?.runs) ? listed.runs[0] : null;
-    if (!row) fail(`${task} has no run`);
+    // Named, the run is that one of the problem's (the server checked it is the problem's current run); else its newest.
+    const listed = await cliPost("/cli/workflow-runs/list", { task_id: task, limit: options.run ? 20 : 1 });
+    const runs: any[] = Array.isArray(listed?.runs) ? listed.runs : [];
+    const row = options.run ? runs.find((r) => r._id === options.run) : runs[0];
+    if (!row) fail(options.run ? `${task} has no run ${options.run}` : `${task} has no run`);
     if (row.runner_device && row.runner_device !== deviceId()) fail(`${task}'s run lives on another machine (${row.runner_device}): ask it again there, so its runner is stopped and its station reads that machine's work`);
     // The server's refusals first (a closed or trial problem, a run not at a decision), so a runner is stopped only for a run that will move.
     await cliPost("/cli/workflow-runs/reask", { run_id: row._id, check: true });

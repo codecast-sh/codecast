@@ -281,11 +281,56 @@ session: the runner sends its brief, which names what a stage found, as a
 message in the session's own thread, waits for the session to work and settle
 (the station wait every session node uses, `waitOnStation`), then freezes the session's
 change again on the same branch and resets the run's worktree to it
-(`refreezeSessionChange`). A session that pins blocked asks a person, for the
+(`refreezeSessionChange`). A finding names the run's worktree, so the session
+may fix it there and leave it uncommitted. The runner records that worktree as a
+git tree in the run's directory before the brief (`snapshotRunTree`; a restart
+keeps the first record, and writing `change.json` afresh drops it), and the
+refreeze commits every file that differs from it. A deletion is always carried.
+A credential written there (a template such as `.env.example`, `*.sample` or
+`*.template` by its content only), or a written lockfile or generated file that
+neither the change's files (a branch's: all it changes off the default branch)
+nor those edits make, is held out: moved into `$run_dir/held` and named in the
+run's output and the next brief (`carry_held`). For a change frozen from a
+checkout, a credential the session committed in the worktree refuses the
+refreeze, naming the file; a branch's commits are the session's own push. The
+refreeze pushes nothing (the PR station pushes the branch as it always has). On
+a branch, task or pull request run the worktree must be on the change's branch,
+and origin's tip is the change's, with the run's own unpushed work replayed onto
+it locally: what the branch here holds over the newest commit under it that
+origin is known to have held, and that origin's tip does not hold now. Origin
+held its tip at the last freeze (`remote_tip`), what the run's own stations
+pushed (`pr.json`'s heads and rebases, `rebase.json`'s chain), what this
+checkout fetched since that freeze (the remote-tracking branch's reflog after
+`change.json`'s `frozen_at`; none without one), and its tip now.
+Nothing origin held is replayed, so a commit a force-push or a rewind took off
+origin stays off, and a commit origin already has is not applied twice. A
+branch here that sits on none of those while origin moved (rebased onto newer
+work) refuses; with none recorded at all, all the branch here adds over its
+common commit with origin is the run's own. A
+change frozen from a checkout carries the edits on top of each later freeze
+(`frozen_tip`, its files in `carried`, apart from `paths`). The worktree is
+read once more before the reset; a write made while the refreeze ran is carried
+on a second pass, and a worktree still changing after that is left as it is.
+The branch moves only once the carry is on the new tip; a conflict moves
+nothing. A failed reset puts the branch and the held files back and leaves
+`change.json` as it was; it says the worktree may be partly reset and names the
+commit holding the session's edits. What differed
+already at the brief is the run's own stations' writing, and the reset puts it
+back (ct-99118). A session that pins blocked asks a person, for the
 run or for anything else it holds (its own card, a CI outage), so the run
 waits for that person rather than stopping: the run's row says so
-(`waiting_on_session.blocked`, its note the pin), and the Ship bar reads
-"Waiting for a person". The station's clock stops meanwhile, the wait reads
+(`waiting_on_session.blocked`, its note the pin). The run's card, page, outcome
+line and the session's Ship chip name the session's open card (`cast decide`
+asked since the station's brief; web `lib/ship/sessionAsk.ts` finds it by the
+session's conversation, never a run's own gate card or a pointer card): "Waiting
+on you" with the card to answer in place when the viewer may answer it, else
+"Waiting for a person" with the card or the session a press away, the pin shown
+beside it. An answered card reads "Fixing" until the session's turn ends; a
+dismissed or withdrawn one ends nothing, so the wait and its pin stay. An ended
+run claims no wait: a killed session's blocked pin stops it with
+"<station> stopped: its session was killed while it waited on a person", which
+surfaces read in the past tense (older rows said "<station> is waiting on a
+person"). The station's clock stops meanwhile, the wait reads
 only the session's row and the run's status until its transcript moves, and
 the session's next turn that ends otherwise answers the station as any turn
 would. Only a cancel ends the wait (ct-101065: read as the station's stop,
@@ -294,6 +339,28 @@ so the run's end does not stop it as it stops hands. The runner reads the
 subject's row with `include_killed` (`/cli/inbox`), so a killed subject is
 still read, and sent the brief all the same: the send restarts it, and the
 run's log says so. Only a subject the run cannot read stops the station.
+
+The subject is the session that asked for the run, and a subagent (a Task
+tool's or a Workflow tool's agent) is not one. Its Bash runs inside its
+parent's Claude process with its parent's session id, so the CLI tells the two
+apart by the transcript that holds the call (`subagentCaller.ts`): the newest
+Bash call made in the 30 seconds before the command started whose text names
+the command's words, in the session's own transcript or a subagent's (whose
+entries carry its `agentId`). A call that does not spell the words out (a
+script that runs cast, a `$VAR`) is found nowhere and counts as the session's
+own, so a subagent that calls cast that way still adopts its parent.
+
+A subagent's run adopts no session: with nothing named it refuses, a task
+named alone takes no session's edits, the session the task's change came from
+does not stand in as subject, and only `--session <id>` names one (and the
+run's spawner with it). `--no-subject` gives a named change (a task, branch,
+pull request or checkout) no subject even from the session itself. Either way
+`cast workflow run` is passed `--no-subject`: the run is created
+`no_subject`, so its spawner is the project lead's standing session when its
+project has a lead, and its gates ask that session, else the run's own log,
+never the session the task's change came from. A subagent's `cast task start`
+binds no session and sets no assignee; its `cast task ready --claim` and
+`cast plan bind` refuse (ct-101911).
 
 Between its own stations the run does not need the session, so it parks it
 (`subjectPark.ts`). Before every other station, and every minute while one runs
@@ -313,9 +380,11 @@ start over after a person's answer and on a resume: a second Revise brief
 keyed on them was taken for the first and dropped. Briefs
 and a gate's answer go out as quiet sends (`sendSessionMessage` `quiet`): like
 a trigger's wake, a quiet send from a session leaves a hidden stash and a
-snooze in place, while a killed or dismissed session still revives. So a
+snooze in place, and a closed session's close becomes a hidden stash
+(`wakeHideFields`), while a killed or dismissed session still revives. So a
 session working on a failed check stays out of the inbox, and surfaces on its
-own only when it pins blocked. A run with no session of its own sends no
+own only when it pins blocked (or, for an ordinary session a person
+closed, done: `pinHideFields`). A run with no session of its own sends no
 quiet briefs, and its log says so. A hibernated subject is not resumed to hear
 a gate's answer. A server older than `quiet` refuses the send, and the runner
 sends it again plain under the same `client_id`, so a first send that did land
@@ -364,6 +433,14 @@ the last round's `ci.json`, `review.json`, `merge.json` and `rebase.json` from
 the run's directory, pushes the run's change branch and opens its pull
 request, or finds the open one the push just updated, and writes `pr.json` =
 {url, number, head_sha, branch, round}, where `round` is a fresh random nonce.
+It records the pull request and that head on the run, since an approval status
+reads a pull request no run reported as a bot's. A line whose own scripts open
+and rebase the pull request makes the same reports itself, or its pull requests
+wait on the approval status for good: `cast flow record-pr --number <n> --head
+<sha>` after opening or updating it, `cast flow record-rebase --from <sha> --to
+<sha>` before pushing each rebase, and its reviewer's `cast flow
+review-verdict ... --mechanism <true|false>`. A report that fails is printed and
+never fails the station.
 A branch goes up as a fast forward, or with `--force-with-lease` over exactly
 the head this run last pushed there (a branch frozen from a session's edits is
 the run's own, and a session's fix may rebase someone's branch); a head anyone

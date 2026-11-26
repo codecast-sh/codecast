@@ -23,7 +23,10 @@ function render() {
   renameSync(`${statePath}.tmp`, statePath);
   const prompt = layout?.endsWith("collapsed") && composer.length > 1000
     ? layout === "claude-collapsed" ? "[Pasted text #98]" : `[Pasted Content ${composer.length} chars]`
-    : composer || (layout?.startsWith("claude") ? "" : "Ask Codex to do anything");
+    // Codex draws its empty-composer placeholder faint, which the delivery
+    // gate drops (stripTmuxFaintText). Drawn plain it reads as a stranger's
+    // draft, and a paste this process is slow to redraw is refused.
+    : composer || (layout?.startsWith("claude") ? "" : "\x1b[2mAsk Codex to do anything\x1b[22m");
   // Claude Code draws the panel at the bottom of the screen, under the transcript.
   const atBottom = (text: string) => "\n".repeat(Math.max(0, (process.stdout.rows || 50) - text.split("\n").length)) + text;
   const pane = panel === "open"
