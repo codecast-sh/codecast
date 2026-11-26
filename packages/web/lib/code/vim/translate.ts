@@ -6,7 +6,7 @@ import { applySetArg, defaultOptionState, editorValues, isKnownOption, splitSetA
 import { classifyEx, EXPAND_EX, isExCommandName, PROMPT_CARET, windowCommand } from "./exAdapters";
 import { lhsKeys, tokenizeKeys, vimStringValue, type KeyToken } from "./keys";
 import { stripMapComment } from "./lines";
-import { commandKeyName, plugKeys } from "./plugins";
+import { plugKeys } from "./plugins";
 import { evaluateCondition, UnknownCondition } from "./expr";
 import type { VimEffect, VimEnvironment, VimMapContext, VimOptionValues } from "./types";
 
@@ -202,6 +202,8 @@ interface Rhs {
   translated: string[];
   skip?: string;
   usesCommandKeys: boolean;
+  /** Why parts of a right side that otherwise runs do nothing here. */
+  missing?: string[];
 }
 
 function keyString(tok: KeyToken, ctx: TranslateCtx): string | { skip: string } {
@@ -280,6 +282,7 @@ export function translateRhs(raw: string, insert: boolean, ctx: TranslateCtx): R
   let op: string | null = null;
   let usesCommandKeys = false;
   let segment: string[] | null = null;
+  const missing: string[] = [];
 
   const closeSegment = (closed: boolean): string | null => {
     const r = translateEx(promptKeys(segment!, closed), closed, ctx);
@@ -310,16 +313,19 @@ export function translateRhs(raw: string, insert: boolean, ctx: TranslateCtx): R
       oneNormal = false;
       continue;
     }
+    // `<C-w>x` stays two keys, so a count before it reaches the window
+    // binding; every second key has one (plugins.ts), so the right side may
+    // not be a noremap that only sees the engine's own keys.
     if (normalHere && k === "<C-w>" && i + 1 < toks.length) {
       const next = keyString(toks[i + 1], ctx);
-      const win = typeof next === "string" ? windowCommand(next) : null;
-      if (win && "command" in win) {
-        out.push(commandKeyName(win.command));
-        translated.push(win.command);
-        usesCommandKeys = true;
-        i++;
-        continue;
-      }
+      if (typeof next !== "string") return { keys: "", translated, skip: next.skip, usesCommandKeys };
+      const win = windowCommand(next);
+      if ("command" in win) translated.push(win.command);
+      else missing.push(win.skip);
+      out.push(k + next);
+      usesCommandKeys = true;
+      i++;
+      continue;
     }
     if (k.startsWith("<Cc")) usesCommandKeys = true;
     out.push(k);
@@ -346,7 +352,11 @@ export function translateRhs(raw: string, insert: boolean, ctx: TranslateCtx): R
     const skip = closeSegment(false);
     if (skip) return { keys: "", translated, skip, usesCommandKeys };
   }
-  return { keys: out.join(""), translated, usesCommandKeys };
+  // Only window keys, none of them here: the map would do nothing.
+  if (missing.length && !translated.length && out.every((o) => o.startsWith("<C-w>") || /^\d+$/.test(o))) {
+    return { keys: "", translated, skip: missing[0], usesCommandKeys };
+  }
+  return { keys: out.join(""), translated, usesCommandKeys, missing };
 }
 
 function displayKeys(raw: string): string {
@@ -399,6 +409,7 @@ export function handleMap(word: string, f: MapFamily, args: string, text: string
   if (!rhsRaw) return skipped(text, "only lists the map");
   const rhs = translateRhs(rhsRaw, contexts.every((c) => c === "insert"), ctx);
   if (rhs.skip) return skipped(text, rhs.skip);
+  const missing = rhs.missing ?? [];
   // A noremap's right side only sees built-in keys; the window and plugin
   // keys here are maps, so let it reach them.
   // A map whose right side starts with its left side (`map O O<Space><BS>`)
@@ -410,6 +421,7 @@ export function handleMap(word: string, f: MapFamily, args: string, text: string
   for (const c of contexts) ctx.mapped.add(`${c ?? ""}|${lhs}`);
   const notes: string[] = [];
   if (rhs.translated.length) notes.push(`→ ${[...new Set(rhs.translated)].join(", ")}`);
+  if (missing.length) notes.push(`(${[...new Set(missing)].join(", ")})`);
   if (dropped.length) notes.push(`(${UNSUPPORTED_MODE[dropped[0]] ?? "some modes dropped"})`);
   const status = notes.length ? "translated" : "applied";
   return entry(text, status, `${label(contexts)}: ${displayKeys(lhsRaw)}${notes.length ? ` ${notes.join(" ")}` : ""}`, effects);
