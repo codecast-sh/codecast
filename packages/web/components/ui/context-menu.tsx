@@ -20,6 +20,7 @@ import { KeyCap } from "../KeyboardShortcutsHelp";
 import { useShortcutParts } from "../../shortcuts";
 import type { ShortcutAction } from "../../shortcuts";
 import { cn } from "@/lib/utils";
+import { MenuPortalContainer } from "../../lib/menuLayer";
 
 // The one right-click system. Every object surface (session rows, task cards,
 // docs, triggers, messages, tabs…) opens THIS, so "what does right-click do"
@@ -74,6 +75,43 @@ export function useContextMenu<T = void>(): ContextMenuState<T> {
   return React.useMemo(() => ({ menu, open, openAt, close }), [menu, open, openAt, close]);
 }
 
+// Where every right-click menu mounts: one element under <body>, made once.
+// Adding or removing a direct child of <body> restyles the whole page (the
+// stylesheet's universal sibling rules, `.space-y-* > :not([hidden]) ~ …`,
+// make a body child's arrival invalidate everything after and under it), and
+// a menu adds and removes three of them. Inside this layer they invalidate
+// only the layer.
+let menuLayerEl: HTMLElement | null = null;
+function menuLayer(): HTMLElement {
+  if (!menuLayerEl || !menuLayerEl.isConnected) {
+    menuLayerEl = document.createElement("div");
+    menuLayerEl.dataset.ccMenuLayer = "";
+    document.body.appendChild(menuLayerEl);
+  }
+  return menuLayerEl;
+}
+
+// The click, middle click or right-click menu that ends a press which only
+// closed a menu. A prevented pointerdown already suppresses the mouse events
+// in between; the gesture ends with one of these, or a new press.
+const PRESS_ENDS = ["click", "auxclick", "contextmenu"] as const;
+function swallowRestOfPress() {
+  const swallow = (e: Event) => {
+    e.preventDefault();
+    e.stopPropagation();
+    end();
+  };
+  const end = () => {
+    for (const type of PRESS_ENDS) window.removeEventListener(type, swallow, true);
+    window.removeEventListener("pointerdown", end, true);
+    clearTimeout(timer);
+  };
+  for (const type of PRESS_ENDS) window.addEventListener(type, swallow, true);
+  // Registered after this press finishes dispatching, so it ends at the next one.
+  setTimeout(() => window.addEventListener("pointerdown", end, true), 0);
+  const timer = setTimeout(end, 5000);
+}
+
 const SURFACE = cn(
   "min-w-[228px] max-w-[320px] p-1 rounded-xl",
   "border border-[color-mix(in_srgb,var(--sol-border)_50%,transparent)]",
@@ -81,6 +119,10 @@ const SURFACE = cn(
   "shadow-[0_14px_40px_-10px_rgba(0,0,0,0.35),0_3px_10px_rgba(0,0,0,0.10)]",
   "text-sol-text",
 );
+
+/** Closes the open context menu, for what inside it acts without an item's
+ *  select (a row verb's chord, lib/hoverTarget useMenuTarget). */
+export const CtxMenuClose = React.createContext<(() => void) | null>(null);
 
 /** Render at the list/page root; rows call `state.open(e, payload)`. */
 export function ContextMenu<T>({
@@ -91,13 +133,54 @@ export function ContextMenu<T>({
   children: (payload: T) => React.ReactNode;
 }) {
   const { menu, close } = state;
+  // Not modal: a modal menu locks <body> scroll and hides the rest of the page
+  // from assistive tech on open and undoes both on close, and each of those
+  // writes restyles the whole page (two full recalcs on every close). What
+  // modal gave for free is kept here: a press outside the menu only closes it,
+  // never also lands on what was under the pointer.
+  React.useLayoutEffect(() => {
+    if (!menu) return;
+    const onPress = (e: PointerEvent) => {
+      if (e.target instanceof Element && e.target.closest("[data-radix-popper-content-wrapper]")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      swallowRestOfPress();
+      close();
+    };
+    // The menu opens during the right press (contextmenu fires on press), and
+    // when it opens over the pointer (shifted up to fit) the release lands on
+    // an item, which a menu item takes as a pick. The release that ends the
+    // opening press, with the pointer where it opened, picks nothing; a press
+    // dragged onto an item still does.
+    let opening = true;
+    const onRelease = (e: PointerEvent) => {
+      if (opening && Math.hypot(e.clientX - menu.x, e.clientY - menu.y) < 6) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      opening = false;
+    };
+    const onNextPress = () => { opening = false; };
+    window.addEventListener("pointerdown", onPress, true);
+    window.addEventListener("pointerdown", onNextPress, true);
+    window.addEventListener("pointerup", onRelease, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPress, true);
+      window.removeEventListener("pointerdown", onNextPress, true);
+      window.removeEventListener("pointerup", onRelease, true);
+    };
+  }, [menu, close]);
   if (!menu) return null;
-  // The whole subtree portals to document.body: a transformed ancestor (any
+  // The whole subtree portals out to the menu layer: a transformed ancestor (any
   // virtualized row) would otherwise become the anchor's containing block —
   // position:fixed goes ancestor-relative under transform — and drag the menu
   // hundreds of pixels off the cursor.
-  return createPortal(
-    <DropdownMenu open onOpenChange={(o) => !o && close()}>
+  // The menu and its submenus mount in the menu layer (MenuPortalContainer
+  // reaches their portals through this one).
+  return (
+    <MenuPortalContainer.Provider value={menuLayer()}>
+      {createPortal(
+    <DropdownMenu open modal={false} onOpenChange={(o) => !o && close()}>
       <DropdownMenuTrigger asChild>
         <span
           aria-hidden
@@ -105,10 +188,12 @@ export function ContextMenu<T>({
         />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" sideOffset={2} collisionPadding={8} className={SURFACE}>
-        {children(menu.payload)}
+        <CtxMenuClose.Provider value={close}>{children(menu.payload)}</CtxMenuClose.Provider>
       </DropdownMenuContent>
     </DropdownMenu>,
-    document.body,
+    menuLayer(),
+      )}
+    </MenuPortalContainer.Provider>
   );
 }
 
@@ -296,7 +381,7 @@ export function CtxSubContent({
   // against the viewport, and Radix's pointer grace polygon (the diagonal
   // safe area between trigger and content) works over real geometry.
   return (
-    <DropdownMenuPortal>
+    <DropdownMenuPortal container={menuLayer()}>
       <DropdownMenuSubContent
         sideOffset={4}
         collisionPadding={8}
