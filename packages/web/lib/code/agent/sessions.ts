@@ -114,18 +114,25 @@ function leafPaths(node: unknown): string[] {
 }
 
 /** The conversation sharing a stage with a Files pane: the active tab's when it
- *  holds one, else any tab's. Null when Files is alone on its tab. */
-export function besideSessionId(tabs: readonly StageTabLike[], activeTabId: string | null, currentSessionId: string | null): string | null {
+ *  holds one, else any tab's. On a stage with several conversations, the one
+ *  the Files pane was opened from (`openedFrom`, lib/filesPane) while it is
+ *  still there, else the first. Null when Files is alone on its tab. */
+export function besideSessionId(
+  tabs: readonly StageTabLike[],
+  activeTabId: string | null,
+  currentSessionId: string | null,
+  openedFrom?: (tabId: string) => string | null,
+): string | null {
   const ordered = [...tabs].sort((a, b) => Number(b.id === activeTabId) - Number(a.id === activeTabId));
   for (const tab of ordered) {
     const paths = leafPaths(tab.layout);
     if (paths.length < 2 || !paths.some(isFilesPath)) continue;
-    for (const p of paths) {
-      if (isFilesPath(p)) continue;
-      // Only the focused conversation of THIS window is the bare inbox's.
-      const id = sessionOfPanePath(p, tab.id === activeTabId ? currentSessionId : null);
-      if (id) return id;
-    }
+    // Only the focused conversation of THIS window is the bare inbox's.
+    const ids = paths.filter((p) => !isFilesPath(p)).map((p) => sessionOfPanePath(p, tab.id === activeTabId ? currentSessionId : null));
+    const opener = openedFrom?.(tab.id);
+    if (opener && ids.includes(opener)) return opener;
+    const id = ids.find((x): x is string => !!x);
+    if (id) return id;
   }
   return null;
 }
