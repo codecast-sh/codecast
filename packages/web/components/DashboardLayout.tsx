@@ -1582,7 +1582,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
       <ShellOverlays />
       {/* Last in the shell on purpose: the desktop app lets the later of
           overlapping drag/no-drag areas win (ZenBarPeek's file comment). */}
-      {zenBar && <ZenTopEdge onEnter={zenPeek.onEdgeEnter} onLeave={zenPeek.onEdgeLeave} />}
+      {zenBar && <ZenTopEdge open={zenPeek.open} onEnter={zenPeek.onEdgeEnter} onLeave={zenPeek.onEdgeLeave} />}
     </div>
   );
 }
