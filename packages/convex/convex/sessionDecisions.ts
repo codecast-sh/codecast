@@ -22,7 +22,8 @@ import { canAccessConversation, canAccessTask, computeWorkspaceKey } from "./lib
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
-import { pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, advisoryAnswerOpen, isHostedAgentType } from "@codecast/shared/contracts";
+import { pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, advisoryAnswerOpen, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
+import { answerChangeable } from "@codecast/shared/contracts";
 import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
 import { nextShortId } from "./counters";
@@ -41,7 +42,10 @@ import { noticeAreaOwner, routeByArea } from "./decisionRouting";
 import { settleAreasCard } from "./decisionAreas";
 export { syncDecisionInbox };
 import { artifactUrl } from "./lib/artifactRules";
-import { humanStarterUser, listSessionOwnerIds } from "./sessionOwners";
+import { humanStarterUser, listSessionOwnerIds, listSessionPartyIds, sessionOwnerRow } from "./sessionOwners";
+import { overlayViewerTriage } from "./lib/viewerTriage";
+import { buildLadder, workspaceAdmins, type Hop } from "./lib/roleLadder";
+export { buildLadder, workspaceAdmins };
 import { resolveAskedPeople } from "./lib/decisionAudience";
 import { learnFromCardGate } from "./lineLearn";
 import { settleCardWaiting } from "./lineNotices";
@@ -54,7 +58,9 @@ import { proposalAnswersError } from "@codecast/shared/contracts/expectations";
 import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
 import { reopenTaskWaits, scheduleDecisionSettle } from "./taskWaits";
 import { currentDecisions, decisionSuperseded, newLineMemo, type LineMemo } from "./lib/superseded";
+import { endRunFields } from "./lib/runEnd";
 import { CARD_GATE_NODE_ID, validateChangeCard, type ChangeCard } from "@codecast/shared/contracts/changeCard";
+import { approvalCardRefusal, approvalStampFor, settleCardApproval } from "./lib/changeApprovalRows";
 
 export const optionValidator = v.object({
   label: v.string(),
@@ -188,7 +194,6 @@ export async function joinStack(
 // (a standing session; that field may not exist yet on every deployment).
 export { roleOfConversation } from "./lib/actor";
 
-type Hop = { role_id: Id<"org_roles">; recommendation?: number; note?: string; at: number; passed_at?: number };
 
 // A decision's options rewritten (a re-ask, cast decide edit): what names an
 // option by position follows it by its words. A role's recommendation moves to
@@ -256,36 +261,6 @@ async function carriedHops(ctx: Ctx, conversationId: Id<"conversations">, taskId
   });
 }
 
-// The ladder (D2): the roles from the asker up to the first person. A paused
-// or retired role is recorded as a skipped hop so the card can show the gap;
-// only active roles may recommend, and only the first is told (routeFor).
-export async function buildLadder(
-  ctx: Ctx,
-  startRole: Doc<"org_roles"> | null,
-  now: number,
-): Promise<{ hops: Hop[]; firstPersonId?: Id<"users">; activeRoles: Doc<"org_roles">[] }> {
-  const hops: Hop[] = [];
-  const activeRoles: Doc<"org_roles">[] = [];
-  const seen = new Set<string>();
-  let cur = startRole;
-  let firstPersonId: Id<"users"> | undefined;
-  while (cur && !seen.has(cur._id) && seen.size < 32) {
-    seen.add(cur._id);
-    if (cur.status === "active") {
-      hops.push({ role_id: cur._id, at: now });
-      activeRoles.push(cur);
-    } else {
-      hops.push({ role_id: cur._id, note: `skipped: ${cur.status}`, at: now });
-    }
-    if (cur.reports_to.kind === "user") {
-      firstPersonId = cur.reports_to.user_id;
-      break;
-    }
-    cur = await ctx.db.get(cur.reports_to.role_id);
-  }
-  return { hops, firstPersonId, activeRoles };
-}
-
 // The people a decision is visible to — whose question stack it sits on.
 // The session's owners, never the runner (conversations.user_id). Assignment
 // is how a question moves; including the runner kept it on the previous
@@ -298,7 +273,7 @@ export async function buildLadder(
 // manager sees questions from work that reports to them, and the person a
 // lead's role reports to, who may not be the host its seat runs on.
 export async function peopleFor(ctx: Ctx, conversation: any, firstPersonId?: Id<"users">): Promise<Id<"users">[]> {
-  const owners = await listSessionOwnerIds(ctx, conversation._id);
+  const owners = await listSessionPartyIds(ctx, conversation._id);
   // The join table is canonical. A stale owner_user_id cache (the runner
   // after the seat was assigned away) must not keep questions on that person.
   const ids: Id<"users">[] = [...owners];
@@ -314,7 +289,8 @@ export async function peopleFor(ctx: Ctx, conversation: any, firstPersonId?: Id<
 // starts at its role. A standing session's starts at its parent, never at the
 // role that asked: a lead that reports to a person has no role above it and
 // its people are its owners and that person; a sub-lead's people are its
-// owners alone, and its parent role reads it first. `hears` is the one role
+// owners and the person its line ends at (never the seat's starter), and its
+// parent role reads it first. `hears` is the one role
 // told about the decision, the first on the ladder, when it can be told
 // (reachableRole). While a role hears, the decision enters no person's queue:
 // the role answers it under a grant, or hands it up (handUp): it recommends,
@@ -356,7 +332,12 @@ async function routeForSession(ctx: Ctx, conversation: any, now: number, task?: 
   const parent = conversation.standing_role_id ? role?.reports_to : undefined;
   const first = parent ? (parent.kind === "role" ? await ctx.db.get(parent.role_id) : null) : role;
   const ladder = await buildLadder(ctx, first, now);
-  const people = await peopleFor(ctx, conversation, parent ? (parent.kind === "user" ? parent.user_id : undefined) : ladder.firstPersonId);
+  // A sub-lead's seat has no person owner (org-staffing.md S28): the person
+  // its line ends at answers, never whoever happened to start the seat. A
+  // line that ends at no person falls to the project lead or the admins below.
+  const people = parent?.kind === "role"
+    ? (Array.from(new Set([...(await listSessionOwnerIds(ctx, conversation._id)), ...(ladder.firstPersonId ? [ladder.firstPersonId] : [])].map(String))) as Id<"users">[])
+    : await peopleFor(ctx, conversation, parent?.kind === "user" ? parent.user_id : ladder.firstPersonId);
   const hears = first && (await reachableRole(ctx, first._id)) ? first : null;
   if (people.length > 0) return { role, ladder, people, hears };
   const lead = await projectLeadRole(ctx, task);
@@ -379,17 +360,6 @@ export async function routeToRole(ctx: Ctx, role: Doc<"org_roles">, now: number)
   return { ladder, people, hears: (await reachableRole(ctx, role._id)) ? role : null };
 }
 
-async function workspaceAdmins(ctx: Ctx, teamId: Id<"teams"> | undefined): Promise<Id<"users">[]> {
-  if (!teamId) return [];
-  const members = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect();
-  const admins: Id<"users">[] = [];
-  for (const m of members) {
-    if (m.role !== "admin") continue;
-    const u = await ctx.db.get(m.user_id);
-    if (u && !u.is_bot) admins.push(m.user_id);
-  }
-  return admins;
-}
 
 // Recompute people, inbox rows and holder for every open decision on this
 // session. Called after ownership changes so the question stack follows
@@ -420,6 +390,9 @@ export async function reroutePendingDecisionsForConversation(
 
 /** One open decision routed again from its asking session: its people, inbox rows, ladder and holder. */
 export async function rerouteRow(ctx: Ctx, conversation: any, row: DecisionRow, now: number): Promise<void> {
+  // An approval card is its people's (changeApprovalCards), never its session's: moving it would ask people whose
+  // answer cannot count.
+  if ((row as any).approval_card) return;
   const task = row.task_id ? await ctx.db.get(row.task_id) : null;
   // A proposal's decision asked by another session keeps routing as the station that proposed it.
   const proposal = await ctx.db.query("expectation_proposals").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).first();
@@ -427,14 +400,17 @@ export async function rerouteRow(ctx: Ctx, conversation: any, row: DecisionRow, 
   const { role, people: chain, hears, ladder, trial } = await routeFor(ctx, conversation, now, task, asStation);
   // Shared out by area (decisionRouting.ts): its owner keeps it while they still cover its project.
   const kept = row.holder?.kind === "user" ? (row.holder.id as Id<"users">) : row.asked_user_ids?.[0];
-  const areaOwner = await routeByArea(ctx, { conversation, task, role, category: row.category ?? "unknown", team_id: row.team_id, addressed: !!row.addressed, trial: trial ?? (row.trial ? "owner" : null), workflow_run_id: row.workflow_run_id, keep: kept, now });
+  const areaOwner = await routeByArea(ctx, { conversation, task, category: row.category ?? "unknown", team_id: row.team_id, addressed: !!row.addressed, trial: trial ?? (row.trial ? "owner" : null), charted: !!role || ladder.hops.length > 0 || !!row.hops?.length, workflow_run_id: row.workflow_run_id, keep: kept, now });
   const people = areaOwner ? [areaOwner] : chain;
   // A row asked with no ladder takes the one it now climbs, and its first
   // role hears; a row that has one keeps it and the recommendations on it.
   const climbs = !row.hops?.length && ladder.hops.length > 0;
+  // A card some person's queue already held was handed up (or never heard):
+  // it stays in the queue of whoever it moves to, never in nobody's.
+  const queued = !!(await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).first());
   await ctx.db.patch(row._id, { asked_user_ids: people, ...(climbs ? { hops: ladder.hops } : {}) });
   const woken = climbs ? await tellHearingRole(ctx, hears, row, now) : [];
-  await syncDecisionInbox(ctx, row._id, people, now, trial !== "owner" && (!hears || (climbs && woken.length === 0)));
+  await syncDecisionInbox(ctx, row._id, people, now, trial !== "owner" && (queued || !hears || (climbs && woken.length === 0)));
   const updated = await ctx.db.get(row._id);
   if (updated) await refreshHolder(ctx, updated, now);
 }
@@ -480,6 +456,36 @@ export const rerouteDecisionsHeldByAgents = internalMutation({
     }
     return { held, conversations: conversations.size, dry_run: !!args.dry_run };
   },
+});
+
+// Repair for decisions routed before the org chart came first (ct-99776):
+// every open decision whose session sits on the org chart, and whose people
+// differ from the ones its line names now, is routed again. Decisions a person
+// passed or addressed, a trial's, and a role's under a grant stay put.
+export async function rerouteChartedDecisionsCore(ctx: Ctx, dryRun: boolean, now: number): Promise<{ moved: string[]; dry_run: boolean }> {
+  const open: DecisionRow[] = await ctx.db
+    .query("session_decisions")
+    .withIndex("by_status_created", (q: any) => q.eq("status", "pending"))
+    .collect();
+  const moved: string[] = [];
+  for (const row of open) {
+    if (row.passed_to || row.addressed || row.trial || row.holder?.kind === "role") continue;
+    const conversation = await ctx.db.get(row.conversation_id);
+    if (!conversation) continue;
+    const task = row.task_id ? await ctx.db.get(row.task_id) : null;
+    const { role, people, ladder, trial } = await routeFor(ctx, conversation, now, task);
+    if (trial || (!role && !ladder.hops.length && !row.hops?.length)) continue;
+    const key = (ids: unknown[]) => ids.map(String).sort().join(",");
+    if (key(row.asked_user_ids ?? []) === key(people)) continue;
+    moved.push(row.short_id ?? String(row._id));
+    if (!dryRun) await rerouteRow(ctx, conversation, row, now);
+  }
+  return { moved, dry_run: dryRun };
+}
+
+export const rerouteChartedDecisions = internalMutation({
+  args: { dry_run: v.optional(v.boolean()) },
+  handler: (ctx, args) => rerouteChartedDecisionsCore(ctx, !!args.dry_run, Date.now()),
 });
 
 // The scope keys a grant may match for this decision: the asker's role and
@@ -727,7 +733,7 @@ export async function hostedAnswerRefusal(ctx: Ctx, row: { conversation_id?: Id<
 // signed-in person's, whose Approve takes Touch ID (secretApprovalRefusal,
 // which reads the verdict for that). Returns why, or null.
 export async function answerRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, verdict?: Pick<Verdict, "status" | "answer_index">): Promise<string | null> {
-  return (await hostedAnswerRefusal(ctx, row, by)) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await commandRunRefusal(ctx, row as any, by, verdict));
+  return (await hostedAnswerRefusal(ctx, row, by)) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await commandRunRefusal(ctx, row as any, by, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict));
 }
 
 // The one place a decision is resolved, for every path (web resolve, CLI
@@ -808,7 +814,7 @@ async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, now: 
   if (!run || run.status !== "paused") return false;
   if (String(run.gate_decision_id ?? "") !== String(row._id)) return false;
   if (verdict.status !== "answered") {
-    await ctx.db.patch(run._id, { status: "failed", fail_reason: "gate dismissed", updated_at: now });
+    await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: "gate dismissed", updated_at: now });
     return true;
   }
   const key: string | undefined = verdict.answer_index !== undefined ? run.gate_choices?.[verdict.answer_index]?.key : undefined;
@@ -841,6 +847,8 @@ async function settleResolution(ctx: Ctx, row: DecisionRow, verdict: Verdict, by
   await settleAreasCard(ctx, row, verdict, by, now);
   // A Vault Ask first read's decision grants or denies that session (vault.md).
   await settleSecretApproval(ctx, row, verdict, by, now);
+  // A person's Ship on a run's card approves its change; a Revise or Drop revokes the run's approvals (changeApprovals.ts).
+  await settleCardApproval(ctx as any, row as any, verdict, by, now);
   // Tasks waiting on this decision settle (task-graph.md TG2).
   await scheduleDecisionSettle(ctx as any, row, by);
   // A dismissal delivers no message, so a hosted turn parked on this
@@ -930,15 +938,13 @@ export async function settleClientResolution(
   presence?: string,
 ) {
   if (patch.status !== "answered" && patch.status !== "dismissed") return;
-  // A person changing an advisory answer (advisoryAnswerOpen): the client sent
+  // A person changing a settled answer (answerChangeable): the client sent
   // the new answer into the session, and the side effects already ran when
-  // the row first settled, so the row only learns who answered last, and the
+  // the row first settled, so the row records the answer it replaced and who
+  // answered last, a role's granted answer is scored as an override, and the
   // waits it met carry the new answer (taskWaits.restateAnswer).
   if (row.status !== "pending") {
-    if (patch.status === "answered" && advisoryAnswerOpen(row)) {
-      await ctx.db.patch(row._id, { answered_by: { kind: "user", id: String(userId) }, resolved_by: userId, resolved_at: now });
-      await scheduleDecisionSettle(ctx as any, row, { user_id: userId });
-    }
+    if (patch.status === "answered" && answerChangeable(row)) await recordChangedAnswer(ctx, row, patch, userId, now);
     return;
   }
   const verdict: Verdict = {
@@ -953,16 +959,55 @@ export async function settleClientResolution(
   if (row.workflow_run_id && !consumed) await deliverAnswer(ctx, row, verdict, by);
 }
 
+async function recordChangedAnswer(ctx: Ctx, row: DecisionRow, patch: { answer_index?: number; answer_text?: string; answer_json?: any }, userId: Id<"users">, now: number) {
+  const replaced = {
+    status: row.status,
+    ...(row.answer_index !== undefined ? { answer_index: row.answer_index } : {}),
+    ...(row.answer_text !== undefined ? { answer_text: row.answer_text } : {}),
+    ...(row.answer_json !== undefined ? { answer_json: row.answer_json } : {}),
+    ...(row.answered_by ? { answered_by: row.answered_by } : {}),
+    ...(row.resolved_at !== undefined ? { resolved_at: row.resolved_at } : {}),
+    replaced_at: now,
+    replaced_by: userId,
+  };
+  await ctx.db.patch(row._id, {
+    answer_history: [...((row as any).answer_history ?? []), replaced],
+    answered_by: { kind: "user", id: String(userId) },
+    resolved_by: userId,
+    resolved_at: now,
+    grant_id: undefined,
+  });
+  const by: AnsweredBy = { kind: "user", id: String(userId), user_id: userId };
+  const verdict: Verdict = { status: "answered", answer_index: patch.answer_index, answer_text: patch.answer_text, answer_json: patch.answer_json };
+  if (row.answered_by?.kind === "role" && row.grant_id) {
+    await scoreOverride(ctx, { ...row, reopened_from: { grant_id: row.grant_id, answer_index: row.answer_index, at: now } }, verdict, by, now);
+  }
+  await noticeAnsweredForPeople(ctx, row, verdict, by);
+  await scheduleDecisionSettle(ctx as any, row, { user_id: userId });
+}
+
+// Why a changeable-looking answer may not change after all (answerChangeable
+// reads row facts only): an expectations proposal its answer already applied
+// or dropped. A row the rule itself locks is left to guardClientResolution,
+// which drops the patch silently as a lost race.
+export async function answerChangeRefusal(ctx: Ctx, row: DecisionRow, revision: unknown): Promise<string | null> {
+  if (row.status === "pending" || !answerChangeable(row) || revision !== ((row as any).answer_revision ?? 0) + 1) return null;
+  const proposal = await ctx.db.query("expectation_proposals").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).first();
+  return proposal ? "This answer already settled its expectations proposal and cannot change" : null;
+}
+
 // The dispatch rail's pending guard (first writer wins on every rail): a
 // resolution patch on a row that is no longer pending is dropped whole, so a
 // web answer cannot overwrite what a role already wrote. The one exception is
-// a new answer on an advisory ask (advisoryAnswerOpen): the agent went ahead
-// on its default, and a person may still change its course.
+// a person's new answer on a settled decision that only told its agent what
+// to do (answerChangeable), sent as a change: it names the next
+// answer_revision, so an answer sent while the row looked pending (a lost
+// race) or a second change racing the first is still dropped.
 // Pure, so it is unit tested without the dispatch mutation.
-const RESOLUTION_FIELDS = ["status", "answer_index", "answer_text", "answer_json", "resolved_at"];
-export function guardClientResolution(doc: { status?: string; blocking?: boolean; workflow_run_id?: unknown; answered_by?: { kind: string } | null }, safe: Record<string, any>): Record<string, any> {
+const RESOLUTION_FIELDS = ["status", "answer_index", "answer_text", "answer_json", "resolved_at", "answer_revision"];
+export function guardClientResolution(doc: { status?: string; blocking?: boolean; workflow_run_id?: unknown; answered_by?: { kind: string } | null; answer_revision?: number }, safe: Record<string, any>): Record<string, any> {
   if (doc.status === "pending") return safe;
-  if (safe.status === "answered" && advisoryAnswerOpen(doc as any)) return safe;
+  if (safe.status === "answered" && answerChangeable(doc as any) && safe.answer_revision === (doc.answer_revision ?? 0) + 1) return safe;
   return RESOLUTION_FIELDS.some((f) => f in safe) ? {} : safe;
 }
 
@@ -1233,7 +1278,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   const teamTask = task ?? (existing?.task_id ? await ctx.db.get(existing.task_id) : null);
   const team_id = decisionTeamOf(conversation, teamTask);
   // Shared out by area (decisionRouting.ts): the member covering its project owns it; no match keeps the chain's people.
-  const areaOwner = await routeByArea(ctx, { conversation, task, role, category, team_id, addressed: !!addressed, trial: routed.trial, workflow_run_id: args.workflow_run_id, keep: existing?.asked_user_ids?.[0], now });
+  const areaOwner = await routeByArea(ctx, { conversation, task, category, team_id, addressed: !!addressed, trial: routed.trial, charted: !!routed.role || routed.ladder.hops.length > 0, workflow_run_id: args.workflow_run_id, keep: existing?.asked_user_ids?.[0], now });
   const people = areaOwner ? [areaOwner] : routedPeople;
   if (existing) {
     // A question a person gave to a teammate or escalated (decisionHandoff.ts) stays theirs when it is asked again.
@@ -1261,7 +1306,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       asked_user_ids: given ?? people,
       ...(docId ? { doc_id: docId } : {}),
       ...(task ? { task_id: task._id, station: args.station ?? task.status_id ?? task.status } : {}),
-      ...(args.workflow_run_id ? { workflow_run_id: args.workflow_run_id, gate_node_id: args.gate_node_id } : {}),
+      ...(args.workflow_run_id ? { workflow_run_id: args.workflow_run_id, gate_node_id: args.gate_node_id, ...(await approvalStampFor(ctx, args.workflow_run_id)) } : {}),
       ...joined,
       ...(trialProject ? { trial: true, hops: ladder.hops } : {}),
       team_id,
@@ -1320,6 +1365,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     stack_joined_at: stack ? now : undefined,
     workflow_run_id: args.workflow_run_id,
     gate_node_id: args.gate_node_id,
+    ...(await approvalStampFor(ctx, args.workflow_run_id)),
     holder,
     holder_key,
     asked_user_ids: people,
@@ -1583,7 +1629,7 @@ export async function withdrawCore(ctx: Ctx, row: DecisionRow, now: number, via?
   if (row.workflow_run_id) {
     const run = await ctx.db.get(row.workflow_run_id);
     if (run && run.status === "paused" && String(run.gate_decision_id ?? "") === String(row._id)) {
-      await ctx.db.patch(run._id, { status: "failed", fail_reason: opts?.presentAgain ? GATE_PRESENT_AGAIN : "gate withdrawn", updated_at: now });
+      await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: opts?.presentAgain ? GATE_PRESENT_AGAIN : "gate withdrawn", updated_at: now });
     }
   }
   // The same settle every resolution takes (the-line.md L4): inbox rows
@@ -1711,7 +1757,9 @@ export async function listForSessionCore(
     // `cast decide ls --mine` (the-line.md L10): every pending decision the
     // caller holds, from the same read the web queue uses, oldest first so
     // the list reads as the queue does.
-    rows = (await listForUserCore(ctx, auth.userId, Date.now())).filter((r) => r.status === "pending");
+    const ended = new Map<string, Promise<boolean>>();
+    rows = [];
+    for (const r of await listForUserCore(ctx, auth.userId, Date.now())) if (r.status === "pending" && !(await askerEnded(ctx, auth.userId, r, ended))) rows.push(r);
     rows.sort((a, b) => a.created_at - b.created_at);
     return { decisions: rows.map((r) => cliRowShape(r, own(r))) };
   }
@@ -2023,6 +2071,9 @@ export async function answerCore(
   if (refusal) return { error: refusal };
   const verdict = normalizeVerdict(row, { status: "answered", answer_index: args.answer_index, answer_json: args.answer_json, answer_text: args.answer_text });
   if ("error" in verdict) return verdict;
+  // An approval card's refusal turns on the answer (an author's Approve): refused before anything closes it.
+  const cardRefusal = await approvalCardRefusal(ctx, row as any, by, verdict);
+  if (cardRefusal) return { error: cardRefusal };
   const result = await finalizeAnswer(ctx, row, verdict, by, { deliver: true, now });
   return { id: row._id, short_id: row.short_id, ...result, answered_by: { kind: by.kind, id: by.id, ...(by.via ? { via: by.via } : {}) } };
 }
@@ -2300,6 +2351,7 @@ function answerBubbleShape(row: Doc<"session_decisions">) {
     report_slug: row.report_slug,
     card: row.card,
     run: row.run,
+    touch_id: row.touch_id,
     doc_id: row.doc_id,
     blocking: row.blocking,
     default_option: row.default_option,
@@ -2580,7 +2632,7 @@ export const listForUser = query({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
-    return decisionRowsForViewer(ctx, await listForUserCore(ctx, userId, Date.now()), () => true);
+    return decisionRowsForViewer(ctx, userId, await listForUserCore(ctx, userId, Date.now()), () => true);
   },
 });
 
@@ -2607,9 +2659,10 @@ const OPEN_PROBLEM_STATUSES = ["backlog", "open", "in_progress", "in_review"] as
  * currentDecisions): each check reads the run, its problem and its workflow
  * per row, so a feed runs it once.
  */
-export async function decisionRowsForViewer(ctx: Ctx, given: DecisionRow[], inQueue: (row: DecisionRow) => boolean | Promise<boolean>, extra: Record<string, unknown> = {}) {
+export async function decisionRowsForViewer(ctx: Ctx, viewerId: Id<"users">, given: DecisionRow[], inQueue: (row: DecisionRow) => boolean | Promise<boolean>, extra: Record<string, unknown> = {}) {
   const rows = await withDecisionFacts(ctx, given);
   const severity = new Map<string, number | null>();
+  const ended = new Map<string, Promise<boolean>>();
   const out = [];
   for (const r of rows) {
     let worst: number | null = null;
@@ -2622,9 +2675,47 @@ export async function decisionRowsForViewer(ctx: Ctx, given: DecisionRow[], inQu
       }
       worst = severity.get(key) ?? null;
     }
-    out.push({ ...r, ...extra, passed_to: r.passed_to ? { by: r.passed_to.by, id: r.passed_to.id, kind: r.passed_to.kind, ...(r.passed_to.note ? { note: r.passed_to.note } : {}) } : null, in_queue: await inQueue(r), problem_severity: worst });
+    // A row the viewer's queue holds but for its session having ended says so (`asker_ended`), so the queue feed,
+    // which sent it, still answers for it in the web's prune and lets it go once it leaves the viewer's list.
+    const queued = await inQueue(r);
+    const askerGone = queued && (await askerEnded(ctx, viewerId, r, ended));
+    out.push({ ...r, ...extra, passed_to: r.passed_to ? { by: r.passed_to.by, id: r.passed_to.id, kind: r.passed_to.kind, ...(r.passed_to.note ? { note: r.passed_to.note } : {}) } : null, in_queue: queued && !askerGone, ...(askerGone ? { asker_ended: true } : {}), problem_severity: worst });
   }
   return out;
+}
+
+/**
+ * Whether an open decision is the session's own question and that session reads as Closed in `viewerId`'s inbox,
+ * exactly as the inbox reads it (conversations stampInboxViewerFields): the row its people share, with a team
+ * session's stamps replaced by the viewer's own triage; a viewer who is neither its author nor an owner never has it
+ * closed. A Close counts, never a kill (shared isClosedSession), which a run's stations get when they finish. Such a
+ * decision leaves that person's queues but stays answerable from its page and its session; an answer enters the
+ * session as a person's message, which reopens it (pendingMessages enqueue), and a reopened session's decisions come
+ * back to the queue.
+ *
+ * Only the session's own ask counts (sessionOwnAsk). A run's gate belongs to the run, a problem's or card's question to
+ * the work it names, and a card the server posts (a merge approval, the team's areas) is set down in whichever session
+ * was handy: each waits on its answer whatever became of the session it sits in.
+ */
+export function askerEnded(ctx: Ctx, viewerId: Id<"users">, row: Pick<DecisionRow, "status" | "conversation_id" | "workflow_run_id" | "task_id" | "card" | "approval_card" | "asked_message_count">, memo: Map<string, Promise<boolean>> = new Map()): Promise<boolean> {
+  if (row.status !== "pending" || !sessionOwnAsk(row)) return Promise.resolve(false);
+  const key = String(row.conversation_id);
+  if (!memo.has(key)) memo.set(key, (async () => {
+    const conv: Doc<"conversations"> | null = await ctx.db.get(row.conversation_id);
+    if (!conv) return false;
+    const mine = await sessionOwnerRow(ctx, conv._id, viewerId, conv);
+    if (String(conv.user_id) !== String(viewerId) && !mine) return false;
+    const seen: any = { ...conv };
+    if (mine?.team_id) overlayViewerTriage(seen, mine.triage);
+    return isClosedSession(seen);
+  })());
+  return memo.get(key)!;
+}
+
+/** A question the session asked of its own accord (`ask`, which alone stamps `asked_message_count`), about no run,
+ *  problem or card. */
+function sessionOwnAsk(row: Pick<DecisionRow, "workflow_run_id" | "task_id" | "card" | "approval_card" | "asked_message_count">): boolean {
+  return row.asked_message_count !== undefined && !row.workflow_run_id && !row.task_id && !row.card && !row.approval_card;
 }
 
 /** Whether a decision sits in the viewer's own queue: an inbox row of theirs, or (an older row) they asked it. */
@@ -2691,7 +2782,7 @@ export const listOpenForLines = query({
         take(d);
       }
       const standing = await withLiveSession(ctx, await currentDecisions(ctx, rows));
-      out.push(...(await decisionRowsForViewer(ctx, standing, (r) => inViewerQueue(ctx, r, userId), { line_workspace: workspace })));
+      out.push(...(await decisionRowsForViewer(ctx, userId, standing, (r) => inViewerQueue(ctx, r, userId), { line_workspace: workspace })));
     }
     return out;
   },

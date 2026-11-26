@@ -250,6 +250,7 @@ export const LOCAL_ONLY_UNDO_KEYS: Record<string, string> = {
   anchors: "Written only by setAnchorCleanChat, which re-sends the seat its opening and is never undoable.",
   capabilityBindings: "Written only by bindCapability, a create; creates are never undoable.",
   checkouts: "Written only by askCheckout, which sends a message or files a finding and is never undoable.",
+  deployProductions: "Written only by pauseProduction, liftProductionPause and rollbackProduction, which stop, start or roll back production and are never undoable.",
   decisionStacks:
     "Written by reorderStack and setStackPolicy, whose specs carry an inverse naming the prior order or policy; removeFromStack and the stack creates are never undoable.",
   handledDecisions:
@@ -263,7 +264,8 @@ export const LOCAL_ONLY_UNDO_KEYS: Record<string, string> = {
   projectUpdates:
     "Written by editProjectUpdate, whose spec carries an inverse with the prior body; posts, comments and deletes are never undoable.",
   sessionReads: "Read state; never undoable.",
-  trialCards: "Written only by trialAnswer, which moves a paused trial run on, and trialReask, which has its machine ask it again; like answerDecision, never undoable.",
+  sessionNotify: "Written only by setSessionNotify, a setting changed back in the same menu; never undoable.",
+  trialCards: "Written only by trialAnswer, which moves a paused trial run on, trialReask, which has its machine ask it again, and trialReaskRefused, which takes a refused re-ask's stamp back; like answerDecision, never undoable.",
   trialRuns: "Written only by trialRerun, which starts a new run, and trialClose, which closes the problem for everyone watching; never undoable.",
   weeklyCards: "Written only by setWeeklyCardOptions, a setting, and setObjectShareLink, a sharing change; neither is undoable.",
   mods: "Written only by setModEnabled and setModLocalDevice, settings; never undoable.",
@@ -285,7 +287,7 @@ export const LOCAL_ONLY_UNDO_KEYS: Record<string, string> = {
   agentDefinitions: "Written only by deletes, which are never undoable.",
   teamKitItems: "Written only by shareToKit, a publish that creates the item, and removeKitItem, which uninstalls it on every machine; both never undoable.",
   agentChains: "Written only by deletes, which are never undoable.",
-  secrets: "Written by updateSecretMeta, whose spec carries an inverse naming the prior fields; the create stub, removeSecret and setSecretAskFirst (its off direction goes through a confirm) are never undoable.",
+  secrets: "Written by updateSecretMeta, whose spec carries an inverse naming the prior fields; the create stub, removeSecret, setSecretAskFirst and setSecretTouchId (their off direction goes through a confirm) are never undoable.",
   issueSyncSources: "Integration settings (add, update, remove a source); settings are never undoable.",
   notifications: "Read state (mark read, mark all read); never undoable.",
   callRooms: "Live call controls (lock, transcription, recording) act on a call in progress; never undoable.",
@@ -303,6 +305,7 @@ export const LOCAL_ONLY_UNDO_KEYS: Record<string, string> = {
   bookmarks: "toggleBookmark's spec carries an inverse (the same toggle), which reaches the server as the toggle itself.",
   mcpConnections: "Written only by disconnectAgent, which revokes an outside agent's access (a delete); never undoable.",
   permissionRules: "Written only by addPermissionRule, a create, and removePermissionRule, a delete; never undoable.",
+  sessionOwners: "Written only by applySessionOwners (people_ids, role, parent_session), whose spec carries an inverse: the change that puts the owners back; a released parent has none.",
   sessionGoals:
     "Written only by setSessionGoal, pauseSessionGoal, resumeSessionGoal and clearSessionGoal, which steer an agent working toward the goal; machine control, never undoable.",
   pendingPermissions: "Written only by resolvePermission, an answer the agent acts on at once; never undoable.",
