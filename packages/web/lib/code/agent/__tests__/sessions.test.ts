@@ -62,6 +62,13 @@ describe("besideSessionId", () => {
     expect(besideSessionId(tabs, "t1", "focused")).toBe("other");
   });
 
+  it("with two conversations beside Files, the one Files was opened from wins while it is there", () => {
+    const tabs = [{ id: "t1", path: "/files", layout: split("/conversation/first", "/files", "/conversation/second") }];
+    expect(besideSessionId(tabs, "t1", null)).toBe("first");
+    expect(besideSessionId(tabs, "t1", null, () => "second")).toBe("second");
+    expect(besideSessionId(tabs, "t1", null, () => "closed")).toBe("first");
+  });
+
   it("Files alone, or a split without Files, links nothing", () => {
     expect(besideSessionId([{ id: "t", path: "/files", layout: { type: "leaf", path: "/files" } }], "t", "x")).toBeNull();
     expect(besideSessionId([{ id: "t", path: "/x", layout: split("/conversation/a", "/tasks") }], "t", null)).toBeNull();

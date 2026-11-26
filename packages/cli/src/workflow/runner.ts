@@ -31,7 +31,7 @@ import { c } from "../colors.js";
 import { cliFetch } from "../cliHttp.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
 import { RUN_CONVERSATION_ENV } from "../sessionIdentity.js";
-import { behindWords, frozenChangeContext } from "./flowChangeFile.js";
+import { behindWords, frozenChangeContext, heldWords } from "./flowChangeFile.js";
 import { webBaseUrl } from "../config/readLocalConfig.js";
 import { checkoutChangeOf, failureExcerpt, findingRoots, gateAnswerMessage, runEndMessage, runWorktreePath, sentBackWords, subjectOf, writerBrief, writersNamed, type Subject, type Writer } from "./subjectStation.js";
 import { notLiveYet, startSubjectParker, subjectOtherWork, subjectRow, subjectSettled, type SubjectParker } from "./subjectPark.js";
@@ -455,9 +455,10 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
   }
   // A subject someone stopped (or the run retired after an earlier land) still holds the change: the brief restarts it.
   if (row.is_killed) console.log(`  ${c.yellow}${subject.shortId} was stopped; the brief restarts it to work on this${c.reset}`);
-  const brief = expandAgentPrompt(node.prompt ?? "", graph, context).trim();
+  const brief = withHeld(expandAgentPrompt(node.prompt ?? "", graph, context).trim(), context);
   // Quiet: a subject stashed out of sight while the run went on stays there; it surfaces itself if it pins blocked.
   if (!options.runSession) console.log(`${c.dim}  this run has no session of its own, so the brief to ${subject.shortId} cannot go quietly: it brings it back to the inbox${c.reset}`);
+  await recordBriefTree(cwd, context);
   // Taken before the send: only a pin the session sets after this can be its answer (waitOnStation).
   const sentAt = Date.now();
   const sent = await sendToSubject(options, subject, brief, subjectSendKey(options, context, node.id), true);
@@ -479,13 +480,14 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
   if (outcome !== "success") return outcome;
   try {
     const { refreezeSessionChange } = await import("./flowChange.js");
-    const { change, moved } = await refreezeSessionChange(cwd, context["run_dir"], await runWorktreePath(cwd, context["worktree"]));
+    const { change, moved, held } = await refreezeSessionChange(cwd, context["run_dir"], await runWorktreePath(cwd, context["worktree"]));
     Object.assign(context, frozenChangeContext(context["run_dir"]));
+    const heldNote = noteHeld(context, held);
     // Nothing is left to check or land: the run ends done here (runNodeLoop).
     if (change.landed) context["change_landed"] = change.landed;
     const said = (change.landed ? `the session's change is already on upstream at ${change.landed.slice(0, 10)}: nothing is left to land`
       : moved ? `froze the session's change again at ${change.tip.slice(0, 10)} (${change.paths.length} file${change.paths.length === 1 ? "" : "s"})`
-      : "the session's change is as it was: the stage runs again on the same change") + (behindWords(change) ? `; ${behindWords(change)}` : "");
+      : "the session's change is as it was: the stage runs again on the same change") + (behindWords(change) ? `; ${behindWords(change)}` : "") + (heldNote ? `; ${heldNote}` : "");
     console.log(`  ${c.green}✓${c.reset} ${said}`);
     recordNodeOutput(context, node.id, said);
   } catch (err) {
@@ -518,7 +520,7 @@ function lastSaid(state: WorkflowRunState): string | undefined {
 async function briefWriters(node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>, cwd: string, options: RunOptions, named: Writer[], unclaimed: string[]): Promise<NodeOutcome> {
   const call = (route: string, body: Record<string, unknown>) => cliCall(options, route, body);
   const found = context["stop_reason"] ? ` ${context["stop_stage"] || "The stage"} said: ${context["stop_reason"]}` : "";
-  const brief = expandAgentPrompt(node.prompt ?? "", graph, context).trim();
+  const brief = withHeld(expandAgentPrompt(node.prompt ?? "", graph, context).trim(), context);
   const subject = subjectOf(context);
   // The files nobody's edit names are the subject's to fix or hand on; it may also be a writer.
   let writers: Writer[] = named;
@@ -541,6 +543,7 @@ async function briefWriters(node: WorkflowNode, graph: WorkflowGraph, context: R
     if (!row) return dead(`${w.shortId}, who wrote ${w.files.join(", ") || "none of the named files"}, cannot be read, so nobody can work on what the run found.`);
     rows.push(row);
   }
+  await recordBriefTree(cwd, context);
   const waits: Array<Writer & { sentAtCount: number; sentAt: number; awaitDelivery: true }> = [];
   for (const [i, w] of writers.entries()) {
     const sentAt = Date.now();
@@ -586,13 +589,14 @@ async function briefWriters(node: WorkflowNode, graph: WorkflowGraph, context: R
     const { refreezeSessionChange, inboxRosterVia } = await import("./flowChange.js");
     // Files a writer's shell made after its brief (a lockfile, codegen output) are its fix too.
     const since = Math.min(...waits.map((w) => w.sentAt));
-    const { change, moved } = await refreezeSessionChange(cwd, context["run_dir"], await runWorktreePath(cwd, context["worktree"]), { roster: inboxRosterVia(call), since });
+    const { change, moved, held } = await refreezeSessionChange(cwd, context["run_dir"], await runWorktreePath(cwd, context["worktree"]), { roster: inboxRosterVia(call), since });
     Object.assign(context, frozenChangeContext(context["run_dir"]));
+    const heldNote = noteHeld(context, held);
     // Nothing is left to check or land: the run ends done here (runNodeLoop).
     if (change.landed) context["change_landed"] = change.landed;
     const said = `briefed ${names}; ${change.landed ? `the checkout's change is already on upstream at ${change.landed.slice(0, 10)}: nothing is left to land`
       : moved ? `froze the checkout's change again at ${change.tip.slice(0, 10)} (${change.paths.length} file${change.paths.length === 1 ? "" : "s"})`
-      : "the checkout's change is as it was: the stage runs again on the same change"}${unheard ? `. ${unheard}` : ""}`;
+      : "the checkout's change is as it was: the stage runs again on the same change"}${heldNote ? `; ${heldNote}` : ""}${unheard ? `. ${unheard}` : ""}`;
     console.log(`  ${c.green}✓${c.reset} ${said}`);
     recordNodeOutput(context, node.id, said);
     context[`${node.id}.briefed`] = writers.map((w) => w.shortId).join(" ");
@@ -600,6 +604,27 @@ async function briefWriters(node: WorkflowNode, graph: WorkflowGraph, context: R
     return dead(`Could not freeze the checkout's change again: ${err instanceof Error ? err.message : String(err)}`);
   }
   return "success";
+}
+
+/** Keep what a refreeze held out of the change in the run's context (`carry_held`), for the next brief; returns its words. */
+function noteHeld(context: Record<string, string>, held: Array<{ path: string; why: string }>): string {
+  const words = heldWords(context["run_dir"], held);
+  if (words) context["carry_held"] = words;
+  else delete context["carry_held"];
+  return words;
+}
+
+/** A brief, with what the last refreeze held out of the change, so the session knows where those files went and why. */
+const withHeld = (brief: string, context: Record<string, string>) => (context["carry_held"] ? `${brief}\n\n${context["carry_held"]}` : brief);
+
+/** The run's worktree as a brief finds it (snapshotRunTree): the refreeze carries what the session changes there after. */
+async function recordBriefTree(cwd: string, context: Record<string, string>): Promise<void> {
+  const tree = await runWorktreePath(cwd, context["worktree"]);
+  if (!tree || !context["run_dir"]) return;
+  const { snapshotRunTree } = await import("./flowChange.js");
+  await snapshotRunTree(tree, context["run_dir"]).catch((err: Error) => {
+    console.log(`${c.yellow}  could not record the run's worktree before the brief (${err.message.split("\n")[0]}): the refreeze carries every uncommitted file there${c.reset}`);
+  });
 }
 
 /** What a send of the run to its subject is, as the start of its client_id: the run, and what is sent (a station, an answer, the end). */
@@ -1077,6 +1102,8 @@ async function waitOnStation(
       // A hand of the run's own that pinned blocked waits on a person: the run
       // stops here, whatever its json says: the loop checks this before any edge.
       context["station_blocked"] = node.id;
+      // A subject or writer gets here only killed (a live one waits above): the run ends with no wait open.
+      if (subject) context["station_blocked_killed"] = node.id;
       return "failure";
     }
     if (answersByHandoff) {
@@ -1695,9 +1722,11 @@ async function pinnedElsewhere(options: RunOptions): Promise<boolean> {
  * of those sites (ct-49593). `task_source` names where the prose came from, in the fence an agent reads it in
  * (nodePrompt agentFacingContext): "task ct-N · imported from github acme/api#412".
  */
-export function taskProseVars(task: any): { task_title: string; task_source: string; task_description: string } {
+export function taskProseVars(task: any): { task_title: string; task_name: string; task_source: string; task_description: string } {
   return {
     task_title: inlineForeignText(task.title),
+    // The task's generated short name ("Advisor matching"), empty until the naming pass reaches it.
+    task_name: inlineForeignText(task.short_title || ""),
     task_source: foreignTaskSource(task),
     task_description: capForeignText(escapeForeignControlChars(task.description || ""), FOREIGN_TEXT_CAPS.descriptionChars),
   };
@@ -1843,9 +1872,12 @@ async function queueTaskDecision(options: RunOptions, question: string, note: st
 // reads on its own ("Prove · ct-42") instead of a title drawn from the
 // unattended preamble every station's prompt opens with. A station that
 // presents a decision is the session a person talks the fix over with, and its
-// title shows wherever they meet it (the decision's chat, its page's bar): it
-// is named by the problem, in the problem's own words.
+// title shows wherever they meet it (the inbox's decision card, the decision's
+// chat, its page's bar): it carries the problem's short name, the way a person
+// would say it, and the problem itself only until the task has one.
 export function stationTitle(node: Pick<WorkflowNode, "id" | "label">, context: Record<string, string>, presents = false): string {
+  const name = context["task_name"]?.trim();
+  if (presents && name) return name;
   const problem = context["task_title"]?.replace(/\s+/g, " ").trim();
   if (presents && problem) return problem.length > 100 ? `${problem.slice(0, 99).trimEnd()}…` : problem;
   const subject = context["task_id"] || context["plan_id"] || context["goal"];
@@ -2721,7 +2753,7 @@ async function runNodeLoop(
         ? findFanin(current, graph)
         : resolveHumanGateTarget(current, graph, state.context)
           || resolveNextNode(graph, current, state.context);
-    if (stationBlocked && next) delete state.context["station_blocked"];
+    if (stationBlocked && next) { delete state.context["station_blocked"]; delete state.context["station_blocked_killed"]; }
     // A gate's answer reaches the session the change came from, unless where it routes says it anyway: a station the
     // session does (a Revise note) or a stop (the run's end message). A question back to the reviewer is no answer.
     if (current.type === "human" && outcome !== "failure" && next && next.backend !== "subject" && next.segment_exit !== "stop" && !state.context["human.gate.question"] && state.context["human.gate.label"]) {
@@ -2730,7 +2762,8 @@ async function runNodeLoop(
     if (stationBlocked && !next) {
       console.log(`\n${c.yellow}  '${current.label}' is waiting on a person; the run stops here${c.reset}`);
       state.failed = true;
-      state.failReason = `${current.id} is waiting on a person`;
+      // A killed session waits on nobody any more: its reason says so in the past tense (web runReport reads both).
+      state.failReason = state.context["station_blocked_killed"] === current.id ? `${current.id} stopped: its session was killed while it waited on a person` : `${current.id} is waiting on a person`;
       break;
     }
 

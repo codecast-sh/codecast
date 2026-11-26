@@ -107,6 +107,13 @@ export async function getOwnerMembership(
 
 export { isVisibilityShareable } from "./teamVisibility";
 
+// Making a session private, in one patch for every writer: off the team, and
+// locked so a folder rule never shares it again. It also drops auto_shared,
+// which says a folder rule shared the session and is no longer true; left set,
+// a session made private still read as shared to its linked tasks, plans and
+// docs.
+export const PRIVATE_LOCK = { is_private: true, team_visibility: "private", auto_shared: undefined } as const;
+
 // ── Access control (single conversation) ──
 // is_private is the source of truth (set at creation from directory_team_mappings auto_share).
 // team_visibility is the per-conversation override. Membership visibility is user-level opt-out,
@@ -271,6 +278,31 @@ export async function checkConversationAccess(
     }
   }
   return "denied";
+}
+
+// checkConversationAccess(viewer, conv) !== "denied" for many conversations
+// in one call (the inbox scan's escalated window): the team-content grant,
+// the common one, reads the viewer's membership once per team and each
+// runner's once per team; a conversation it does not cover goes through
+// checkConversationAccess itself, so the answer is always that one.
+export function conversationAccessMemo(ctx: DbCtx, viewerId: Id<"users">): (conversation: ConversationForAccess) => Promise<boolean> {
+  const member = new Map<string, Promise<boolean>>();
+  const runner = new Map<string, Promise<MembershipVisibilityFacts | null>>();
+  return async (conversation) => {
+    if (conversation.user_id.toString() === viewerId.toString()) return true;
+    if (conversation.team_id) {
+      const team = String(conversation.team_id);
+      let isMember = member.get(team);
+      if (!isMember) member.set(team, (isMember = isTeamMember(ctx, viewerId, conversation.team_id)));
+      if (await isMember) {
+        const key = `${conversation.user_id}:${team}`;
+        let membership = runner.get(key);
+        if (!membership) runner.set(key, (membership = getOwnerMembership(ctx, conversation.user_id, conversation.team_id)));
+        if (teamReadLevelSync(conversation as any, effectiveMembershipVisibility(await membership, conversation.started_at)) === "content") return true;
+      }
+    }
+    return (await checkConversationAccess(ctx, viewerId, conversation)) !== "denied";
+  };
 }
 
 // ── Team feed filter ──

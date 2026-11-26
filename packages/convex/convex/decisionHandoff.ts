@@ -31,6 +31,7 @@ import { userCanAccessRole } from "./lib/orgAccess";
 import { findDecision, userMayRead } from "./lib/decisionAccess";
 import { resolveAskedPeople } from "./lib/decisionAudience";
 import { recordHandoffEntry } from "./decisionThread";
+import { approvalHandoffRefusal } from "./lib/changeApprovalRows";
 import { managersMap, type OrgParty } from "./orgPeople";
 import { peopleAboveRole } from "@codecast/shared/contracts/orgLead";
 import { tellRole } from "./pendingMessages";
@@ -92,6 +93,8 @@ export async function passCore(ctx: Ctx, userId: Id<"users">, decisionId: string
   if (row.holder?.kind === to.kind && row.holder.id === to.id && (to.kind === "role" || row.asked_user_ids?.length === 1)) {
     return { error: "It is already theirs" };
   }
+  const approvalRefusal = approvalHandoffRefusal(row as any);
+  if (approvalRefusal) return { error: approvalRefusal };
   const now = Date.now();
   const note = cleanNote(rawNote);
   const from = handoffFrom(row);
@@ -159,6 +162,8 @@ export async function escalateCore(ctx: Ctx, userId: Id<"users">, decisionId: st
   const { row, teamId } = open;
   if (!teamId) return { error: "A personal session's decision has no one above it to escalate to" };
   const ownerId = (row.holder?.kind === "user" ? row.holder.id : userId) as Id<"users">;
+  const approvalRefusal = approvalHandoffRefusal(row as any);
+  if (approvalRefusal) return { error: approvalRefusal };
   // A person whose one manager is a role escalates to that role: it is
   // passed to the role's thread with the note, and the role answers or hands
   // it up its chain. A role with no running session to hear it falls through

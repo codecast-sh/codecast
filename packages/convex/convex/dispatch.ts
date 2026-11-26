@@ -37,7 +37,7 @@ import type { DeviceSnippetChange, ProviderKeyCommand } from "@codecast/shared/c
 import { upsertBinding } from "./capabilityBindings";
 import { Id } from "./_generated/dataModel";
 import { checkRateLimit } from "./rateLimit";
-import { resolveTeamForPath, buildShareUpdate, isTeamMember } from "./privacy";
+import { resolveTeamForPath, buildShareUpdate, isTeamMember, PRIVATE_LOCK } from "./privacy";
 import { applyMembershipVisibilityChange } from "./teams";
 import { isTeamVisibilityLevel } from "./teamVisibility";
 import { resumeConversationSession } from "./daemonCommandUtils";
@@ -104,7 +104,7 @@ import { personEditCore, resolveProposalCore } from "./expectations";
 import { fileLineCauseCore, startLineCauseCore } from "./lineCause";
 import { askCheckoutCore } from "./checkoutAsk";
 import { makeProblemOfFindingCore, markAskDoneCore, mergeProblemCore, moveFindingOutCore } from "./signals";
-import { askLineAgentCore, editLineGraphCore, reaskTrialRunCore, tryLineStepCore } from "./lineActions";
+import { askLineAgentCore, editLineGraphCore, reaskDecisionCore, reaskOnRunMachineCore, tryLineStepCore } from "./lineActions";
 import { cancelRunByPerson, landAgainCore, resumeRunCore } from "./workflow_runs";
 import { pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
 import { dismissGuestSuggestionFor, sendGuestSuggestionFor, writeGuestSuggestions } from "./guestSuggestions";
@@ -509,6 +509,9 @@ export async function applyPatches(
         if (close && (finalSafe as any).inbox_dismissed_at && await closeSetsAsideOnServer(ctx, doc, Date.now(), { forceKill: opts?.forceKill })) {
           (finalSafe as any).inbox_stashed_at = (finalSafe as any).inbox_dismissed_at;
           delete (finalSafe as any).inbox_dismissed_at;
+          // A set-aside close is a hidden stash, so its machine wakes leave it
+          // out until its pin brings it back (isClosedHidden).
+          (finalSafe as any).inbox_stash_hidden = true;
           // inbox_closed_at stays: with no dismissed stamp it is inert (not a close),
           // and it is the cell the close's undo finds to clear this stash with.
           if ((finalSafe as any).inbox_closed_at == null) (finalSafe as any).inbox_closed_at = (finalSafe as any).inbox_stashed_at;
@@ -666,6 +669,25 @@ export async function applyPatches(
   }
 }
 
+/** The fields of one owners change as the web store dispatches it
+ *  (store/sessionOwnersSlice), and of a restored owner row in it. Anything
+ *  else is refused, and every value is then checked by applyOwnersChange's own
+ *  argument validator. */
+const OWNERS_CHANGE_KEYS = new Set(["add", "remove", "restore", "role", "release_parent", "take_over"]);
+const RESTORE_ROW_KEYS = ["user_id", "added_by", "added_at", "seen_at", "note"] as const;
+
+function ownersChangeArgs(conversationId: string, change: unknown): Record<string, unknown> {
+  if (!change || typeof change !== "object" || Array.isArray(change)) throw new Error("An owners change must be an object");
+  const c = change as Record<string, unknown>;
+  const extra = Object.keys(c).filter((k) => !OWNERS_CHANGE_KEYS.has(k));
+  if (extra.length) throw new Error(`An owners change takes no ${extra.join(", ")}`);
+  // A restored row carries only its own typed fields: never a conversation of its own.
+  const restore = Array.isArray(c.restore)
+    ? c.restore.map((r) => (r && typeof r === "object" ? Object.fromEntries(RESTORE_ROW_KEYS.filter((k) => k in r).map((k) => [k, (r as Record<string, unknown>)[k]])) : r))
+    : c.restore;
+  return { ...c, ...(restore !== undefined ? { restore } : {}), session_id: conversationId };
+}
+
 const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // Decisions (docs/architecture/decisions-as-documents.md D2 / D5). The web
   // patches sessionDecisions and decisionStacks on the draft first; these are
@@ -729,6 +751,15 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // the core through here. `target` carries the owner-set arithmetic
   // ({ owners, mode }) or a role; `note` rides the reparent into the line the
   // session and role are told.
+  // The owners menu's Save, take it over and Add me (the session_owners
+  // model): through the public applyOwnersChange, so its argument validator
+  // checks every field and its notifications fire, in this transaction.
+  // Acking a handoff: stamps the viewer's owner row seen. A no-op for a
+  // non-owner, or an id the server cannot resolve (an optimistic stub).
+  clearAssignedPing: async (ctx, _userId, [conversationId]: [string]) =>
+    ctx.runMutation!((api as any).sessionOwnership.ackSessionAssignment, { session_id: conversationId }),
+  applySessionOwners: async (ctx, _userId, [conversationId, change]: [string, unknown]) =>
+    ctx.runMutation!((api as any).sessionOwnership.applyOwnersChange, ownersChangeArgs(conversationId, change)),
   reparentOrgSession: async (ctx, _userId, [conversationId, target, opts]: [string, any, { note?: string; from_session?: string } | undefined]) => {
     return await ctx.runMutation!((api as any).orgRoles.reparentSession, {
       conversation_id: conversationId,
@@ -854,11 +885,16 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (!(ctx.db as any).normalizeId("projects", projectId)) return null;
     return await ctx.runMutation!((api as any).lineTrial.raiseLimits, { project: projectId, max_runs: maxRuns, cap_usd: capUsd });
   },
-  // "Re-ask" on a trial run paused where no answer can land (lineActions
-  // reaskTrialRunCore): its machine asks the run again.
+  // "Re-ask" on a run paused where no answer can land (lineActions
+  // reaskOnRunMachineCore): its machine asks the run again. From the trial's
+  // pane by problem, and from a decision's own page by decision.
   trialReask: async (ctx, userId, [taskId]: [string]) => {
     if (!(ctx.db as any).normalizeId("tasks", taskId)) return null;
-    return await reaskTrialRunCore(ctx, userId, taskId);
+    return await reaskOnRunMachineCore(ctx, userId, taskId);
+  },
+  reaskDecision: async (ctx, userId, [decisionId]: [string]) => {
+    if (!(ctx.db as any).normalizeId("session_decisions", decisionId)) return null;
+    return await reaskDecisionCore(ctx, userId, decisionId as Id<"session_decisions">);
   },
   // A person's verdict on one decision a line step made (line-workspace.md
   // LW4); null takes it back. The label lands where the run lives.
@@ -1141,7 +1177,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     });
   },
 
-  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; private?: boolean; team?: boolean; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string } }]) => {
+  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string } }]) => {
     // A hosted conversation (the simple lane's assistant) runs in this
     // backend: no device, no daemon command. Its start queues the first
     // message in the same transaction, idempotent on session_id like below.
@@ -1309,6 +1345,21 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
         teamSession = true;
       }
     }
+    // What the team sees, picked in the composer (Hidden is `private` above):
+    // Summary or Full shares it from the first write, on the team a Team pick
+    // would land on, as a manual share the folder rule never revisits.
+    const pickedVisibility = !opts.private && !teamSession && (opts.team_visibility === "summary" || opts.team_visibility === "full")
+      ? opts.team_visibility : undefined;
+    let sharedVisibility: "summary" | "full" | undefined;
+    if (pickedVisibility) {
+      const share = await buildShareUpdate(ctx, { team_id: resolvedTeamId, git_root: resolvedGitRoot, project_path: resolvedProjectPath, git_remote_url: resolvedGitRemoteUrl }, userId);
+      if (share.team_id) {
+        resolvedTeamId = share.team_id;
+        isPrivate = false;
+        autoShared = false;
+        sharedVisibility = pickedVisibility;
+      }
+    }
     const conversationId = await ctx.db.insert("conversations", {
       user_id: runnerUserId,
       ...(runnerUserId !== userId ? { author_user_id: userId } : {}),
@@ -1327,7 +1378,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       // no folder rule can share it.
       ...(opts.private
         ? { is_private: true, team_visibility: "private" as const }
-        : { is_private: isPrivate, auto_shared: autoShared || undefined, ...(teamSession ? { team_visibility: "full" as const } : {}) }),
+        : { is_private: isPrivate, auto_shared: autoShared || undefined, ...(teamSession ? { team_visibility: "full" as const } : sharedVisibility ? { team_visibility: sharedVisibility } : {}) }),
       status: "active" as const,
       ...(linkedTask ? { active_task_id: linkedTask._id } : {}),
       // Stamp the plan so the inbox can group plan workers even without a viable
@@ -1693,7 +1744,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     // private visibility marker. Never let is_private:false and team_id diverge.
     await refuseHidingTeamSession(ctx as any, conv._id, { is_private: isPrivate });
     const updates = isPrivate
-      ? { is_private: true as const, team_visibility: "private" as const }
+      ? PRIVATE_LOCK
       : await buildShareUpdate(ctx, conv, userId);
     // Also rewrites linked work items' stored access key.
     await patchConversationVisibility(ctx, conv, updates);

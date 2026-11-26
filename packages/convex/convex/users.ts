@@ -29,7 +29,7 @@ import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { verifyApiToken } from "./apiTokens";
 import { shareImpactKey } from "@codecast/shared/team";
 import { findSessionCommandByRequest, resumeConversationSession } from "./daemonCommandUtils";
-import { resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
+import { PRIVATE_LOCK, resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
 import { DAEMON_COMMAND_TTL_MS, WORK_STARTING_DAEMON_COMMANDS, isReservedDevice, isUnattendedConversation, isTestArtifactPath, repositoryKeyOfRemote, workspaceFeatureEnabled } from "@codecast/shared/contracts";
 import { activeTeamMembershipFor, canAccessTask, canAccessDoc, workspaceGrantsAccess } from "./lib/access";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
@@ -56,6 +56,7 @@ import { linkTeamHostBeat } from "./teamHosts";
 import { dropLateExportAnswer } from "./folderSync";
 import { scheduleRecoveryOnNewAccount, scheduleSwitchAhead } from "./lib/hostRecovery";
 import { ensurePersonalShares } from "./accountPool";
+import { releaseDeadParentChildrenLater } from "./lib/agentOwnerWaits";
 import {
   CURRENT_USER_GRANT_KEY,
   CURRENT_USER_VIEW_CONTRACT_ID,
@@ -1320,6 +1321,7 @@ export const updateNotificationPreferences = mutation({
     })),
     muted_members: v.optional(v.array(v.id("users"))),
     machine_wide_presence: v.optional(v.boolean()),
+    sessions_read_dms: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -1332,6 +1334,9 @@ export const updateNotificationPreferences = mutation({
     }
     if (args.machine_wide_presence !== undefined) {
       updateData.machine_wide_presence = args.machine_wide_presence;
+    }
+    if (args.sessions_read_dms !== undefined) {
+      updateData.sessions_read_dms = args.sessions_read_dms;
     }
     if (args.notification_preferences !== undefined) {
       // MERGE, don't replace. A client that saves one toggle sends the object it
@@ -2865,7 +2870,7 @@ export async function upsertDirectoryMapping(
     const conv = await ctx.db.get(id);
     if (!conv || conv.user_id.toString() !== userId.toString()) continue;
     if (conv.team_visibility === "private" && conv.is_private !== false) continue;
-    await patchConversationVisibility(ctx, conv, { is_private: true, team_visibility: "private" });
+    await patchConversationVisibility(ctx, conv, PRIVATE_LOCK);
   }
 
   for (const rule of duplicates) {
@@ -2997,6 +3002,7 @@ async function deleteConversationsForPathInternal(
     return { conversationsDeleted: 0, messagesDeleted: msgs.length, hasMore: true };
   }
 
+  await releaseDeadParentChildrenLater(ctx, conv);
   await ctx.db.delete(conv._id);
   const nextConv = await findNextConversationForPath(ctx, userId, pathPrefix);
   return { conversationsDeleted: 1, messagesDeleted: msgs.length, hasMore: !!nextConv };
@@ -4072,7 +4078,7 @@ export const sendConfigCommand = mutation({
 export async function enqueueConfigCommand(
   ctx: Pick<MutationCtx, "db">,
   userId: Id<"users">,
-  command: "config_list" | "config_read" | "config_write" | "config_create" | "config_delete" | "line_profile_edit" | "line_graph_edit" | "line_try" | "line_trial_reask" | "line_deploy" | "line_fixloop",
+  command: "config_list" | "config_read" | "config_write" | "config_create" | "config_delete" | "line_profile_edit" | "line_graph_edit" | "line_try" | "line_trial_reask" | "run_reask" | "line_deploy" | "line_fixloop",
   argsJson: string | undefined,
   targetDeviceId?: string,
   requestId?: string,

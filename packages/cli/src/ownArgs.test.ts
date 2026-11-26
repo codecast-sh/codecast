@@ -9,7 +9,7 @@
 // scraped `jx7c6zk`, the placeholder id out of `cast own`'s OWN examples, and
 // the CLI tried to own a session that never existed. The `||` fallback failed
 // too, because a lone argument filled the SESSION slot rather than the member
-// slot: `No session found for "ashot@almostcandid.com"`.
+// slot: `No session found for "dev@almostcandid.com"`.
 import { describe, test, expect } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -21,8 +21,14 @@ const NONE = () => null;
 
 describe("looksLikeMember", () => {
   test("emails and spaced names are people", () => {
-    expect(looksLikeMember("ashot@almostcandid.com")).toBe(true);
+    expect(looksLikeMember("dev@almostcandid.com")).toBe(true);
     expect(looksLikeMember("Jason Benn")).toBe(true);
+  });
+
+  test("an @role and parent are owners, never sessions", () => {
+    expect(looksLikeMember("@eval")).toBe(true);
+    expect(looksLikeMember("parent")).toBe(true);
+    expect(resolveOwnTarget("parent", undefined, CURRENT)).toEqual({ ok: true, sessionId: "CURRENT-SESSION", member: "parent" });
   });
 
   test("session references are not", () => {
@@ -36,10 +42,10 @@ describe("looksLikeMember", () => {
 
 describe("resolveOwnTarget", () => {
   test("a lone email targets the CURRENT session — the bug", () => {
-    expect(resolveOwnTarget("ashot@almostcandid.com", undefined, CURRENT)).toEqual({
+    expect(resolveOwnTarget("dev@almostcandid.com", undefined, CURRENT)).toEqual({
       ok: true,
       sessionId: "CURRENT-SESSION",
-      member: "ashot@almostcandid.com",
+      member: "dev@almostcandid.com",
     });
   });
 
@@ -60,10 +66,10 @@ describe("resolveOwnTarget", () => {
   });
 
   test("two arguments keep their original meaning", () => {
-    expect(resolveOwnTarget("jx7c6zk", "ashot@almostcandid.com", CURRENT)).toEqual({
+    expect(resolveOwnTarget("jx7c6zk", "dev@almostcandid.com", CURRENT)).toEqual({
       ok: true,
       sessionId: "jx7c6zk",
-      member: "ashot@almostcandid.com",
+      member: "dev@almostcandid.com",
     });
   });
 
@@ -77,9 +83,9 @@ describe("resolveOwnTarget", () => {
   });
 
   test("a lone member with no detectable session reports failure, never guesses", () => {
-    expect(resolveOwnTarget("ashot@almostcandid.com", undefined, NONE)).toEqual({
+    expect(resolveOwnTarget("dev@almostcandid.com", undefined, NONE)).toEqual({
       ok: false,
-      member: "ashot@almostcandid.com",
+      member: "dev@almostcandid.com",
     });
   });
 
@@ -140,6 +146,19 @@ describe("unknown commands (subprocess)", () => {
   // `cast link` is what the agent actually wanted. Its ref argument used to be
   // required, so the one thing you could not ask for was "link to THIS
   // session" — which is why an invented command got reached for instead.
+  test("own and disown keep today's rule first and put the owners model under the feature", async () => {
+    for (const cmd of ["own", "disown"]) {
+      const r = await run([cmd, "--help"]);
+      expect(r.exitCode).toBe(0);
+      const today = r.stdout.indexOf("A session is in the inbox of each person who owns it");
+      const feature = r.stdout.indexOf("With the Session owners team feature:");
+      expect(today).toBeGreaterThan(-1);
+      expect(feature).toBeGreaterThan(today);
+      expect(r.stdout).not.toMatch(/disown \S+ (@\w+|parent)\s+# take it over/);
+    }
+    expect((await run(["own", "--help"])).stdout).toContain("--take-over");
+  }, 60_000);
+
   test("`cast link` takes no required argument", async () => {
     const r = await run(["link", "--help"]);
     expect(r.exitCode).toBe(0);
