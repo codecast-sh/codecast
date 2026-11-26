@@ -45,6 +45,10 @@ function startPersistence(): void {
 
 let instances = 0;
 
+/** What a group with tabs gets for its recent list: the same empty array
+ *  every render, so a tab change elsewhere leaves it alone. */
+const NO_RECENT: readonly string[] = [];
+
 // A hairline between groups with a wider grab area, lit while dragged.
 // One status bar for the workspace: every group keeps the bar's row, so the
 // editors end on one line, but only the focused group draws its items. A
@@ -428,6 +432,7 @@ export const CodeWorkspace = memo(function CodeWorkspace(props: CodeWorkspacePro
       onActivate: (g: string, p: string) => A.activate(vaultId, g, p),
       onClose: (g: string, p: string) => A.close(vaultId, g, p),
       onKeep: (g: string, p: string) => A.keepOpen(vaultId, g, p),
+      onOpen: (g: string, p: string) => A.open(vaultId, p, { groupId: g, preview: true }),
       onMove: (from: string, p: string, to: string, i: number) => A.move(vaultId, from, p, to, i),
       onSplit: (g: string) => {
         const group = groupById(live.current.ws, g);
@@ -501,6 +506,8 @@ export const CodeWorkspace = memo(function CodeWorkspace(props: CodeWorkspacePro
               leftInset={!treeOpen && i === 0}
               rightInset={horizontal ? i === groups.length - 1 : i === 0}
               canSplit={canSplit}
+              recent={g.tabs.length ? NO_RECENT : recent}
+              deepLinking={!!props.deepLinking}
               renderNote={renderNote}
               onMenu={onMenu}
               {...handlers}
