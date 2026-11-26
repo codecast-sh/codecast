@@ -26,7 +26,7 @@
 import type { Transport } from "@codemirror/lsp-client";
 import type { LspServerInfo, LspWsAck, LspWsControl, LspWsHello, LspWsRestart } from "@codecast/shared/contracts";
 import type { VaultEndpoint } from "../../vault/client";
-import { hostOfEndpoint, hostOfVault, reestablishHost, routeEndpoint } from "../../vault/hosts/routes";
+import { hostOfEndpoint, hostOfVault, reestablishHost, routeEndpoint, wireVaultId } from "../../vault/hosts/routes";
 
 export type LspStatus =
   /** Connecting, or waiting for the daemon to start the server. */
@@ -309,8 +309,14 @@ export class LspWebSocketTransport implements Transport {
     // reaches the host's daemon (its binaries, its checkout) through the
     // forward, re-routed on every attempt since a forward can reopen on a
     // new port.
-    ep = routeEndpoint(ep, this.opts.vaultId);
-    this.host = hostOfVault(this.opts.vaultId) ?? hostOfEndpoint(ep);
+    const routed = routeEndpoint(ep, this.opts.vaultId);
+    this.host = hostOfVault(this.opts.vaultId) ?? hostOfEndpoint(routed);
+    if (!routed) {
+      // The host's forward is closed; the retry reopens it.
+      this.setState({ status: "offline", reason: "cloud host not reachable" });
+      return this.scheduleRetry();
+    }
+    ep = routed;
     const Ctor = this.opts.WebSocket ?? WebSocket;
     const ws = new Ctor(`ws://127.0.0.1:${ep.port}/lsp/ws`);
     const token = ep.token;
@@ -318,7 +324,7 @@ export class LspWebSocketTransport implements Transport {
     let received = 0;
     let acked = 0;
     ws.onopen = () => {
-      const hello: LspWsHello = { type: "hello", token, vault: this.opts.vaultId, server: this.opts.server, acks: true, client: this.client, ...(this.freshNext ? { fresh: true } : {}) };
+      const hello: LspWsHello = { type: "hello", token, vault: wireVaultId(this.opts.vaultId), server: this.opts.server, acks: true, client: this.client, ...(this.freshNext ? { fresh: true } : {}) };
       this.freshNext = false;
       ws.send(JSON.stringify(hello));
     };

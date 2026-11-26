@@ -13,7 +13,6 @@ import type { VaultFileEntry, VaultInfo, VaultWsEvent } from "@codecast/shared/c
 import { isVaultMarkdownPath, VAULT_MAX_PREVIEW_BYTES } from "@codecast/shared/contracts";
 import { getTerminalEndpoint, lastDiscoveryFailure, loopbackFailureReason, type LoopbackUnreachableReason } from "../lib/terminal/endpoint";
 import {
-  bindVaultToHost,
   hostEndpoint,
   hostOfEndpoint,
   hostOfVault,
@@ -21,6 +20,7 @@ import {
   reestablishHost,
   setHostEstablisher,
   setLocalEndpoint,
+  tagHostVault,
 } from "../lib/vault/hosts/routes";
 import { hostVaultName } from "../lib/vault/hosts/hostVaults";
 import {
@@ -868,13 +868,13 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     return ep ? "host" : "unreachable";
   },
   adoptHostVault: (vault, deviceId) => {
-    bindVaultToHost(vault.id, deviceId);
     set((s) => {
-      const named = { ...vault, name: hostVaultName(vault.name, deviceId) };
-      const at = s.vaults.findIndex((v) => v.id === vault.id);
+      const tagged = tagHostVault(vault, deviceId);
+      const named = { ...tagged, name: hostVaultName(tagged.name, deviceId) };
+      const at = s.vaults.findIndex((v) => v.id === named.id);
       if (at >= 0 && s.vaults[at].name === named.name) return {};
       const vaults = at >= 0 ? s.vaults.map((v, i) => (i === at ? named : v)) : [...s.vaults, named];
-      return { vaults, ...(s.activeVaultId === vault.id ? { endpoint: hostEndpoint(deviceId) } : {}) };
+      return { vaults, ...(s.activeVaultId === named.id ? { endpoint: hostEndpoint(deviceId) } : {}) };
     });
   },
   vaults: readCachedVaults(),
