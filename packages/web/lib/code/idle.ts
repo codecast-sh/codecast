@@ -13,3 +13,20 @@ export function whenIdle<T>(fn: () => T, timeout = 2000): Promise<T> {
     else setTimeout(run, 0);
   });
 }
+
+/** Run `fn` now if the page is visible, else once it next becomes visible.
+ *  For refreshes nobody can see: a hidden tab (an agent's, a window behind
+ *  others) asks the daemon nothing until it is looked at. Returns a cancel. */
+export function whenVisible(fn: () => void): () => void {
+  if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+    fn();
+    return () => {};
+  }
+  const onChange = () => {
+    if (document.visibilityState === "hidden") return;
+    document.removeEventListener("visibilitychange", onChange);
+    fn();
+  };
+  document.addEventListener("visibilitychange", onChange);
+  return () => document.removeEventListener("visibilitychange", onChange);
+}
