@@ -14,6 +14,7 @@ import { splitEngineKeys } from "./keys";
 import { commandKeyName, ensureCommandKeys, installPlugins, DEFAULT_KEYS } from "./plugins";
 import { clipboardSyncEnabled, setClipboardSync } from "./clipboard";
 import { installRuntimeOptions } from "./editorOptions";
+import { installGdefault } from "./gdefault";
 import { parseVimrc, type VimrcSourceInput } from "./parse";
 import type { ParsedVimrc, VimConfigReport, VimDirectiveReport, VimReportCounts } from "./types";
 
@@ -27,6 +28,7 @@ export function installVimEngine(): void {
   installExAdapters();
   installPlugins();
   installRuntimeOptions();
+  installGdefault();
 }
 
 interface Applied {

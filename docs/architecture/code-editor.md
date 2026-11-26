@@ -34,7 +34,8 @@ conversation the person is steering. The editor shows those facts in place.
   default) would hand half-typed code to watchers, typecheckers and agents
   reading the disk. A setting turns autosave on.
 - **Vim is on when a vimrc is found**, off otherwise, toggled from the status
-  bar mode chip and in Settings > Editor.
+  bar mode chip (on screen while off too, as a dim "Vim") and in Settings >
+  Editor.
 - **The daemon is the backend.** Reads, writes, search (ripgrep), git, blame,
   vimrc and language servers all run on the machine that holds the files,
   behind the loopback bridge's existing envelope (`authorizeLocalRequest`).
@@ -110,6 +111,12 @@ packages/web/app/settings/editor/ Settings > Editor (vim, vimrc report, LSP serv
 9. **One "editor the person was in".** Commands run without a view (the
    palette, a chip) act on `focusedEditorView()` from features.ts, never a
    tracker of their own.
+10. **Idle costs what is on screen.** Agents save files all day, so an open
+   editor pays per save only for what it shows: watcher events land in
+   batches, the daemon is asked once per burst, one request per kind is in
+   flight, a hidden page asks nothing until it is shown (`whenVisible`,
+   idle.ts), and a file no buffer holds is not read again. The budgets and
+   their numbers are in packages/web/perf/README.md ("Editor").
 
 ## Vim
 

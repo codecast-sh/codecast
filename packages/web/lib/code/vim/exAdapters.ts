@@ -50,9 +50,13 @@ const hasPath = (arg: string) => arg.trim().length > 0;
 /** `:e $MYVIMRC` and friends mean "edit my vim config". */
 const isVimrc = (arg: string) => /^(\$MYVIMRC|~\/\.vimrc|~\/\.vim\/vimrc|~\/\.config\/nvim\/init\.(vim|lua)|\$MYGVIMRC)$/.test(arg.trim());
 
+/** `#`, vim's name for the alternate file. */
+const isAlternate = (arg: string) => arg.trim() === "#";
+
 function openFile(arg: string, split?: "right" | "down"): ExResolution {
   const path = arg.trim();
   if (isVimrc(path)) return run("settings.open", { section: "editor" });
+  if (isAlternate(path) && !split) return run("tabs.alternate");
   if (/(^|[^\\])[%#<]/.test(path)) return skip("uses vim's filename expansion");
   const typed = path.replace(/\\ /g, " ");
   // A relative path is checked here; an absolute one only file.open can
@@ -110,7 +114,7 @@ ex("vert[ical]", (arg, _, ctx) => {
 });
 ex("on[ly]", fixed("split.only"));
 ex("hid[e]", fixed("split.close"));
-ex("winc[md]", (arg) => windowCommand(arg.trim()) ?? skip(`no window command ${arg.trim()}`));
+ex("winc[md]", (arg) => windowCommand(arg.trim()));
 ex("bn[ext] tabn[ext]", (arg) => (/^\d+$/.test(arg.trim()) ? run("tabs.goto", { index: Number(arg) - 1 }) : run("tabs.next")));
 ex("bp[revious] bN[ext] tabp[revious] tabN[ext]", fixed("tabs.prev"));
 ex("bd[elete] bw[ipeout] bun[load] tabc[lose]", fixed("file.close"));
@@ -119,6 +123,7 @@ ex("bf[irst] br[ewind] tabfir[st] tabr[ewind]", fixed("tabs.goto", { index: 0 })
 ex("b[uffer]", (arg) => {
   const a = arg.trim();
   if (/^\d+$/.test(a)) return run("tabs.goto", { index: Number(a) - 1 });
+  if (isAlternate(a)) return run("tabs.alternate");
   return a ? run("quickOpen", { query: a }) : run("tabs.switcher");
 });
 ex("ls buffers", fixed("tabs.switcher"));
@@ -430,51 +435,66 @@ export function installExAdapters(): void {
   for (const a of adapters) Vim.defineEx(a.name, a.prefix, (cm, params) => runAdapter(a, cm, params.argString ?? "", params as ExLines));
   Vim.defineEx(EXPAND_EX, EXPAND_EX, (cm, params) => {
     const view = asVimCM(cm).cm6;
-    Vim.handleEx(cm, expandCommandLine(view, params.argString ?? ""));
+    // A range typed ahead of it (visual mode's '<,'>) belongs to the line it runs.
+    const { line, lineEnd } = params as ExLines;
+    const range = typeof line === "number" ? `${line + 1},${(lineEnd ?? line) + 1}` : "";
+    Vim.handleEx(cm, range + expandCommandLine(view, (params.argString ?? "").trimStart()));
   });
 }
 
-/** `:wincmd` and `<C-w>` letters to commands. */
-export function windowCommand(letter: string): ExResolution | null {
-  switch (letter) {
-    case "h":
-    case "<C-h>":
-    case "<Left>":
-      return run("focus.left");
-    case "j":
-    case "<C-j>":
-    case "<Down>":
-      return run("focus.down");
-    case "k":
-    case "<C-k>":
-    case "<Up>":
-      return run("focus.up");
-    case "l":
-    case "<C-l>":
-    case "<Right>":
-    case "w":
-    case "<C-w>":
-    case "p":
-      return run("focus.right");
-    case "W":
-      return run("focus.left");
-    case "v":
-    case "<C-v>":
-      return run("split.right");
-    case "s":
-    case "S":
-    case "<C-s>":
-    case "n":
-    case "<C-n>":
-      return run("split.down");
-    case "c":
-    case "q":
-    case "<C-q>":
-      return run("split.close");
-    case "o":
-    case "<C-o>":
-      return run("split.only");
-    default:
-      return null;
-  }
+/** Every `<C-w>` second key, as the command it runs here. A key with no
+ *  counterpart resolves to a skip, so it is never left for the engine to read
+ *  as an ordinary command (`<C-w>x` deleting a character). */
+const WINDOW: Record<string, ExResolution> = {};
+const win = (keys: string, r: ExResolution) => keys.split(" ").forEach((k) => (WINDOW[k] = r));
+win("h <C-h> <Left> <BS>", run("focus.left"));
+win("j <C-j> <Down>", run("focus.down"));
+win("k <C-k> <Up>", run("focus.up"));
+win("l <C-l> <Right>", run("focus.right"));
+win("w <C-w>", run("focus.cycle", { delta: 1 }));
+win("W", run("focus.cycle", { delta: -1 }));
+win("t <C-t>", run("focus.cycle", { to: "first" }));
+win("b <C-b>", run("focus.cycle", { to: "last" }));
+win("p <C-p>", run("focus.previous"));
+win("v <C-v>", run("split.right"));
+win("s S <C-s> n <C-n>", run("split.down"));
+win("c q <C-q>", run("split.close"));
+win("o <C-o>", run("split.only"));
+win("=", run("split.equalize"));
+win("_ <C-_>", run("split.maximize", { axis: "height" }));
+win("|", run("split.maximize", { axis: "width" }));
+win("x <C-x>", run("split.exchange"));
+win("r <C-r>", run("split.rotate", { delta: 1 }));
+win("R", run("split.rotate", { delta: -1 }));
+win("H", run("split.moveToEdge", { edge: "left" }));
+win("L", run("split.moveToEdge", { edge: "right" }));
+win("K", run("split.moveToEdge", { edge: "top" }));
+win("J", run("split.moveToEdge", { edge: "bottom" }));
+win("^ <C-6>", run("tabs.alternate"));
+
+const RESIZE: Record<string, { axis: "width" | "height"; sign: 1 | -1 }> = {
+  "+": { axis: "height", sign: 1 },
+  "-": { axis: "height", sign: -1 },
+  ">": { axis: "width", sign: 1 },
+  "<": { axis: "width", sign: -1 },
+};
+
+/** Every `<C-w>` second key that runs something here. */
+export const WINDOW_KEYS = [...Object.keys(WINDOW), ...Object.keys(RESIZE)];
+
+/** The one engine key a map's right side plays for `<C-w>{key}`: the
+ *  engine splits a played right side into keys and runs a lone `<C-w>` as
+ *  nothing, so the pair travels as one. Null for a key with no command. */
+export function windowEngineKey(key: string): string | null {
+  const k = key === "<lt>" ? "<" : key;
+  if (!(k in WINDOW) && !(k in RESIZE)) return null;
+  return `<CcWin${[...k].map((c) => c.charCodeAt(0).toString(16)).join("")}>`;
+}
+
+/** `:wincmd` and `<C-w>` keys to commands. `count` is the count typed before
+ *  `<C-w>`: one step of a resize is one percent of the workspace. */
+export function windowCommand(key: string, count?: number): ExResolution {
+  const resize = RESIZE[key === "<lt>" ? "<" : key];
+  if (resize) return run("split.resize", { axis: resize.axis, by: resize.sign * Math.max(1, count ?? 1) });
+  return WINDOW[key] ?? skip(`<C-w>${key} isn't here`);
 }

@@ -13,7 +13,7 @@ import type { EditorView } from "@codemirror/view";
 import type { CodeVimrcResponse } from "@codecast/shared/contracts";
 import { editorSetting, explicitEditorSettings, hasVimConfig, onEditorSettingsChange, setEditorSetting, vimModeOn, vimOptionsFromSettings } from "./editorSettings";
 import { useVaultStore } from "../../store/vaultStore";
-import { registerCodeCommands } from "./commands";
+import { registerCodeCommandLabel, registerCodeCommands } from "./commands";
 import { fetchVimrcText } from "./daemonClient";
 import type { VaultEndpoint } from "../vault/client";
 import { whenIdle } from "./idle";
@@ -177,8 +177,8 @@ function whileVim(view: EditorView, follow: (vim: VimModule) => () => void, idle
   };
 }
 
-/** The mode while vim runs in this editor; a dim "Vim" to turn it back on
- *  when the person turned it off. Clicking toggles. */
+/** The mode while vim runs in this editor; a dim "Vim" to turn it on while
+ *  it is off. Clicking toggles. */
 function modeChip(view: EditorView): StatusItemView {
   const dom = document.createElement("button");
   dom.type = "button";
@@ -193,8 +193,10 @@ function modeChip(view: EditorView): StatusItemView {
     const label = mode ? MODE_LABEL[mode] : "Vim";
     if (text.nodeValue !== label) text.nodeValue = label;
     dom.dataset.mode = mode ?? "off";
-    dom.title = mode ? "Vim mode on: click to turn off" : "Vim mode off: click to turn on";
-    dom.hidden = !mode && editorSetting("vimMode") !== "off";
+    dom.title = mode ? "Turn vim off" : "Turn vim on";
+    // Off, it stays on screen as the way in, for a person with no vimrc too;
+    // hidden only while vim is wanted and the engine is still loading.
+    dom.hidden = !mode && vimWanted();
   };
   return liveStatusItem(dom, whileVim(view, (vim) => vim.onVimModeChange(view, show), () => show(null)));
 }
@@ -252,6 +254,7 @@ export function registerVimFeature(): void {
   registerStatusItem({ id: "vim.mode", side: "left", order: 10, priority: 100, create: modeChip });
   registerStatusItem({ id: "vim.showcmd", side: "left", order: 11, priority: 60, create: showcmd });
 
+  registerCodeCommandLabel("vim.toggle", () => (vimWanted() ? "Vim: turn off" : "Vim: turn on"));
   registerCodeCommands({
     "vim.toggle": () => setVim(!vimWanted()),
     "vim.reloadConfig": () => {
