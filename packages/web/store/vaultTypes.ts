@@ -152,6 +152,9 @@ export interface VaultState {
    *  own compare-and-swap save): the body and its etag, and the row's size and
    *  mtime, so the watcher's echo of that write is recognized as ours. */
   adoptBody: (vaultId: string, path: string, body: VaultBody) => void;
+  /** The code editor let go of a file (its buffer was closed or evicted): drop
+   *  the text held for it. Markdown stays; notes are always held. */
+  releaseCodeBody: (vaultId: string, path: string) => void;
   /** Path whose explorer row should be in inline-rename mode. Set by the store
    *  so a freshly created note lands in rename regardless of which surface
    *  (header button, row context menu) created it. */
