@@ -45,7 +45,7 @@ function setVault(state: Partial<ReturnType<typeof useVaultStore.getState>>) {
 test("a cached boot waits for the daemon instead of claiming the read failed", async () => {
   setVault({ endpoint: null, isRemote: false, connection: "cached" });
   const host = await render();
-  expect(host.textContent).not.toContain("Couldn't read this file.");
+  expect(host.textContent).not.toContain("Couldn't read");
   expect(host.querySelector(".cm-editor")).not.toBeNull();
   expect(host.textContent).toContain("Loading");
 });
@@ -53,7 +53,7 @@ test("a cached boot waits for the daemon instead of claiming the read failed", a
 test("no daemon at all says the file could not be read", async () => {
   setVault({ endpoint: null, isRemote: false, connection: "no-daemon" });
   const host = await render();
-  expect(host.textContent).toContain("Couldn't read this file.");
+  expect(host.textContent).toContain("Couldn't read");
 });
 
 test("a cached boot shows unsaved text held for hot exit, read-only, then loads the file", async () => {
@@ -219,7 +219,7 @@ test("a clean file removed and restored on disk comes back in its editor", async
       await settle();
     });
     // The editor stays, saying so, with a way to write the file back.
-    expect(host.textContent).not.toContain("This file does not exist.");
+    expect(host.textContent).not.toContain("Not on disk");
     expect(host.textContent).toContain("Deleted on disk");
     expect(host.textContent).toContain("Recreate");
     await act(async () => {
@@ -240,14 +240,14 @@ test("a clean file removed and restored on disk comes back in its editor", async
 test("while discovery runs it waits for the read instead", async () => {
   setVault({ endpoint: null, isRemote: false, connection: "discovering" });
   const host = await render();
-  expect(host.textContent).not.toContain("Couldn't read this file.");
+  expect(host.textContent).not.toContain("Couldn't read");
 });
 
 test("a remote vault without the file's text says it could not be read", async () => {
   // No Convex client: the remote read returns without a body.
   setVault({ endpoint: null, isRemote: true, connection: "connected" });
   const host = await render();
-  expect(host.textContent).toContain("Couldn't read this file.");
+  expect(host.textContent).toContain("Couldn't read");
 });
 
 test("unsaved edits outlive their file leaving disk and see it come back", async () => {

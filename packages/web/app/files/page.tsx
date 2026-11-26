@@ -9,6 +9,7 @@
 
 import { Suspense, useCallback, useMemo, useRef, useState } from "react";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { useOnRequest } from "../../hooks/useOnRequest";
 import { useTabContext } from "../../lib/tabParams";
 import { useVaultLocalPath } from "../../hooks/useVaultLocalPath";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -56,6 +57,7 @@ import { VaultRightPanel } from "../../components/vault/VaultRightPanel";
 import { VaultFindBar } from "../../components/vault/VaultFindBar";
 import { HoverPreviewProvider } from "../../components/vault/VaultHoverPreview";
 import { VaultSearchPane } from "../../components/vault/VaultSearchPane";
+import { projectSearch } from "../../lib/code/search/controller";
 import { VaultPicker } from "../../components/vault/VaultPicker";
 import { VaultMachineBar } from "../../lib/vault/hosts/VaultMachineBar";
 import { hostOfVault } from "../../lib/vault/hosts/routes";
@@ -261,10 +263,13 @@ function VaultContent() {
   // binding, which shares it.
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   usePaneShortcutAction("vault.search", () => {
-    setLeftTab("search");
-    requestAnimationFrame(() => searchInputRef.current?.select());
+    useVaultStore.getState().openSearch();
+    projectSearch.requestBox();
     return true;
   });
+  // Every way of asking for search (the chord, :grep, the palette, a saved
+  // search) goes through openSearch; a hidden tree opens to show it.
+  useOnRequest(useVaultStore((s) => s.searchPaneRequest), () => setTreeOpen(true));
 
   const [editModeBump, bumpEditMode] = useState(0);
   // Mode memory is per vault: scoping it here means a vault switch forgets the

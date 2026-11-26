@@ -136,6 +136,19 @@ export class VaultRequestError extends Error {
   }
 }
 
+/** Why a file read came back with nothing, in a word or two a status line
+ *  can show: the HTTP status the daemon answered, or that it never did. */
+export function readFailureLabel(e: unknown): string {
+  if (e instanceof VaultRequestError) {
+    if (e.status === 403) return "No permission";
+    if (e.status === 404) return "Not found";
+    if (e.status === 413) return "Too large";
+    return `Daemon error ${e.status}`;
+  }
+  if (e instanceof DOMException && (e.name === "TimeoutError" || e.name === "AbortError")) return "Timed out";
+  return "Daemon unreachable";
+}
+
 export async function listVaults(ep: VaultEndpoint): Promise<VaultInfo[]> {
   const res = await loopbackFetch(ep, "/vault/roots");
   if (!res.ok) throw new VaultRequestError(`vault roots: ${res.status}`, res.status);
@@ -254,7 +267,7 @@ export async function readVaultFile(
     `/vault/file?vault=${encodeURIComponent(vaultId)}&path=${encodeURIComponent(path)}`,
   );
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`vault file ${path}: ${res.status}`);
+  if (!res.ok) throw new VaultRequestError(`vault file ${path}: ${res.status}`, res.status);
   return {
     content: await res.text(),
     mtime: parseInt(res.headers.get("X-Vault-Mtime") ?? "0", 10),
