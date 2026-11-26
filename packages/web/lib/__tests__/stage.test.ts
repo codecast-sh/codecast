@@ -2,7 +2,7 @@ import { replaceGlobals } from "../../test-helpers/globals";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore, type AppTab } from "../../store/inboxStore";
 import { besideLeafId, leavesOf, seedLeafId } from "../../store/stageSplit";
-import { openBeside, openBrowserPane, openSessionInFocusedPane, paneSessionId, performStageDrop, stageRenderLayout } from "../stage";
+import { openBeside, openBrowserPane, openSessionInFocusedPane, paneSessionId, performStageDrop, sessionPanePath, stageLeafSession, stageRenderLayout } from "../stage";
 import { parseBrowserRoute } from "../browserPane";
 
 // performStageDrop is the one entry point every drag source funnels into;
@@ -374,5 +374,18 @@ describe("paneSessionId", () => {
     // "no longer available" for a session the viewer could open.
     expect(paneSessionId("/conversation/jx7etg8")).toBeNull();
     expect(paneSessionId("/conversation/3f2c9a1e-7b1d-4c55-9a0e-1c2d3e4f5a6b")).toBeNull();
+  });
+});
+
+describe("stageLeafSession", () => {
+  const id = "jx78ksdh85pw088a1d2ce6ndgx83z42a";
+  it("a leaf at a message is that conversation, opened at the message", () => {
+    expect(sessionPanePath(id, "m1")).toBe(`/conversation/${id}#msg-m1`);
+    expect(stageLeafSession(sessionPanePath(id, "m1"))).toEqual({ sessionId: id, messageId: "m1" });
+    expect(stageLeafSession(sessionPanePath(id))).toEqual({ sessionId: id, messageId: undefined });
+  });
+  it("keeps share links and short ids page entries", () => {
+    expect(stageLeafSession(`/conversation/${id}?share=t#msg-m1`)).toBeNull();
+    expect(stageLeafSession("/conversation/jx7etg8#msg-m1")).toBeNull();
   });
 });

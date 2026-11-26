@@ -118,7 +118,8 @@ export function candidateSessions<T extends AgentSessionRow>(rows: Iterable<T>, 
  *  (/conversation/<id>, the stage's own rule), an inbox deep link
  *  (/inbox?s=<id>), or the bare inbox showing the focused conversation. */
 export function sessionOfPanePath(path: string, currentSessionId: string | null): string | null {
-  const direct = directConversationId(path) ?? inboxTabSessionId(path);
+  // A pane opened at a message (`/conversation/<id>#msg-<mid>`) is still that conversation.
+  const direct = directConversationId(path.replace(/#msg-[^#]*$/, "")) ?? inboxTabSessionId(path);
   if (direct) return direct;
   const pathname = path.split("?")[0];
   return pathname === "/inbox" || pathname.startsWith("/inbox/") ? currentSessionId : null;
