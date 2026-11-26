@@ -115,8 +115,11 @@ test("process: the timeout resolves even when a grandchild holds the pipes", { s
   const r = await ops["process.run"]("/bin/sh", ["-c", "sleep 7.31 & sleep 7.31"], { timeoutMs: 300 });
   assert.equal(r.timedOut, true);
   assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
-  // The background sleep was in the killed group too.
-  assert.equal(execFileSync("/bin/sh", ["-c", "pgrep -f 'sleep 7.31' || true"]).toString().trim(), "");
+  // The background sleep was in the killed group too. SIGKILL is delivered
+  // and reaped after process.run resolves, so give the OS a moment.
+  const alive = () => execFileSync("/bin/sh", ["-c", "pgrep -f 'sleep 7.31' || true"]).toString().trim();
+  for (let i = 0; i < 40 && alive(); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(alive(), "");
 });
 
 test("process: the timeout never exceeds the cap", async () => {

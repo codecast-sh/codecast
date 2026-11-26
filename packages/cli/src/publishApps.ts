@@ -10,7 +10,7 @@
 // The pure parts (link building, opener per OS, registry path and parse) are
 // exported for publishApps.test.ts; the run* functions own IO and output.
 
-import { spawn } from "node:child_process";
+import { spawn } from "./proc.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";

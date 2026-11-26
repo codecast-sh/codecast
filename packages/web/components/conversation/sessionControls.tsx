@@ -193,7 +193,9 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   const devices = useSessionMachines();
   // listDevices comes back sorted by last_seen; chips hold still instead.
   const machineChips = useMemo(() => [...devices].sort(compareMachineChips), [devices]);
-  const [pickedDeviceId, setPickedDeviceId] = useState<string | null>(null);
+  // A stamp already on the stub when the picker mounts is a pick its launcher
+  // made (the code editor's folder on a host): it holds over the defaults.
+  const [pickedDeviceId, setPickedDeviceId] = useState<string | null>(() => (storeSession?.owner_device_id ? null : (storeSession?.target_device_id ?? null)));
   // Machine picker rests as a single pill showing where the session will run;
   // clicking it unfolds the full chip row for an explicit pick.
   const [machinesOpen, setMachinesOpen] = useState(false);
