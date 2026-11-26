@@ -119,7 +119,8 @@ export type MobileChatMessage = {
   agentDeadlineAt?: number;
   pending?: boolean;
   failed?: boolean;
-  reactions?: { emoji: string; count: number; mine: boolean }[];
+  /** `names`: who reacted, shown in the long-press sheet. */
+  reactions?: { emoji: string; count: number; mine: boolean; names?: string[] }[];
   /** Uploaded images, shown as tappable tiles under the text. */
   attachments?: { storage_id: string; name?: string; preview_url?: string; kind: ChatAttachmentKind }[];
   thread?: {
@@ -168,7 +169,7 @@ export function fromChatView(
     agentDeadlineAt: (row as any)?.agent_deadline_at,
     pending: view.pending && !view.failed,
     failed: view.failed,
-    reactions: view.reactions?.map((r) => ({ emoji: r.emoji, count: r.count, mine: r.mine })),
+    reactions: view.reactions?.map((r) => ({ emoji: r.emoji, count: r.count, mine: r.mine, names: r.names })),
     attachments: attachments?.length ? attachments : undefined,
     thread: view.replyCount
       ? {
@@ -432,6 +433,7 @@ export const MessageRow = memo(function MessageRow({
                 key={r.emoji}
                 style={[styles.reaction, r.mine && styles.reactionMine]}
                 onPress={() => onToggleReaction?.(message.id, r.emoji)}
+                onLongPress={openMenu}
               >
                 <RNText style={styles.reactionText}>{r.emoji} {r.count}</RNText>
               </TouchableOpacity>
