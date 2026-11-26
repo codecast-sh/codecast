@@ -46,31 +46,45 @@ describe("candidateSessions", () => {
 });
 
 describe("besideSessionId", () => {
+  // Conversation panes carry full ids (the stage's own rule, paneSessionId).
+  const A = "a".repeat(32);
+  const B = "b".repeat(32);
+  const C = "c".repeat(32);
   const split = (...paths: string[]) => ({ type: "split", children: paths.map((path) => ({ type: "leaf", path })) });
 
   it("reads the conversation sharing a tab with Files", () => {
-    const tabs = [{ id: "t1", path: "/files", layout: split("/conversation/abc123", "/files?path=/r/app") }];
-    expect(besideSessionId(tabs, "t1", null)).toBe("abc123");
+    const tabs = [{ id: "t1", path: "/files", layout: split(`/conversation/${A}`, "/files?path=/r/app") }];
+    expect(besideSessionId(tabs, "t1", null)).toBe(A);
   });
 
   it("prefers the active tab and reads the bare inbox as the focused conversation there only", () => {
     const tabs = [
-      { id: "t1", path: "/files", layout: split("/conversation/other", "/files") },
-      { id: "t2", path: "/inbox", layout: split("/inbox", "/vault") },
+      { id: "t1", path: "/files", layout: split(`/conversation/${B}`, "/files") },
+      { id: "t2", path: "/inbox", layout: split("/inbox", "/vault?f=notes.md") },
     ];
     expect(besideSessionId(tabs, "t2", "focused")).toBe("focused");
-    expect(besideSessionId(tabs, "t1", "focused")).toBe("other");
+    expect(besideSessionId(tabs, "t1", "focused")).toBe(B);
+  });
+
+  it("with two conversations beside Files, the one Files was opened from wins while it is there", () => {
+    const tab = (editorOpenedFrom?: string) => [{ id: "t1", path: "/files", layout: split(`/conversation/${A}`, "/files", `/conversation/${C}`), editorOpenedFrom }];
+    expect(besideSessionId(tab(), "t1", null)).toBe(A);
+    expect(besideSessionId(tab(C), "t1", null)).toBe(C);
+    expect(besideSessionId(tab("closed"), "t1", null)).toBe(A);
   });
 
   it("Files alone, or a split without Files, links nothing", () => {
     expect(besideSessionId([{ id: "t", path: "/files", layout: { type: "leaf", path: "/files" } }], "t", "x")).toBeNull();
-    expect(besideSessionId([{ id: "t", path: "/x", layout: split("/conversation/a", "/tasks") }], "t", null)).toBeNull();
+    expect(besideSessionId([{ id: "t", path: "/x", layout: split(`/conversation/${A}`, "/tasks") }], "t", null)).toBeNull();
+    // A bare /vault is the Vault page, not Files.
+    expect(besideSessionId([{ id: "t", path: "/x", layout: split(`/conversation/${A}`, "/vault") }], "t", null)).toBeNull();
   });
 
   it("parses pane paths", () => {
     expect(sessionOfPanePath("/inbox?s=zz", null)).toBe("zz");
     expect(sessionOfPanePath("/inbox", "cur")).toBe("cur");
     expect(sessionOfPanePath("/tasks", "cur")).toBeNull();
+    expect(sessionOfPanePath(`/conversation/${A}`, "cur")).toBe(A);
   });
 });
 
@@ -88,6 +102,15 @@ describe("resolveLink", () => {
   it("an explicit None holds even with candidates; a pick or beside that no longer exists falls through", () => {
     expect(resolveLink({ override: "none", besideId: "b", candidates, exists })).toEqual({ sessionId: null, source: "none" });
     expect(resolveLink({ override: "gone", besideId: "gone", candidates, exists })).toEqual({ sessionId: "latest", source: "folder" });
+  });
+
+  it("a folder link holds while its session is still in the folder, so re-ranking never swaps it under the person", () => {
+    const current = { sessionId: "older", source: "folder" as const };
+    expect(resolveLink({ override: undefined, besideId: null, candidates, exists, current })).toBe(current);
+    // It left the folder: re-rank.
+    expect(resolveLink({ override: undefined, besideId: null, candidates: [row("latest")], exists, current })).toEqual({ sessionId: "latest", source: "folder" });
+    // A pick or a conversation beside still win over it.
+    expect(resolveLink({ override: undefined, besideId: "b", candidates, exists, current })).toEqual({ sessionId: "b", source: "beside" });
   });
 });
 

@@ -11,10 +11,10 @@
 // its lock in place of the live dot, so read-only is the segment's state.
 
 import { Loader2, Lock } from "lucide-react";
-import { DeviceDot, DeviceIcon, deviceAccentClasses, useRosterDevice, type Device } from "../../../components/DeviceBadge";
+import { DeviceDot, DeviceIcon, deviceAccentClasses, deviceDisplayName, useRosterDevice, type Device } from "../../../components/DeviceBadge";
 import { localEndpointOf, useVaultStore } from "../../../store/vaultStore";
 import { filesHref } from "../vaultHref";
-import { counterpartPath, hostLabel } from "./hostVaults";
+import { counterpartPath, hostPathFor, joinVaultPath as join } from "./hostVaults";
 import { hostOfVault } from "./routes";
 
 type SegmentState = "live" | "connecting" | "unreachable" | "mirror";
@@ -26,8 +26,6 @@ interface Segment {
    *  machine has no such checkout. */
   href?: string;
 }
-
-const join = (root: string, rel: string | null) => (rel ? `${root.replace(/\/+$/, "")}/${rel}` : root);
 
 export function VaultMachineBar({ activePath, onNavigate }: { activePath: string | null; onNavigate: (href: string) => void }) {
   // Field by field: the bar never re-renders on a file event or a body fetch.
@@ -71,7 +69,7 @@ export function VaultMachineBar({ activePath, onNavigate }: { activePath: string
       other = {
         deviceId: hostId,
         state: s.hostStates[hostId] === "connected" ? "live" : (s.hostStates[hostId] ?? "unreachable"),
-        href: filesHref({ localPath: onHost?.abs ?? abs, device: hostId }),
+        href: filesHref({ localPath: onHost?.abs ?? (fallback ? hostPathFor(fallback.hostAbs, vault.root, activePath) : abs), device: hostId }),
       };
     }
   }
@@ -97,7 +95,7 @@ export function VaultMachineBar({ activePath, onNavigate }: { activePath: string
 function MachineSegment({ seg, active = false, onPress }: { seg: Segment; active?: boolean; onPress?: () => void }) {
   const roster = useRosterDevice(seg.deviceId);
   const d: Pick<Device, "platform"> & { is_remote?: boolean } = roster ?? { platform: "", is_remote: true };
-  const name = roster ? hostLabel(seg.deviceId) : seg.deviceId.slice(0, 8);
+  const name = roster ? deviceDisplayName(roster) : seg.deviceId.slice(0, 8);
   const tone = active && roster ? deviceAccentClasses(roster) : active ? "bg-sol-violet/10 text-sol-violet border-sol-violet/30" : "border-transparent text-sol-text-muted";
   const status = (
     <>
