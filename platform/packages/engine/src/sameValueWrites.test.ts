@@ -288,3 +288,34 @@ describe("an adopted forced row behind a newer acknowledged row (mid 473)", () =
     expect(titles).not.toContain("s");
   });
 });
+
+// Mid per-row 300284: another window's parked forced row of a cell never holds
+// a newer real write of it. Its forced cell is dropped at send behind the newer
+// write anyway; following it stranded the newer write behind a row that was
+// never delivered, on every later host.
+describe("a newer write and another window's parked forced row (mid per-row 300284)", () => {
+  it("goes out at once, not behind the forced row", async () => {
+    const cell = `item_rows\u0000${A}\u0000title`;
+    const B = "b".repeat(32);
+    const dead = new Map<string, OutboxEntry>([
+      // An older row at the front of the outbox whose send is never answered: every drain stalls on it.
+      ["front-1", { id: "front-1", action: "retitle", args: [B, "f"], ts: Date.now() - 2000, owner: "dead", patches: { item_rows: { [B]: { title: "f" } } } } as any],
+      ["dead-1", { id: "dead-1", action: "retitle", args: [A, "s"], ts: Date.now() - 1000, owner: "dead", patches: { item_rows: { [A]: { title: "s" } } }, forced: [cell] } as any],
+    ]);
+    const p = page(dead, { dispatch: false });
+    await sleep(5);
+    p.store.getState().push([{ _id: A, title: "s", updated_at: 1 }]);
+    const sent: string[] = [];
+    // The front row hangs, so no drain reaches the forced row, which stays parked.
+    p.store.getState()._setDispatch(async (_a: string, _args: any, grouped: any) => {
+      if (grouped?.item_rows?.[B]) return new Promise(() => {});
+      const t = grouped?.item_rows?.[A]?.title;
+      if (t !== undefined) sent.push(t);
+      return null;
+    });
+    await sleep(40);
+    p.store.getState().retitle(A, "z");
+    await sleep(40);
+    expect(sent).toEqual(["z"]);
+  });
+});

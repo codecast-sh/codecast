@@ -1427,8 +1427,14 @@ export function mutativeMiddleware(
     const heldOverlapping = (cells: ReadonlySet<string>): string[] => {
       if (cells.size === 0) return [];
       const out: string[] = [];
-      for (const [id, wrote] of parkedCells) {
+      for (const [id, parked] of parkedCells) {
         if (!parkedOutboxIds.has(id)) continue;
+        // A held row's forced (same-value) cells hold nothing: a newer write
+        // of the cell drops them at send (patchesNowFor), so following such a
+        // row only strands the newer write behind a row that may never be
+        // delivered (mid per-row 300284).
+        const forced = forcedOf.get(id);
+        const wrote = forced ? new Set([...parked].filter((c) => !forced.has(c))) : parked;
         // Another window's parked create of the row (its row cell) does not
         // hold this window's edit: a window on an older build that takes over
         // sends its own edits at once and drains such rows later, so a held
