@@ -18,6 +18,8 @@ import { DecisionOptionList, RecommendedMark, TypeAnswerButton } from "./decisio
 import { OptionPages } from "./decisions/OptionPages";
 import { ChangeCardHeadline, ChangeCardVerdictBar, ChangeCardView } from "./decisions/ChangeCardView";
 import { DecisionDiscussion } from "./decisions/DecisionDiscussion";
+import { discussDecision } from "../lib/decisionThread";
+import { toast } from "sonner";
 import { PassDecision } from "./decisions/PassDecision";
 import { DecisionBody, DecisionFacts, DecisionLadder, hasDecisionBody } from "./decisions/DecisionSections";
 import { GateRunChip } from "./decisions/DecisionCompactCard";
@@ -254,11 +256,24 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     if (gated(index)) void Promise.resolve(sent).then((r) => r !== NOT_CONFIRMED && onDone(), () => {});
     else onDone();
   }, [answerItem, onDone, held, gated]);
+  // A gate on a run takes only its options: typed words reach the run as a
+  // question back, and the card would close on them with nothing to show.
+  // They go to the asking session in the card's thread instead, where they
+  // stay in view and its reply lands under them; an option still settles it.
+  const discussInThread = !!decideId && !!decisionRow?.workflow_run_id;
   const answerFreeText = useCallback((text: string) => {
-    if (!text.trim()) return;
-    answerItemFreeText(text);
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (discussInThread && decideId) {
+      void discussDecision(decideId, trimmed).then((why) => { if (why) toast.error(why); });
+      setOtherText("");
+      setOtherOpen(false);
+      return;
+    }
+    answerItemFreeText(trimmed);
+    toast.success("Answer sent", { description: trimmed.length > 140 ? `${trimmed.slice(0, 140)}…` : trimmed });
     onDone();
-  }, [answerItemFreeText, onDone]);
+  }, [discussInThread, decideId, setOtherText, answerItemFreeText, onDone]);
   const dismiss = useCallback(() => { dismissItem(); onDone(); }, [dismissItem, onDone]);
   // A `cast decide` row can be handed on; a terminal prompt and a hosted
   // assistant's ask (only its owner answers) cannot. A trial's stays put.
@@ -625,7 +640,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
             value={otherText}
             onChange={(e) => setOtherText(e.target.value)}
             rows={3}
-            placeholder={hosted ? LANE_COPY.approval.typeAnswer : "Answer in your own words; this goes to the agent as a message."}
+            placeholder={hosted ? LANE_COPY.approval.typeAnswer : discussInThread ? "To the session that asked; its reply shows in the thread above." : "Answer in your own words; this goes to the agent as a message."}
             className="w-full bg-sol-card border border-sol-border rounded px-2 py-1.5 text-sm text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-blue/50"
           />
           <div className="flex items-center gap-2 mt-1 text-meta text-sol-text-dim">
