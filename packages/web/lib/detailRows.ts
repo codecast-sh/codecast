@@ -54,7 +54,7 @@ type Row = Record<string, any>;
 // `deployLines` holds each shown Deploys card's commits' lines, pull requests
 // and branches (up to 40 small rows a deploy): the cards a page showed lately,
 // pinned while the page shows them (hooks/useDeployLines).
-export const DETAIL_ROW_CAPS = { taskComments: 1500, pullRequestDetails: 12, deployReach: 300, runGraphs: 40, deployDetails: 50, deployLines: 100 } as const;
+export const DETAIL_ROW_CAPS = { taskComments: 1500, pullRequestDetails: 40, deployReach: 300, runGraphs: 40, deployDetails: 50, deployLines: 100 } as const;
 export type DetailKey = keyof typeof DETAIL_ROW_CAPS;
 export const isDetailKey = (key: string): key is DetailKey => Object.prototype.hasOwnProperty.call(DETAIL_ROW_CAPS, key);
 
