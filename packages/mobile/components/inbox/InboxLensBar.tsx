@@ -16,7 +16,7 @@ import {
 // it is the one in use, so the switch never hides what the list is showing.
 const SEGMENT: Partial<Record<InboxViewMode, string>> = {
   grouped: 'Status',
-  recent: 'Recent',
+  recent: 'Updated',
   time: 'Created',
   bucket: 'Label',
   plan: 'Plan',
@@ -56,7 +56,10 @@ export function InboxLensBar({ stacked = false, accessory }: { stacked?: boolean
   const activeProjectFilter = useInboxStore((s) => s.activeProjectFilter);
   const { labels, bucketCounts, projectCounts } = useInboxFilterCounts();
   const projects = stacked ? projectCounts : [];
-  const segments: InboxViewMode[] = viewMode === 'grouped' || viewMode === 'recent' ? ['grouped', 'recent'] : ['grouped', 'recent', viewMode];
+  // Status and the two time orders are always one press away; a grouping
+  // picked from the app menu's View (label, plan) joins them while it holds.
+  const BASE: InboxViewMode[] = ['grouped', 'recent', 'time'];
+  const segments: InboxViewMode[] = BASE.includes(viewMode) ? BASE : [...BASE, viewMode];
   const store = useInboxStore.getState;
 
   const segmentControl = (
