@@ -10,7 +10,8 @@
 //                                   ({slug, name, grantedVersion, grants, ...})
 //   registry.update(slug, patch) -> persists a merge over the record
 //   page(slug)                   -> (promise of) what the host knows about the page now:
-//                                   {version, relation: "own"|"team"|"outside",
+//                                   {version, relation: "owner"|"team"|"other"|"anonymous"
+//                                    (appInfo's own words),
 //                                    policy: {install, fullAccess}, requested: string[]}
 //
 //   adapter: the host. Each method gets (ctx, ...args), ctx = {slug, frame, record, page},
@@ -22,6 +23,7 @@
 //     "shortcuts.register"(accelerator)       "shortcuts.unregister"(accelerator)
 //     "window.setSize"(width, height)  "window.setTitle"(title)  "window.focus"()
 //     "window.minimize"()  "window.close"()   "window.setAlwaysOnTop"(on)
+//     "window.setVisibleOnAllWorkspaces"(on)  "window.setIgnoreMouseEvents"(on)
 //     "agent.ask"(prompt) -> {answer}
 //     "login.set"(on)
 //     "shell.open"(pathOrUrl)
@@ -105,6 +107,8 @@ const ARGS = {
   "window.minimize": [],
   "window.close": [],
   "window.setAlwaysOnTop": ["boolean"],
+  "window.setVisibleOnAllWorkspaces": ["boolean"],
+  "window.setIgnoreMouseEvents": ["boolean"],
   "tray.set": [{ [OPTIONAL]: true, title: "string?", tooltip: "string?", badge: "string|count?" }],
   "tray.remove": [],
   "shortcuts.register": ["accelerator"],
@@ -166,7 +170,7 @@ function grantsFor(record, version) {
 
 /** Whether full access may be offered for this page at all, or the refusal that applies. */
 function fullAccessRefusal(facts) {
-  if (facts.relation !== "own" && facts.relation !== "team") {
+  if (facts.relation !== "owner" && facts.relation !== "team") {
     return new AppError("not-your-page", "full access is only for your own pages and your teams' pages");
   }
   if (!facts.policy || facts.policy.fullAccess !== true) {
@@ -201,11 +205,21 @@ function createEngine({ registry, page, adapter, ops = createFullAccess(), platf
     if (problem) throw new AppError("bad-args", `${key}: ${problem}`);
 
     const frameVersion = Number(frame && frame.version) || 0;
-    const version = Math.max(frameVersion, Number(facts.version) || 0);
+    const factsVersion = Number(facts.version) || 0;
+    const version = Math.max(frameVersion, factsVersion);
     const decided = { key, tier, args, record, facts, version };
     if (tier === DEFAULT && key !== "permissions.request") return decided;
     if (frameVersion < version) {
       throw new AppError("mixed-version", `this window shows version ${frameVersion}; version ${version} is live and loads first`);
+    }
+    // A frame ahead of the server's facts is refused until the facts catch up
+    // (the shell's feed within a second, or the fallback fetch). The frame
+    // version is the page response's X-Cast-Version, which a page's own
+    // service worker can forge; trusting it would record consent for a
+    // version the server never published, and grants given "for v9999" would
+    // then hold across every real republish below it.
+    if (frameVersion > factsVersion) {
+      throw new AppError("mixed-version", `this window shows version ${frameVersion}, which Codecast has not confirmed yet`);
     }
     if (key === "permissions.request") return decided;
     if (tier === FULL) {
@@ -295,22 +309,8 @@ function createEngine({ registry, page, adapter, ops = createFullAccess(), platf
   return { decide, handle, grant, release };
 }
 
-/** A registry over settings.json's `installedApps` key (settingsFile.js's load/update). */
-function settingsRegistry(settings) {
-  const all = () => settings.load().installedApps || {};
-  return {
-    get: (slug) => all()[slug] || null,
-    update(slug, patch) {
-      const apps = all();
-      if (!apps[slug]) throw new AppError("not-installed", `${slug} is not installed on this computer`);
-      settings.update({ installedApps: { ...apps, [slug]: { ...apps[slug], ...patch } } });
-    },
-  };
-}
-
 module.exports = {
   createEngine,
-  settingsRegistry,
   grantsFor,
   acceleratorProblem,
   argsProblem,
