@@ -1,7 +1,7 @@
 // The linked session's rules: a pick wins, then the conversation beside Files on
 // the stage, then the most recently active session working in the folder.
 import { describe, expect, it } from "bun:test";
-import { besideSessionId, candidateSessions, pathWithin, resolveLink, sessionColor, sessionOfPanePath, sessionShortTitle, steerable, type AgentSessionRow } from "../sessions";
+import { besideSessionId, candidateSessions, matchesSessionQuery, pathWithin, resolveLink, sessionColor, sessionOfPanePath, sessionShortTitle, steerable, type AgentSessionRow } from "../sessions";
 
 const row = (id: string, over: Partial<AgentSessionRow> = {}): AgentSessionRow => ({ _id: id, agent_type: "claude_code", updated_at: 0, project_path: "/r/app", ...over });
 
@@ -159,5 +159,21 @@ describe("faces", () => {
     expect(sessionColor({ _id: "a", icon_color: "#123456" })).toBe("#123456");
     expect(sessionColor("abc")).toBe(sessionColor({ _id: "abc" }));
     expect(sessionColor(null)).toBe("var(--sol-text-dim)");
+  });
+});
+
+describe("the picker's filter", () => {
+  it("matches every word in the title or short title, any case", () => {
+    const s = row("a", { title: "Fix the auth race in the sync host", short_title: "Auth race" });
+    expect(matchesSessionQuery(s, "")).toBe(true);
+    expect(matchesSessionQuery(s, "AUTH race")).toBe(true);
+    expect(matchesSessionQuery(s, "sync auth")).toBe(true);
+    expect(matchesSessionQuery(s, "parser")).toBe(false);
+  });
+
+  it("searches past the recent cap", () => {
+    const rows = Array.from({ length: 30 }, (_, i) => row(`s${i}`, { updated_at: 100 - i, title: i === 29 ? "Oldest one" : `Session ${i}` }));
+    expect(candidateSessions(rows, "/r/app", null, null)).toHaveLength(12);
+    expect(candidateSessions(rows, "/r/app", null, null, Infinity).filter((r) => matchesSessionQuery(r, "oldest")).map((r) => r._id)).toEqual(["s29"]);
   });
 });
