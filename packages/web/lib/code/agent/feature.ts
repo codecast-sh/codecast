@@ -13,7 +13,7 @@ import { useInboxStore, sessionWorkState, type InboxSession } from "../../../sto
 import { useCodeStore } from "../../../store/codeStore";
 import { codeBuffers, currentState, updateBuffer } from "../buffers";
 import { registerCodeCommands, type CodeCommandContext } from "../commands";
-import { featureContext, registerEditorFeature, registerStatusItem, type StatusItemView } from "../features";
+import { featureContext, focusedEditorView, registerEditorFeature, registerStatusItem, type StatusItemView } from "../features";
 import { useAgentStore, joinRoot } from "./agentStore";
 import { codeQuoteComment, fenceLang, newSessionText, type CodeRange } from "./compose";
 import {
@@ -78,10 +78,8 @@ function leaveVisual(view: EditorView): void {
 
 // ── the link ───────────────────────────────────────────────────────────────
 
-let lastView: EditorView | null = null;
-
 function viewFor(ctx: CodeCommandContext): EditorView | null {
-  const v = ctx.view ?? (lastView?.dom.isConnected ? lastView : null);
+  const v = ctx.view ?? focusedEditorView();
   return v && hasAgentMarks(v.state) ? v : null;
 }
 
@@ -314,13 +312,6 @@ export const agentKeys = Prec.high(
   ]),
 );
 
-const tracker = EditorView.domEventHandlers({
-  focus: (_e, view) => {
-    lastView = view;
-    return false;
-  },
-});
-
 let registered = false;
 
 export function registerAgentFeature(): void {
@@ -332,13 +323,12 @@ export function registerAgentFeature(): void {
     labelOf: (id) => (id ? sessionShortTitle(sessionRow(id)) : "an agent (session unknown)"),
     mountInline: (id, host) => useAgentStore.getState().setInlineHost(id, host),
   });
-  registerEditorFeature(FEATURE, () => [agentMarksExtension(), agentKeys, tracker], { needsVault: true });
+  registerEditorFeature(FEATURE, () => [agentMarksExtension(), agentKeys], { needsVault: true });
   registerStatusItem({ id: "agent.link", side: "right", order: 5, priority: 60, needsVault: true, create: chipItem });
   watchConflicts();
 
   const withView = (fn: (view: EditorView, args: Record<string, unknown> | undefined) => boolean) => (args: Record<string, unknown> | undefined, ctx: CodeCommandContext) => {
     const view = viewFor(ctx);
-    if (view) lastView = view;
     return view ? fn(view, args) : false;
   };
   registerCodeCommands({
