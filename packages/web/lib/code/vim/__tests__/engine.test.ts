@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { installDom } from "./dom";
 
 installDom();
-const { mount, recordCommands, useHarness } = await import("./harness");
-useHarness();
+const { mount, recordCommands, installHarness } = await import("./harness");
+installHarness();
 
 const { parseVimrc } = await import("../parse");
 const { applyVimConfig } = await import("../apply");

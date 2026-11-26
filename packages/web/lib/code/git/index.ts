@@ -13,7 +13,7 @@ import { CODE_GIT_MERGE_BASE_REF as MERGE_BASE_REF } from "@codecast/shared/cont
 import { useVaultStore } from "../../../store/vaultStore";
 import { registerCodeCommands, type CodeCommandContext } from "../commands";
 import { fetchGitBase } from "../daemonClient";
-import { featureContext, reconfigureEditorFeature, registerEditorFeature, registerStatusItem, type EditorFeatureContext, type StatusItemView } from "../features";
+import { featureContext, focusedEditorView, reconfigureEditorFeature, registerEditorFeature, registerStatusItem, type EditorFeatureContext, type StatusItemView } from "../features";
 import { decodeFileText, textToDoc } from "../buffers";
 import { loadMergeKit, type MergeKit } from "../merge";
 import { gitGutterStandIn } from "../gutterSlots";
@@ -165,10 +165,8 @@ function gitFeature(ctx: EditorFeatureContext) {
 // ── commands ────────────────────────────────────────────────────────────────
 
 function viewFor(ctx: CodeCommandContext): EditorView | null {
-  const m = gutterModule;
-  if (!m) return null;
-  if (ctx.view) return m.hasGitGutter(ctx.view.state) ? ctx.view : null;
-  return m.lastGitView();
+  const view = ctx.view ?? focusedEditorView();
+  return view && gutterModule?.hasGitGutter(view.state) ? view : null;
 }
 
 function withView(fn: (m: GutterModule, view: EditorView, args: Record<string, unknown> | undefined) => boolean) {
