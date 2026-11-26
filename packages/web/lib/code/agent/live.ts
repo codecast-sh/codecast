@@ -7,6 +7,7 @@ import { useInboxStore, sessionWorkState, type InboxSession } from "../../../sto
 import { useVaultStore } from "../../../store/vaultStore";
 import { makeCollectionSig } from "../../../store/wakeSig";
 import { ATTRIBUTION_WINDOW, PRESENCE_WINDOW, buildEditIndex, editIndexDigest, writerFor, type EditIndex, type MessageLike } from "./attribution";
+import { editorOpenedFrom } from "../../filesPane";
 import { besideSessionId, candidateSessions, pathWithin, resolveLink, sessionRoots, steerable, type AgentLink, type AgentSessionRow, type LinkOverride } from "./sessions";
 
 type InboxState = ReturnType<typeof useInboxStore.getState>;
@@ -84,7 +85,7 @@ export interface VaultAgentState {
 export function computeVaultAgentState(s: InboxState, root: string, override: LinkOverride, now = Date.now()): VaultAgentState {
   const rows = rowsOf(s);
   const candidates = candidateSessions(rows, root, viewerId(s));
-  const besideId = besideSessionId(s.tabs as never, s.activeTabId ?? null, s.currentSessionId ?? null);
+  const besideId = besideSessionId(s.tabs as never, s.activeTabId ?? null, s.currentSessionId ?? null, editorOpenedFrom);
   const link = resolveLink({ override, besideId, candidates, exists: (id) => !!steerableRow(s, id) });
   const index = buildEditIndex({ rows: overlapping(s, root), isWorking: (r) => isWorkingRow(r, now), messagesOf: messagesOf(s), now, window: PRESENCE_WINDOW });
   return { link, candidates, index, digest: editIndexDigest(index) };
@@ -100,7 +101,7 @@ export function vaultAgentSig(s: InboxState, root: string): string {
     const msgs = s.messages[r._id];
     working.push(`${r._id}:${msgs?.length ?? 0}:${msgs?.[msgs.length - 1]?.timestamp ?? 0}`);
   }
-  const beside = besideSessionId(s.tabs as never, s.activeTabId ?? null, s.currentSessionId ?? null);
+  const beside = besideSessionId(s.tabs as never, s.activeTabId ?? null, s.currentSessionId ?? null, editorOpenedFrom);
   return `${agentSessionsSig(s.sessions as Record<string, InboxSession>)}#${beside ?? ""}#${working.join(",")}`;
 }
 

@@ -43,7 +43,7 @@ function render() {
 process.stdin.setRawMode(true);
 process.stdin.setEncoding("utf8");
 process.stdout.write("\x1b[?2004h");
-process.stdin.on("data", (chunk: string) => {
+process.stdin.on("data", (chunk: string) => setTimeout(() => {
   input += chunk;
   while (input.length) {
     if (input.startsWith("\x1b[200~")) {
@@ -84,7 +84,7 @@ process.stdin.on("data", (chunk: string) => {
     }
     render();
   }
-});
+}, Number(process.env.ZZ_DELAY ?? 0)));
 if (inputHeld) process.stdin.pause();
 setInterval(() => {
   if (inputHeld) {
