@@ -18,6 +18,12 @@ import { CodeEditor } from "./CodeEditor";
 import { BlameCardHost } from "./blame/BlameCardHost";
 import { modernButton } from "../ui/modernLook";
 import { ConflictWriter } from "./agent/ConflictWriter";
+import { FileUnavailable } from "../vault/FileUnavailable";
+import { LoadingBar } from "../ui/LoadingBar";
+import { WifiOff } from "lucide-react";
+
+/** How long a cached boot waits on the daemon before saying so. */
+const STALL_MS = 4000;
 
 const stripButton = modernButton({ variant: "outline", size: "xs" });
 
@@ -121,6 +127,17 @@ export function CodeFileView({ path, line, missing = false, newFile: noFile = fa
   }, [waiting, key]);
   const preview = waiting && held?.key === key ? held.text : null;
 
+  // A cached boot reads the file once the daemon answers. When that takes
+  // longer than a beat, the wait turns into the read-failure state, with a
+  // Retry that reconnects, rather than an empty editor with no end.
+  const reconnecting = useVaultStore((s) => s.connection === "cached" && !s.endpoint && !s.isRemote);
+  const [stalled, setStalled] = useState<string | null>(null);
+  useWatchEffect(() => {
+    if (!waiting || preview !== null || !reconnecting) return;
+    const t = setTimeout(() => setStalled(key), STALL_MS);
+    return () => clearTimeout(t);
+  }, [waiting, preview !== null, reconnecting, key]);
+
   if (!vaultId) return null;
   // While the file's text is on its way the editor stays mounted, empty, so
   // opening a file never rebuilds the view or jumps the layout.
@@ -129,7 +146,21 @@ export function CodeFileView({ path, line, missing = false, newFile: noFile = fa
       {conflict && <ConflictStrip conflict={conflict} bufferId={key} hostRef={hostRef} />}
       <div className="relative min-h-0 flex-1">
         {waiting && !preview && (
-          <div className="pointer-events-none absolute left-14 top-2 z-10 text-meta text-sol-text-dim">Loading…</div>
+          <LoadingBar className="absolute inset-x-0 top-0 z-10" />
+        )}
+        {waiting && !preview && reconnecting && stalled === key && (
+          <div className="absolute inset-0 z-20 bg-sol-bg">
+            <FileUnavailable
+              path={path}
+              icon={<WifiOff className="h-8 w-8 text-sol-yellow opacity-70" />}
+              title="Couldn't read"
+              detail="Daemon reconnecting"
+              onRetry={() => {
+                setStalled(null);
+                void useVaultStore.getState().reconnect();
+              }}
+            />
+          </div>
         )}
         <CodeEditor
           vaultId={vaultId}
