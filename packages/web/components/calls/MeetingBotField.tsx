@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Bot, X } from "lucide-react";
 import { toastWriteError } from "../../lib/dispatchBinding";
 import { useInboxStore } from "../../store/inboxStore";
 import { useMeetingBots } from "../../hooks/useMeetingBots";
+import { MeetingCalendarList } from "./MeetingCalendarList";
 import { MEETING_BOT_FINAL, type MeetingBot, type MeetingBotStatus } from "../../store/meetingBotsSlice";
 
 // A Recall.ai bot sent to a meeting on another platform (convex meetingBots.ts).
@@ -80,9 +82,30 @@ function MeetingBotRow({ bot }: { bot: MeetingBot }) {
   );
 }
 
+/** The Calls page's meeting section: the link field with the bots it sent,
+ *  and the calendar's meetings. Opened as /calls?bot=1 (the palette and New
+ *  menu's "Send a bot to a meeting") it takes the cursor. */
+export function MeetingBotsSection() {
+  return (
+    <section className="mt-3 border-t border-sol-border/20 pt-2.5" aria-label="Meetings">
+      <div className="flex items-center gap-1.5 text-mark font-medium uppercase tracking-wide text-sol-text-dim">
+        <Bot className="h-3 w-3" aria-hidden="true" />
+        Meetings
+      </div>
+      <MeetingBotField />
+      <MeetingCalendarList />
+    </section>
+  );
+}
+
 /** "Meeting link" with Send bot, and the bots it sent. */
 export function MeetingBotField() {
   const [link, setLink] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const asked = useSearchParams()?.get("bot") === "1";
+  useEffect(() => {
+    if (asked) inputRef.current?.focus();
+  }, [asked]);
   const bots = useMeetingBots();
   const send = () => {
     const url = link.trim();
@@ -106,13 +129,14 @@ export function MeetingBotField() {
         }}
       >
         <input
+          ref={inputRef}
           type="text"
           inputMode="url"
           autoComplete="off"
           spellCheck={false}
           value={link}
           onChange={(e) => setLink(e.target.value)}
-          placeholder="Meeting link"
+          placeholder="Zoom, Meet or Teams link"
           aria-label="Meeting link"
           className="min-w-0 flex-1 rounded-md border border-sol-border/40 bg-sol-bg px-2 py-1.5 text-xs text-sol-text placeholder:text-sol-text-dim focus:border-sol-cyan/60 focus:outline-none"
         />
