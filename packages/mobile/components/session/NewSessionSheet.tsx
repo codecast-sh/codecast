@@ -546,10 +546,6 @@ function NewSessionSheet({ visible, seed, sharedImages, onClose, onSessionCreate
               cardStyle={modalStyles.promptCard}
               inputStyle={modalStyles.promptInput}
             />
-            <RecentScreenshots
-              attachedUris={images.selectedImages.map((img) => img.uri)}
-              onAttach={(shot) => images.attachImages([shot])}
-            />
           </RNView>
           {/* The viewer's pinned agents (users.pinned_agents, registry order)
               with the hosted assistant among them, wrapped so every one is in
@@ -654,6 +650,12 @@ function NewSessionSheet({ visible, seed, sharedImages, onClose, onSessionCreate
               </RNView>
             </RNView>
           </RNView>
+          {/* Today's screenshots, offered under the choices so they never
+              read as already attached to the prompt. */}
+          <RecentScreenshots
+            attachedUris={images.selectedImages.map((img) => img.uri)}
+            onAttach={(shot) => images.attachImages([shot])}
+          />
           </>)}
 
           {labels.length > 0 && (

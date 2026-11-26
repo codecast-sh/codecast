@@ -673,6 +673,7 @@ Without \`workspace\`, the publishing session's workspace is used; the publish o
 - \`metric\` watch mw-N: its recorded points
 - \`hogql\` source (a PostHog source), query: any HogQL, rows as PostHog returns them
 - \`connector\` source, reader, args: an app connector reader, called as you and audited
+- \`waiting\` what waits on you: your sessions the inbox files under Needs input (active in the last days, default 7, up to 30), open decisions asked of you, and tasks assigned to you in review or blocked; columns kind, ref, title, detail, since, url (a team page leaves out private sessions)
 
 In the page, \`<cast-stat query="spend" field="spend" agg="sum" format="usd" label="Spend, 30 days">\` shows one number (agg last | sum | avg | min | max | count; format number | usd | percent), and \`<cast-chart query="done" type="line" x="day" y="done" title="Done per day">\` draws a chart (type line | area | bar | table; series="<col>" splits it; height in px). Both carry an "Updated" time and a Query toggle showing what ran (the reader, its args and the workspace, re-runnable with \`cast publish data\`), follow the page theme, and update themselves. A rollback brings back the queries that version declared. Scripts read the same results with \`cast.data(id)\` and \`cast.subscribe(id, cb)\`.
 
