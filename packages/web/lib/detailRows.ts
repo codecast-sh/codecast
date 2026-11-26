@@ -51,7 +51,7 @@ type Row = Record<string, any>;
 // `deployDetails` holds the names an opened deploy's push added and dropped
 // (up to 500 each, so a row can reach tens of KB): the deploys a person opened
 // lately, pinned by the open detail (hooks/useDeployDetail).
-export const DETAIL_ROW_CAPS = { taskComments: 1500, pullRequestDetails: 12, deployReach: 300, runGraphs: 40, deployDetails: 50 } as const;
+export const DETAIL_ROW_CAPS = { taskComments: 1500, pullRequestDetails: 40, deployReach: 300, runGraphs: 40, deployDetails: 50 } as const;
 export type DetailKey = keyof typeof DETAIL_ROW_CAPS;
 export const isDetailKey = (key: string): key is DetailKey => Object.prototype.hasOwnProperty.call(DETAIL_ROW_CAPS, key);
 

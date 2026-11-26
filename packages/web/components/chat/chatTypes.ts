@@ -42,6 +42,13 @@ export type ChatReaction = {
   names?: string[];
 };
 
+/** "Maya" / "Maya and Sam" / "Maya, Sam and Ada": who reacted, for web's
+ *  pill tooltip and the phone's long-press sheet. */
+export function reactorNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
 /** Lifecycle of an agent's reply, mirroring comments.agent_status so the two
  *  surfaces behave the same way. */
 // "listening" / "passed" exist server-side (a silent wake in a followed thread

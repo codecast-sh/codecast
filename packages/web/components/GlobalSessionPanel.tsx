@@ -65,7 +65,7 @@ import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest } from 
 import { soundKill } from "../lib/sounds";
 import { latestSessionCommand, requestAccountSwitchCommand, switchPending } from "../lib/sessionCommands";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
-import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown } from "lucide-react";
+import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown, Globe } from "lucide-react";
 import { InboxViewPicker } from "./InboxViewPicker";
 import { BlockedLaneRow } from "./BlockedLaneRow";
 import { blockedLanes, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
@@ -76,6 +76,8 @@ import { CardWorkersLine } from "./inbox/SessionCardParts";
 import { foldedRunning } from "../lib/foldedSubagents";
 import { resolveCardBars } from "../lib/uiPrefDefaults";
 import { inboxViewModes } from "../store/inboxViewModes";
+import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from "../store/browserTabsView";
+import { SessionBrowserTabs } from "./inbox/SessionBrowserTabs";
 import { SessionCard } from "./inbox/SessionCard";
 import { SectionHeader } from "./inbox/SectionHeader";
 import { hostedStopOf, hostedStopsSig, lastAskOf, lastNoticeKind, splitHostedStops } from "../lib/hostedNotice";
@@ -1576,6 +1578,9 @@ const DISMISSED_VISIBLE_MS = 45 * 24 * 60 * 60 * 1000;
 // (fires on scroll AND container resize with zero per-frame work); a
 // per-render node check re-attaches it when a resort replaces the card's DOM
 // node without any scroll event.
+// A move of the open row this soon after a send from here counts as caused by it.
+const SEND_MOVE_WINDOW_MS = 15_000;
+
 function SessionBeacon({
   containerRef,
   targetId: activeSessionId,
@@ -1599,6 +1604,17 @@ function SessionBeacon({
   // where it was.
   const inViewRef = useRef(false);
   const observedIdRef = useRef<string | null | undefined>(null);
+  // When the person last sent into the target from this window. A move that
+  // their own send caused (Needs input to Working) leaves the list where it
+  // is: the pill points at the row instead, so the list does not jump under
+  // the reader the moment they press Enter.
+  const sentAtRef = useRef(0);
+  useMountEffect(() => useInboxStore.subscribe((st, prev) => {
+    const id = observedIdRef.current;
+    if (!id || st.pendingMessages[id] === prev.pendingMessages[id]) return;
+    const before = new Set((prev.pendingMessages[id] ?? []).map((m) => m._id));
+    if ((st.pendingMessages[id] ?? []).some((m) => m._isOptimistic && !m._isLocalQueue && !before.has(m._id))) sentAtRef.current = Date.now();
+  }));
 
   // No dep array on purpose: the parent re-renders exactly when the list
   // restructures, which is when the active card's node can change identity.
@@ -1611,7 +1627,8 @@ function SessionBeacon({
       : null;
     if (el === observedRef.current) return;
     ioRef.current?.disconnect();
-    const follow = !!el && !!container && observedIdRef.current === activeSessionId && inViewRef.current;
+    const movedBySend = Date.now() - sentAtRef.current < SEND_MOVE_WINDOW_MS;
+    const follow = !!el && !!container && observedIdRef.current === activeSessionId && inViewRef.current && !movedBySend;
     observedRef.current = el;
     observedIdRef.current = activeSessionId;
     if (!el || !container) {
@@ -1741,6 +1758,8 @@ function SessionListPanelImpl({
     s => orgLensWakeSig(s),
     // Every plan a "By plan" group may name, from any workspace: only while the lens is up.
     s => (resolveInboxViewMode(s.clientState.ui) === "plan" ? allPlansSig(s.plans) : ""),
+    // Open browser tabs per session (the Browser view): changes only when a daemon reports.
+    s => s.browserTabs,
   ]);
   const titlebarRef = useTitlebarHead<HTMLDivElement>();
   const router = useRouter();
@@ -2452,6 +2471,15 @@ function SessionListPanelImpl({
     if (viewMode !== "machine") return null;
     return groupSessionsByMachine(lensRows, namedMachine);
   }, [viewMode, lensRows, namedMachine]);
+  // "Browser" view: only the sessions with a browser tab open, most recently
+  // driven first, each card followed by its tabs.
+  const browserTabsByConv = useMemo(() => browserTabsByConversation(s.browserTabs as Record<string, BrowserTabRow>, coarseNow), [s.browserTabs, coarseNow]);
+  // Whichever session holds the tab is listed, stashed rows and workers
+  // included (they are most of the browser work), flat; the chips still narrow it.
+  const browserView = useMemo(
+    () => (viewMode === "browser" ? groupSessionsByBrowser(Object.values(s.sessions).filter((x) => chipMatchesSession(x, chipFilterOpts(s, bucketByConv))), browserTabsByConv) : null),
+    [viewMode, browserTabsByConv, s.sessions, s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv],
+  );
   // Offer the "By plan" option only when a plan is actually in play, mirroring how
   // "By label" appears only with buckets.
   const hasPlanSessions = useMemo(() => activeSessions.some((x) => !!x.active_plan), [activeSessions]);
@@ -2500,8 +2528,8 @@ function SessionListPanelImpl({
   // The groupings offered as tabs, published so Ctrl+, cycles exactly these.
   const showViewTabs = !favoritesView;
   const viewModes = useMemo(
-    () => inboxViewModes({ hasLabels: visibleBuckets.length > 0, hasPlans: hasPlanSessions, orgLenses, hasTriggers: scheduleRowsView.length > 0, hasMachines: namedMachineCounts.length > 1 }),
-    [visibleBuckets.length, hasPlanSessions, orgLenses, scheduleRowsView.length, namedMachineCounts.length],
+    () => inboxViewModes({ hasLabels: visibleBuckets.length > 0, hasPlans: hasPlanSessions, orgLenses, hasTriggers: scheduleRowsView.length > 0, hasMachines: namedMachineCounts.length > 1, hasBrowser: browserTabsByConv.size > 0 || viewMode === "browser" }),
+    [visibleBuckets.length, hasPlanSessions, orgLenses, scheduleRowsView.length, namedMachineCounts.length, browserTabsByConv.size > 0 || viewMode === "browser"],
   );
   const viewModesKey = showViewTabs ? viewModes.join(",") : "";
   useWatchEffect(() => {
@@ -2749,6 +2777,8 @@ function SessionListPanelImpl({
             ...planView.planGroups.map(({ key, items }) => [items, `plan_${key}`] as [InboxSession[], string]),
             ...planView.projectGroups.map(({ name, items }) => [items, `planproj_${name}`] as [InboxSession[], string]),
           ]
+        : viewMode === "browser" && browserView
+        ? [[browserView, "browser"] as [InboxSession[], string]]
         : viewMode === "machine" && machineView
         ? [
             ...machineView.machineGroups.map(({ deviceId, items }) => [items, `machine_${deviceId}`] as [InboxSession[], string]),
@@ -3139,6 +3169,9 @@ function SessionListPanelImpl({
                   isFavorite={cardIsFavorite(session)}
                   {...foldedRunning(standingRoleIdOf(session) ? undefined : globalSubByParent.get(session._id), showSubagents, coarseNow, activeSessionId)}
                 />
+                {key === "browser" && browserTabsByConv.has(session._id) && (
+                  <SessionBrowserTabs tabs={browserTabsByConv.get(session._id)!.tabs} sessionUuid={session.session_id ?? null} />
+                )}
                 {/* The bars stack under their card the way subagent rows do —
                     schedule rows keep the dock roster's full anatomy (name,
                     gist, cadence, countdown, hover verbs); click selects the
@@ -3485,6 +3518,8 @@ function SessionListPanelImpl({
           </div>
         ))}
         </>
+        ) : viewMode === "browser" && browserView ? (
+          renderSection("Browser", browserView, "text-sol-cyan", undefined, true, { key: "browser", icon: <Globe className="w-3 h-3 shrink-0" /> })
         ) : viewMode === "machine" && machineView ? (
         <>
         {machineView.machineGroups.map(({ deviceId, items }) => {
