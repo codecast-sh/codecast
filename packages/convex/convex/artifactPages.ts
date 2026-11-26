@@ -226,12 +226,13 @@ function barHtml(o: BrandOpts): string {
   .__cc_panel.__cc_in { opacity: 1; transform: none; }
   .__cc_panel[hidden] { display: none; }
   .__cc_panel a { color: inherit; text-decoration: none; }
-  .__cc_panel .__cc_row { display: flex; justify-content: space-between; gap: 14px; align-items: baseline; padding: 6px 8px; border-radius: 7px; }
+  .__cc_panel .__cc_row { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 14px; row-gap: 2px; align-items: baseline; padding: 6px 8px; border-radius: 7px; }
   .__cc_panel .__cc_row:hover { background: var(--cc-hov); }
   .__cc_panel .__cc_vlabel { font-weight: 600; color: var(--cc-ink); }
   .__cc_panel a.__cc_cur .__cc_vlabel::after { content: " · current"; font-weight: 400; color: var(--cc-green); }
   .__cc_panel a.__cc_viewing { background: rgba(232,108,93,.12); }
   .__cc_panel .__cc_vwhen { color: var(--cc-dim); white-space: nowrap; }
+  .__cc_panel .__cc_vnote { flex: 1 0 100%; color: var(--cc-dim); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
   .__cc_panel .__cc_note { padding: 6px 8px; color: var(--cc-dim); }
   .__cc_panel .__cc_dlink { opacity: .6; margin-left: 8px; }
   .__cc_panel .__cc_dlink:hover { opacity: 1; color: var(--cc-blue); }
@@ -930,7 +931,9 @@ function barHtml(o: BrandOpts): string {
           }
         }
         var t=document.createElement("span");t.className="__cc_vwhen";t.textContent=rel(v.published_at);
-        a.appendChild(l);a.appendChild(t);hist.appendChild(a);
+        a.appendChild(l);a.appendChild(t);
+        if(v.note){var nt=document.createElement("span");nt.className="__cc_vnote";nt.textContent=v.note;a.appendChild(nt);}
+        hist.appendChild(a);
       });
       if(!hist.childNodes.length){hist.appendChild(el("div","__cc_note","No history yet"));}
     };
@@ -2047,6 +2050,7 @@ export function diffPage(o: {
   a: number;
   b: number;
   ops: Array<{ t: "eq" | "add" | "del"; line: string }>;
+  notes?: Array<{ version: number; note: string | null; edited_by: string | null }>;
   apiBase: string;
   shareUrl: string;
 }): string {
@@ -2093,6 +2097,15 @@ export function diffPage(o: {
   flushRun();
   const added = o.ops.filter((x) => x.t === "add").length;
   const removed = o.ops.filter((x) => x.t === "del").length;
+  const notesList = o.notes?.length
+    ? `
+  <ol class="notes">${o.notes
+    .map(
+      (n) =>
+        `<li><span class="nv">v${n.version}</span><span class="nt">${n.note ? escHtml(n.note) : `<span class="none">no note</span>`}</span>${n.edited_by ? `<span class="nb">by ${escHtml(n.edited_by)}</span>` : ""}</li>`,
+    )
+    .join("")}</ol>`
+    : "";
   const extra = `
   .tools { display: flex; align-items: baseline; gap: 10px; padding: 10px 14px; border-bottom: 1px solid rgba(0,0,0,.07);
     position: sticky; top: 0; background: var(--card); z-index: 2; border-radius: 12px 12px 0 0; }
@@ -2107,6 +2120,11 @@ export function diffPage(o: {
     padding: 6px 10px; color: var(--blue); background: rgba(26,99,196,.05); font-size: 11px;
     -webkit-tap-highlight-color: transparent; }
   .unfold:hover { background: rgba(26,99,196,.1); }
+  .notes { list-style: none; margin: 0; padding: 8px 14px; border-bottom: 1px solid rgba(0,0,0,.07); display: grid; gap: 4px; }
+  .notes li { display: flex; gap: 10px; align-items: baseline; font-size: 13px; color: var(--ink); }
+  .notes .nv { flex: 0 0 auto; font-weight: 600; min-width: 30px; }
+  .notes .nt { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .notes .nb, .notes .none { opacity: .55; }
   @media (max-width: 640px) { .ln .no { flex-basis: 28px; } .ln { font-size: 11px; } }`;
   const body = `
 ${topRow(`${o.title} — v${o.a} → v${o.b}`, o.shareUrl)}
@@ -2115,7 +2133,7 @@ ${topRow(`${o.title} — v${o.a} → v${o.b}`, o.shareUrl)}
     <b style="color:var(--ink)">v${o.a} → v${o.b}</b>
     <span style="color:#3d8a3d">+${added}</span>
     <span style="color:#b3372a">−${removed}</span>
-  </div>
+  </div>${notesList}
   <div style="padding:8px 0;overflow-x:auto">${rendered.join("")}</div>
 </div>
 <script>(function(){

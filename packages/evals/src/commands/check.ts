@@ -17,7 +17,7 @@ import { UsageError } from '@platform/evals/cli';
 
 import { loadSurface, surfaces } from '../registry';
 import { homePaths } from '../paths';
-import { checkMinutes, DAILY_USD, patchSurfaceState, perRepPeakUsd, perRepUsd, readState, repCostsByModel, spentToday, staleness, suggestedBudget, type EvalsState } from '../state';
+import { checkMinutes, DAILY_USD, nextRepCosts, patchSurfaceState, perRepPeakUsd, perRepUsd, readState, spentToday, staleness, suggestedBudget, type EvalsState } from '../state';
 import { evalSignals, reportSignals, type SurfaceVerdict } from '../signals';
 import type { SurfaceMeta } from '../surface';
 import { sendsThinkingOff } from '../models';
@@ -332,7 +332,7 @@ async function checkBatch(ids: string[], flags: CheckFlags, sources: EvalSources
       // that ran beside a few crashed ones show the surface works and the crashes were the machine's.
       crash: crashes && !outcome.runs.some((r) => r.status !== 'crash' && r.status !== 'unscored') ? { hash, count: s.crash?.hash === hash ? s.crash.count + 1 : 1 } : undefined,
       ...(flags.dry || crashes || cutShort || dirty ? {} : { lastRunHash: hash, lastRunAt: new Date().toISOString() }),
-      ...(!flags.dry && real.length ? { perRep: { ...s.perRep, ...repCostsByModel(real, plan.meta.model) } } : {}),
+      ...(!flags.dry && real.length ? { perRep: nextRepCosts(s.perRep, real, plan.meta.model, plan.freezes.length * repCount(plan.reps)) } : {}),
     }));
   }
 
