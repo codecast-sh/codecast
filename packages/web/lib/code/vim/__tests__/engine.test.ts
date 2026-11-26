@@ -115,6 +115,56 @@ describe("a vimrc's maps drive the editor", () => {
     expect(calls.map((c) => c.id)).toEqual(["focus.left", "split.right"]);
   });
 
+  it("gives every <C-w> second key a window command, never an engine command", () => {
+    const ids = ["split.exchange", "split.rotate", "split.equalize", "split.maximize", "split.resize", "split.moveToEdge", "focus.previous", "focus.cycle", "tabs.alternate"] as const;
+    apply("");
+    const calls = recordCommands([...ids]);
+    const e = mount("abc def\nghi\n");
+    e.keys("<C-w>x<C-w>r<C-w>=<C-w>_<C-w>|5<C-w><<C-w>><C-w>-3<C-w>+<C-w>H<C-w>J<C-w>p<C-w>w<C-w>W<C-w>t<C-6>");
+    // A key with no counterpart is spent too: `<C-w>T` leaves no operator waiting.
+    e.keys("<C-w>Tx");
+    expect(e.doc).toBe("bc def\nghi\n");
+    expect(calls.map((c) => [c.id, c.args])).toEqual([
+      ["split.exchange", undefined],
+      ["split.rotate", { delta: 1 }],
+      ["split.equalize", undefined],
+      ["split.maximize", { axis: "height" }],
+      ["split.maximize", { axis: "width" }],
+      ["split.resize", { axis: "width", by: -5 }],
+      ["split.resize", { axis: "width", by: 1 }],
+      ["split.resize", { axis: "height", by: -1 }],
+      ["split.resize", { axis: "height", by: 3 }],
+      ["split.moveToEdge", { edge: "left" }],
+      ["split.moveToEdge", { edge: "bottom" }],
+      ["focus.previous", undefined],
+      ["focus.cycle", { delta: 1 }],
+      ["focus.cycle", { delta: -1 }],
+      ["focus.cycle", { to: "first" }],
+      ["tabs.alternate", undefined],
+    ]);
+  });
+
+  it("runs a vimrc's maps onto window keys with their counts, and :b# as the alternate file", () => {
+    apply("nnoremap <c-q> <C-W>=\nnnoremap <a-up> 5<c-w>-\nnnoremap <a-left> 5<c-w><\nnnoremap <C-j> <C-W>j<C-W>_\nmap Q <c-w>p\nnoremap q :b#<cr>");
+    const calls = recordCommands(["split.equalize", "split.resize", "split.maximize", "focus.down", "focus.previous", "tabs.alternate", "quickOpen"]);
+    const e = mount("one\ntwo\n");
+    e.keys("<C-q><A-Up><A-Left><C-j>Qq");
+    e.ex("e#");
+    e.ex("bu #");
+    expect(e.doc).toBe("one\ntwo\n");
+    expect(calls.map((c) => [c.id, c.args])).toEqual([
+      ["split.equalize", undefined],
+      ["split.resize", { axis: "height", by: -5 }],
+      ["split.resize", { axis: "width", by: -5 }],
+      ["focus.down", undefined],
+      ["split.maximize", { axis: "height" }],
+      ["focus.previous", undefined],
+      ["tabs.alternate", undefined],
+      ["tabs.alternate", undefined],
+      ["tabs.alternate", undefined],
+    ]);
+  });
+
   it("composes <Plug> commentary maps", () => {
     apply(fixture("vimrc.vim"));
     const e = mount("a\nb\n");
