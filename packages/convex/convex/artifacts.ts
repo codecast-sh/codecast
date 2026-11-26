@@ -83,6 +83,7 @@ function currentVersionRow(a: Doc<"artifacts">) {
     size: a.size,
     published_at: a.updated_at,
     edited_by: a.last_edited_by ?? null,
+    note: a.note ?? null,
   };
 }
 
@@ -94,6 +95,7 @@ function historyVersionRow(h: Doc<"artifact_versions">) {
     size: h.size,
     published_at: h.published_at,
     edited_by: h.edited_by ?? null,
+    note: h.note ?? null,
   };
 }
 
@@ -622,6 +624,7 @@ async function bumpVersion(
     session_short_id?: string;
     session_conversation_id?: Id<"conversations">;
     edited_by?: string;
+    note?: string;
     assets?: AssetInput;
     thumb_storage_id?: Id<"_storage">;
   },
@@ -639,6 +642,7 @@ async function bumpVersion(
     session_short_id: artifact.session_short_id,
     // Who created the version being snapshotted (set when it was published).
     edited_by: artifact.last_edited_by,
+    note: artifact.note,
   });
   const patch: Record<string, unknown> = {
     storage_id: next.storage_id,
@@ -650,6 +654,7 @@ async function bumpVersion(
     // Editor attribution for the NEW current version; cleared on owner
     // publishes so a later snapshot doesn't misattribute.
     last_edited_by: next.edited_by,
+    note: next.note,
     updated_at: Date.now(),
   };
   if (next.kind !== undefined) patch.kind = next.kind === "html" ? undefined : next.kind;
@@ -731,6 +736,7 @@ export const upsertFromPublish = internalMutation({
     source_storage_id: v.optional(v.id("_storage")),
     session_short_id: v.optional(v.string()),
     session_conversation_id: v.optional(v.id("conversations")),
+    note: v.optional(v.string()),
     // Pre-minted by the action so it can hash passwords against the slug
     // before any db write. Used only when creating.
     slug: v.optional(v.string()),
@@ -802,6 +808,7 @@ export const upsertFromPublish = internalMutation({
         content_hash: args.content_hash,
         session_short_id: args.session_short_id,
         session_conversation_id: args.session_conversation_id,
+        note: args.note,
         assets: args.assets,
         thumb_storage_id: args.thumb_storage_id,
       });
@@ -840,6 +847,7 @@ export const upsertFromPublish = internalMutation({
       session_conversation_id: args.session_conversation_id,
       owner_key: ownerKey,
       thumb_storage_id: args.thumb_storage_id,
+      note: args.note,
       created_at: now,
       updated_at: now,
       ...accessPatch,

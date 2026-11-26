@@ -47,6 +47,7 @@ import { captureMotionThumb, renderMotion, splitMotionOutputs, staleRenderNote }
 import { captureThumb } from "./publishThumb.js";
 
 const WATCH_DEBOUNCE_MS = 400;
+const WATCH_NOTE = "Saved while watching";
 
 // ── bundle walk ──────────────────────────────────────────────────────────────
 
@@ -414,6 +415,7 @@ async function runVersions(deps: PublishDeps, target: string, json: boolean): Pr
     const mark = v.current ? fmt.success(" ← current") : "";
     const who = v.edited_by ? fmt.muted(` by ${v.edited_by}`) : "";
     console.log(`  ${fmt.number(`v${v.version}`)}  ${ago(v.published_at).padStart(4)}  ${formatBytes(v.size).padStart(7)}${who}${mark}`);
+    if (v.note) console.log(`        ${v.note}`);
   }
   console.log(fmt.muted(`  restore: cast publish rollback ${row.slug} <n>`));
   console.log(fmt.muted(`  compare: ${row.url}?diff=<a>..<b>`));
@@ -499,6 +501,8 @@ async function runLinks(deps: PublishDeps, target: string, json: boolean): Promi
 
 interface PublishOptions {
   title?: string;
+  /** One line on what this version changed; required once the page exists. */
+  message?: string;
   new?: boolean;
   json?: boolean;
   /** Print only the page URL. */
@@ -523,10 +527,11 @@ interface PublishOptions {
 /** The /cli/artifacts/publish body: the payload plus the flags of this publish. */
 export function publishRequestBody(
   payload: PublishPayload,
-  extra: { access?: Record<string, unknown>; sessionRef?: string; forceNew?: boolean; thumbB64?: string; task?: string; plan?: string },
+  extra: { access?: Record<string, unknown>; sessionRef?: string; forceNew?: boolean; thumbB64?: string; task?: string; plan?: string; note?: string },
 ): Record<string, unknown> {
   return {
     title: payload.title,
+    note: extra.note ?? "",
     source_path: payload.source_path,
     ...(payload.kind ? { kind: payload.kind } : {}),
     ...(payload.content !== undefined ? { content: payload.content } : {}),
@@ -617,7 +622,7 @@ export async function publishOnce(
   deps: PublishDeps,
   absPath: string,
   options: PublishOptions,
-  extra: { access?: Record<string, unknown>; sessionRef?: string; withThumb: boolean; forceNew: boolean; exitOnError: boolean },
+  extra: { access?: Record<string, unknown>; sessionRef?: string; withThumb: boolean; forceNew: boolean; exitOnError: boolean; note?: string },
 ): Promise<{ result: any; title: string; showsVideo: boolean; skipped: NonNullable<PublishPayload["skipped"]> }> {
   const payload = buildPublishPayload(absPath, options.title);
   await uploadMedia(deps, payload);
@@ -629,7 +634,7 @@ export async function publishOnce(
   const result = await apiPost(
     deps,
     "/cli/artifacts/publish",
-    publishRequestBody(payload, { access: extra.access, sessionRef: extra.sessionRef, forceNew: extra.forceNew, thumbB64, task: options.task, plan: options.plan }),
+    publishRequestBody(payload, { access: extra.access, sessionRef: extra.sessionRef, forceNew: extra.forceNew, thumbB64, task: options.task, plan: options.plan, note: extra.note ?? options.message }),
     { exitOnError: extra.exitOnError },
   );
   const page = payload.content ?? (payload.entryHtmlPath ? fs.readFileSync(payload.entryHtmlPath, "utf-8") : "");
@@ -730,6 +735,7 @@ async function runPublish(deps: PublishDeps, target: string, options: PublishOpt
       // Thumbnails are also first-publish-only so the loop stays fast.
       const { result: r } = await publishOnce(deps, absPath, options, {
         sessionRef,
+        note: options.message ?? WATCH_NOTE,
         withThumb: false,
         forceNew: false,
         exitOnError: false,
@@ -771,7 +777,7 @@ async function runPublish(deps: PublishDeps, target: string, options: PublishOpt
 // ── registration ─────────────────────────────────────────────────────────────
 
 const PUBLISH_VERBS = ["ls", "rm", "rollback", "open", "versions", "comments", "viewers", "links", "set", "data", "state", "watch", "unwatch", "video"];
-const PUBLISH_USAGE = "Usage: cast publish <file.html|file.md|dir> [--title T] [--task ct-N]; or a subcommand: ls | rm | rollback | open | versions | comments | viewers | links | set | data | state | watch | unwatch | video (each takes <slug|path>; cast publish --help)";
+const PUBLISH_USAGE = "Usage: cast publish <file.html|file.md|dir> [-m \"what changed\"] [--title T] [--task ct-N]; or a subcommand: ls | rm | rollback | open | versions | comments | viewers | links | set | data | state | watch | unwatch | video (each takes <slug|path>; cast publish --help)";
 
 const GATE_FLAGS = ["--password", "--password-stdin", "--no-password", "--email-gate", "--no-email-gate", "--expires", "--edit-mode", "--session", "--no-session", "--comments", "--no-comments"];
 
@@ -807,6 +813,7 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
     .description(commandGroup("publish").description)
     .argument("[target]", "file.html, file.md, or a directory; or a subcommand: ls | rm | rollback | open | versions | comments | viewers | links | set | data | state | watch | unwatch | video")
     .argument("[args...]", "subcommand arguments")
+    .option("-m, --message <text>", stdinText("One line on what this version changed, shown in the page's history and diff; required when republishing a page that exists"))
     .option("--title <title>", stdinText("Override the page title (default: <title> tag / first heading / filename)"))
     .option("--new", "Publish under a fresh URL even if this path was published before")
     .option("--json", "Emit the raw JSON response")
