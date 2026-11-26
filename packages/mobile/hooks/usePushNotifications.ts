@@ -1,30 +1,49 @@
 import { useState, useEffect, useRef } from 'react';
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import Constants from 'expo-constants';
 import { useMutation } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
-import { useRouter } from 'expo-router';
+import { usePathname, useRootNavigationState, useRouter, useSegments } from 'expo-router';
 import { chatPushIsOnScreen } from '@/lib/chatFocus';
 import { useNotificationCatchUp } from '@/hooks/useNotificationCatchUp';
 import { acceptInvite, declineInvite, joinCall } from '@/lib/calls/callManager';
 import { useAuth } from '@/lib/auth';
+import { captureError } from '@/lib/analytics';
 import { catchUpConversation } from '@/lib/foregroundResume';
-import { openAppRoute } from '@/lib/links';
-import { mobileNotificationRoute } from '@/lib/linkRoutes';
 import { goToTab } from '@/lib/tabNavigation';
 import { setDevicePushToken } from '@/lib/devicePushToken';
 import {
+  NotificationResponseDeduper,
+  canRunNotificationAction,
+  chooseNotificationNav,
+  notificationResponseData,
+  planNotificationAction,
+  type PlannedNotificationAction,
+} from '@/lib/notificationResponse';
+import {
   CALL_PUSH_ACTION_DECLINE,
   CALL_PUSH_ACTION_JOIN,
-  CALL_GUEST_WAITING_PUSH_TYPE,
   CALL_PUSH_CATEGORY,
-  CALL_PUSH_TYPE_MISSED,
   CALL_PUSH_TYPE_RING,
-  parseCallRingPush,
-  parseRecordingSummaryPush,
 } from '@codecast/shared/contracts';
+
+// Module-level deduper: both iOS (EmitterModule) and Android (NotificationsEmitter)
+// store `lastResponse` AND emit `onDidReceiveNotificationResponse` for the same
+// tap, and a remount of RealAuthGate re-reads `getLastNotificationResponseAsync`.
+// Deduplicating at module scope guarantees one tap never dispatches two
+// simultaneous native stack transitions.
+const handledResponses = new NotificationResponseDeduper();
+
+function clearNativeLastResponse() {
+  try {
+    const fn = (Notifications as any).clearLastNotificationResponseAsync;
+    if (typeof fn === 'function') {
+      void Promise.resolve(fn()).catch(() => {});
+    }
+  } catch {}
+}
 
 // Dev-only, for simulator e2e harnesses driven over the Hermes inspector: this
 // device's Expo push token, without registering it anywhere (simulators never
@@ -82,29 +101,151 @@ export function usePushNotifications() {
   const responseListener = useRef<Notifications.Subscription | null>(null);
   const storePushToken = useMutation(api.users.storePushToken);
   const router = useRouter();
-  const { isAuthenticated } = useAuth();
+  const rootNavState = useRootNavigationState();
+  const segments = useSegments();
+  const pathname = usePathname();
+  const { isAuthenticated, isLoading } = useAuth();
+  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      setAppActive(next === 'active');
+    });
+    return () => sub.remove();
+  }, []);
+
   // Everything that arrives here is accounted for against the backend's push
   // ring, so a phone that was offline can ask for the rest.
   const { recordLivePush } = useNotificationCatchUp();
   const recordRef = useRef(recordLivePush);
   recordRef.current = recordLivePush;
-  // Cold-start ring answers race Convex auth: on a killed app the mount effect
-  // (and the launching notification response) runs BEFORE ConvexAuthProvider
-  // has read the token from SecureStore, so respondInvite would go out
-  // unauthenticated, throw, and land the user on an error stage. Buffer any
-  // huddle response until isAuthenticated flips true; everything else routes
-  // immediately (a screen push needs no mutation). The 45s TTL bounds staleness.
-  const authedRef = useRef(isAuthenticated);
-  authedRef.current = isAuthenticated;
-  const pendingHuddle = useRef<Notifications.NotificationResponse | null>(null);
-  const handleRef = useRef<(r: Notifications.NotificationResponse) => void>(() => {});
-  useEffect(() => {
-    if (isAuthenticated && pendingHuddle.current) {
-      const r = pendingHuddle.current;
-      pendingHuddle.current = null;
-      handleRef.current(r);
+
+  const navReady = !!rootNavState?.key && segments.length > 0;
+  const inAuthGroup = segments[0] === 'auth';
+
+  const envRef = useRef({
+    router,
+    pathname,
+    segments,
+    navReady,
+    appActive,
+    isAuthenticated,
+    isLoading,
+    inAuthGroup,
+  });
+  envRef.current = {
+    router,
+    pathname,
+    segments,
+    navReady,
+    appActive,
+    isAuthenticated,
+    isLoading,
+    inAuthGroup,
+  };
+
+  // Every notification tap is buffered here until the root navigator is
+  // mounted, the app has finished returning to foreground (`active`), and any
+  // required auth/login redirect has settled. On cold start or lock-screen
+  // wake, firing `router.push` synchronously inside the native callback races
+  // with `<Stack>` mount / `RealAuthGate` / UIKit scene activation and crashes.
+  const pendingRef = useRef<{ plan: PlannedNotificationAction; receivedAt: number } | null>(null);
+  const [pendingTick, setPendingTick] = useState(0);
+
+  const executePlan = (plan: PlannedNotificationAction) => {
+    const { router: currentRouter, pathname: currentPathname, segments: currentSegments } = envRef.current;
+    try {
+      if (plan.kind === 'huddle_decline') {
+        void declineInvite(plan.inviteId);
+        return;
+      }
+      if (plan.kind === 'huddle_join') {
+        void acceptInvite(plan.inviteId, plan.roomKey);
+        if (currentPathname !== '/call') currentRouter.push('/call');
+        return;
+      }
+      if (plan.kind === 'guest_waiting') {
+        void joinCall(plan.roomKey);
+        if (currentPathname !== '/call') currentRouter.push('/call');
+        return;
+      }
+      const nav = chooseNotificationNav(plan.route, {
+        pathname: currentPathname,
+        segments: currentSegments,
+      });
+      if (nav.kind === 'tab') {
+        goToTab(currentRouter, nav.route);
+      } else if (nav.kind === 'replace') {
+        currentRouter.replace(nav.route as never);
+      } else if (nav.kind === 'push') {
+        currentRouter.push(nav.route as never);
+      }
+    } catch (err) {
+      captureError(err instanceof Error ? err : new Error(String(err)), {
+        where: 'usePushNotifications.executePlan',
+        kind: plan.kind,
+        route: plan.kind === 'route' ? plan.route : undefined,
+      });
     }
-  }, [isAuthenticated]);
+  };
+
+  useEffect(() => {
+    const entry = pendingRef.current;
+    if (!entry) return;
+    const env = envRef.current;
+    const verdict = canRunNotificationAction(entry.plan, {
+      now: Date.now(),
+      receivedAt: entry.receivedAt,
+      navReady: env.navReady,
+      appActive: env.appActive,
+      isAuthenticated: env.isAuthenticated,
+      isLoading: env.isLoading,
+      inAuthGroup: env.inAuthGroup,
+    });
+    if (verdict === 'drop') {
+      pendingRef.current = null;
+      return;
+    }
+    if (verdict === 'wait') return;
+
+    // Background-only actions (lock-screen Decline) run immediately without
+    // waiting for a foreground animation frame.
+    if (!entry.plan.requiresForeground) {
+      pendingRef.current = null;
+      executePlan(entry.plan);
+      return;
+    }
+
+    // Defer navigation by one frame so the root stack / scene activation has
+    // finished committing before mutating UINavigationController.
+    let cancelled = false;
+    const raf = requestAnimationFrame(() => {
+      if (cancelled) return;
+      const liveEntry = pendingRef.current;
+      if (!liveEntry) return;
+      const liveEnv = envRef.current;
+      const liveVerdict = canRunNotificationAction(liveEntry.plan, {
+        now: Date.now(),
+        receivedAt: liveEntry.receivedAt,
+        navReady: liveEnv.navReady,
+        appActive: liveEnv.appActive,
+        isAuthenticated: liveEnv.isAuthenticated,
+        isLoading: liveEnv.isLoading,
+        inAuthGroup: liveEnv.inAuthGroup,
+      });
+      if (liveVerdict === 'drop') {
+        pendingRef.current = null;
+        return;
+      }
+      if (liveVerdict === 'wait') return;
+      pendingRef.current = null;
+      executePlan(liveEntry.plan);
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+    };
+  }, [pendingTick, navReady, appActive, isAuthenticated, isLoading, inAuthGroup]);
 
   // The system issues the token once per launch, usually before Convex auth is
   // up, and storePushToken refuses an unauthenticated call. So the token waits
@@ -128,98 +269,42 @@ export function usePushNotifications() {
       .catch((error) => console.error('Failed to get push token:', error));
 
     const handleNotificationResponse = (response: Notifications.NotificationResponse) => {
-      const data = response.notification.request.content.data;
-      // A tap is proof of delivery even when the app never saw the arrival —
-      // the cold-start path is exactly the case the replay must not repeat.
-      recordRef.current(data);
-      const ringPush = parseCallRingPush(data);
-      if (ringPush && !authedRef.current) {
-        pendingHuddle.current = response;
-        return;
-      }
-      if (ringPush) {
-        // Join is both the action button and the default tap; Decline settles
-        // the invite without opening the app (best effort — a killed app
-        // processes it on next launch, and the 45s TTL covers the gap).
-        if (response.actionIdentifier === CALL_PUSH_ACTION_DECLINE) {
-          void declineInvite(ringPush.invite_id);
-        } else {
-          void acceptInvite(ringPush.invite_id, ringPush.room_key);
-          router.push('/call');
+      try {
+        if (!response || !handledResponses.claim(response)) return;
+        clearNativeLastResponse();
+        const data = notificationResponseData(response);
+        // A tap is proof of delivery even when the app never saw the arrival —
+        // the cold-start path is exactly the case the replay must not repeat.
+        recordRef.current(data);
+        const plan = planNotificationAction(response);
+        if (plan.kind === 'route' && plan.conversationId) {
+          // Its new rows start over HTTPS now, beside the socket's reconnect.
+          void catchUpConversation(plan.conversationId);
         }
-        return;
+        pendingRef.current = { plan, receivedAt: Date.now() };
+        setPendingTick((n) => n + 1);
+      } catch (err) {
+        captureError(err instanceof Error ? err : new Error(String(err)), {
+          where: 'usePushNotifications.handleNotificationResponse',
+        });
       }
-      const recordingPush = parseRecordingSummaryPush(data);
-      if (recordingPush) {
-        // The one push whose whole point is that nobody was looking at the
-        // app when the work finished: the recording was stopped minutes ago
-        // and the words arrived since. Open it.
-        router.push({
-          pathname: '/recording/[id]',
-          params: { id: recordingPush.recordingId },
-        } as never);
-        return;
-      }
-      if (data.type === CALL_GUEST_WAITING_PUSH_TYPE && typeof data.room_key === 'string') {
-        // Somebody on a guest link is at the door of a room nobody is in:
-        // the push exists so its creator walks in and lets them in. Joining
-        // is the answer (the door is in the call screen).
-        void joinCall(data.room_key);
-        router.push('/call');
-        return;
-      }
-      if (data.type === CALL_PUSH_TYPE_MISSED) {
-        // Ring back from the missed-call notification: land on the Chat tab
-        // where the huddle affordances live.
-        goToTab(router, '/(tabs)/chat');
-        return;
-      }
-      if (data.type === 'aggregate') {
-        // A batched push ("12 notifications") has no single place to open —
-        // land on the list that itemizes them.
-        goToTab(router, '/(tabs)/notifications');
-        return;
-      }
-      if (data.conversationId) {
-        // Its new rows start over HTTPS now, beside the socket's reconnect.
-        void catchUpConversation(String(data.conversationId));
-      }
-      if (data.channelId && data.threadRootId) {
-        // A thread reply's words live in the thread, so that is where the tap lands.
-        const m = data.messageId ? { m: String(data.messageId) } : {};
-        router.push({
-          pathname: '/chat/thread/[id]',
-          params: { id: String(data.threadRootId), channel: String(data.channelId), ...m },
-        } as never);
-        return;
-      }
-      // Every other push opens the same screen its row in the bell list does.
-      const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
-      openAppRoute(router, mobileNotificationRoute({
-        link: str(data.link) ?? str(data.url),
-        entity_type: str(data.entity_type),
-        entity_id: str(data.entity_id),
-        chat_message_id: str(data.messageId),
-        conversation_id: str(data.conversationId),
-      }));
     };
 
-    handleRef.current = handleNotificationResponse;
     // Cold-start tap: when the app is fully killed and a notification launches it,
-    // the launching response is delivered here, not through the live listener below.
-    let handledColdStart = false;
+    // the launching response is read here; `handledResponses` deduplicates if
+    // the live listener also received the same response.
     Notifications.getLastNotificationResponseAsync()
       .then((last) => {
-        if (last && !handledColdStart) {
-          handledColdStart = true;
-          handleNotificationResponse(last);
-        }
+        if (last) handleNotificationResponse(last);
       })
       .catch(() => {});
 
-    notificationListener.current = Notifications.addNotificationReceivedListener((notification) => {
-      setNotification(notification);
-      recordRef.current(notification.request.content.data);
+    notificationListener.current = Notifications.addNotificationReceivedListener((incoming) => {
+      try {
+        setNotification(incoming);
+        const data = (incoming as any)?.request?.content?.data;
+        if (data && typeof data === 'object') recordRef.current(data);
+      } catch {}
     });
 
     responseListener.current = Notifications.addNotificationResponseReceivedListener(handleNotificationResponse);
