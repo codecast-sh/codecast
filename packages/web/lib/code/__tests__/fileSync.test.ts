@@ -409,3 +409,26 @@ it("edits held outside the buffers (the results editor) count as unsaved for the
   off();
   expect(hasUnsavedEdits()).toBe(base);
 });
+
+describe("dropping a buffer", () => {
+  it("releases the store's copy it was built from, never a newer version at its path", async () => {
+    const { useVaultStore } = await import("../../../store/vaultStore");
+    const prev = useVaultStore.getState();
+    const b = openBuffer("one\n");
+    const body = (etag: string) => ({ content: "x", mtime: 1, etag });
+    try {
+      // A file renamed onto this path: the store holds the moved body, the
+      // leftover buffer is closed. The moved body stays.
+      useVaultStore.setState({ activeVaultId: "v", bodies: { ...prev.bodies, [b.path]: body("moved") } });
+      codeBuffers.close(b.key);
+      expect(useVaultStore.getState().bodies[b.path]?.etag).toBe("moved");
+
+      const c = openBuffer("two\n");
+      useVaultStore.setState({ bodies: { ...useVaultStore.getState().bodies, [c.path]: body(c.baseEtag) } });
+      codeBuffers.close(c.key);
+      expect(useVaultStore.getState().bodies[c.path]).toBeUndefined();
+    } finally {
+      useVaultStore.setState({ activeVaultId: prev.activeVaultId, bodies: prev.bodies });
+    }
+  });
+});
