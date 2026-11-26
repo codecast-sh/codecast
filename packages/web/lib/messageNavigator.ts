@@ -384,6 +384,7 @@ export function sampleTicks<R>(rows: R[], max: number, activeIndex: number = -1)
 // message or, when it is not a navigator row, the scroll progress.
 export function activeTickIndex(rows: { _id: string }[], currentMessageId: string | null, scrollProgress: number): number {
   const total = rows.length;
+  if (total > 0 && scrollProgress >= 1) return total - 1;
   const currentIndex = currentMessageId ? rows.findIndex((m) => m._id === currentMessageId) : -1;
   return currentIndex >= 0 ? currentIndex : Math.min(total - 1, Math.floor(scrollProgress * total));
 }
