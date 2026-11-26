@@ -8,7 +8,7 @@
 // `openInEditor` is the one door into the code editor. It builds the address
 // (editorHref, over vaultHref's filesHref), reuses the Files pane already on
 // stage rather than stacking another, records which conversation the editor
-// was opened from (filesLinkedSession), and runs the follow-ups the address
+// was opened from (editorOpenedFrom, read by the editor's agent link), and runs the follow-ups the address
 // cannot carry: a new editor split, a diff against a git ref.
 
 import { canOpenBeside, openBeside, paneSessionId } from "./stage";
@@ -16,8 +16,8 @@ import { tabNavigate } from "../src/compat/tabRouting";
 import { useInboxStore, type AppTab } from "../store/inboxStore";
 import { findLeaf, leavesOf } from "../store/stageSplit";
 import { inboxTabSessionId } from "./pathLabel";
-import { filesHref, isFilesPath } from "./vault/vaultHref";
-import { resolveMentionPath, type FilePathContextValue } from "./filePathLinks";
+import { isFilesPath } from "./vault/vaultHref";
+import { filePathHref, resolveMentionPath, type FilePathContextValue } from "./filePathLinks";
 import { runCodeCommand, type CodeCommandId } from "./code/commands";
 import { CODE_GIT_MERGE_BASE_REF } from "@codecast/shared/contracts";
 
@@ -65,18 +65,22 @@ export function editorTargetPath(t: EditorTarget): string {
   return resolveMentionPath(t.path, t.ctx) ?? t.path;
 }
 
-/** The Files address that opens a target in the editor. */
+/** The Files address that opens a target in the editor: the same address a
+ *  path link carries (on the conversation's machine), plus the range. */
 export function editorHref(t: EditorTarget): string {
-  return filesHref({ localPath: editorTargetPath(t), line: t.line, column: t.column, endLine: t.endLine });
+  return filePathHref(t.path, t.line, t.ctx, t.column, t.endLine);
 }
 
 /** Open a local file in the code editor, beside the stage when it can be. */
 export function openInEditor(target: EditorTarget, opts: OpenInEditorOptions = {}): void {
   const href = editorHref(target);
   const abs = editorTargetPath(target);
+  // Recorded before the pane moves, so the agent link's store subscription
+  // reads it on the very change that puts the pane there.
+  const tab = activeTab();
   const session = sessionOfLeaf(opts.fromLeaf);
+  if (tab && session) openedFrom.set(tab.id, session);
   const placed = opts.split ? placeFiles(href, { keepFile: true }) : placeFiles(href);
-  if (placed.leafId && session) linkedSessions.set(placed.leafId, session);
   if (opts.split && placed.reused) {
     // The pane is there with a workspace in it: the split is a command. When
     // nothing takes it (the file is in another vault), the address opens it.
@@ -94,31 +98,26 @@ export function openInEditor(target: EditorTarget, opts: OpenInEditorOptions = {
  * workspace opens the file as a tab there), else a new pane beside, else the
  * tab itself. `keepFile` focuses an existing pane without moving its file.
  */
-function placeFiles(href: string, opts: { keepFile?: boolean } = {}): { leafId: string | null; reused: boolean } {
+function placeFiles(href: string, opts: { keepFile?: boolean } = {}): { reused: boolean } {
   const tab = activeTab();
   if (!tab || !canOpenFilesBeside()) {
     tabNavigate(href, "push");
-    return { leafId: null, reused: false };
+    return { reused: false };
   }
   // The whole tab is Files already: it is the pane.
   if (!tab.layout && isFilesPath(tab.path)) {
     if (!opts.keepFile) tabNavigate(href, "push");
-    return { leafId: null, reused: true };
+    return { reused: true };
   }
   const existing = leavesOf(tab.layout).find((l) => isFilesPath(l.path));
   if (existing) {
     useInboxStore.getState().stageFocusLeaf(existing.id);
     // The focused pane's navigation is the tab's (history, recents, URL).
     tabNavigate(opts.keepFile ? existing.path : href, opts.keepFile ? "replace" : "push");
-    return { leafId: existing.id, reused: true };
+    return { reused: true };
   }
-  if (!openBeside(href)) {
-    tabNavigate(href, "push");
-    return { leafId: null, reused: false };
-  }
-  const after = activeTab();
-  const leaf = leavesOf(after?.layout).find((l) => l.path === href);
-  return { leafId: leaf?.id ?? null, reused: false };
+  if (!openBeside(href)) tabNavigate(href, "push");
+  return { reused: false };
 }
 
 function activeTab(): AppTab | null {
@@ -128,11 +127,15 @@ function activeTab(): AppTab | null {
 
 // ── the linked session ──────────────────────────────────────────────────────
 
-/** Files pane leaf id → the conversation it was opened from. */
-const linkedSessions = new Map<string, string>();
+/** Stage tab id → the conversation its Files pane was last opened from. A tab
+ *  holds one Files pane (placeFiles reuses it), so the tab names the pane. */
+const openedFrom = new Map<string, string>();
 
-function sessionOfPath(path: string | undefined): string | null {
-  return path ? (paneSessionId(path) ?? inboxTabSessionId(path)) : null;
+/** The conversation the editor on stage tab `tabId` was opened from, if any.
+ *  The agent link (lib/code/agent/sessions besideSessionId) prefers it while
+ *  that conversation is still on the stage. */
+export function editorOpenedFrom(tabId: string): string | null {
+  return openedFrom.get(tabId) ?? null;
 }
 
 /** The conversation a stage leaf shows: the named leaf, else the tab itself. */
@@ -140,23 +143,8 @@ function sessionOfLeaf(leafId: string | null | undefined): string | null {
   const tab = activeTab();
   if (!tab) return null;
   const leaf = leafId && tab.layout ? findLeaf(tab.layout, leafId) : null;
-  return sessionOfPath(leaf?.path ?? tab.path);
-}
-
-/**
- * The conversation an editor pane works with: the one it was opened from,
- * else the only conversation on the same stage. What the editor sends to an
- * agent (a quoted selection, an inline instruction) goes there. Null when
- * nothing links it, or two conversations share the stage and neither opened it.
- */
-export function filesLinkedSession(filesLeafId?: string | null): string | null {
-  const tab = activeTab();
-  const recorded = filesLeafId ? linkedSessions.get(filesLeafId) : undefined;
-  if (recorded) return recorded;
-  if (!tab) return null;
-  const onStage = tab.layout ? leavesOf(tab.layout).map((l) => sessionOfPath(l.path)) : [sessionOfPath(tab.path)];
-  const sessions = [...new Set(onStage.filter((s): s is string => !!s))];
-  return sessions.length === 1 ? sessions[0] : null;
+  const path = leaf?.path ?? tab.path;
+  return paneSessionId(path) ?? inboxTabSessionId(path);
 }
 
 // ── follow-ups once the workspace is up ─────────────────────────────────────

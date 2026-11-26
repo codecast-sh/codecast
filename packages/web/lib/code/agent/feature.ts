@@ -239,7 +239,8 @@ function watchConflicts(): void {
 
 const run = (fn: (view: EditorView) => boolean) => (view: EditorView) => fn(view);
 
-const keys = Prec.high(
+/** Cmd-L and Cmd-K. Exported for mount tests. */
+export const agentKeys = Prec.high(
   keymap.of([
     { key: "Mod-l", preventDefault: true, run: run((v) => withSession(v, (id) => quoteSelection(v, id))) },
     { key: "Mod-k", preventDefault: true, run: run((v) => withSession(v, () => openInlineInstruction(v))) },
@@ -264,7 +265,7 @@ export function registerAgentFeature(): void {
     labelOf: (id) => (id ? sessionShortTitle(sessionRow(id)) : "an agent (session unknown)"),
     mountInline: (id, host) => useAgentStore.getState().setInlineHost(id, host),
   });
-  registerEditorFeature(FEATURE, () => [agentMarksExtension(), keys, tracker], { needsVault: true });
+  registerEditorFeature(FEATURE, () => [agentMarksExtension(), agentKeys, tracker], { needsVault: true });
   registerStatusItem({ id: "agent.link", side: "right", order: 5, priority: 60, needsVault: true, create: chipItem });
   watchConflicts();
 

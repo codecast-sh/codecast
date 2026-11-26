@@ -18,13 +18,16 @@ import { graphExtends, parseWorkflowSource } from "./workflow/parser.js";
 import { describeFlow, flowLine } from "./workflow/flowPool.js";
 import type { Workspace } from "./resolveWorkspace.js";
 import { choiceOption } from "./argChecks.js";
+<<<<<<< ours
 import { flowAtDefaultWords, repoFlowAtDefault } from "./workflow/repoFlowAtDefault.js";
+=======
+>>>>>>> theirs
 import { registerFlowStations } from "./flowStations.js";
 import { registerFlowEditCommand } from "./flowEditCommand.js";
 import { registerFlowAwaitDeployCommand } from "./flowAwaitDeployCommand.js";
 import { registerFlowRunsCommand } from "./flowRunsCommand.js";
 import { baseOf, graphOf, printVariantChanges } from "./flowBase.js";
-import { findFlow, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
+import { findFlow, flowAsDefaultHasIt, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
 import { acquireFailureLine, castResult } from "./flowAcquire.js";
 
 export interface FlowDeps {
@@ -378,8 +381,13 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       if (!named && !read.defaultFlow) { console.error("No flow here takes a session's change, so there is no default to run: name one (cast flow ls)"); process.exit(1); }
       const slug = named ?? read.defaultFlow!.slug;
       if (!named && !opts.json) console.error(`${dim("No flow named:")} running ${bold(slug)}, the workspace's default`);
+<<<<<<< ours
       const listed = await findFlow(slug, deps, read.flows);
       const found = opts.library ? listed : flowAsDefaultHasIt(slug, listed, cwd);
+=======
+      const lookedUp = await findFlow(slug, deps, read.flows);
+      const found = opts.library ? lookedUp : flowAsDefaultHasIt(slug, lookedUp, cwd);
+>>>>>>> theirs
       if (found.errors.length) { console.error(`✗ ${found.slug} does not run: ${found.errors.join("; ")}`); process.exit(1); }
       const empty = found.stations.filter((s) => s.slot?.filled === "empty");
       if (empty.length) {
