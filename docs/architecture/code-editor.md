@@ -110,6 +110,12 @@ packages/web/app/settings/editor/ Settings > Editor (vim, vimrc report, LSP serv
 9. **One "editor the person was in".** Commands run without a view (the
    palette, a chip) act on `focusedEditorView()` from features.ts, never a
    tracker of their own.
+10. **Idle costs what is on screen.** Agents save files all day, so an open
+   editor pays per save only for what it shows: watcher events land in
+   batches, the daemon is asked once per burst, one request per kind is in
+   flight, a hidden page asks nothing until it is shown (`whenVisible`,
+   idle.ts), and a file no buffer holds is not read again. The budgets and
+   their numbers are in packages/web/perf/README.md ("Editor").
 
 ## Vim
 
