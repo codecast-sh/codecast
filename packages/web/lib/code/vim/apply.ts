@@ -50,7 +50,7 @@ function defineAlias(name: string): void {
   Vim.defineEx(name, name, (cm, params) => {
     const body = aliasBodies.get(name);
     if (!body) {
-      if (!runAdapterNamed(name, cm, params.argString ?? "")) notify(cm, `Not an editor command: ${name}`);
+      if (!runAdapterNamed(name, cm, params.argString ?? "", params)) notify(cm, `Not an editor command: ${name}`);
       return;
     }
     if (aliasDepth > 8) return;
