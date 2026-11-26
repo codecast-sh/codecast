@@ -15,6 +15,7 @@ import {
   applyToBuffer as updateBuffer,
   externalChange,
   fileSyncExtensions,
+  keepMine,
   recreateFile,
   restoreHotExit,
   revertBuffer,
@@ -331,17 +332,74 @@ describe("external change", () => {
     expect(external.length).toBe(0);
   });
 
-  it("marks a dirty buffer stale and merges at the save", async () => {
+  it("merges into a dirty buffer at once: disk's lines land as an external change, mine stay unsaved", async () => {
     const b = openBuffer(base);
     type(b, 0, "// mine\n");
     const theirs = agentWrites(base.replace("return 2;", "return 22;"));
     await applyDiskVersion(b, theirs);
-    expect(text(b)).toBe(`// mine\n${base}`);
-    expect(b.stale?.etag).toBe(theirs.etag);
-    expect(useCodeStore.getState().conflicts[b.key]).toEqual({ kind: "stale" });
+    expect(text(b)).toBe(`// mine\n${theirs.content}`);
+    expect(b.stale).toBeNull();
+    expect(b.baseEtag).toBe(theirs.etag);
+    expect(b.dirty).toBe(true);
+    expect(useCodeStore.getState().conflicts[b.key]).toBeUndefined();
+    // Only disk's line moved in that transaction: what agent marks color.
+    expect(external.length).toBe(1);
+    expect(external[0].annotation(externalChange)).toEqual({ etag: theirs.etag });
+    const changed: string[] = [];
+    external[0].changes.iterChanges((_a, _b, _fromB, _toB, inserted) => changed.push(inserted.toString()));
+    expect(changed.join("")).toContain("return 22;");
+    expect(changed.join("")).not.toContain("// mine");
     expect(await saveBuffer(b)).toBe("saved");
-    expect(disk.content).toBe(`// mine\n${base.replace("return 2;", "return 22;")}`);
+    expect(disk.content).toBe(`// mine\n${theirs.content}`);
   });
+
+  it("opens the merge view at once on a conflict, counting conflicts apart from my clean edits", async () => {
+    const b = openBuffer(base);
+    type(b, 0, "// mine\n");
+    const one = text(b).indexOf("1;");
+    updateBuffer(b, { changes: { from: one, to: one + 1, insert: "'mine'" } });
+    const theirs = agentWrites(base.replace("return 1;", "return 'disk';"));
+    await applyDiskVersion(b, theirs);
+    expect(b.merging?.etag).toBe(theirs.etag);
+    expect(useCodeStore.getState().conflicts[b.key]).toEqual({ kind: "merge", remaining: 2, conflicts: 1 });
+    // Taking disk's side of the conflict resolves it; my clean edit still differs.
+    const at = text(b).indexOf("return 'mine';");
+    updateBuffer(b, { changes: { from: at, to: at + "return 'mine';".length, insert: "return 'disk';" } });
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(useCodeStore.getState().conflicts[b.key]).toEqual({ kind: "merge", remaining: 1, conflicts: 0 });
+    expect(await saveBuffer(b)).toBe("saved");
+    expect(disk.content).toBe(`// mine\n${theirs.content}`);
+  });
+
+  it("Keep mine writes my text over disk's version, on its etag", async () => {
+    const b = openBuffer(base);
+    const one = base.indexOf("1;");
+    updateBuffer(b, { changes: { from: one, to: one + 1, insert: "'mine'" } });
+    const mine = text(b);
+    agentWrites(base.replace("return 1;", "return 'disk';").replace("import a", "import disk"));
+    await applyDiskVersion(b, { content: disk.content, etag: disk.etag, mtime: n });
+    expect(b.merging).not.toBeNull();
+    // The merge view took disk's clean line in; Keep mine leaves it out.
+    expect(text(b)).toContain("import disk");
+    expect(await keepMine(b)).toBe("saved");
+    expect(disk.content).toBe(mine);
+    expect(text(b)).toBe(mine);
+    expect(b.merging).toBeNull();
+    expect(b.dirty).toBe(false);
+    expect(useCodeStore.getState().conflicts[b.key]).toBeUndefined();
+  });
+
+  it("leaves a disk version that arrives during a save to that save's compare-and-swap", async () => {
+    const b = openBuffer(base);
+    type(b, 0, "x");
+    const saving = saveBuffer(b);
+    await applyDiskVersion(b, agentWrites(`x${base}`));
+    expect(b.merging).toBeNull();
+    expect(useCodeStore.getState().conflicts[b.key]).toBeUndefined();
+    await saving;
+  });
+
 });
 
 describe("hot exit", () => {

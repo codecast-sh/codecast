@@ -27,7 +27,7 @@ import {
   type StageNode,
 } from "../../store/stageSplit";
 import { StageRail } from "./StageRail";
-import { paneSessionId, stageClose, stageExpand, stageFocus, stageNavigateLeaf, startPaneDrag } from "../../lib/stage";
+import { paneSessionId, paneTargetMessageId, stageClose, stageExpand, stageFocus, stageNavigateLeaf, startPaneDrag } from "../../lib/stage";
 import { pathLabel } from "../../lib/pathLabel";
 import { browserPathLabel, isBrowserRoutePath, subscribeBrowserTitles } from "../../lib/browserPane";
 import { isSimulatorRoutePath } from "../../lib/simulatorPane";
@@ -192,7 +192,7 @@ const StageCell = memo(function StageCell({
               expand, so the drag handle is a grip that surfaces on hover. */}
           {!solo && <PaneGrip leafId={leafId} path={path} />}
           <TabParamsCtx.Provider value={sessionScope}>
-            <SessionPane sessionId={sessionId} onClose={handleClose} onExpand={handleExpand} />
+            <SessionPane sessionId={sessionId} onClose={handleClose} onExpand={handleExpand} targetMessageId={paneTargetMessageId(path)} />
           </TabParamsCtx.Provider>
         </>
       ) : ownsHeader ? (
