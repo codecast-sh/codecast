@@ -249,6 +249,12 @@ describe("sampleTicks", () => {
     expect(activeTickIndex(rows, "missing", 0.5)).toBe(5);
     expect(activeTickIndex(rows, null, 1)).toBe(9);
   });
+
+  test("activeTickIndex lights the last row at the tail even when an earlier prompt holds the sticky header", () => {
+    const rows = rowsOf(10);
+    expect(activeTickIndex(rows, "8", 1)).toBe(9);
+    expect(activeTickIndex(rows, "8", 0.999)).toBe(8);
+  });
 });
 
 describe("pickStickyFallback", () => {
