@@ -144,9 +144,26 @@ packages/web/app/settings/editor/ Settings > Editor (vim, vimrc report, LSP serv
   session.
 - **Send to the agent.** Cmd-L quotes the selection (`path:L10-20` plus code)
   into the linked session's composer as a pending quote
-  (`addReviewComment`). Cmd-K asks for an instruction inline and sends it to
+  (`addReviewComment`); a press on that quote in the composer's tray opens
+  the file at those lines. Cmd-K asks for an instruction inline and sends it to
   the linked session with the range; the agent's edit then streams into the
   buffer.
+- **Which session.** A session the person picks for the folder wins, then the
+  conversation beside Files (the one it was opened from, `AppTab.editorOpenedFrom`,
+  while it is on stage), then the most recently active session whose
+  `project_path` or `git_root` holds the vault root. A folder link holds while
+  its session still works there, so two sessions in one repo never trade
+  places under the person. Cmd-K pins its target when the box opens; only the
+  box's own picker changes it. Client session rows carry no `worktree_path` or
+  `recent_files` (both are stripped from the inbox projection), so a session
+  is matched by its project and checkout root, and an edit is attributed from
+  the session's latest tool calls and activity line while it is working; an
+  edit no working session names takes a neutral color, never a guessed name.
+- **Sent marker.** After a Cmd-K send the range says "sent to <session>"
+  until the file changes under it or the turn that read the message ends:
+  keyed by the message's client id, it waits for the message to reach the
+  transcript before a turn end counts, so an instruction queued behind a
+  running turn keeps its marker past that turn.
 - **Agent edits, live.** When a session writes an open file, the changed
   ranges flash in that session's color and stay marked until the person moves
   on; the tab shows which session is editing the file now.
