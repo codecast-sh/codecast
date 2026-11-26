@@ -90,6 +90,18 @@ export function repCostsByModel(reps: Array<{ model?: string | null; costUsd: nu
 }
 
 /**
+ * SurfaceState.perRep after a run: a model's costs from this run replace the
+ * recorded ones only when the run made at least half the reps its set plans.
+ * A resumed batch reruns only the reps that crashed, often the costliest, and
+ * those few as the whole record put the next estimate several times over.
+ */
+export function nextRepCosts(prev: Record<string, RepCost> | undefined, reps: Array<{ model?: string | null; costUsd: number; realMs: number }>, fallbackModel: string, planned: number): Record<string, RepCost> {
+  const count = (m: string) => reps.filter((r) => (r.model ?? fallbackModel) === m).length;
+  const fresh = Object.entries(repCostsByModel(reps, fallbackModel)).filter(([m]) => !prev?.[m] || count(m) * 2 >= planned);
+  return { ...prev, ...Object.fromEntries(fresh) };
+}
+
+/**
  * A `--budget` to suggest for an estimate: half again on top, in whole
  * dollars, because a rep can cost more than the last run's average and
  * `check` stops the moment the next rep would cross the budget.
