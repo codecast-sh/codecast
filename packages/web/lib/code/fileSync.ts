@@ -8,9 +8,11 @@
 // a region both sides changed differently opens the merge view, where each
 // chunk is kept or taken and the save writes the result.
 //
-// A change on disk while the buffer is clean lands as the smallest line edits,
-// annotated `externalChange` so features (agent highlights) can color exactly
-// what moved. While the buffer is dirty it waits, marked stale, for the save.
+// A change on disk lands as the smallest line edits, annotated
+// `externalChange` so features (agent highlights) can color exactly what
+// moved. Over unsaved edits it merges at once: lines only disk changed come
+// in and the person's own edits stay unsaved; a region both changed opens the
+// merge view. Only when the diff code cannot load does it wait, marked stale.
 
 import { Annotation, Compartment, type Extension, type TransactionSpec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -37,7 +39,7 @@ import {
 import { featureContext, LARGE_FILE_BYTES } from "./features";
 import { clearHotExit, flushHotExit, loadHotExit, scheduleHotExit, type HotExitDraft } from "./hotExit";
 import { clearNewFile, isNewFile } from "./newFiles";
-import { lineChanges, loadMergeKit, mergeChunkCount, mergeViewExtension, threeWayMerge, type MergeKit } from "./merge";
+import { lineChanges, loadMergeKit, mergeChunkCount, mergeViewExtension, openConflicts, threeWayMerge, type MergeKit } from "./merge";
 
 /** Marks a transaction that brought in a version someone else wrote. */
 export const externalChange = Annotation.define<{ etag: string }>();
@@ -88,6 +90,10 @@ let io: DiskIO = vaultIO;
 
 // A file that leaves disk and returns comes back into any editor still open on it.
 setCodeBodyHolder((vaultId, path) => !!codeBuffers.get(bufferKey(vaultId, path)));
+// A buffer gone from the cache takes the store's copy of its text with it:
+// the store would otherwise hold every file opened this session, and keep
+// reading each one again on every agent write. Shown again, it is read again.
+codeBuffers.onDrop = (b) => useVaultStore.getState().releaseCodeBody(b.vaultId, b.path);
 
 /** Tests: swap the disk. Returns the restore. */
 export function _setDiskIOForTests(next: DiskIO): () => void {
@@ -197,23 +203,30 @@ function isBaseVersion(b: CodeBuffer, disk: DiskVersion): boolean {
   return encodeFileText(state, state.field(savedDocField)) === disk.content;
 }
 
-/** Someone else wrote the file. A clean buffer takes it in; a dirty one waits
- *  for its save; a merging one already has a newer question to answer. */
+/** Someone else wrote the file. A clean buffer takes it in; a dirty one
+ *  merges with it at once (a conflict opens the merge view); a merging one
+ *  already has a newer question to answer. A save in flight answers it by its
+ *  compare-and-swap: the version may be that save's own write landing. */
 export async function applyDiskVersion(b: CodeBuffer, disk: DiskVersion): Promise<void> {
   // A version on disk means the file is back, whatever it holds.
   if (chrome().conflicts[b.key]?.kind === "deleted") chrome().setConflict(b.key, null);
   if (isBaseVersion(b, disk) || b.merging) return;
+  if (inflight.has(b.key)) {
+    b.stale = disk;
+    return;
+  }
   const before = currentState(b);
-  if (isDirty(before)) {
+  const kit = await loadMergeKit().catch(() => null);
+  // Typing while the diff code loaded: decide again on the text as it is now.
+  if (currentState(b).doc !== before.doc) return applyDiskVersion(b, disk);
+  if (isBaseVersion(b, disk) || b.merging || inflight.has(b.key)) return;
+  if (!isDirty(before)) return adopt(b, disk, kit);
+  if (!kit) {
     b.stale = disk;
     chrome().setConflict(b.key, { kind: "stale" });
     return;
   }
-  const kit = await loadMergeKit().catch(() => null);
-  // Typing while the diff code loaded: decide again on the text as it is now.
-  if (currentState(b).doc !== before.doc) return applyDiskVersion(b, disk);
-  if (isBaseVersion(b, disk) || b.merging) return;
-  adopt(b, disk, kit);
+  await mergeWithDisk(b, disk);
 }
 
 /** The file left disk. Unsaved edits wait for a Recreate. A clean buffer has
@@ -237,19 +250,29 @@ function rebaseOnto(b: CodeBuffer, disk: DiskVersion): void {
   chrome().setConflict(b.key, null);
 }
 
+/** The merge strip's numbers: chunks still differing from disk, and how many
+ *  of them sit in a region both sides wrote. */
+function mergeCounts(kit: MergeKit, b: CodeBuffer) {
+  const state = currentState(b);
+  return { kind: "merge" as const, remaining: mergeChunkCount(kit, state), conflicts: openConflicts(kit, state).length };
+}
+
 async function refreshMergeCount(b: CodeBuffer): Promise<void> {
   const kit = await loadMergeKit();
-  const current = useCodeStore.getState().conflicts[b.key];
-  if (!b.merging || current?.kind !== "merge") return;
-  chrome().setConflict(b.key, { ...current, remaining: mergeChunkCount(kit, currentState(b)) });
+  if (!b.merging || useCodeStore.getState().conflicts[b.key]?.kind !== "merge") return;
+  chrome().setConflict(b.key, mergeCounts(kit, b));
 }
+
+/** The person's own text from before a merge view opened, and the document the
+ *  merge left, so "Keep mine" can put it back while the merge is untouched. */
+const premerge = new WeakMap<CodeBuffer, { mine: string; merged: EditorView["state"]["doc"] }>();
 
 /**
  * Three-way merge the buffer with a disk version, its saved text as the base.
  * Without a conflict the merged text simply becomes the buffer, rebased onto
  * disk ("merged"); with one, the editor turns into a merge view ("merging").
  */
-export async function mergeWithDisk(b: CodeBuffer, disk: DiskVersion): Promise<"merged" | "merging"> {
+export async function mergeWithDisk(b: CodeBuffer, disk: DiskVersion, opts: { restoring?: boolean } = {}): Promise<"merged" | "merging"> {
   clearNewFile(b.key);
   const kit = await loadMergeKit();
   const state = currentState(b);
@@ -258,19 +281,19 @@ export async function mergeWithDisk(b: CodeBuffer, disk: DiskVersion): Promise<"
   const mine = state.doc.toString();
   const result = threeWayMerge(kit, base, diskText, mine);
   const changes = lineChanges(kit, mine, result.text);
+  // The lines this brings in are disk's: marked as someone else's change
+  // (agent edit marks), except a reload's own text coming back.
+  const annotations = opts.restoring ? [] : [externalChange.of({ etag: disk.etag })];
   if (result.conflicts === 0) {
-    applyToBuffer(b, { changes, userEvent: "merge" });
+    applyToBuffer(b, { changes, userEvent: "merge", annotations });
     rebaseOnto(b, disk);
     return "merged";
   }
   b.stale = null;
   b.merging = disk;
-  applyToBuffer(b, { changes, userEvent: "merge", effects: mergeSlot.reconfigure(mergeViewExtension(kit, diskText)) });
-  chrome().setConflict(b.key, {
-    kind: "merge",
-    remaining: mergeChunkCount(kit, currentState(b)),
-    conflicts: result.conflicts,
-  });
+  applyToBuffer(b, { changes, userEvent: "merge", annotations, effects: mergeSlot.reconfigure(mergeViewExtension(kit, diskText, result.regions)) });
+  premerge.set(b, { mine, merged: currentState(b).doc });
+  chrome().setConflict(b.key, mergeCounts(kit, b));
   return "merging";
 }
 
@@ -316,7 +339,32 @@ async function discard(b: CodeBuffer, run: () => Promise<void>): Promise<void> {
  *  Cmd-S during a slow write writes again only if there is something new. */
 export function saveBuffer(b: CodeBuffer, opts: { recreate?: boolean } = {}): Promise<SaveOutcome> {
   const custom = vaultSavers.get(b.vaultId);
-  const run = (inflight.get(b.key) ?? Promise.resolve("unchanged" as SaveOutcome)).then(() => (custom ? custom(b) : writeBuffer(b, !!opts.recreate)));
+  return queueSave(b, () => (custom ? custom(b) : writeBuffer(b, !!opts.recreate)));
+}
+
+/** Write the person's text over the disk version they were shown changed
+ *  (the strip's Keep mine): their text from before the merge view opened, or
+ *  what the editor holds once they worked in the merge. Still compare-and-swap,
+ *  on that version's etag, so a newer write is merged with, never lost. */
+export function keepMine(b: CodeBuffer): Promise<SaveOutcome> {
+  return queueSave(b, async () => {
+    const disk = b.merging ?? b.stale;
+    if (!disk) return writeBuffer(b, false);
+    const held = premerge.get(b);
+    premerge.delete(b);
+    if (b.merging && held && currentState(b).doc === held.merged) {
+      const kit = await loadMergeKit();
+      applyToBuffer(b, { changes: lineChanges(kit, currentState(b).doc.toString(), held.mine), userEvent: "merge" });
+    }
+    rebaseOnto(b, disk);
+    if (!isDirty(currentState(b))) return "unchanged";
+    return writeOut(b, (content) => io.write(b, content, disk.etag));
+  });
+}
+
+/** Saves of one buffer run one after another. */
+function queueSave(b: CodeBuffer, save: () => Promise<SaveOutcome>): Promise<SaveOutcome> {
+  const run = (inflight.get(b.key) ?? Promise.resolve("unchanged" as SaveOutcome)).then(save);
   inflight.set(b.key, run);
   void run.finally(() => {
     if (inflight.get(b.key) === run) inflight.delete(b.key);
@@ -455,7 +503,7 @@ export async function restoreHotExit(b: CodeBuffer): Promise<"none" | "restored"
   if (sameBase) return "restored";
   b.baseEtag = rec.baseEtag;
   applyToBuffer(b, { effects: setSavedDoc.of(textToDoc(rec.base)) });
-  return (await mergeWithDisk(b, disk)) === "merging" ? "merging" : "restored";
+  return (await mergeWithDisk(b, disk, { restoring: true })) === "merging" ? "merging" : "restored";
 }
 
 let guarded = false;

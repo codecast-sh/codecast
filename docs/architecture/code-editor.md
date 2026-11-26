@@ -34,7 +34,8 @@ conversation the person is steering. The editor shows those facts in place.
   default) would hand half-typed code to watchers, typecheckers and agents
   reading the disk. A setting turns autosave on.
 - **Vim is on when a vimrc is found**, off otherwise, toggled from the status
-  bar mode chip and in Settings > Editor.
+  bar mode chip (on screen while off too, as a dim "Vim") and in Settings >
+  Editor.
 - **The daemon is the backend.** Reads, writes, search (ripgrep), git, blame,
   vimrc and language servers all run on the machine that holds the files,
   behind the loopback bridge's existing envelope (`authorizeLocalRequest`).
@@ -110,6 +111,12 @@ packages/web/app/settings/editor/ Settings > Editor (vim, vimrc report, LSP serv
 9. **One "editor the person was in".** Commands run without a view (the
    palette, a chip) act on `focusedEditorView()` from features.ts, never a
    tracker of their own.
+10. **Idle costs what is on screen.** Agents save files all day, so an open
+   editor pays per save only for what it shows: watcher events land in
+   batches, the daemon is asked once per burst, one request per kind is in
+   flight, a hidden page asks nothing until it is shown (`whenVisible`,
+   idle.ts), and a file no buffer holds is not read again. The budgets and
+   their numbers are in packages/web/perf/README.md ("Editor").
 
 ## Vim
 
@@ -132,13 +139,22 @@ packages/web/app/settings/editor/ Settings > Editor (vim, vimrc report, LSP serv
   its body is a plain ex command. macOS option-key glyphs (`˙`, `∆`) map as
   the characters they are.
 - **Ex adapters.** Ex commands that name editor or plugin features run the
-  codecast equivalent: `:w :q :wq :x :e :sp :vs :bn :bp :bd :tabnew`, `<C-w>`
-  window moves to split groups, NERDTree/netrw/Explore to the file tree,
+  codecast equivalent: `:w :q :wq :x :e :sp :vs :bn :bp :bd :tabnew`, `:b#`,
+  `:e#` and `<C-^>` to the alternate tab, every `<C-w>` key to split groups
+  (moves, `w`/`W`/`p`/`t`/`b` focus, `x`/`r` swap, `H J K L` to an edge,
+  `=`, `_`, `|` and counted `+ - < >` sizes; a key with no counterpart is
+  spent with a note, never passed to the engine as a command), NERDTree/netrw/Explore to the file tree,
   CtrlP/FZF/Files/Telescope find_files to quick open, CtrlPBuffer/Buffers to
   the tab switcher, grep/Rg/Ag/Ack/Telescope live_grep to project search,
   Gdiffsplit/Gvdiffsplit/DiffviewOpen to diff vs HEAD, Git blame to the
   session blame gutter. A map whose right side calls an adapted command works
   through the adapter.
+- **Command line.** gdefault flips `:s`'s `g` flag on the way into the
+  engine (vim/gdefault.ts), which has no such option. Tab completes command
+  names, paths for `:e :sp :vs :tabe` and open tabs for `:b`, wildmenu style
+  (vim/complete.ts). While vim runs, `<C-o>`/`<C-i>` stops are the engine's
+  own jumps (G, gg, /, n, *, %, marks) plus file switches, never a line
+  distance.
 - **Plugins built in.** commentary (`gc`, `gcc`), surround (`ys`, `cs`, `ds`,
   visual `S`), `ae`/`ie` and `ii`/`ai` text objects, and LSP motions (`gd`,
   `gr`, `K`, `[d`/`]d`).
