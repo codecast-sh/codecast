@@ -88,6 +88,10 @@ let io: DiskIO = vaultIO;
 
 // A file that leaves disk and returns comes back into any editor still open on it.
 setCodeBodyHolder((vaultId, path) => !!codeBuffers.get(bufferKey(vaultId, path)));
+// A buffer gone from the cache takes the store's copy of its text with it:
+// the store would otherwise hold every file opened this session, and keep
+// reading each one again on every agent write. Shown again, it is read again.
+codeBuffers.onDrop = (b) => useVaultStore.getState().releaseCodeBody(b.vaultId, b.path);
 
 /** Tests: swap the disk. Returns the restore. */
 export function _setDiskIOForTests(next: DiskIO): () => void {
