@@ -3,7 +3,7 @@
 // and runs whatever action was waiting on a session (Cmd-L with no link).
 
 import { memo, useMemo, useRef, useState } from "react";
-import { Ban } from "lucide-react";
+import { Ban, Plus } from "lucide-react";
 import { useInboxStore, sessionWorkState, type InboxSession } from "../../../store/inboxStore";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { KeyCap } from "../../KeyCap";
@@ -11,7 +11,7 @@ import { hoverFocus } from "../../../shortcuts/focusSource";
 import { modernDialog } from "../../ui/modernLook";
 import { formatRelativeTime } from "../../../lib/conversationFormat";
 import { useAgentStore, type PickerRequest } from "../../../lib/code/agent/agentStore";
-import { agentSessionsSig, steerableRow } from "../../../lib/code/agent/live";
+import { steerableRow, vaultAgentSig } from "../../../lib/code/agent/live";
 import { candidateSessions, type AgentSessionRow } from "../../../lib/code/agent/sessions";
 import { SessionMark } from "./SessionMark";
 
@@ -25,10 +25,12 @@ const STATE_COLOR: Record<string, string> = {
 const STATE_LABEL: Record<string, string> = { working: "Working", needs_input: "Needs input", done: "Done", dormant: "Dormant", idle: "Idle" };
 
 const WIDTH = 380;
+/** The "New session here" row's option key. */
+const NEW = "\u0000new";
 
 export const SessionPicker = memo(function SessionPicker({ request, root }: { request: PickerRequest; root: string | null }) {
   const { vaultId } = request;
-  const sig = useInboxStore((s) => agentSessionsSig(s.sessions as Record<string, InboxSession>));
+  const sig = useInboxStore((s) => (root ? vaultAgentSig(s, root) : ""));
   const linked = useAgentStore((s) => s.links[vaultId]?.sessionId ?? null);
   const rows = useMemo(() => {
     const s = useInboxStore.getState();
@@ -43,8 +45,9 @@ export const SessionPicker = memo(function SessionPicker({ request, root }: { re
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sig, root, linked]);
   const now = Date.now();
-  const options: Array<string | null> = [...rows.map((r) => r._id), null];
-  const [selected, setSelected] = useState(() => Math.max(0, options.indexOf(linked)));
+  // Sessions, then "New session here", then None.
+  const options: Array<string | null> = [...rows.map((r) => r._id), NEW, null];
+  const [selected, setSelected] = useState(() => (linked ? Math.max(0, options.indexOf(linked)) : request.action ? 0 : options.length - 1));
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useWatchEffect(() => {
@@ -54,10 +57,17 @@ export const SessionPicker = memo(function SessionPicker({ request, root }: { re
   const close = () => useAgentStore.getState().closePicker();
   const pick = (id: string | null) => {
     const st = useAgentStore.getState();
+    if (id === NEW) {
+      st.closePicker();
+      if (!request.newSession?.() && root) useInboxStore.getState().openCompose("", { projectPath: root });
+      return;
+    }
     st.setOverride(vaultId, id ?? "none");
     st.closePicker();
     if (id) request.then?.(id);
   };
+  const verb = request.action === "quote" ? "quote" : request.action === "instruct" ? (request.then ? "send" : "pick") : "link";
+  const title = request.action === "quote" ? "Quote to" : request.action === "instruct" ? "Instruction to" : "Linked session";
 
   const a = request.anchor;
   const style: React.CSSProperties = a
@@ -67,7 +77,7 @@ export const SessionPicker = memo(function SessionPicker({ request, root }: { re
   return (
     <div role="dialog" aria-modal="true" aria-label="Link a session" className="fixed inset-0 z-[70]" onMouseDown={close}>
       <div style={style} className={`overflow-hidden rounded-lg border border-sol-border/50 bg-sol-card shadow-2xl ${modernDialog({ scroll: false })}`} onMouseDown={(e) => e.stopPropagation()}>
-        <div className="border-b border-sol-border/30 px-3 py-1.5 text-meta text-sol-text-dim">{request.then ? "Send to" : "Linked session"}</div>
+        <div className="border-b border-sol-border/30 px-3 py-1.5 text-meta text-sol-text-dim">{title}</div>
         <div
           ref={listRef}
           tabIndex={-1}
@@ -109,14 +119,25 @@ export const SessionPicker = memo(function SessionPicker({ request, root }: { re
               </button>
             );
           })}
-          {rows.length === 0 && <div className="px-3 py-2 text-meta text-sol-text-dim">No sessions in this folder</div>}
+          {rows.length === 0 && <div className="px-3 py-1.5 text-meta text-sol-text-dim">No sessions in this folder</div>}
+          <button
+            type="button"
+            role="option"
+            aria-selected={selected === options.length - 2}
+            onClick={() => pick(NEW)}
+            {...hoverFocus(() => setSelected(options.length - 2))}
+            className={`flex w-full items-center gap-2.5 border-t border-sol-border/30 px-3 py-1 text-left text-[13px] ${selected === options.length - 2 ? "bg-sol-bg-highlight text-sol-text" : "text-sol-text-muted"}`}
+          >
+            <Plus className="h-3 w-3 shrink-0 opacity-60" />
+            <span className="flex-1">New session here</span>
+          </button>
           <button
             type="button"
             role="option"
             aria-selected={selected === options.length - 1}
             onClick={() => pick(null)}
             {...hoverFocus(() => setSelected(options.length - 1))}
-            className={`flex w-full items-center gap-2.5 border-t border-sol-border/30 px-3 py-1 text-left text-[13px] ${selected === options.length - 1 ? "bg-sol-bg-highlight text-sol-text" : "text-sol-text-muted"}`}
+            className={`flex w-full items-center gap-2.5 px-3 py-1 text-left text-[13px] ${selected === options.length - 1 ? "bg-sol-bg-highlight text-sol-text" : "text-sol-text-muted"}`}
           >
             <Ban className="h-3 w-3 shrink-0 opacity-60" />
             <span className="flex-1">None</span>
@@ -125,7 +146,7 @@ export const SessionPicker = memo(function SessionPicker({ request, root }: { re
         </div>
         <div className="flex items-center gap-4 border-t border-sol-border/30 px-3 py-1.5 text-meta text-sol-text-dim">
           <span className="flex items-center gap-1">
-            <KeyCap size="xs">↵</KeyCap> link
+            <KeyCap size="xs">↵</KeyCap> {verb}
           </span>
           <span className="flex items-center gap-1">
             <KeyCap size="xs">Esc</KeyCap> cancel
