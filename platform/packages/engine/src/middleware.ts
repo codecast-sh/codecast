@@ -1648,9 +1648,14 @@ export function mutativeMiddleware(
       const me = knownRows.get(id);
       knownRows.delete(id);
       releaseBehind();
+      if (me) await trimRowsOlderThan(me);
+    };
+    // Take a write's cells off every older row on disk, this window's and
+    // (through the update hook) other windows': its value supersedes theirs.
+    const trimRowsOlderThan = async (me: KnownRow) => {
       const load = outboxLoadFn;
       const put = outboxEnqueueFn;
-      if (!me || me.cells.size === 0 || !load || !put) return;
+      if (me.cells.size === 0 || !load || !put) return;
       // Rows other windows parked since this page last read the outbox are
       // older writes this delivery may need to trim too.
       if (earlierRows) {
@@ -1660,7 +1665,7 @@ export function mutativeMiddleware(
           // The in-page index trims what it knows.
         }
       }
-      const victims = [...knownRows].filter(([vid, r]) => isLater(me, r) && !retiredOutboxIds.has(vid) && shares(r.cells, me.cells));
+      const victims = [...knownRows].filter(([vid, r]) => r !== me && isLater(me, r) && !retiredOutboxIds.has(vid) && shares(r.cells, me.cells));
       const superseded = wholeCells(me.cells, me.patches);
       await trimRowsOnDisk(victims.map(([vid, r]) => [vid, r, superseded]));
     };
@@ -3900,6 +3905,36 @@ export function mutativeMiddleware(
       // Mark handled: consumers below attach their own handlers, but none
       // may exist yet when a storage failure rejects this promise.
       enqueued?.catch(() => {});
+      // A held write waits only while its row is durable. A write whose put
+      // failed, or has not committed by the storage watchdog's deadline, would
+      // die with this page if it waited (mid-idbf 249, 280, 629): it goes out
+      // now instead, in main's order, as main sends every write.
+      const durable = (): Promise<boolean> => {
+        const put = enqueued;
+        if (!put) return Promise.resolve(false);
+        if (enqueueCompleted) return Promise.resolve(true);
+        return new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(false), watchdogMs);
+          put.then(() => { clearTimeout(timer); resolve(true); }, () => { clearTimeout(timer); resolve(false); });
+        });
+      };
+      // Held while that is decided: unsent, its locks behind the older rows,
+      // as when parked (send() releases both if it goes out).
+      const heldUnlessLost = (): Promise<boolean> => {
+        unsentSends.add(outboxId);
+        markBehind(outboxId, entry.ts, fieldLocks);
+        return durable().then((kept) => {
+          if (kept) return false;
+          // Sent early, past the rows it was held behind: it supersedes the
+          // older rows of its cells now, as its ack would, so a later drain
+          // never lands their older values over it if this page dies before
+          // the ack (idbf promote-km 326: an undo sent early, then the older
+          // held setTags landing after it).
+          const me = knownRows.get(outboxId);
+          if (me) void trimRowsOlderThan(me).catch(() => {});
+          return true;
+        });
+      };
       if (enqueued) knownRows.set(outboxId, { id: outboxId, ts: entry.ts, local: true, mine: true, cells: writes, enqueued, patches: grouped, locks: fieldLocks });
       if (!dispatchBinding && enqueued) unsentSends.add(outboxId);
       markBehind(outboxId, entry.ts, fieldLocks);
@@ -3947,11 +3982,12 @@ export function mutativeMiddleware(
                 (entry as OutboxEntry).after = next;
                 for (const c of writes) for (const w of cellWriters.get(c) ?? []) if (w.id === outboxId) w.after = next;
                 if (outboxEnqueueFn) void enqueueOutbox(outboxEnqueueFn, { ...entry }).catch(() => {});
-                return false;
+                return heldUnlessLost();
               }
-              return settledInOrder(after, reverses) ?? true;
+              const inOrder = settledInOrder(after, reverses);
+              return inOrder ? inOrder.then((ok) => ok || heldUnlessLost()) : true;
             })
-          : settledInOrder(after, reverses);
+          : settledInOrder(after, reverses)?.then((ok) => ok || heldUnlessLost());
         const dispatchNow = () => {
           if (!waiting) return send();
           return waiting.then((inOrder) => {
