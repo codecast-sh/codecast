@@ -514,47 +514,88 @@ export function setCodeBodyHolder(held: (vaultId: string, path: string) => boole
   codeBodyHeld = held;
 }
 
+// Watcher events land in the file table in batches. Each write copies the
+// whole table (20,000 rows in a repo) and wakes everything that reads it (the
+// tree, git status, quick open), so a checkout's thousands of events, or an
+// agent's steady saves, cost one write per batch instead of one per file.
+const WS_BATCH_MS = 100;
+/** Path to its new row, or null when it was removed; in arrival order. */
+let pendingRows = new Map<string, VaultFileEntry | null>();
+let pendingVault: string | null = null;
+let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushWsRows(): void {
+  if (pendingTimer) clearTimeout(pendingTimer);
+  pendingTimer = null;
+  const rows = pendingRows;
+  const vaultId = pendingVault;
+  pendingRows = new Map();
+  pendingVault = null;
+  if (!rows.size || useVaultStore.getState().activeVaultId !== vaultId) return;
+  useVaultStore.setState((st) => {
+    const files = { ...st.files };
+    let bodies = st.bodies;
+    for (const [path, row] of rows) {
+      if (row) files[path] = row;
+      else {
+        delete files[path];
+        if (path in bodies) bodies = omit(bodies, path);
+      }
+    }
+    return { files, bodies };
+  });
+}
+
+function queueWsRow(vaultId: string, path: string, row: VaultFileEntry | null): void {
+  if (pendingVault !== vaultId) flushWsRows();
+  pendingVault = vaultId;
+  pendingRows.delete(path);
+  pendingRows.set(path, row);
+  pendingTimer ??= setTimeout(flushWsRows, WS_BATCH_MS);
+}
+
 function applyWsEvent(ev: VaultWsEvent) {
   const s = useVaultStore.getState();
   const vaultId = s.activeVaultId;
   if (!vaultId || ev.vault !== vaultId) return;
   if (ev.type === "reset") {
+    flushWsRows();
     // The server sends reset right after every successful hello; when the
     // connect path just scanned, this would be a duplicate whole-vault walk.
     if (Date.now() - lastScanStartedAt > SCAN_DEDUPE_MS) void s.refresh();
     return;
   }
   if (ev.type === "removed") {
-    useVaultStore.setState((st) => ({
-      files: omit(st.files, ev.path),
-      bodies: omit(st.bodies, ev.path),
-    }));
+    queueWsRow(vaultId, ev.path, null);
     stageDelete(vaultId, ev.path);
     return;
   }
   // add | change
-  useVaultStore.setState((st) => ({
-    files: {
-      ...st.files,
-      [ev.path]: { path: ev.path, mtime: ev.mtime, size: ev.size },
-    },
-  }));
+  queueWsRow(vaultId, ev.path, { path: ev.path, mtime: ev.mtime, size: ev.size });
   // Markdown is always held, so it always refetches. A code file refetches only
   // when someone has it open (its body is held, or an editor holds the file
   // after a 'removed' dropped the body), which keeps a repo's build output
   // from pulling megabytes through here.
   const isMarkdown = isVaultMarkdownPath(ev.path);
   const known = s.bodies[ev.path];
-  if (s.endpoint && (isMarkdown || known || codeBodyHeld(vaultId, ev.path))) {
-    // Skip refetch when the change is our own write echo (same mtime already stored).
-    if (!known || known.mtime !== ev.mtime) {
-      void fetchBodies(s.endpoint, vaultId, [ev.path], { persist: isMarkdown });
-    }
+  // Skip refetch when the change is our own write echo (same mtime already stored).
+  if (known && known.mtime === ev.mtime) return;
+  if (s.endpoint && (isMarkdown || codeBodyHeld(vaultId, ev.path))) {
+    void fetchBodies(s.endpoint, vaultId, [ev.path], { persist: isMarkdown });
+  } else if (known && !isMarkdown) {
+    // Text no editor holds is not read again on every write: it goes, and the
+    // next view of the file reads it.
+    useVaultStore.setState((st) => ({ bodies: omit(st.bodies, ev.path) }));
   }
 }
 
 /** Tests: deliver a watcher event as the subscription would. */
-export const _applyVaultWsEventForTests = (ev: VaultWsEvent) => applyWsEvent(ev);
+export const _applyVaultWsEventForTests = (ev: VaultWsEvent) => {
+  applyWsEvent(ev);
+  flushWsRows();
+};
+/** Tests: deliver a watcher event and leave it in the batch. */
+export const _queueVaultWsEventForTests = (ev: VaultWsEvent) => applyWsEvent(ev);
 
 /** The file table without the rows a scan flagged ignored. */
 function withoutIgnored(files: Record<string, VaultFileEntry>): Record<string, VaultFileEntry> {
@@ -827,6 +868,11 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     if ((files[path]?.size ?? 0) > (opts?.maxBytes ?? VAULT_MAX_PREVIEW_BYTES)) return;
     set((s) => ({ loadingPaths: { ...s.loadingPaths, [path]: true } }));
     await fetchBodies(endpoint, activeVaultId, [path], { persist: false });
+  },
+  releaseCodeBody: (vaultId, path) => {
+    const s = get();
+    if (s.activeVaultId !== vaultId || isVaultMarkdownPath(path) || !(path in s.bodies)) return;
+    set((st) => ({ bodies: omit(st.bodies, path) }));
   },
   adoptBody: (vaultId, path, body) => {
     if (get().activeVaultId !== vaultId) return;
