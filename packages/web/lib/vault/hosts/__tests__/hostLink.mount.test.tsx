@@ -111,10 +111,11 @@ test("a path from a cloud host session opens the host's file through the forward
   expect(port(0)).toBe(host.port);
   expect(new URL(requests[0].url).searchParams.get("path")).toBe(hostPath);
   await answer(0, { vault: hostApp, rel: "src/retry.ts", entry: { path: "src/retry.ts", mtime: 1, size: 5 } });
-  expect(routes.hostOfVault("h-app")).toBe("cloud");
-  const adopted = useVaultStore.getState().vaults.find((v) => v.id === "h-app")!;
+  // The host's vault carries its machine in its id, apart from any local one.
+  expect(routes.hostOfVault("h-app@cloud")).toBe("cloud");
+  const adopted = useVaultStore.getState().vaults.find((v) => v.id === "h-app@cloud")!;
   expect(adopted.name.startsWith("app · ")).toBe(true);
-  expect(selected).toEqual(["h-app"]);
+  expect(selected).toEqual(["h-app@cloud"]);
   await act(() => useVaultStore.setState({ scannedAt: 2, files: { "src/retry.ts": { path: "src/retry.ts", mtime: 1, size: 5 } } }));
   expect(hrefs).toEqual(["/files?f=src%2Fretry.ts&l=12"]);
   expect(useVaultStore.getState().hostFallback).toBeNull();

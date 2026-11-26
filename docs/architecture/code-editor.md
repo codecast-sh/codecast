@@ -144,7 +144,8 @@ packages/web/app/settings/editor/ Settings > Editor (vim, vimrc report, LSP serv
   session.
 - **Send to the agent.** Cmd-L quotes the selection (`path:L10-20` plus code)
   into the linked session's composer as a pending quote
-  (`addReviewComment`). Cmd-K asks for an instruction inline and sends it to
+  (`addReviewComment`); a press on that quote in the composer's tray opens
+  the file at those lines. Cmd-K asks for an instruction inline and sends it to
   the linked session with the range; the agent's edit then streams into the
   buffer.
 - **Agent edits, live.** When a session writes an open file, the changed
