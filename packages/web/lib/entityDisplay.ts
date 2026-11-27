@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo } from "react";
+import { createContext, useContext, useEffect, useMemo } from "react";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { useRepoObject } from "../hooks/useRepoObject";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
@@ -246,6 +246,25 @@ export function useEntityResolution(rawRef: string, typeProp?: EntityType): Enti
     ? scope ? { ...queryArgs, in_conversation: scope.conversationId, ...(scope.shareToken ? { share_token: scope.shareToken } : {}) } : queryArgs
     : null;
   const session = useQueryNoThrow(api.conversations.webGet, sessionArgs ?? "skip").data;
+  // A session's name, once the server has said it, is kept in the store, so
+  // the next mount of a reference to it (a message card's sender, a pill)
+  // seeds its title on the first frame instead of reading as a raw id until
+  // webGet answers again. Only the naming fields go in: the row is the
+  // conversations meta the store already keeps per session, and syncRecord
+  // writes nothing when they already match.
+  const servedSessionId = session?._id ? String(session._id) : null;
+  const servedSessionTitle = session?.title;
+  const servedSessionShortTitle = session?.short_title;
+  const servedSessionShortId = session?.short_id;
+  useEffect(() => {
+    if (!servedSessionId || !servedSessionTitle) return;
+    useInboxStore.getState().syncRecord("conversations", servedSessionId, {
+      _id: servedSessionId,
+      title: servedSessionTitle,
+      ...(servedSessionShortId ? { short_id: servedSessionShortId } : {}),
+      ...(servedSessionShortTitle ? { short_title: servedSessionShortTitle } : {}),
+    });
+  }, [servedSessionId, servedSessionTitle, servedSessionShortTitle, servedSessionShortId]);
   // No-throw: agentTasks.webGet is newer than some deployed clients, and a
   // conversation must not crash on a trigger reference just because the backend
   // hasn't caught up — the reference degrades to its short id, then fills in.
