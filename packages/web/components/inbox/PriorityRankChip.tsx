@@ -17,9 +17,11 @@ import { rankTitle, workspaceMarkOf, type PriorityRankLabel } from "../../store/
  * On a session card filed under one of the viewer's priorities: the target,
  * its rank and title ("◎ #2 Trusted evals", the title cut to fit), then that
  * workspace's icon when the priority is in another workspace than the active
- * one. It behaves as the `pri-N` pill does (priorities/PriorityRef): a mouse
- * hovers it for the priority's card and clicks through to its page; a finger
- * taps it for the same card as a sheet. The card's row is asked for only when
+ * one. A mouse hovers it for the priority's card, whose Open goes to the
+ * priority's page; a plain click opens the session the chip sits on, the job
+ * the person came to the card for (ct-102654), and a modified click opens the
+ * page in a new tab as any link does. A finger taps it for the same card as a
+ * sheet. The card's row is asked for only when
  * it opens, so a list of chips fetches nothing. `neutral`: grey, on a row that
  * asks nothing of the eye (Shipping, Sleeping); `workspaceMark` false leaves
  * the workspace's icon off (a Shipping row, whose own mark is a rocket a team
@@ -37,9 +39,9 @@ export function PriorityRankChip({ rank, neutral = false, workspaceMark = true }
       data-priority-chip={rank.shortId}
       aria-label={rankTitle(rank, mark)}
       onClick={(e) => {
-        if (!touch || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
         e.preventDefault();
-        setSheet(true);
+        if (touch) setSheet(true);
       }}
       className={`${badgeVariants({ variant: neutral ? "neutral" : "cyan" })} min-w-0 max-w-[14rem] gap-1 overflow-hidden no-underline hover:underline`}
     >
@@ -55,8 +57,10 @@ export function PriorityRankChip({ rank, neutral = false, workspaceMark = true }
       )}
     </Link>
   );
-  // The card it sits on selects its session on a click; nothing in the chip,
-  // its hover card or its sheet (portals, which bubble through React) does.
+  // The card it sits on selects its session on a click. A plain mouse click on
+  // the chip is that click: the chip let the browser keep its page, so it
+  // bubbles on. Nothing else in the chip, its hover card or its sheet
+  // (portals, which bubble through React) reaches the card.
   // The data attributes sit on the outermost element: the compact card's
   // stylesheet keeps `[data-priority-rank]` on its one line.
   return (
@@ -66,7 +70,11 @@ export function PriorityRankChip({ rank, neutral = false, workspaceMark = true }
       data-priority-neutral={neutral ? "" : undefined}
       // Gives way after the task chip (shrink 10) and the project chip (1000): the priority is what the row is for.
       className="inline-flex min-w-[4.5rem] shrink-[5]"
-      onClick={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        const onChip = (e.target as Element | null)?.closest?.("[data-priority-chip]");
+        if (onChip && e.defaultPrevented && !touch) return;
+        e.stopPropagation();
+      }}
     >
       <HoverCard card={<ChipCard shortId={rank.shortId} />} className="w-80 overflow-hidden" triggerClassName="inline-flex min-w-0 max-w-full" disabled={touch}>
         {chip}

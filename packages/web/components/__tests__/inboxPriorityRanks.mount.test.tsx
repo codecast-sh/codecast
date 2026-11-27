@@ -222,18 +222,21 @@ test("every other view shows the same chips, in the order that view keeps", asyn
   await g.unmount();
 });
 
-test("a click on the chip opens the priority, not the session", async () => {
+test("a plain click on the chip opens the session; a modified click leaves the card alone", async () => {
   seed("grouped");
   const { useInboxSelection } = await import("../../lib/inboxSelection");
   useInboxSelection.setState({ anchorId: null } as any);
   const m = await mountInbox();
-  const card = m.host.querySelector(`[data-session-id="${FIRST}"] [role="button"]`) as HTMLElement;
   const a = m.host.querySelector(`[data-session-id="${FIRST}"] [data-priority-rank] a`) as HTMLAnchorElement;
-  await act(async () => { a.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true })); });
-  // The card's own click (handleSelect) never ran: it would have made the session the selection's anchor.
+  // A cmd-click is the browser's (the priority's page in a new tab): the card's own click (handleSelect) never runs.
+  const modified = new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true });
+  await act(async () => { a.dispatchEvent(modified); });
+  expect(modified.defaultPrevented).toBe(false);
   expect(useInboxSelection.getState().anchorId).toBeNull();
-  // The same click on the card itself does.
-  await act(async () => { card.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true })); });
+  // A plain click keeps the page and selects the session, as a click on the card does (ct-102654).
+  const plain = new dom.window.MouseEvent("click", { bubbles: true, cancelable: true });
+  await act(async () => { a.dispatchEvent(plain); });
+  expect(plain.defaultPrevented).toBe(true);
   expect(useInboxSelection.getState().anchorId).toBe(FIRST);
   await m.unmount();
 });
