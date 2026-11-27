@@ -4501,6 +4501,12 @@ export function placeInboxRows(
   state: PlaceInboxState,
   opts: { focusedId?: string | null; scope?: "mine" | "team"; now?: number; nowMono?: number } = {},
 ): PlacedInbox {
+  // An action that places inside its draft (Close / Stash choosing the next
+  // session, snooze, kill) would leave the draft's proxy rows in the module
+  // memos below, and the next reader after the commit throws on a revoked
+  // proxy. Place over a plain snapshot of the draft instead: rows the action
+  // left alone come back as their committed objects, so the memo stays warm.
+  if (isDraft(state)) state = current(state) as PlaceInboxState;
   // While the liveness facts are held (livenessHeldAt), every time-driven term
   // is read at the moment they were last known current, never past it.
   const now = Math.min(opts.now ?? Date.now(), state.livenessHeldAt ?? Infinity);
