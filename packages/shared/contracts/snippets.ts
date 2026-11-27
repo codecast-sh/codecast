@@ -451,6 +451,8 @@ Multi-line prompts go through \`-\` and a heredoc, never \`"$(cat file)"\`, whic
 **Forks** branch this conversation just before the latest user message. With several directions you take the first in place and each other becomes a branch, so issue one \`cast fork\` with all of them and carry on with the first. When forking is your own idea, pass \`--tip\`. A branch receives its direction as its human's next message and reports to nobody: never message, monitor or coordinate branches.
 
 \`--cloud\` on \`spawn\` or \`fork\` runs the session on the person's cloud host, starting from this checkout as it stands, and \`cast migrate\` moves sessions between machines when the human asks. \`cast guide forks\` covers cloud hosts, folder sync, labels and migration.
+
+Keep scratch files out of the person's project roots and checkouts: every folder directly under \`~/src\`, \`~/work\` or \`$HOME\` shows up in their app as a project. A copy of a repo to try something risky in is a worktree from \`cast ws acquire\`. Output you can lose (run logs, a one-off patch, a download) goes under \`$TMPDIR\` or \`/tmp\`. A patch, backup or parked change you need to keep goes in the repository's git directory, \`$(git rev-parse --git-common-dir)/codecast/<name>\`, or on a branch, and your reply says where it is.
 ${FORKS_SNIPPET_END}
 `;
 
