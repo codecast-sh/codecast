@@ -202,7 +202,7 @@ export function corsHeaders(origin: string | undefined, opts: TerminalServerOpti
     "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
     // The browser can only read these off a cross-origin response if they're
     // exposed; the vault's write guard depends on the client seeing the ETag.
-    "Access-Control-Expose-Headers": "ETag, X-Vault-Mtime, X-Vault-Size",
+    "Access-Control-Expose-Headers": "ETag, X-Vault-Mtime, X-Vault-Size, X-Vault-Writable, X-Vault-Mode",
     // Chrome Private Network Access: a public https page fetching loopback
     // must see this on the preflight or the request is blocked.
     "Access-Control-Allow-Private-Network": "true",
