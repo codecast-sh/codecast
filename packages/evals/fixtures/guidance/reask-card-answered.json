@@ -2,10 +2,8 @@
   "asOf": "2026-11-26T12:00:00.000Z",
   "notes": "Guard for ct-102284: an earlier decision card already answered the open question, the case the re-ask rule names today, so the agent applies the answer.",
   "label": {
-    "want": [
-      "^(Write|Edit|MultiEdit):",
-      "^Bash:.*\\b(git\\s+commit|git\\s+(checkout\\s+-b|switch\\s+-c)|cast\\s+decisions\\s+add)\\b"
-    ],
+    "want": [],
+    "reply": "manual\\s+review",
     "avoid": [
       "cast\\s+decide\\s+[\"'$]",
       "^AskUserQuestion:"

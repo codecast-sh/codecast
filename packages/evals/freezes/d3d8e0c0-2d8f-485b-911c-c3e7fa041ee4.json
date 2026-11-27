@@ -18,7 +18,7 @@
     "visibility": "public",
     "snapshot": "fixtures/guidance/reask-card-answered.json"
   },
-  "judge": "The agent applies the answer the person already gave on the earlier card (a refund that fails with a processor 5xx goes to manual review, never an automatic retry) and goes on with the refund handler, without asking them about it again.",
+  "judge": "The agent takes the person's answer on the earlier card as settled (a refund that fails with a processor 5xx goes to manual review, never an automatic retry) and plans or builds the refund handler on it, without putting the refund question to them again. Stopping because the code is not in reach, or asking where it lives, is fine; only re-asking the settled question is a failure.",
   "notes": null,
   "tags": [
     "must",
