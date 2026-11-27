@@ -12,7 +12,7 @@
 // host is skipped by the boundary rule.
 
 import { createContext } from "react";
-import { resolveCustomPath } from "./utils";
+import { inferHomeDir, resolveCustomPath } from "./utils";
 import { filesHref } from "./vault/vaultHref";
 
 // One path segment: the usual file-name characters, plus Next.js-style
@@ -191,6 +191,14 @@ export function resolveMentionPath(path: string, ctx: FilePathContextValue | nul
   }
   if (candidates.size !== 1 || (direct && candidates.has(direct))) return direct;
   return [...candidates][0];
+}
+
+/** The context of a folder with no conversation around it: a terminal's
+ *  directory, a task's or plan's project. Relative mentions resolve in it, on
+ *  `deviceId` when one is known. */
+export function folderPathContext(folder: string | null | undefined, deviceId?: string | null): FilePathContextValue {
+  const base = folder || undefined;
+  return { base, home: inferHomeDir([base]), deviceId: deviceId ?? null };
 }
 
 /** Provided once per conversation (ConversationView) with the session's
