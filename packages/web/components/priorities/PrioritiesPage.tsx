@@ -62,7 +62,7 @@ export default function PrioritiesPage() {
 
   const [measure, layout] = useListLayout();
 
-  const behindChip = behind ? <BehindChip label={behind} /> : undefined;
+  const behindChip = behind ? <BehindChip label={behind} running={pass.running || passDue(meta, now)} onRun={pass.run} /> : undefined;
   const legacy = (
     <header className="flex items-center gap-2 px-4 pt-6">
       <h1 className="flex items-center gap-2 text-title font-semibold text-sol-text">Priorities{behindChip}</h1>
@@ -130,15 +130,36 @@ function useListLayout(): [(el: HTMLDivElement | null) => void, ListLayout] {
   return [measure, layout];
 }
 
-/** The pass has fallen behind its schedule: priorities may miss the newest sessions. */
-export function BehindChip({ label }: { label: string }) {
+/**
+ * The pass has fallen behind its schedule: priorities may miss the newest
+ * sessions. Pressing it offers a pass now, through the same review as the
+ * empty state; while a pass runs it says so and offers nothing.
+ */
+export function BehindChip({ label, running, onRun }: { label: string; running: boolean; onRun: (() => void) | null }) {
+  const [reviewing, setReviewing] = useState(false);
+  const chip = "inline-flex shrink-0 items-center gap-1 rounded-full border border-sol-yellow/40 bg-sol-yellow/10 px-2 py-0.5 text-meta font-medium text-sol-yellow";
+  if (running || !onRun) {
+    return (
+      <span data-priorities-behind title="The priorities pass has run late: the newest sessions may not be in these priorities yet." className={chip}>
+        {running && <Loader2 className="size-3 animate-spin" />}
+        {label}
+      </span>
+    );
+  }
   return (
-    <span
-      data-priorities-behind
-      title="The priorities pass has run late: the newest sessions may not be in these priorities yet."
-      className="inline-flex shrink-0 items-center rounded-full border border-sol-yellow/40 bg-sol-yellow/10 px-2 py-0.5 text-meta font-medium text-sol-yellow"
-    >
-      {label}
+    <span data-priorities-behind className="inline-flex shrink-0">
+      <button
+        type="button"
+        onClick={() => setReviewing(true)}
+        title="The priorities pass has run late: the newest sessions may not be in these priorities yet. Run a pass now."
+        className={cn(chip, "cursor-pointer hover:bg-sol-yellow/20", COARSE_TALL)}
+      >
+        <Play className="size-3" />
+        {label}
+      </button>
+      {reviewing && (
+        <SwitchReview ledger={RUN_LEDGER} onClose={() => setReviewing(false)} onConfirm={() => { setReviewing(false); onRun(); }} />
+      )}
     </span>
   );
 }
