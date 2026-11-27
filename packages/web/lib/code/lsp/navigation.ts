@@ -23,6 +23,7 @@ import { el } from "./ui/list";
 import { readVaultFile } from "../../vault/client";
 import { currentState, type CodeBuffer } from "../buffers";
 import { useVaultStore } from "../../../store/vaultStore";
+import { jumpTo } from "../jump";
 
 type Loc = { uri: string; range: lsp.Range };
 
@@ -558,18 +559,22 @@ export function gotoSymbol(view: EditorView): boolean {
   const scroll = view.scrollSnapshot();
   void documentSymbols(view).then((symbols) => {
     const lineOf = (s: OutlineSymbol, st: EditorState) => st.doc.lineAt(Math.min(s.nameFrom, st.doc.length)).number;
-    const jump = (s: OutlineSymbol, focus: boolean) => {
+    // A preview only shows the symbol; the pick is the jump the history keeps.
+    const preview = (s: OutlineSymbol) => {
       const pos = Math.min(s.nameFrom, view.state.doc.length);
       view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: "center" }), userEvent: "select.symbol" });
-      if (focus) view.focus();
     };
     openQuickPick(view, {
       placeholder: symbols.length ? "Go to symbol in file" : "No symbols in this file",
       items: symbols,
       empty: "No matching symbol",
       entry: (s) => ({ label: s.name, detail: s.container ?? s.detail, hint: String(lineOf(s, view.state)), kind: kindGlyph(s.kind) }),
-      onPreview: (s) => s && jump(s, false),
-      onPick: (s) => jump(s, true),
+      onPreview: (s) => s && preview(s),
+      onPick: (s) => {
+        // Back from the pick returns to where the pick started, not to the last preview.
+        view.dispatch({ selection: start });
+        jumpTo(view, s.nameFrom, { focus: true });
+      },
       onCancel: () => view.dispatch({ selection: start, effects: scroll }),
     });
   });
