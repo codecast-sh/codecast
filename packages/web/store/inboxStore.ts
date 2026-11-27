@@ -4305,6 +4305,11 @@ let _placedVersion = 0;
 let _placedNotifyQueued = false;
 const _placedListeners = new Set<() => void>();
 function writePlacedMemo(slot: string, entry: { key: unknown[]; sessions: Record<string, InboxSession>; val: PlacedInbox }): void {
+  // An action that places from inside its draft (computeVisualOrder(draft) in
+  // snoozeSession, markKilling, ...) hands rows that are draft proxies, revoked
+  // when the action ends; the next reader (sidebarStatusOf via lastPlacedInbox)
+  // threw on them (ct-102296). The memo keeps a plain snapshot instead.
+  if (isDraft(entry.sessions)) entry = plainPlacedEntry(entry);
   const changed = _placedMemo.get(slot)?.val !== entry.val;
   _placedMemo.set(slot, entry);
   if (!changed) return;
@@ -4315,6 +4320,46 @@ function writePlacedMemo(slot: string, entry: { key: unknown[]; sessions: Record
     _placedNotifyQueued = false;
     for (const listener of _placedListeners) listener();
   });
+}
+// A draft-time placement's memo entry with every draft swapped for its plain
+// value (mutative's current: an unmodified draft gives back its base row), so
+// nothing saved points into an action's copy once the action ends.
+function plainPlacedEntry(entry: { key: unknown[]; sessions: Record<string, InboxSession>; val: PlacedInbox }): { key: unknown[]; sessions: Record<string, InboxSession>; val: PlacedInbox } {
+  const plain = <T,>(x: T): T => (isDraft(x) ? (current(x as object) as T) : x);
+  const rows = (arr: InboxSession[]): InboxSession[] => (arr.some(isDraft) ? arr.map(plain) : arr);
+  const rowMap = (m: Map<string, InboxSession[]>): Map<string, InboxSession[]> => {
+    let out: Map<string, InboxSession[]> | null = null;
+    for (const [k, arr] of m) {
+      const next = rows(arr);
+      if (next !== arr) (out ??= new Map(m)).set(k, next);
+    }
+    return out ?? m;
+  };
+  const v = entry.val;
+  const visibleSessions: Record<string, InboxSession> = {};
+  for (const id in v.visibleSessions) visibleSessions[id] = plain(v.visibleSessions[id]);
+  return {
+    key: entry.key.map(plain),
+    sessions: plain(entry.sessions),
+    val: {
+      ...v,
+      visibleSessions,
+      sorted: rows(v.sorted),
+      questions: rows(v.questions),
+      pinned: rows(v.pinned),
+      newSessions: rows(v.newSessions),
+      needsInput: rows(v.needsInput),
+      done: rows(v.done),
+      dormant: rows(v.dormant),
+      working: rows(v.working),
+      stashed: rows(v.stashed),
+      snoozed: rows(v.snoozed),
+      dismissed: rows(v.dismissed),
+      subsByParent: rowMap(v.subsByParent),
+      forksByParent: rowMap(v.forksByParent),
+      workersNeedingYouByParent: rowMap(v.workersNeedingYouByParent),
+    },
+  };
 }
 /** Subscribe to the sidebar placing again (useSyncExternalStore with placedInboxVersion). */
 export function subscribePlacedInbox(listener: () => void): () => void {
