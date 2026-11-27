@@ -28,6 +28,7 @@ export const CODE_COMMAND_IDS = [
   "tabs.next",
   "tabs.prev",
   "tabs.goto", // args: { index: number }
+  "tabs.alternate", // vim's :b# and <C-^>: the tab used before this one
   "goto.line", // args?: { line?: number }
   "goto.symbol",
   "goto.workspaceSymbol",
@@ -38,10 +39,18 @@ export const CODE_COMMAND_IDS = [
   "split.down",
   "split.close",
   "split.only",
+  "split.equalize",
+  "split.maximize", // args: { axis: "width" | "height" }
+  "split.resize", // args: { axis: "width" | "height"; by: number (percent, negative shrinks) }
+  "split.exchange",
+  "split.rotate", // args?: { delta: 1 | -1 }
+  "split.moveToEdge", // args: { edge: "left" | "right" | "top" | "bottom" }
   "focus.left",
   "focus.right",
   "focus.up",
   "focus.down",
+  "focus.previous", // vim's <C-w>p: the group focused before this one
+  "focus.cycle", // args: { delta: 1 | -1 } in layout order, wrapping; or { to: "first" | "last" }
   "tree.toggle",
   "tree.reveal",
   "terminal.toggle",
@@ -130,4 +139,16 @@ export function runCodeCommand(id: CodeCommandId, args?: Record<string, unknown>
 
 export function hasCodeCommand(id: CodeCommandId): boolean {
   return (handlers.get(id)?.length ?? 0) > 0;
+}
+
+const labels = new Map<CodeCommandId, () => string>();
+
+/** A command whose name depends on state (vim on or off) says what running it
+ *  would do now; menus read it through codeCommandLabel when they draw. */
+export function registerCodeCommandLabel(id: CodeCommandId, label: () => string): void {
+  labels.set(id, label);
+}
+
+export function codeCommandLabel(id: CodeCommandId): string | undefined {
+  return labels.get(id)?.();
 }
