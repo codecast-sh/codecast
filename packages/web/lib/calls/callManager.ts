@@ -57,6 +57,7 @@ import {
 import { shouldRejoinAfterDisconnect, shouldYieldCallOnDisconnect } from "./callHandoff";
 import { track as trackEvent } from "../analytics";
 import { bindCallCursors } from "./callCursors";
+import { announceScreenShare } from "./shareBanner";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
 import { getMicLevel, startLevelMeter, stopLevelMeter } from "./localMicLevel";
 import { peekOsPermissions, permissionHint, refreshOsPermissions } from "../osPermissions";
@@ -192,7 +193,9 @@ async function controlJoin(roomKey: string, opts?: { walkieJoin?: boolean; priva
     // Only ever true, never false: the stamp says a conversation started here
     // and nothing takes that back but leaving.
     ...(opts?.walkieJoin || walkieJoinedSeat === roomKey ? { walkie_join: true } : {}),
-    ...(opts?.private ? { private: true } : {}),
+    // Either choice is sent when one was made: absent lets the server pick
+    // the room's default (private for a people room).
+    ...(opts?.private !== undefined ? { private: opts.private } : {}),
     ...(opts?.intent === "deliberate" ? { deliberate: true } : {}),
   });
 }
@@ -600,6 +603,11 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     // different event from unsubscribe and must also clear the tile — without
     // this a stopped share leaves a dead hero on the stage.
     r.on(RoomEvent.TrackUnpublished, () => rebuildTiles());
+    // A teammate starting a share is worth a system banner (lib/calls/shareBanner).
+    r.on(RoomEvent.TrackPublished, (pub, participant: RemoteParticipant) => {
+      if (self !== room || pub.source !== Track.Source.ScreenShare) return;
+      announceScreenShare({ roomKey, identity: participant.identity, name: participant.name, trackSid: pub.trackSid });
+    });
     // Teammates' pointers over a screen share, on the data channel.
     bindCallCursors(r);
     r.on(RoomEvent.TrackMuted, rebuildTiles);

@@ -1,10 +1,6 @@
 import { LogoIcon } from "../Logo";
-import { TeamSessionSwitch } from "./TeamSessionSwitch";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
-import { SegmentedChoice } from "../TeamShareModePicker";
+import { NewSessionAudience } from "./NewSessionAudience";
 import { StartLinkNotice } from "../priorities/StartLinkNotice";
-import { TEAM_SHARE_MODES } from "../../lib/teamShareModes";
-import type { TeamShareMode } from "../../lib/teamFeedRows";
 import { FolderSyncControl } from "./FolderSyncControl";
 import { policyTeamOf } from "@codecast/shared/contracts";
 import { usePolicyRefusal } from "../../lib/managedPolicy";
@@ -54,7 +50,7 @@ import { deviceDisplayName } from "../DeviceBadge";
 import { useHostLoads } from "../../hooks/useHostLoads";
 import { MachineChips } from "../MachineChips";
 import { SharedWithMark } from "../ProjectPathPicker";
-import { ModeSwitch, SessionModeToggles, SessionPlacementMenu, type SessionModeTogglesProps, type SessionPlacement } from "../SessionModeToggles";
+import { SessionModeToggles, SessionPlacementMenu, type SessionModeTogglesProps, type SessionPlacement } from "../SessionModeToggles";
 import { dedupeProjectsByRepoName, pathOnMyMachines, repoName, resolveMachineSelection, initialMachinePick } from "../../lib/machinePicker";
 import { cloudHostOf, cloudParkNeeded, cloudToggleAvailable, defaultSessionMachineId, isCloudHost, machineSelectionAfterCloudToggle, machineSelectionAfterPick, switchReconfigureArgs, type SessionMachine } from "../../lib/sessionMachines";
 import { useSessionMachines } from "../../hooks/useSessionMachines";
@@ -1264,57 +1260,6 @@ function NewSessionBucketPill({ conversation }: { conversation: ConversationData
   );
 }
 
-/** The new-session composer's Project switch: on, the session starts a new
- *  project named after its first message and is that project's main session
- *  (session-projects.md SP4). Shown only before the session exists, and not
- *  for one already started inside a project. */
-function NewSessionProjectToggle({ conversation }: { conversation: ConversationData }) {
-  const id = conversation._id;
-  const on = useInboxStore((st) => !!st.sessions[id]?._newProject);
-  const inProject = useInboxStore((st) => !!st.sessions[id]?.project_id);
-  if (isConvexId(id) || inProject) return null;
-  return (
-    <ModeSwitch
-      on={on}
-      accent="cyan"
-      label="new project"
-      title="Start a project with this session as its main session"
-      onClick={() => useInboxStore.getState().setSessionNewProject(id, !on)}
-    />
-  );
-}
-
-/** What the team sees of a new session: the share popover's Hidden / Summary
- *  / Full, picked before it starts. It opens on what the folder rule would
- *  give (sessionVisibilityPreview.creationTeam: Hidden where the folder keeps
- *  it private, else the member's level for the team, none of the three for
- *  an activity-only level). Drawn wherever there is a team to see it, and not
- *  for a Team pick, which the team reads whole. */
-export function NewSessionVisibilityPicker({ conversation }: { conversation: ConversationData }) {
-  const id = conversation._id;
-  const sig = useInboxStore((st) => {
-    const row: any = st.sessions[id];
-    return [row?._visibility ?? "", row?._team === "team" ? "1" : "", row?.git_root || row?.project_path || "", row?._start?.priority ?? ""].join("\u0001");
-  });
-  const [picked, team, path, priority] = sig.split("\u0001");
-  // A Start names its priority: a folder no rule names goes to the priority's team, so the label names that team.
-  const destination = useQueryNoThrow(api.sessionVisibilityPreview.creationTeam, priority ? { path: path || undefined, priority } : { path: path || undefined }).data;
-  if (isConvexId(id) || team || !destination) return null;
-  const level = destination.visibility === "hidden" ? "private" : destination.visibility;
-  const value = (picked || (level === "activity" ? undefined : level)) as TeamShareMode | undefined;
-  return (
-    <span className="inline-flex" title={`What ${destination.team_name} sees`}>
-      <SegmentedChoice
-        compact
-        label={`What ${destination.team_name} sees`}
-        options={TEAM_SHARE_MODES}
-        value={value}
-        onPick={(v) => useInboxStore.getState().setStubVisibility(id, v)}
-      />
-    </span>
-  );
-}
-
 /** The new-session composer's foot: the slot NewSessionView fills with the
  *  launch pickers, and attach. The page (ConversationView) and the popup
  *  (ComposeView) both hand it to MessageInput as composerFoot. */
@@ -1460,9 +1405,6 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
           <>
             {agentRow && agentSwitcher(true)}
             {!hosted && <div ref={setModeSlot} className="contents" />}
-            {!hosted && <span className="ml-2 inline-flex"><NewSessionProjectToggle conversation={conversation} /></span>}
-            {!hosted && <TeamSessionSwitch conversationId={String(conversation._id)} />}
-            {!hosted && <span className="ml-2 inline-flex"><NewSessionVisibilityPicker conversation={conversation} /></span>}
             {!hosted && <span className="ml-2 inline-flex min-w-0"><StartLinkNotice conversationId={String(conversation._id)} /></span>}
           </>,
           slots.foot,
@@ -1480,7 +1422,10 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
                       machine chip; below it the line wraps under the chip. */}
                   <StableContextPicker conversationId={conversation._id} className="flex-[1_1_10rem] min-w-0 pt-1" />
                 </ErrorBoundary>
-                <NewSessionBucketPill conversation={conversation} />
+                <span className="inline-flex items-center gap-1.5">
+                  <NewSessionAudience conversationId={String(conversation._id)} />
+                  <NewSessionBucketPill conversation={conversation} />
+                </span>
               </div>
             </div>
           </>,
@@ -1504,7 +1449,7 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
             <ProjectSwitcher conversation={conversation} handleRef={projectsRef} machineSlot={machineSlot} />
           </ErrorBoundary>
           <div className="flex-1" />
-          <div className="w-full px-4 mb-2 flex items-center"><NewSessionProjectToggle conversation={conversation} /><TeamSessionSwitch conversationId={String(conversation._id)} /><span className="ml-2 inline-flex"><NewSessionVisibilityPicker conversation={conversation} /></span><span className="ml-2 inline-flex min-w-0"><StartLinkNotice conversationId={String(conversation._id)} /></span></div>
+          <div className="w-full px-4 mb-2 flex items-center gap-2"><NewSessionAudience conversationId={String(conversation._id)} /><span className="inline-flex min-w-0"><StartLinkNotice conversationId={String(conversation._id)} /></span></div>
           {contextLine("w-full px-4 mb-4")}
         </>
       )}
