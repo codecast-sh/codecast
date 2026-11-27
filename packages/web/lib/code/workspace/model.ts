@@ -343,6 +343,100 @@ export function neighborGroup(ws: Workspace, dir: FocusDirection): string | null
   return ws.groups[at + step]?.id ?? null;
 }
 
+/** The group `delta` places from the focused one in layout order, wrapping
+ *  (vim's <C-w>w and <C-w>W). Null with one group. */
+export function cycleGroup(ws: Workspace, delta: number): string | null {
+  const n = ws.groups.length;
+  if (n < 2) return null;
+  const at = Math.max(0, ws.groups.findIndex((g) => g.id === ws.activeGroup));
+  return ws.groups[(((at + delta) % n) + n) % n].id;
+}
+
+/** The group focused before this one (vim's <C-w>p): the newest recent tab
+ *  that sits in another group still open. */
+export function previousGroup(ws: Workspace): string | null {
+  for (const key of ws.mru) {
+    const { groupId } = splitMruKey(key);
+    if (groupId !== ws.activeGroup && groupById(ws, groupId)) return groupId;
+  }
+  return null;
+}
+
+/** The smallest share a group keeps, matching the panel's own minimum. */
+export const MIN_GROUP_SIZE = 12;
+
+function currentSizes(ws: Workspace): number[] {
+  return ws.sizes && ws.sizes.length === ws.groups.length ? ws.sizes : ws.groups.map(() => 100 / ws.groups.length);
+}
+
+/** The axis a size change along `axis` acts on, or null when the groups are
+ *  laid out across it (widening a group in a stack changes nothing). */
+const alongLayout = (ws: Workspace, axis: "width" | "height") => ws.groups.length > 1 && (axis === "width") === (ws.orientation === "horizontal");
+
+/** Grow (or shrink, `by` < 0) the focused group by `by` percent, taken from
+ *  the others in proportion to the room they have (vim's <C-w>+ - < >). */
+export function resizeGroup(ws: Workspace, axis: "width" | "height", by: number): Workspace {
+  if (!alongLayout(ws, axis) || !by) return ws;
+  const sizes = currentSizes(ws);
+  const at = Math.max(0, ws.groups.findIndex((g) => g.id === ws.activeGroup));
+  const max = 100 - MIN_GROUP_SIZE * (sizes.length - 1);
+  const target = Math.min(max, Math.max(MIN_GROUP_SIZE, sizes[at] + by));
+  const delta = target - sizes[at];
+  if (Math.abs(delta) < 0.1) return ws;
+  // Growing takes from the room above each one's minimum; shrinking gives
+  // back to every other group evenly.
+  const room = sizes.map((s, i) => (i === at ? 0 : delta > 0 ? s - MIN_GROUP_SIZE : 1));
+  const total = room.reduce((a, b) => a + b, 0);
+  const next = sizes.map((s, i) => (i === at ? target : s - (delta * room[i]) / total));
+  return { ...ws, sizes: next };
+}
+
+/** The focused group as large as the others allow (vim's <C-w>_ and <C-w>|). */
+export function maximizeGroup(ws: Workspace, axis: "width" | "height"): Workspace {
+  if (!alongLayout(ws, axis)) return ws;
+  return resizeGroup(ws, axis, 100);
+}
+
+/** Every group the same size (vim's <C-w>=). */
+export function equalizeGroups(ws: Workspace): Workspace {
+  return ws.sizes === null ? ws : { ...ws, sizes: null };
+}
+
+/** Swap the focused group with the next one, or the previous one when it is
+ *  last (vim's <C-w>x). Each place keeps its size, and focus stays in the
+ *  place, now showing the other group. */
+export function exchangeGroup(ws: Workspace): Workspace {
+  const at = ws.groups.findIndex((g) => g.id === ws.activeGroup);
+  if (ws.groups.length < 2 || at < 0) return ws;
+  const other = at + 1 < ws.groups.length ? at + 1 : at - 1;
+  const groups = [...ws.groups];
+  [groups[at], groups[other]] = [groups[other], groups[at]];
+  return focusGroupId({ ...ws, groups }, groups[at].id);
+}
+
+/** Rotate the groups one place forward (`delta` 1, vim's <C-w>r) or back
+ *  (-1, <C-w>R). Focus moves with its group. */
+export function rotateGroups(ws: Workspace, delta: 1 | -1): Workspace {
+  if (ws.groups.length < 2) return ws;
+  const groups = delta > 0 ? [ws.groups[ws.groups.length - 1], ...ws.groups.slice(0, -1)] : [...ws.groups.slice(1), ws.groups[0]];
+  return { ...ws, groups };
+}
+
+export type GroupEdge = "left" | "right" | "top" | "bottom";
+
+/** Move the focused group to an edge (vim's <C-w>H L K J). The layout is one
+ *  row or one column, so moving to the top or bottom stacks every group and
+ *  moving to a side lays them side by side. */
+export function moveGroupToEdge(ws: Workspace, edge: GroupEdge): Workspace {
+  const group = ws.groups.find((g) => g.id === ws.activeGroup);
+  if (ws.groups.length < 2 || !group) return ws;
+  const orientation = edge === "left" || edge === "right" ? "horizontal" : "vertical";
+  const others = ws.groups.filter((g) => g !== group);
+  const groups = edge === "left" || edge === "top" ? [group, ...others] : [...others, group];
+  if (orientation === ws.orientation && groups.every((g, i) => g === ws.groups[i])) return ws;
+  return { ...ws, groups, orientation, sizes: orientation === ws.orientation ? ws.sizes : null };
+}
+
 /** The tab `delta` away in the focused group, wrapping. */
 export function cycleTab(ws: Workspace, delta: number): Workspace {
   const group = activeGroup(ws);
@@ -379,6 +473,14 @@ export function mruTabs(ws: Workspace): MruEntry[] {
   }
   for (const key of open) if (!seen.has(key)) out.push(splitMruKey(key));
   return out;
+}
+
+/** The alternate file (vim's `:b#`, <C-^>): the tab used before the focused
+ *  one, in the focused group when it has one, else in any group. */
+export function alternateTab(ws: Workspace): MruEntry | null {
+  const group = activeGroup(ws);
+  const others = mruTabs(ws).filter((e) => !(e.groupId === group.id && e.path === group.active));
+  return others.find((e) => e.groupId === group.id) ?? others.find((e) => e.path !== group.active) ?? null;
 }
 
 /** Follow a rename on disk: tabs on the path (or inside a renamed folder) follow it. */
