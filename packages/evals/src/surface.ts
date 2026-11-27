@@ -227,6 +227,8 @@ export interface SurfaceImpl {
    * are graded against one moment and a prompt never becomes its own ruler.
    */
   judgeMoment?(snap: any): ConvoMessage[];
+  /** Lines the judge reads after the moment, about this rep alone: what the model was given that the moment cannot show (ask's shown lines). */
+  judgeNotes?(snap: any, out: ReplayResult): ConvoMessage[];
   /** Agent route: REFUSED patterns this snapshot's own turns ask for, on top of meta.allowedRefusals (a wake's `cast chat reply <its placeholder>`). */
   allowedRefusals?(snap: any): string[];
   productionReply?(snap: any): ProductionReply | null;
