@@ -72,8 +72,10 @@ export function InboxViewPicker({ value, onChange, modes, oldestFirst, onOldestF
   const current = options.find((option) => option.key === value) ?? options[0];
   if (!current) return null;
   const sortable = SORTABLE_MODES.includes(current.key);
+  // Non-modal: a modal menu locks scroll and sets pointer-events:none on
+  // <body>, restyling the whole page inside the opening press (ct-102693).
   return (
-    <DropdownMenu>
+    <DropdownMenu modal={false}>
       <ShortcutTooltip label="Group by" action="inbox.toggleFlatView" hint="cycles" side="bottom">
         <DropdownMenuTrigger asChild>
           <PickerButton option={current} oldestFirst={sortable && oldestFirst} />
