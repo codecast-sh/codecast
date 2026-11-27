@@ -27,6 +27,7 @@ import { collectGhostSweepCandidates } from "./ghostSweep";
 import { applyEntityIds, emptyIdsByCollection } from "./useSyncChangeFeed";
 
 import { useMountEffect } from "./useMountEffect";
+import { inputQuiet } from "../lib/inputQuiet";
 // The completeness floor for the inbox session list. The live listInboxSessions
 // subscription returns only the ~200 most-recently-updated sessions, so idle ones
 // sink below that window and are absent from a cold cache. The floor pages EVERY
@@ -38,6 +39,9 @@ import { useMountEffect } from "./useMountEffect";
 const SESSIONS_FLOOR_WINDOW_MS = WORKING_SET_RECENCY_MS;
 const SESSIONS_FLOOR_PAGE_SIZE = 75;
 const SESSIONS_FLOOR_PAGE_DELAY_MS = 60;
+// A recovery read's bulk apply waits for a pause in typing at most this long,
+// the same cap the live feed's coalesced flush uses (useConvexSync).
+const RECOVERY_APPLY_MAX_DEFER_MS = 1500;
 // The stub sweep's cadence: a timer plus the wake bus, because timers freeze
 // while a window is backgrounded. Purely local cruft cleanup — no server call.
 const STUB_SWEEP_INTERVAL_MS = 30 * 60 * 1000;
@@ -422,6 +426,10 @@ export function useSyncInboxSessions() {
     // serving the (possibly stalled) cache of the live listInboxSessions
     // subscription — otherwise the "recovery" just re-reads the staleness.
     const fresh: any = await querySplitWhole(convex, api.conversations.listInboxSessions, LIST_INBOX_SESSIONS_ARGS, "list", signal);
+    // The answer resolves inside the WebSocket message that carried it, and
+    // the whole-list apply re-places every session: hold it for a pause in
+    // typing, as the live feed's coalesced flush does (ct-102769).
+    await inputQuiet(RECOVERY_APPLY_MAX_DEFER_MS, signal);
     if (signal.aborted || !applyInboxListPayload(fresh, convex)) return;
     lastSyncRef.current = Date.now();
   }, [convex, isSyncHost]), INBOX_RECOVERY_STALE_MS);
@@ -432,6 +440,7 @@ export function useSyncInboxSessions() {
   useRecoveryPoll(lastLivenessSyncRef, useCallback(async (signal: AbortSignal) => {
     if (!isSyncHost) return;
     const fresh: any = await querySplitWhole(convex, api.conversations.sessionsLiveness, {}, "liveness", signal);
+    await inputQuiet(RECOVERY_APPLY_MAX_DEFER_MS, signal);
     if (signal.aborted || !applyMineLivenessPayload(fresh)) return;
     lastLivenessSyncRef.current = Date.now();
   }, [convex, isSyncHost]), INBOX_RECOVERY_STALE_MS);
@@ -453,6 +462,7 @@ export function useSyncInboxSessions() {
       release: (seq) => store.getState().releaseLiveness(seq),
       probe: async (signal) => {
         const fresh: any = await querySplitWhole(convex, api.conversations.sessionsLiveness, {}, "liveness", signal);
+        await inputQuiet(RECOVERY_APPLY_MAX_DEFER_MS, signal);
         if (signal.aborted || !applyMineLivenessPayload(fresh)) return false;
         lastLivenessSyncRef.current = Date.now();
         return true;

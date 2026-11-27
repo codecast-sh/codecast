@@ -47,3 +47,17 @@ export function whenInputQuiet(fn: () => void, maxDeferMs: number): () => void {
 export function noteInputForTests(): void {
   lastInputAt = clock();
 }
+
+/**
+ * Resolves once input has been quiet (see whenInputQuiet), at the latest
+ * `maxDeferMs` from now, or as soon as `signal` aborts. For async background
+ * work that must apply a fetched payload between keystrokes, not during them.
+ */
+export function inputQuiet(maxDeferMs: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const onAbort = () => { cancel(); resolve(); };
+    const cancel = whenInputQuiet(() => { signal?.removeEventListener("abort", onAbort); resolve(); }, maxDeferMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
