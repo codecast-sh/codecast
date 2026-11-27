@@ -13,6 +13,7 @@ import { closePeek, peekShown, showPeek, type PeekRow } from "./peek";
 import { el } from "./list";
 import { openVaultFile, showOutside } from "../host";
 import { pluginOf } from "../navigation";
+import { lineIcon } from "../../icons";
 
 // ── server chip ─────────────────────────────────────────────────────────────
 
@@ -171,17 +172,8 @@ const SEV_PATHS = [
   '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
   '<circle cx="12" cy="12" r="3" fill="currentColor"/>',
 ];
-const sevTemplates: (SVGElement | null)[] = [];
-/** A severity icon, built once and cloned. */
-function sevIcon(sev: number): SVGElement {
-  let t = sevTemplates[sev];
-  if (!t) {
-    const holder = document.createElement("span");
-    holder.innerHTML = `<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SEV_PATHS[sev] ?? SEV_PATHS[1]}</svg>`;
-    t = sevTemplates[sev] = holder.firstElementChild as SVGElement;
-  }
-  return t.cloneNode(true) as SVGElement;
-}
+/** A severity icon. */
+const sevIcon = (sev: number): SVGElement => lineIcon(SEV_PATHS[sev] ?? SEV_PATHS[1]);
 
 function problemRows(view: EditorView, vaultId: string): PeekRow[] {
   const here = (() => {
