@@ -578,7 +578,7 @@ test("the composer names the one agent in the room", async () => {
   await r.unmount();
 });
 
-test("the header's Add opens the call's one list: teammates, roles and agents, less who is already in", async () => {
+test("the header's Add opens the call's one list: teammates, roles and agents; who is in or ringing is marked, a routed agent left out", async () => {
   let pick: any = null;
   useInboxStore.setState({
     currentUser: { _id: "u-me" },
@@ -596,7 +596,8 @@ test("the header's Add opens the call's one list: teammates, roles and agents, l
   expect(add.textContent?.trim()).toBe("Add");
   await act(() => add.click());
   expect(pick.kinds).toEqual(["person", "role", "session", "doc"]);
-  expect(pick.exclude).toEqual(["u-in", "u-ringing", "conv_other"]);
+  expect(pick.exclude).toEqual(["conv_other"]);
+  expect(pick.marks(useInboxStore.getState())).toEqual({ "u-in": "In the call", "u-ringing": "Ringing" });
   // A teammate is rung into this room; nothing is routed for them.
   pick.onPick({ kind: "person", id: "u-ann", label: "Ann" }, { query: "" });
   expect(rung).toEqual([[ROOM, ["u-ann"]]]);

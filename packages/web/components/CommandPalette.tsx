@@ -1986,6 +1986,16 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // list every assignee picker shares, less the caller's exclusions. A role
   // is offered only when it has a standing agent, and its row's id is that
   // agent's session.
+  // The pick's marks (who is in the call or ringing) follow the store while
+  // it is open, as a small id=why signature so nothing else re-renders it.
+  const pickMarks = pick?.marks;
+  const marksSig = useInboxStore((s) =>
+    open && pickMarks ? Object.entries(pickMarks(s)).map(([id, why]) => `${id}=${why}`).sort().join("\n") : "",
+  );
+  const whoMarks = useMemo(
+    () => Object.fromEntries(marksSig ? marksSig.split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]) : []),
+    [marksSig],
+  );
   const whoRows = useMemo(() => {
     const allow = (k: PalettePickKind) => picking && pickAllows(k);
     if (!open || (!allow("person") && !allow("role"))) return [];
@@ -1995,9 +2005,10 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       roles: allow("role") ? pickRoles : null,
       standing: new Map(orgRoles.map((r) => [String(r._id), r.standing?.conversation_id])),
       skip: new Set([viewerId, ...(pick?.exclude ?? [])]),
+      marks: whoMarks,
       query: rankQuery,
     });
-  }, [open, rankQuery, picking, pick, pickAllows, pickPeople, pickRoles, orgRoles]);
+  }, [open, rankQuery, picking, pick, pickAllows, pickPeople, pickRoles, orgRoles, whoMarks]);
 
   // Where each teammate is, from the roster SNAPSHOT (getState): the roster
   // re-pushes on every teammate heartbeat and the palette must not re-render
@@ -3080,11 +3091,12 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                   key={`pickwho-${r.kind}-${r.id}`}
                   value={`__pick__ ${r.o.label}|||${r.kind}:${r.id}`}
                   onSelect={() => finishPick({ kind: r.kind, id: r.id, label: r.o.label })}
-                  className={itemClass}
+                  disabled={!!r.mark}
+                  className={`${itemClass}${r.mark ? " opacity-60" : ""}`}
                 >
                   <span className="flex w-4 flex-shrink-0 justify-center">{r.o.face}</span>
                   <span className="truncate flex-1">{r.o.label}</span>
-                  {r.o.hint && <span className="text-meta text-sol-text-dim flex-shrink-0">{r.o.hint}</span>}
+                  {(r.mark ?? r.o.hint) && <span className="text-meta text-sol-text-dim flex-shrink-0">{r.mark ?? r.o.hint}</span>}
                 </CommandPrimitive.Item>
               ))}
             </CommandPrimitive.Group>

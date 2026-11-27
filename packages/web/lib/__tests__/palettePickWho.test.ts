@@ -23,6 +23,11 @@ describe("the call's add list: people and roles", () => {
     expect(rows.map((r) => r.id)).toEqual(["u-bo"]);
   });
 
+  test("a marked teammate (in the call, ringing) stays listed with why, after the ones to ring", () => {
+    const rows = pickWhoRows({ people, roles, standing, skip: new Set(["u-me"]), marks: { "u-ann": "In the call" }, query: "" });
+    expect(rows.map((r) => `${r.kind}:${r.id}:${r.mark ?? ""}`)).toEqual(["person:u-bo:", "person:u-ann:In the call", "role:conv-ops:"]);
+  });
+
   test("the query matches a name or a role's handle", () => {
     expect(pickWhoRows({ people, roles, standing, skip: new Set(), query: "bo" }).map((r) => r.id)).toEqual(["u-bo"]);
     expect(pickWhoRows({ people, roles, standing, skip: new Set(), query: "ops" }).map((r) => r.id)).toEqual(["conv-ops"]);

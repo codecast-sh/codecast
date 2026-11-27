@@ -60,6 +60,11 @@ export type PalettePick = {
   kinds: PalettePickKind[];
   // Ids of people and role sessions to leave out (already there).
   exclude?: string[];
+  // People and role sessions shown but not pickable, each with why ("In the
+  // call", "Ringing"). Read from the store for as long as the pick is open,
+  // so the rows follow the room: someone who leaves becomes pickable at once,
+  // and nobody vanishes from the list without a word.
+  marks?: (state: any) => Record<string, string>;
   extras?: PalettePickExtra[];
   // Collect an optional note. With this set, picking becomes two steps:
   // choose a target from the list, then a confirm view shows the chosen
@@ -76,18 +81,21 @@ export type PalettePick = {
 };
 
 type WhoOption = { key: string; label: string; hint?: string };
-export type PickWhoRow<O extends WhoOption> = { kind: "person" | "role"; id: string; o: O };
+export type PickWhoRow<O extends WhoOption> = { kind: "person" | "role"; id: string; o: O; mark?: string };
 
 /** The person and role rows of a pick: teammates by user id, roles by their
  *  standing agent's session (a role with none has no row), less the viewer
- *  and the caller's exclusions, matched against the query. */
+ *  and the caller's exclusions, matched against the query. A marked row
+ *  (already in the call, ringing) stays, after the pickable ones. */
 export function pickWhoRows<O extends WhoOption>(opts: {
   people: readonly O[] | null;
   roles: readonly O[] | null;
   standing: ReadonlyMap<string, string | undefined>;
   skip: ReadonlySet<string>;
+  marks?: Readonly<Record<string, string>>;
   query: string;
 }): PickWhoRow<O>[] {
+  const marks = opts.marks ?? {};
   const q = opts.query.trim().toLowerCase();
   const rows: PickWhoRow<O>[] = [
     ...(opts.people ?? []).map((o) => ({ kind: "person" as const, id: String(o.key), o })),
@@ -95,5 +103,7 @@ export function pickWhoRows<O extends WhoOption>(opts: {
   ];
   return rows
     .filter((r) => r.id && !opts.skip.has(r.id) && matchScore(`${r.o.label} ${r.o.hint ?? ""}`, q) !== Infinity)
+    .map((r) => (marks[r.id] ? { ...r, mark: marks[r.id] } : r))
+    .sort((a, b) => Number(a.kind === "role") - Number(b.kind === "role") || Number(!!a.mark) - Number(!!b.mark))
     .slice(0, 12);
 }

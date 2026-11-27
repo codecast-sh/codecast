@@ -58,7 +58,9 @@ export function openFeedTargetPicker(opts: {
   showSlack?: boolean;
   // Also offer teammates and roles (the call's one "add" list): a role joins
   // as its standing agent's session, a teammate goes to `onPerson`.
-  who?: { exclude: string[]; onPerson: (id: string) => void };
+  // `marks` names who is shown but not pickable (in the call, ringing),
+  // read live while the picker is open.
+  who?: { exclude: string[]; marks?: PalettePick["marks"]; onPerson: (id: string) => void };
   toggle?: PalettePick["toggle"];
   // Offer the call's Scribe as the first row (absent from the call only).
   onScribe?: () => void;
@@ -70,6 +72,7 @@ export function openFeedTargetPicker(opts: {
       title: opts.title,
       kinds: opts.who ? ["person", "role", "session", "doc"] : ["session", "doc"],
       exclude: opts.who?.exclude,
+      marks: opts.who?.marks,
       notePlaceholder: opts.withNote ? "Tell the agent what to do with it (optional)" : undefined,
       confirmLabel: feed ? "Add" : "Send",
       toggle: opts.toggle,
@@ -359,8 +362,10 @@ export function useAgentsInRoom(routes: Array<{ kind: string; target: string; ad
 // pick mode. A teammate is rung into THIS room (the ring is their grant, so
 // someone outside the room's anchor can answer while the huddle runs); a
 // role joins as its standing agent; a session, a new agent or a Slack
-// channel joins as a live feed of the room's words. Whoever is already in
-// the room, already ringing, or already routed is left out of the list.
+// channel joins as a live feed of the room's words. A route already feeding
+// the room is left out; a teammate already in the room or ringing stays,
+// marked and not pickable, read from the live roster for as long as the
+// picker is open, so someone who drops off is offered at once.
 const AGENT_FACE_PREF = "codecast:call-agent-face";
 function readAgentFacePref(): boolean {
   try {
@@ -416,13 +421,13 @@ export function useAddToCall(opts: {
   };
   const open = () => {
     const st = useInboxStore.getState() as any;
-    const exclude = [
-      ...(st.callOccupancy[roomKey] ?? []).map((m: any) => String(m.user_id)),
-      ...st.myCalls.outgoing
-        .filter((o: any) => o.room_key === roomKey && o.status === "ringing")
-        .map((o: any) => String(o.to_user)),
-      ...routes.map((r) => r.target),
-    ];
+    const exclude = routes.map((r) => r.target);
+    const marks = (live: any): Record<string, string> => {
+      const out: Record<string, string> = {};
+      for (const o of live.myCalls?.outgoing ?? []) if (o.room_key === roomKey && o.status === "ringing") out[String(o.to_user)] = "Ringing";
+      for (const m of live.callOccupancy?.[roomKey] ?? []) out[String(m.user_id)] = "In the call";
+      return out;
+    };
     // Where the team has agent faces, the agent may come with its video
     // avatar or as itself in the chat; the last choice is the next default.
     let face = readAgentFacePref();
@@ -431,7 +436,7 @@ export function useAddToCall(opts: {
       title: "Add to the call",
       gesture: "feed",
       showSlack: true,
-      who: { exclude, onPerson: ring },
+      who: { exclude, marks, onPerson: ring },
       toggle: facesOn
         ? { label: "Video avatar", value: face, onChange: (v) => { face = v; writeAgentFacePref(v); } }
         : undefined,
