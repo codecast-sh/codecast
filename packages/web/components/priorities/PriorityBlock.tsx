@@ -91,8 +91,9 @@ export function PriorityBlock({ model, layout, days, todayIndex, peak, typingPen
             <PriorityTitleLink
               row={row}
               onRename={() => setRenaming(true)}
+              // flex-1: the link fills the title column up to the day strip, so a press beside the title opens it (as a milestone row's ROW_LINK does).
               // Under a coarse pointer 13px above and below an 18px line make it a 44px target, and never less. Compact keeps every title to one line.
-              className={cn("min-w-0 font-semibold text-sol-text decoration-sol-text-dim/50 hover:underline [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-[13px]", wide ? cn("truncate text-body", !compact && COARSE_WRAP) : cn(compact ? "truncate" : "line-clamp-2", "text-ui"), past && "text-sol-text-muted")}
+              className={cn("min-w-0 flex-1 font-semibold text-sol-text decoration-sol-text-dim/50 hover:underline [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-[13px]", wide ? cn("truncate text-body", !compact && COARSE_WRAP) : cn(compact ? "truncate" : "line-clamp-2", "text-ui"), past && "text-sol-text-muted")}
             />
           )}
           {!renaming && <PriorityMenu row={row} reveal="group-hover/head:opacity-100" onRename={() => setRenaming(true)} />}
