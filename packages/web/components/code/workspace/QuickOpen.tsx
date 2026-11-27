@@ -1,6 +1,8 @@
 // Quick open (Cmd-P, vim's CtrlP / :Files / Telescope find_files): every file
-// in the vault, fuzzy matched, recent files first. `name:42` or `name:42:5`
-// opens at the line; a bare `:42` goes to the line in the current file.
+// in the vault, fuzzy matched, recent files first, then files near the one
+// being edited. `dir name` narrows by folder. A pasted location opens where it
+// points (`name:42:5`, `path:L42-50`, `#L42`, `(42,5)`, an absolute path, a
+// diff's `a/` path); a bare `:42` goes to the line in the current file.
 // Enter opens in a preview tab, Cmd-Enter in a split. A file with unsaved
 // edits carries the tab's dirty dot, closed tab or not.
 
@@ -15,15 +17,24 @@ import { isMac } from "../../../shortcuts";
 import { hoverFocus } from "../../../shortcuts/focusSource";
 import { modernDialog, modernScrim } from "../../ui/modernLook";
 import { useGroupAnchor } from "./groupAnchor";
-import { parseQuickOpenQuery, quickOpenIndex, rankFiles } from "../../../lib/code/workspace/quickOpen";
+import { parseQuickOpenQuery, queryAt, targetAt, quickOpenIndex, rankFiles } from "../../../lib/code/workspace/quickOpen";
 
 export interface QuickOpenProps {
   vaultId: string;
+  /** The vault's absolute root, for pasted absolute paths. */
+  root: string | null;
+  /** The file being edited, which nearby files rank around. */
+  activePath: string | null;
   initialQuery?: string;
   /** Files opened lately in this workspace, most recent first. */
   recent: string[];
   onOpen(path: string, at: string | undefined, split: boolean): void;
+  /** An absolute path outside this folder. */
+  onOpenLocal(absPath: string, at: string | undefined): void;
   onGotoLine(at: string): void;
+  /** `@name` (this file's symbols) or `#name` (the project's): the symbol
+   *  picker takes over with the rest as its filter. */
+  onSymbols(scope: "file" | "project", query: string): void;
   onClose(): void;
 }
 
@@ -50,7 +61,7 @@ function Marked({ text, indexes, offset = 0 }: { text: string; indexes: readonly
   return <>{out}</>;
 }
 
-export const QuickOpen = memo(function QuickOpen({ vaultId, initialQuery = "", recent, onOpen, onGotoLine, onClose }: QuickOpenProps) {
+export const QuickOpen = memo(function QuickOpen({ vaultId, root, activePath, initialQuery = "", recent, onOpen, onOpenLocal, onGotoLine, onSymbols, onClose }: QuickOpenProps) {
   // The index is the same array while the vault names the same files, so a
   // save or a watcher event re-renders nothing here.
   const targets = useVaultStore((s) => quickOpenIndex(s.files));
@@ -59,10 +70,22 @@ export const QuickOpen = memo(function QuickOpen({ vaultId, initialQuery = "", r
   const [selected, setSelected] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
-  const parsed = useMemo(() => parseQuickOpenQuery(query), [query]);
-  const results = useMemo(() => rankFiles(targets, parsed.text, recent), [targets, parsed.text, recent]);
-  const at = parsed.line ? (parsed.column ? `${parsed.line}:${parsed.column}` : `${parsed.line}`) : undefined;
+  const parsed = useMemo(() => {
+    const files = useVaultStore.getState().files;
+    return parseQuickOpenQuery(query, { root, isFile: (p) => !!files[p] && !files[p].dir });
+  }, [query, root]);
+  // An exact path is the answer, ahead of anything fuzzy.
+  const exact = parsed.text ? targetAt(targets, parsed.text) : undefined;
+  const results = useMemo(
+    () => (parsed.outside ? [] : exact ? [{ target: exact, nameIndexes: null, pathIndexes: null, score: 2 }] : rankFiles(targets, parsed.text, recent, { activePath })),
+    [targets, parsed.text, parsed.outside, exact, recent, activePath],
+  );
+  const at = queryAt(parsed);
   const gotoOnly = !parsed.text && !!parsed.line;
+  // A path the scan does not list (ignored, generated, past the cap) still
+  // opens by name: the file view asks the daemon for it. One outside this
+  // folder opens through Files' local-path link.
+  const openTyped = results.length === 0 && (parsed.outside || parsed.text.includes("/")) ? parsed.text : null;
 
   useWatchEffect(() => {
     requestAnimationFrame(() => inputRef.current?.select());
@@ -73,6 +96,7 @@ export const QuickOpen = memo(function QuickOpen({ vaultId, initialQuery = "", r
 
   const activate = (i: number, split: boolean) => {
     if (gotoOnly) return onGotoLine(at!);
+    if (openTyped) return parsed.outside ? onOpenLocal(openTyped, at) : onOpen(openTyped, at, split);
     const r = results[i];
     if (r) onOpen(r.target.path, at, split);
   };
@@ -113,7 +137,9 @@ export const QuickOpen = memo(function QuickOpen({ vaultId, initialQuery = "", r
           ref={inputRef}
           value={query}
           onChange={(e) => {
-            setQuery(e.target.value);
+            const v = e.target.value;
+            if (v.startsWith("@") || v.startsWith("#")) return onSymbols(v[0] === "@" ? "file" : "project", v.slice(1));
+            setQuery(v);
             setSelected(0);
           }}
           onKeyDown={onKeyDown}
@@ -148,7 +174,7 @@ export const QuickOpen = memo(function QuickOpen({ vaultId, initialQuery = "", r
                   </span>
                   {t.dir && (
                     <span className="min-w-0 truncate text-meta text-sol-text-dim">
-                      <Marked text={t.dir} indexes={r.nameIndexes ? null : r.pathIndexes} />
+                      <Marked text={t.dir} indexes={r.pathIndexes} />
                     </span>
                   )}
                   <span className="ml-auto flex shrink-0 items-center gap-2">
@@ -159,7 +185,23 @@ export const QuickOpen = memo(function QuickOpen({ vaultId, initialQuery = "", r
               );
             })
           )}
-          {!gotoOnly && results.length === 0 && <div className="px-4 py-5 text-center text-meta text-sol-text-dim">No matching files</div>}
+          {openTyped ? (
+            <button
+              type="button"
+              data-row={0}
+              onClick={(e) => activate(0, e.metaKey || e.ctrlKey)}
+              className="flex w-full items-center gap-2.5 bg-sol-bg-highlight px-4 py-1 text-left text-[13px] text-sol-text"
+            >
+              <File className="h-3.5 w-3.5 shrink-0 opacity-50" />
+              <span className="shrink-0 text-sol-text-dim">Open</span>
+              <span className="min-w-0 truncate">{openTyped}</span>
+              <span className="ml-auto">
+                <KeyCap size="xs">↵</KeyCap>
+              </span>
+            </button>
+          ) : (
+            !gotoOnly && results.length === 0 && <div className="px-4 py-3 text-center text-meta text-sol-text-dim">No match</div>
+          )}
         </div>
         <div className="flex items-center gap-4 border-t border-sol-border/30 px-4 py-1.5 text-meta text-sol-text-dim">
           <span className="flex items-center gap-1">
@@ -171,6 +213,12 @@ export const QuickOpen = memo(function QuickOpen({ vaultId, initialQuery = "", r
           </span>
           <span className="flex items-center gap-1">
             <KeyCap size="xs">:</KeyCap> line
+          </span>
+          <span className="flex items-center gap-1">
+            <KeyCap size="xs">@</KeyCap> symbol
+          </span>
+          <span className="flex items-center gap-1">
+            <KeyCap size="xs">#</KeyCap> project
           </span>
         </div>
       </div>
