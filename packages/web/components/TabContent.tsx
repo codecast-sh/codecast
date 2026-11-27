@@ -1,5 +1,5 @@
 import { shellEntryPath } from "../lib/tabRoutes";
-import { useEffect, useMemo, useRef } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef } from "react";
 import { useLocation } from "react-router";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useInboxStore, useTrackedStore, type AppTab } from "../store/inboxStore";
@@ -101,8 +101,17 @@ export function TabContent() {
   // closing an item follows it in every style.
   useMountEffect(() => (borrowsTabShell() ? undefined : startNavTrail()));
 
-  if (s.tabs.length === 0) return null;
-  return <TabStage tabs={s.tabs} storeActiveTabId={s.activeTabId} />;
+  // A link click inside the shell navigates by writing the tab's path to the
+  // store (tabNavigate), and React renders a store update synchronously: the
+  // whole destination page would render, commit and measure itself inside the
+  // click handler, every measurement a forced layout (ct-102329). Deferring
+  // the pair moves that render out of the click into an interruptible one
+  // right after it. Both together, so a render never pairs an active id with
+  // a tab list that does not hold it yet.
+  const tabState = useMemo(() => ({ tabs: s.tabs, activeTabId: s.activeTabId }), [s.tabs, s.activeTabId]);
+  const shown = useDeferredValue(tabState);
+  if (shown.tabs.length === 0) return null;
+  return <TabStage tabs={shown.tabs} storeActiveTabId={shown.activeTabId} />;
 }
 
 // Mounts once the first tab exists, so every hook below runs on every render
