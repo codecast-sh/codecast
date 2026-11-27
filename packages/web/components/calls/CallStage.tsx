@@ -433,9 +433,11 @@ export function CallStage({
         // The window is see-through and frameless, so the stage's own surface
         // is the only surface there is: a rounded card, clipped so the video
         // inside it does not square off the corners, and edged so the eye
-        // can tell where the window stops.
+        // can tell where the window stops. The theme's hairline is near the
+        // surface's own shade, so over a dark app behind it the edge vanished;
+        // a text-tinted edge stays visible over any backdrop in either theme.
         chromeless
-          ? " overflow-hidden rounded-xl border border-sol-border"
+          ? " overflow-hidden rounded-xl border border-sol-text/25"
           : ""
       }`}
     >
