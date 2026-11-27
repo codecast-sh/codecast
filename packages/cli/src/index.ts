@@ -15614,7 +15614,7 @@ chat
   .command("search")
   .description("Search your team's chat")
   .argument("<query>", "What to look for")
-  .option("--channel <id>", "Limit to one channel")
+  .option("--channel <#name|@handle|id>", "Limit to one channel")
   .option("--team <name|id>", "Team to search (default: your active team)")
   .option("-n, --limit <n>", "How many hits (default 20)")
   .option("--json", "Machine-readable output")
@@ -15625,7 +15625,7 @@ chat
     await requireWorkspaceFeature(ws, "chat");
     const result = await chatReadPost("/cli/chat/search", {
       q: query,
-      channel_id: options.channel,
+      channel_id: options.channel ? await resolveChatChannelId(options.channel, workspaceArgs(ws).team_id) : undefined,
       ...workspaceArgs(ws),
       limit: options.limit ? parseInt(options.limit, 10) : 20,
     });
