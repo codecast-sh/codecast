@@ -130,6 +130,9 @@ export type ClientDismissed = {
   // Setup nudge strip (lib/setupProgress): per step, when it was last
   // dismissed and how many times, so each dismiss holds longer.
   [k: `setup_nudge_${string}`]: number | undefined;
+  // A session's flow strip (components/FlowContext SessionFlowContext) put away
+  // once its run ended, by run id: when it was dismissed.
+  [k: `flow_strip_${string}`]: number | undefined;
   // The sidebar's setup meter closed: hidden for a week.
   setup_meter?: number;
 };

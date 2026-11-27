@@ -35,7 +35,8 @@ export function FlowContext({ runId, focus, className }: { runId: string | null 
 }
 
 /** The strip for a run row the caller already holds. */
-export function FlowContextOf({ run: given, focus: givenFocus, className }: { run: any; focus?: FlowFocus; className?: string }) {
+/** `onDismiss` puts a control on the strip that puts it away (a session's strip once its run has ended). */
+export function FlowContextOf({ run: given, focus: givenFocus, className, onDismiss }: { run: any; focus?: FlowFocus; className?: string; onDismiss?: () => void }) {
   const router = useRouter();
   // Every run on the same task, oldest first: the strip flips between them in place, so an earlier attempt and the
   // one running now are each a click from the other.
@@ -112,6 +113,11 @@ export function FlowContextOf({ run: given, focus: givenFocus, className }: { ru
           <span className="tabular-nums text-sol-text-dim mr-1">{here + 1}/{ctx.stations.length}</span>
           <StepButton dir="prev" target={ctx.stations[prev]} onClick={() => go(prev)} />
           <StepButton dir="next" target={ctx.stations[next]} onClick={() => go(next)} />
+          {onDismiss && (
+            <button type="button" onClick={onDismiss} className="ml-1 p-0.5 rounded text-sol-text-dim hover:text-sol-text hover:bg-sol-bg-alt" title="Dismiss: the run has ended" aria-label="Dismiss the finished flow strip" data-flow-dismiss>
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </span>
       </div>
       <ol ref={rowRef} className="relative flex items-center gap-0 px-2 pt-1 pb-1.5 overflow-x-auto [scrollbar-width:thin]">
@@ -211,6 +217,15 @@ function StepButton({ dir, target, onClick }: { dir: "prev" | "next"; target?: F
  *  Asks the server only for a session that can be in one (it points at a run, or a parent spawned it). */
 export function SessionFlowContext({ conversationId, ownRunId, parentId, className }: { conversationId: string; ownRunId?: string | null; parentId?: string | null; className?: string }) {
   const run = useSessionRun(ownRunId || parentId ? conversationId : null, ownRunId);
-  if (!run) return null;
-  return <FlowContextOf run={run} focus={{ conversationId }} className={className} />;
+  const runId: string | undefined = run?._id;
+  // A run that has ended can be put away from its session's page, for good (synced per person); one still going cannot.
+  const ended = run?.status === "completed" || run?.status === "failed";
+  const dismissed = useInboxStore((s) => (runId ? !!(s.clientState?.dismissed as any)?.[flowStripDismissKey(runId)] : false));
+  if (!run || (ended && dismissed)) return null;
+  const onDismiss = ended ? () => useInboxStore.getState().updateClientDismissed(flowStripDismissKey(run._id), Date.now()) : undefined;
+  return <FlowContextOf run={run} focus={{ conversationId }} className={className} onDismiss={onDismiss} />;
+}
+
+function flowStripDismissKey(runId: string): `flow_strip_${string}` {
+  return `flow_strip_${runId}`;
 }
