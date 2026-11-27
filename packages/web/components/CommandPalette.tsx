@@ -2688,10 +2688,14 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
           </div>
         </div>
         <div className="px-3 py-3 flex items-center justify-between">
-          <span className="flex items-center gap-1 text-meta text-sol-text-dim">
+          <button
+            type="button"
+            onClick={() => setPickChosen(null)}
+            className="flex items-center gap-1 rounded px-1 py-0.5 text-meta text-sol-text-dim hover:text-sol-text hover:bg-sol-bg-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sol-cyan/40"
+          >
             <KeyCap size="xs">&#9003;</KeyCap>
             back
-          </span>
+          </button>
           <Button type="button" variant="secondary" size="sm" onClick={submitPickConfirm}>
             {pick.confirmLabel ?? "Send"}
             <KeyCap size="xs">&#9166;</KeyCap>

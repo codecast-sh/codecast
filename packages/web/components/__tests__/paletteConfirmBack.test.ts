@@ -23,7 +23,8 @@ describe("palette pick confirm step: footer back hint", () => {
     expect(keyAt).toBeGreaterThan(-1);
     // The innermost element opened before the ⌫ KeyCap that wraps it.
     const before = block.slice(0, keyAt);
-    const openRe = /<(button|Button|span|div)\b[^>]*>/g;
+    // An arrow in an attribute (`onClick={() => …}`) is not the end of the tag.
+    const openRe = /<(button|Button|span|div)\b(?:=>|[^>])*>/g;
     let last: RegExpExecArray | null = null;
     for (let m = openRe.exec(before); m; m = openRe.exec(before)) {
       if (m[0].startsWith("<KeyCap")) continue;
