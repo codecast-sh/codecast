@@ -1,10 +1,11 @@
 // The tab switcher (Ctrl-Tab, vim's :Buffers / CtrlPBuffer): every open tab,
 // most recently used first. Held: Ctrl-Tab steps, Ctrl-Shift-Tab steps back,
 // letting go of Ctrl opens the selection. Opened by a command it stays until
-// Enter, a click or Escape.
+// Enter, a click or Escape. The tab strip's overflow count opens it on one
+// group's tabs, in tab order, starting on the active one.
 
 import { memo, useRef, useState } from "react";
-import { File, FileText } from "lucide-react";
+import { File, FileText, Pin } from "lucide-react";
 import { isVaultMarkdownPath } from "@codecast/shared/contracts";
 import { bufferKey, useCodeStore } from "../../../store/codeStore";
 import { useEventListener } from "../../../hooks/useEventListener";
@@ -20,13 +21,17 @@ export interface TabSwitcherProps {
   groupNumbers: Map<string, number> | null;
   /** Opened with Ctrl held: releasing it picks. */
   held: boolean;
+  /** The row selected first; the previous tab when absent. */
+  initial?: number;
+  /** Paths shown with a pin. */
+  pinned?: ReadonlySet<string>;
   onPick(entry: MruEntry): void;
   onClose(): void;
 }
 
-export const TabSwitcher = memo(function TabSwitcher({ vaultId, entries, groupNumbers, held, onPick, onClose }: TabSwitcherProps) {
+export const TabSwitcher = memo(function TabSwitcher({ vaultId, entries, groupNumbers, held, initial, pinned, onPick, onClose }: TabSwitcherProps) {
   const dirty = useCodeStore((s) => s.dirty);
-  const [selected, setSelected] = useState(entries.length > 1 ? 1 : 0);
+  const [selected, setSelected] = useState(initial ?? (entries.length > 1 ? 1 : 0));
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
 
@@ -68,7 +73,7 @@ export const TabSwitcher = memo(function TabSwitcher({ vaultId, entries, groupNu
               {...hoverFocus(() => setSelected(i))}
               className={`flex w-full items-center gap-2.5 px-3 py-1 text-left text-[13px] ${i === selected ? "bg-sol-bg-highlight text-sol-text" : "text-sol-text-muted"}`}
             >
-              <Icon className="h-3.5 w-3.5 shrink-0 opacity-50" />
+              {pinned?.has(entry.path) ? <Pin className="h-3.5 w-3.5 shrink-0 -rotate-45 opacity-50" /> : <Icon className="h-3.5 w-3.5 shrink-0 opacity-50" />}
               <span className="shrink-0 truncate">{name}</span>
               <span className="min-w-0 flex-1 truncate text-meta text-sol-text-dim">{dir}</span>
               {dirty[bufferKey(vaultId, entry.path)] && <span className="size-2 shrink-0 rounded-full bg-sol-text-muted" aria-label="Unsaved" />}

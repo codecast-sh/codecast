@@ -111,8 +111,9 @@ function carryEdits(vaultId: string, from: string, to: string): void {
   scheduleHotExit(key, () => ({ key, vaultId, path: to, mine: edits.mine, base: () => edits.base, baseEtag: edits.baseEtag, savedAt: Date.now() }), 0);
   const existing = codeBuffers.get(key);
   // A buffer left from an earlier file at this path describes text that is
-  // gone: a fresh one is built from disk and takes the edits.
-  if (existing && !existing.view && !existing.dirty) codeBuffers.close(key);
+  // gone: a fresh one is built from disk and takes the edits. The store's
+  // text at this path is the moved file's, kept for that fresh buffer.
+  if (existing && !existing.view && !existing.dirty) codeBuffers.close(key, { keepText: true });
   const target = codeBuffers.get(key);
   if (target) applyEdits(target, edits.doc);
   else pendingEdits.set(key, edits);
