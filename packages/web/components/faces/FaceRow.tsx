@@ -587,19 +587,6 @@ export function FaceRow({
     keys.current.set(id, key);
   }, []);
 
-  // The profile door closes the card on its way out; a host with no door
-  // (the float window has no router of its own) shows the block as words.
-  const openProfile = useMemo(
-    () =>
-      onOpenProfile
-        ? (member: any) => {
-            close();
-            onOpenProfile(member);
-          }
-        : undefined,
-    [onOpenProfile, close],
-  );
-
   const trackKind = row.links.some((l) => l.kind === "ring") ? "ring" : row.links[0]?.kind;
   const trackRef = useRef<HTMLSpanElement | null>(null);
   const stripEl = useRef<HTMLDivElement | null>(null);
@@ -811,7 +798,10 @@ export function FaceRow({
               entry={row.entries.find((e) => e.id === openId) ?? null}
               anchor={anchor}
               density={density}
-              onOpenProfile={openProfile}
+              // The profile door leaves the card open: the card holds the
+              // conversation with them (ct-102783). A host with no door (the
+              // float window has no router of its own) shows the block as words.
+              onOpenProfile={onOpenProfile}
               onClose={close}
             />
           )}

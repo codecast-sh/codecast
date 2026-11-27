@@ -1,6 +1,6 @@
 import { BAR_FACES } from "../lib/faces/layout";
 import { useCallsAvailable } from "../lib/teamFeatures";
-import { useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useRef } from "react";
 import { toast } from "sonner";
 import { UserRound, Filter, Link2, PanelTop } from "lucide-react";
@@ -55,6 +55,7 @@ export function TeamMembersPump({ teamId }: { teamId: Id<"teams"> | undefined })
  */
 export function TeamAvatarBar({ teamId: propTeamId }: TeamAvatarBarProps) {
   const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   const memberFilter = searchParams.get("member");
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id) as Id<"teams"> | undefined;
@@ -178,7 +179,11 @@ export function TeamAvatarBar({ teamId: propTeamId }: TeamAvatarBarProps) {
         density="bar"
         viewerId={viewerId}
         callsEnabled={callsEnabled}
-        onOpenProfile={(m) => router.push(objectHref("person", personRefOf(m)))}
+        onOpenProfile={(m) => {
+          // Already on their profile: a push would only stack the same page.
+          if (isProfileOf(pathname, m)) return;
+          router.push(objectHref("person", personRefOf(m)));
+        }}
       >
         {/* EXPAND rides the call's own card, beside the mic and End: it
             acts on the call, so it sits in the call. Pop out (below, at the
@@ -244,4 +249,15 @@ export function TeamAvatarBar({ teamId: propTeamId }: TeamAvatarBarProps) {
       </ContextMenu>
     </div>
   );
+}
+
+/** Whether the page at `pathname` is this person's profile, under either
+ *  address it answers to (`/team/<handle>`, where `/org/@<handle>` lands, or
+ *  the `/org/@` door itself), by GitHub name or user id. */
+function isProfileOf(pathname: string | null, m: { _id: string; github_username?: string | null }): boolean {
+  if (!pathname) return false;
+  let path: string;
+  try { path = decodeURIComponent(pathname).toLowerCase().replace(/\/+$/, ""); } catch { return false; }
+  const refs = [m.github_username, String(m._id)].filter(Boolean).map((r) => String(r).toLowerCase());
+  return refs.some((r) => path === `/team/${r}` || path === `/org/@${r}`);
 }
