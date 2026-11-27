@@ -1,6 +1,6 @@
 import { StatusDot } from "./StatusDot";
 import { TopbarButton, TopbarChip } from "./TopbarButton";
-import { Check, TriangleAlert, Unplug } from "lucide-react";
+import { TriangleAlert, Unplug } from "lucide-react";
 import { useState } from "react";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { copyToClipboard } from "../lib/utils";
@@ -29,14 +29,17 @@ import { SessionHostWakeChip, SessionRunLimitChip } from "./HostWakeStatus";
 //
 // The pill carries only the short state ("stalled · 365"), never the machine
 // name or the word "daemon": the header has no room for a sentence, and the
-// panel says both. Its width holds steady through a copy too: the check
-// replaces the dot, not the text.
+// panel says both. A click on it opens that panel (ct-102507: the click used
+// to copy the command silently, and a person rage-clicked a pill that seemed
+// to do nothing); the copy is the panel's own Copy button.
 function DaemonHealthPill({ view, machine, quiet = false }: { view: DaemonHealthCopy; machine?: string; quiet?: boolean }) {
   const [copied, setCopied] = useState(false);
   const color = `var(${view.colorVar})`;
   const label = machine ? `${machine}: ${view.label}` : view.label;
 
-  const handleClick = async (e: React.MouseEvent) => {
+  // The pill sits in headers that act on a click (a session row, a link).
+  const stop = (e: React.MouseEvent) => e.stopPropagation();
+  const handleCopy = async (e: React.MouseEvent) => {
     e.stopPropagation();
     await copyToClipboard(view.command);
     setCopied(true);
@@ -50,7 +53,7 @@ function DaemonHealthPill({ view, machine, quiet = false }: { view: DaemonHealth
         <p className="text-xs leading-snug text-sol-text-dim">{view.detail}</p>
       </StatusPanelSection>
       <StatusPanelSection className="p-0">
-        <button type="button" onClick={handleClick} className="group flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-sol-bg-alt/60">
+        <button type="button" onClick={handleCopy} className="group flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-sol-bg-alt/60">
           <code className="rounded border border-sol-border/60 bg-sol-bg-alt px-1.5 py-px font-mono text-meta text-sol-text">{view.command}</code>
           <span className="ml-auto shrink-0 text-meta text-sol-text-dim group-hover:text-sol-text">{copied ? "Copied" : "Copy"}</span>
         </button>
@@ -60,25 +63,25 @@ function DaemonHealthPill({ view, machine, quiet = false }: { view: DaemonHealth
 
   if (quiet) {
     return (
-      <HoverCard card={panel} side="bottom" align="end" className="w-[280px]" focusable>
-        <TopbarButton desktopOnly data-daemon-pill="quiet" aria-label={label} onClick={handleClick} style={{ color }} className="h-6 w-6 rounded-full hover:text-current [&>svg]:h-3.5 [&>svg]:w-3.5">
-          {copied ? <Check /> : <TriangleAlert />}
+      <HoverCard card={panel} side="bottom" align="end" className="w-[280px]" focusable openOnClick>
+        <TopbarButton desktopOnly data-daemon-pill="quiet" aria-label={label} onClick={stop} style={{ color }} className="h-6 w-6 rounded-full hover:text-current [&>svg]:h-3.5 [&>svg]:w-3.5">
+          <TriangleAlert />
         </TopbarButton>
       </HoverCard>
     );
   }
 
   return (
-    <HoverCard card={panel} side="bottom" align="end" className="w-[280px]" focusable>
+    <HoverCard card={panel} side="bottom" align="end" className="w-[280px]" focusable openOnClick>
       <TopbarChip
         data-daemon-pill="pill"
         aria-label={label}
-        onClick={handleClick}
+        onClick={stop}
         tone={color}
         alert
         className="hidden md:flex cursor-pointer"
       >
-        {copied ? <Check className="h-2.5 w-2.5 shrink-0" /> : <StatusDot color={color} ping />}
+        <StatusDot color={color} ping />
         <span className="max-w-[112px] truncate">{view.short}</span>
       </TopbarChip>
     </HoverCard>

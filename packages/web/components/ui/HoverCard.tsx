@@ -10,7 +10,7 @@ import { useHoverCard } from "../../hooks/useHoverCard";
 import { HoverCardClose } from "../../lib/hoverCardsOff";
 
 export function HoverCard({
-  card, children, side = "top", align = "start", className = "w-80", disabled, triggerClassName, focusable,
+  card, children, side = "top", align = "start", className = "w-80", disabled, triggerClassName, focusable, openOnClick,
 }: {
   card: ReactNode;
   children: ReactNode;
@@ -22,6 +22,8 @@ export function HoverCard({
   triggerClassName?: string;
   /** Also open while keyboard focus is inside the trigger, and close when it leaves: the trigger holds a focusable control. */
   focusable?: boolean;
+  /** A click on the trigger opens the card at once (and keeps it open on repeat clicks): for a trigger whose press means "tell me more". */
+  openOnClick?: boolean;
 }) {
   const h = useHoverCard();
   if (disabled) return <>{children}</>;
@@ -34,6 +36,8 @@ export function HoverCard({
           onMouseLeave={h.closeSoon}
           onFocus={focusable ? h.openSoon : undefined}
           onBlur={focusable ? h.closeSoon : undefined}
+          // Capture: the trigger may stop the click's propagation.
+          onClickCapture={openOnClick ? () => { h.cancel(); h.setOpen(true); } : undefined}
         >
           {children}
         </span>
