@@ -13,6 +13,13 @@ import { ownerIdsOf } from "../sessionOwnersSlice";
 import { applySessionOwnersRead } from "../../hooks/useSyncSessionOwners";
 import { makeDispatchBinding } from "../../lib/dispatchBinding";
 import { _ackedScanCount } from "../syncProtocol";
+import { withEarlySettles } from "../syncReplication";
+// A follower's edited fields as the host applies them (store/syncReplication):
+// the engine's _applyReplicatedFields, then the early settles that came first.
+function hostApplies(fields: Record<string, Record<string, unknown>>, ts: number, locks?: Record<string, Record<string, string>>): void {
+  withEarlySettles(useInboxStore.getState())._applyReplicatedFields({ key: "sessions", fields, ts, ...(locks ? { locks } : {}) });
+}
+
 
 const S = "s".repeat(32);
 const ME = "u_me";
@@ -157,7 +164,7 @@ test("no flicker: the owners echo before the row's, and a stale row push between
 
 test("a follower's change settles on the host: the host's mirrored lock retires on the follower's acknowledgement", () => {
   // The host mirrors the follower's paint (a replicated mut) under a lock.
-  st().applyReplicatedFields("sessions", { [S]: { owned_by_me: true } }, Date.now() - 5);
+  hostApplies({ [S]: { owned_by_me: true } }, Date.now() - 5);
   expect(st().pending[`sessions:${S}:owned_by_me`]).toBeDefined();
   // The server's answer differs from the paint (removed again at once by
   // Ashot): the lock hides it.
@@ -174,7 +181,18 @@ test("a follower's change settles on the host: the host's mirrored lock retires 
 
 test("a settle that reaches the host before the follower's mut settles that mut's lock when it lands", () => {
   st().applyGestureBridge({ kind: "settle", locks: [{ key: `sessions:${S}:owned_by_me`, value: true }], lockIds: ["follower-lock"], sentAt: Date.now(), ts: Date.now() });
-  st().applyReplicatedFields("sessions", { [S]: { owned_by_me: true } }, Date.now() - 5);
+  hostApplies({ [S]: { owned_by_me: true } }, Date.now() - 5);
+  expect(st().pending[`sessions:${S}:owned_by_me`]?.acked).toBe(true);
+  push({ owned_by_me: false });
+  expect(st().pending[`sessions:${S}:owned_by_me`]).toBeUndefined();
+  expect(rowOf().owned_by_me).toBe(false);
+});
+
+test("a settle that reaches the host before the follower's mut settles a mirror naming the follower's lock id", () => {
+  // RC27's engine mirrors the follower's own lock id: the early settle matches it by id.
+  st().applyGestureBridge({ kind: "settle", locks: [{ key: `sessions:${S}:owned_by_me`, value: true }], lockIds: ["follower-lock"], sentAt: Date.now(), ts: Date.now() });
+  hostApplies({ [S]: { owned_by_me: true } }, Date.now() - 5, { [S]: { owned_by_me: "follower-lock" } });
+  expect(st().pending[`sessions:${S}:owned_by_me`]?.lock).toBe("follower-lock");
   expect(st().pending[`sessions:${S}:owned_by_me`]?.acked).toBe(true);
   push({ owned_by_me: false });
   expect(st().pending[`sessions:${S}:owned_by_me`]).toBeUndefined();

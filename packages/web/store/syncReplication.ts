@@ -201,7 +201,7 @@ export function offerRollbackToHost(actionName: string, key: string, field: stri
  * before that mut (store/ackSettledLocks) is applied right after, so the
  * mirror is acked as on the window that sent it (replicatedFieldPolicy).
  */
-function withEarlySettles(state: any): any {
+export function withEarlySettles(state: any): any {
   if (!state || typeof state._applyReplicatedFields !== "function") return state;
   return new Proxy(state, {
     get(target, prop) {
