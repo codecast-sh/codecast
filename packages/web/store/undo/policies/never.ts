@@ -148,8 +148,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   removeQuoteDrafts: INTERNAL,
   setSessionTargetDevice: DRAFT,
   setStableContextPrefs: DRAFT,
-  setStubTeam: DRAFT,
-  setStubVisibility: DRAFT,
+  setStubAudience: DRAFT,
   setSessionNewProject: DRAFT,
 
   // Creates

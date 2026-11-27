@@ -49,7 +49,7 @@ import {
   bindUndoStore,
   type DurableCreateContinuation,
 } from "./mutativeMiddleware";
-import { afterCommit, rekeyUndoIds, sameShape, withoutUndo } from "@platform/engine";
+import { afterCommit, freezeTable, rekeyUndoIds, sameShape, withoutUndo } from "@platform/engine";
 import { isAckSettledLockKey } from "./ackSettledLocks";
 import { adoptWorkspaceSnapshot, createWorkspace, serializeWorkspace, hydrateWorkspace, autoAllowed as wsAutoAllowedPure, isSessionRailOpen, isCommentRailOpen, SESSION_LIST_PANE, TERMINAL_PANE, type PersistedWorkspace, showPane, hidePane, togglePane, setPresentation as wsSetPresentationPure, setSize as wsSetSizePure, type WorkspaceState, type SlotId, type Pane, type Presentation } from "./workspace";
 import { applyWorkbench as applyWorkbenchPure, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, type WorkbenchSnapshot } from "./workbench";
@@ -365,7 +365,6 @@ import { sessionFocusKind, type SessionFocusKind } from "../lib/inboxRouting";
 import {
   createChatSlice,
   CHAT_SYNC_REGISTRY,
-  liftExcludesForIncoming,
   selectChannelReadMarker,
   type ChatSliceState,
 } from "./chatSlice";
@@ -716,16 +715,13 @@ export type InboxSession = {
   // focused. It survives a parked create/reload and is cleared only after the
   // authoritative bucket-assignment row syncs back.
   _postCreateBucketId?: string;
-  // Local only: the new-session composer's Personal / Team switch
-  // (TeamSessionSwitch). Team is folded into createSession as `team`;
-  // Personal, or no pick, changes nothing.
-  _team?: "mine" | "team";
-  // Local only: what the team sees of a new session, picked in the composer
-  // (Hidden / Summary / Full, the share popover's levels). Folded into
-  // createSession: Hidden as `private` (no folder rule can share it), Summary
-  // or Full as `team_visibility`. Ignored for a Team pick, which the team
-  // reads whole; no pick sends nothing, so the folder rule decides.
-  _visibility?: TeamShareMode;
+  // Local only: who gets a new session, picked in the composer before it
+  // starts (NewSessionAudience): only me, a Summary or Full share with the
+  // team, or a Team session. Folded into createSession: "private" as
+  // `private` (no folder rule can share it), Summary or Full as
+  // `team_visibility`, Team as `team`. No pick sends nothing, so the folder
+  // rule decides.
+  _audience?: StubAudience;
   // Local-only "kept draft" marker for a deferred compose stub the user chose
   // to keep instead of abandoning. It is what makes a 0-message blank VISIBLE
   // in the inbox (placeInboxRows' engaged-blank gate) and immune to the
@@ -5739,6 +5735,8 @@ export { inboxNestParentOf, isSpawnedWorker } from "./inboxNesting";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { teamMembersOf } from "../lib/activeTeam";
 import type { TeamShareMode } from "../lib/teamFeedRows";
+// Who gets a new session (NewSessionAudience): a share level, or a Team session.
+export type StubAudience = TeamShareMode | "team";
 
 // Thin InboxSession synthesized from a `favorites` list entry (listFavorites) for
 // a kept session that isn't in the cache — an old favorite the inbox window never
@@ -7241,8 +7239,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // picker). The durable value arrives via the server: rollup echo for
   // in-place switches, reconfigure/create stamps for launches.
   setConversationModel: (id: string, opts: { model?: string | null; effort?: string | null }) => void;
-  setStubTeam: (id: string, team: "mine" | "team") => void;
-  setStubVisibility: (id: string, visibility: TeamShareMode) => void;
+  setStubAudience: (id: string, audience: StubAudience) => void;
   // Stamp per-session stable-context launch prefs on a NEW-session stub row
   // (local-only; folded into createSession by createSessionFromStub, same
   // lifecycle as the model/effort stamps). mode: "team" | "solo" | "off";
@@ -8400,7 +8397,13 @@ export type SyncOpts = {
   merge?: Record<string, MergeSpec>;
   altKey?: string;
   keepSelected?: string;
-  transform?: (draft: any, result: any, incoming: any, initialized: boolean, prev?: any) => void;
+  // Runs after the merge has landed. For a collection, `result` is the frozen
+  // table just committed: read it and the draft, but never write into it, and
+  // never copy draft[field] (a copy made through the draft holds drafts the
+  // commit cannot finalize). To change rows, return a replacement built from
+  // `result`; syncTable commits it. A singleton or list transform edits
+  // `result` in place.
+  transform?: (draft: any, result: any, incoming: any, initialized: boolean, prev?: any) => Record<string, any> | void;
   extra?: Record<string, any>;
   // When true, `incoming` is treated as a partial set of changed records:
   // missing rows in `prev` are preserved instead of being dropped. Used for
@@ -8432,6 +8435,8 @@ export type SyncOpts = {
   // entry (the deletion contract the IDB diff honors). Per-call only — not for
   // SYNC_REGISTRY, since scope depends on what was crawled.
   pruneAbsentScope?: (record: any) => boolean;
+  // A row the push carries lifts its own exclude tombstone (RegistrySyncOpts).
+  incomingLiftsExcludes?: boolean;
   // Applied to `incoming` before the list/singleton equality bail. Use it to
   // quantize volatile fields (presence timestamps, streaming counters) whose
   // per-push value changes defeat the JSON compare even though nothing the UI
@@ -8883,7 +8888,6 @@ const STORE_SYNC_OPTS: Record<string, SyncOpts> = {
   // The calls list prunes the window each answer covers (useCallList), which
   // leaves a tombstone; a call the server lists again (a recording shared
   // back, a team rejoined) lifts it, the same rule as a chat room.
-  callList: { ...REGISTRY_SYNC_OPTS.callList, transform: liftExcludesForIncoming("callList") },
   // Server-authoritative call state: wholesale replace (no local edits to
   // protect — the optimistic layer for calls is the ephemeral `call` slice,
   // not these rows). Timestamps are bucketed server-side (calls.ts), so
@@ -13184,9 +13188,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
       // What the team sees (Hidden locks it private from the first write,
       // Summary or Full shares it at that level); Team asks for a team session
       // and outranks it; no pick sends nothing, so the folder rule decides.
-      ...(fallback?.private || (cur?._visibility === "private" && cur?._team !== "team") ? { private: true } : {}),
-      ...(!fallback?.private && cur?._team !== "team" && (cur?._visibility === "summary" || cur?._visibility === "full") ? { team_visibility: cur._visibility } : {}),
-      ...(cur?._team === "team" && !fallback?.private ? { team: true } : {}),
+      ...(fallback?.private || cur?._audience === "private" ? { private: true } : {}),
+      ...(!fallback?.private && (cur?._audience === "summary" || cur?._audience === "full") ? { team_visibility: cur._audience } : {}),
+      ...(!fallback?.private && cur?._audience === "team" ? { team: true } : {}),
       ...(targetDeviceId ? { target_device_id: targetDeviceId } : {}),
       ...(cur?._linkedObject?.type && cur?._linkedObject?.id
         ? { linked_object: cur._linkedObject }
@@ -13680,13 +13684,14 @@ const inboxStoreConfig = (set: any, get: any) => ({
     }
     let { table, pending } = applySyncTable(
       field, incoming, base.pending, prevCollection,
-      (config.isDelta || config.ignoreFields || config.deepFields || config.preserveFields || config.pruneAbsentScope)
+      (config.isDelta || config.ignoreFields || config.deepFields || config.preserveFields || config.pruneAbsentScope || config.incomingLiftsExcludes)
         ? {
             isDelta: config.isDelta,
             ignoreFields: config.ignoreFields,
             deepFields: config.deepFields as string[] | undefined,
             preserveFields: config.preserveFields,
             pruneAbsentScope: config.pruneAbsentScope,
+            incomingLiftsExcludes: config.incomingLiftsExcludes,
           }
         : undefined,
     );
@@ -13812,7 +13817,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // applySyncTable returns the PREVIOUS table/pending objects untouched when
     // a push changed nothing (whole-collection identity reuse) — skip the draft
     // writes so a no-op sync produces no commit at all.
-    if (base[field] !== table) (this as any)[field] = Object.freeze(table);
+    if (base[field] !== table) (this as any)[field] = freezeTable(table);
     if (base.pending !== (pending as any)) this.pending = pending as any;
     if (field === "sessions") this.pending = applyHeldOverlayFacts(this.sessions as Record<string, unknown>, this.pending);
     if (field === "bucketAssignments") {
@@ -13829,7 +13834,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
         clear(this.conversations[row.conversation_id]);
       }
     }
-    if (config.transform) config.transform(this, table, incoming, false, prevCollection);
+    if (config.transform) {
+      const replaced = config.transform(this, table, incoming, false, prevCollection);
+      if (replaced && replaced !== table) (this as any)[field] = freezeTable(replaced);
+    }
     if (config.extra) Object.assign(this, config.extra);
   }),
 
@@ -14184,11 +14192,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // The new-session composer's Personal | Team switch ("mine" is Personal)
   // and what-the-team-sees picker: local until the first send folds them into
   // createSession (createSessionFromStub).
-  setStubTeam: sync(function (this: Draft, id: string, team: "mine" | "team") {
-    for (const row of [this.sessions[id], this.conversations[id]] as any[]) if (row) row._team = team;
-  }),
-  setStubVisibility: sync(function (this: Draft, id: string, visibility: TeamShareMode) {
-    for (const row of [this.sessions[id], this.conversations[id]] as any[]) if (row) row._visibility = visibility;
+  setStubAudience: sync(function (this: Draft, id: string, audience: StubAudience) {
+    for (const row of [this.sessions[id], this.conversations[id]] as any[]) if (row) row._audience = audience;
   }),
 
   setStableContextPrefs: sync(function (this: Draft, id: string, prefs: { mode?: string | null; exclude?: string[] | null }) {
