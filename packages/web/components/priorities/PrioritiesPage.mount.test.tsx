@@ -581,3 +581,15 @@ test("a missing backend paints the cached rows, or reads as an error on a cold c
 // A priority with one of every kind of link: its milestone names a task and a
 // pull request, its sessions sit on a branch, a deploy shipped its task, and
 // its line carries a plan.
+
+test("each ranked share of today's bar opens, as the No priority share does (ct-102470)", async () => {
+  const page = await mount(view());
+  try {
+    const ranked = [...page.container.querySelectorAll("[data-today-bar] [data-today-seg]")].filter((n) => n.getAttribute("data-today-seg") !== "none");
+    expect(ranked.length).toBeGreaterThan(0);
+    // A share a person can open is a control: a button or a link, never a bare span with a hover title.
+    expect(ranked.map((n) => `${n.getAttribute("title")}: ${n.tagName}`)).toEqual(ranked.map((n) => `${n.getAttribute("title")}: ${n.tagName === "A" ? "A" : "BUTTON"}`));
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
