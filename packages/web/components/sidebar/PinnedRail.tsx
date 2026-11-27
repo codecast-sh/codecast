@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { usePathname } from "next/navigation";
 import { MessagesSquare, FolderKanban, Layers, Users, Hash, PinOff, BellOff, Lock } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
@@ -10,13 +10,17 @@ import { useChannelMenu } from "../../hooks/useChannelMenu";
 import { channelDisplayName, dmCounterpart, memberName } from "../../lib/chatViews";
 import { dmOtherIds } from "@codecast/shared/chat";
 import { CommentAvatar } from "../comments/CommentAvatar";
-import { readPins, isThreadsPin, pinApp, togglePin, type SidebarPin } from "../../lib/sidebarPins";
+import { readPins, isThreadsPin, pinApp, togglePin, movePin, type SidebarPin } from "../../lib/sidebarPins";
 import { ContextMenu, CtxItem, useContextMenu } from "../ui/context-menu";
 import type { DesktopApp } from "../../lib/desktopApps";
 import { RailHeading, SectionRow, NavCount, type SectionRowSpec } from "./navPrimitives";
 import { channelSignals } from "../../lib/chatRowSignals";
 import { useProjectSessionCounts } from "../../hooks/useProjectSessionCounts";
 import { projectStatusOf } from "../../lib/projectStatus";
+
+/** The drag type a pin row adds to its drag, so the Pinned list accepts a
+ *  drop only from one of its own rows. */
+const PIN_DRAG_TYPE = "codecast/sidebar-pin";
 
 /** True when the pathname is this project's board. The board's address is the
  *  project's pj- ref; an older link or pin may still carry its Convex id. */
@@ -90,6 +94,10 @@ export function PinnedRail({
   // Unpin), every other pin a menu with just Unpin.
   const channelMenu = useChannelMenu();
   const pinMenu = useContextMenu<SidebarPin>();
+  // Drag a pin to reorder. The row's own drag (onto the stage) still runs;
+  // this adds a pin type to it, so only a pin drop lands in this list.
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [dropHint, setDropHint] = useState<{ key: string; after: boolean } | null>(null);
   const visiblePins = (chatOn ? pins : pins.filter((p) => isThreadsPin(p) || p.kind !== "channel"))
     .filter((p) => !scope || pinApp(p) === scope);
   if (visiblePins.length === 0) return null;
@@ -203,7 +211,52 @@ export function PinnedRail({
       <RailHeading label="Pinned" isNarrow={false} />
       {visiblePins.map((pin) => {
         const row = resolve(pin);
-        return <SectionRow key={row.id} row={row} className="mx-2 rounded" />;
+        const hint = dropHint?.key === row.id ? dropHint : null;
+        const below = (e: React.DragEvent) => {
+          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          return e.clientY > r.top + r.height / 2;
+        };
+        return (
+          <div
+            key={row.id}
+            data-pin-row={row.id}
+            onDragStart={(e) => {
+              e.dataTransfer.setData(PIN_DRAG_TYPE, JSON.stringify({ kind: pin.kind, id: pin.id }));
+              e.dataTransfer.effectAllowed = "copyMove";
+              setDragging(row.id);
+            }}
+            onDragEnd={() => { setDragging(null); setDropHint(null); }}
+            onDragOver={(e) => {
+              if (!e.dataTransfer.types.includes(PIN_DRAG_TYPE)) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              const after = below(e);
+              setDropHint((cur) => (cur?.key === row.id && cur.after === after ? cur : { key: row.id, after }));
+            }}
+            onDragLeave={(e) => {
+              if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+              setDropHint((cur) => (cur?.key === row.id ? null : cur));
+            }}
+            onDrop={(e) => {
+              const raw = e.dataTransfer.getData(PIN_DRAG_TYPE);
+              if (!raw) return;
+              e.preventDefault();
+              e.stopPropagation();
+              try { movePin(JSON.parse(raw), pin, below(e)); } catch {}
+              setDragging(null);
+              setDropHint(null);
+            }}
+            className={`relative mx-2 ${dragging === row.id ? "opacity-40" : ""}`}
+          >
+            {hint && (
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute left-1 right-1 h-0.5 rounded bg-sol-cyan ${hint.after ? "-bottom-px" : "-top-px"}`}
+              />
+            )}
+            <SectionRow row={row} className="rounded" />
+          </div>
+        );
       })}
       <ChannelContextMenu state={channelMenu} />
       <ContextMenu state={pinMenu}>
