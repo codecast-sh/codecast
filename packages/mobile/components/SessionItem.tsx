@@ -258,10 +258,9 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
       onPress={onPress}
       onLongPress={onLongPress ? () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); onLongPress(); } : undefined}
       delayLongPress={400}
-      style={[styles.conversationContent, thumbUrl ? styles.contentWithThumb : null, selected ? { backgroundColor: Theme.bgHighlight } : null]}
+      style={[styles.conversationContent, selected ? { backgroundColor: Theme.bgHighlight } : null]}
       activeOpacity={0.6}
     >
-      <RNView style={thumbUrl ? styles.contentColumn : null}>
       <RNView style={styles.conversationHeader}>
         <RNView style={styles.titleRow}>
           <RNView style={styles.iconWithStatus}>
@@ -288,7 +287,6 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
           />
         </RNView>
         <RNView style={styles.rightMeta}>
-          {priorityRank && <PriorityRankTag rank={priorityRank} neutral={compact} workspaceMark={activity?.state !== 'shipping'} />}
           {sLabel && <RNText style={[styles.statusBadge, { color: sColor }]}>{sLabel}</RNText>}
           {ownersModel && <RowCoOwners id={session._id} />}
           <RNText style={styles.timeText}>
@@ -300,6 +298,10 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
         </RNView>
       </RNView>
 
+      {/* The title runs the row's full width; the thumb sits beside the lines
+          under it (web's card puts it below the title line too). */}
+      <RNView style={thumbUrl ? styles.bodyWithThumb : null}>
+      <RNView style={thumbUrl ? styles.contentColumn : null}>
       {session.assigned_ping && (
         // Mirror of the web card's handoff pill: who handed this over, their
         // note, and "Got it" to accept without opening the session. The nested
@@ -368,16 +370,19 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
       {!compact && ownersModel && !stateView && !(session.idle_summary || session.subtitle) && !userMessage ? (
         <RowWithOwner session={session} line {...place} />
       ) : null}
-      {!compact && (project || showAuthor || blockedBadge || ship) ? (
+      {/* The priority chip is extra information: it rides the bottom chip
+          row, never the title line, so it never cuts the title short. */}
+      {(!compact && (project || showAuthor || blockedBadge || ship)) || priorityRank ? (
       <RNView style={styles.conversationMeta}>
-        {ship && <ShipTag ship={ship} />}
-        {project && <ProjectTag name={project} />}
-        {showAuthor && (
+        {!compact && ship && <ShipTag ship={ship} />}
+        {!compact && project && <ProjectTag name={project} />}
+        {!compact && showAuthor && (
           <RNText style={styles.authorText}>{session.author_name}</RNText>
         )}
-        {blockedBadge && (
+        {!compact && blockedBadge && (
           <RNText style={styles.blockedBadge}>{blockedBadge.label}</RNText>
         )}
+        {priorityRank && <PriorityRankTag rank={priorityRank} neutral={compact} workspaceMark={activity?.state !== 'shipping'} />}
       </RNView>
       ) : null}
       {/* The card's subagents, folded to a count per state (lib/subagentLine). */}
@@ -389,6 +394,7 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
           <Image source={{ uri: thumbUrl }} style={styles.imageThumb} resizeMode="cover" onError={() => setThumbBroken(true)} />
         </Pressable>
       )}
+      </RNView>
       {thumbZoom && thumbUrl && <ImageViewer uri={thumbUrl} onClose={() => setThumbZoom(false)} />}
     </TouchableOpacity>
   );
@@ -594,10 +600,10 @@ export const styles = themedStyles((Theme) => StyleSheet.create({
     paddingHorizontal: Spacing.lg,
     paddingVertical: 12,
   },
-  // Thumb variant: content column + thumbnail side by side.
-  contentWithThumb: {
+  // Thumb variant: the lines under the title + thumbnail side by side.
+  bodyWithThumb: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 12,
   },
   contentColumn: {
@@ -605,9 +611,9 @@ export const styles = themedStyles((Theme) => StyleSheet.create({
     minWidth: 0,
   },
   imageThumb: {
-    width: 54,
-    height: 54,
-    borderRadius: 10,
+    width: 40,
+    height: 40,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: Theme.border,
     backgroundColor: Theme.bgAlt,

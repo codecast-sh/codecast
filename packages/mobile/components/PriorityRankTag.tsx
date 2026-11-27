@@ -27,15 +27,15 @@ export function PriorityRankTag({ rank, neutral = false, workspaceMark = true }:
       accessibilityRole="link"
       accessibilityLabel={rankTitle(rank, mark)}
     >
-      <Feather name="target" size={10} color={neutral ? Theme.textMuted : Theme.cyan} />
+      <Feather name="target" size={9} color={neutral ? Theme.textMuted : Theme.cyan} />
       <Text style={[styles.text, neutral && { color: Theme.textMuted }]} numberOfLines={1}>
         #{rank.rank}{rank.title ? <Text style={styles.title}> {rank.title}</Text> : null}
       </Text>
       {mark && workspaceMark && (mark.personal
-        ? <Feather name="user" size={10} color={Theme.textMuted0} />
+        ? <Feather name="user" size={9} color={Theme.textMuted0} />
         : mark.icon && TEAM_ICON_EMOJI[mark.icon]
           ? <Text style={styles.emoji}>{TEAM_ICON_EMOJI[mark.icon]}</Text>
-          : <Feather name="users" size={10} color={Theme.textMuted0} />)}
+          : <Feather name="users" size={9} color={Theme.textMuted0} />)}
     </Pressable>
   );
 }
@@ -44,18 +44,18 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   rank: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
-    maxWidth: 140,
+    gap: 2,
+    maxWidth: 160,
     flexShrink: 1,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: Theme.border,
     borderRadius: 4,
-    paddingHorizontal: 4,
+    paddingHorizontal: 3,
     overflow: 'hidden',
   },
   text: {
     flexShrink: 1,
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '600',
     color: Theme.cyan,
   },
@@ -63,6 +63,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     fontWeight: '500',
   },
   emoji: {
-    fontSize: 9,
+    fontSize: 8,
   },
 }));
