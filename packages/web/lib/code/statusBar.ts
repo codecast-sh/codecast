@@ -13,9 +13,9 @@ import { fileFormatField, isDirty, savedDocField } from "./buffers";
 import { featureContext, onStatusItemsChanged, registeredStatusItems, vaultBacked, type StatusItemView } from "./features";
 import { runCodeCommand } from "./commands";
 import { EDITOR_FONT } from "./theme";
+import { lineIcon } from "./icons";
 
-const LOCK_SVG =
-  '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+const LOCK_ICON = '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>';
 
 /** A segment whose text the panel rewrites in place. */
 class LiveText {
@@ -49,6 +49,12 @@ export function cursorLabel(state: EditorState): string {
   return `Ln ${line.number}, Col ${col + 1}`;
 }
 
+/** The widest cursor label a document of `lines` lines shows, in ch: its
+ *  last line at a three-digit column. */
+export function cursorWidthCh(lines: number): number {
+  return `Ln ${lines}, Col 999`.length;
+}
+
 export function selectionLabel(state: EditorState): string {
   const { main, ranges } = state.selection;
   if (ranges.length > 1 || main.empty) return "";
@@ -62,15 +68,24 @@ export function indentStatusLabel(state: EditorState): string {
   return unit === "\t" ? `Tab Size: ${state.tabSize}` : `Spaces: ${getIndentUnit(state)}`;
 }
 
-function staticSegments(state: EditorState): string[] {
+/** The file's format, one segment each. LF and plain UTF-8 are what nearly
+ *  every file is, so they show only when a file differs (as Zed does). */
+export function formatSegments(state: EditorState): { language: string; indent: string; lineEnding: string; encoding: string } {
   const format = state.field(fileFormatField);
-  return [
-    indentStatusLabel(state),
-    format.lineSeparator === "\r\n" ? "CRLF" : "LF",
-    format.lossy ? "Unknown encoding" : format.bom ? "UTF-8 with BOM" : "UTF-8",
-    state.facet(featureContext)?.languageName ?? "Plain Text",
-  ];
+  return {
+    language: state.facet(featureContext)?.languageName ?? "Plain Text",
+    indent: indentStatusLabel(state),
+    lineEnding: format.lineSeparator === "\r\n" ? "CRLF" : "",
+    encoding: format.lossy ? "Unknown encoding" : format.bom ? "UTF-8 with BOM" : "",
+  };
 }
+
+/** What each format segment is worth to a narrow bar: the language is the
+ *  one that changes from file to file, so it goes last. */
+const FORMAT_PRIORITY = { language: 55, indent: 30, lineEnding: 15, encoding: 10 } as const;
+type FormatKey = keyof typeof FORMAT_PRIORITY;
+/** Left to right on the bar. */
+const FORMAT_ORDER: FormatKey[] = ["indent", "lineEnding", "encoding", "language"];
 
 /** Gap between status segments, and the bar's side padding, in px. */
 const STATUS_GAP = 12;
@@ -94,20 +109,22 @@ function createStatusPanel(view: EditorView): Panel {
 
   const lock = document.createElement("span");
   lock.className = "cm-code-status-lock";
-  lock.innerHTML = `${LOCK_SVG}<span>Read-only</span>`;
+  const lockLabel = document.createElement("span");
+  lockLabel.textContent = "Read-only";
+  lock.append(lineIcon(LOCK_ICON), lockLabel);
   const dirty = new LiveText("cm-code-status-dirty");
   dirty.dom.title = "Unsaved changes";
 
   const cursor = document.createElement("button");
   cursor.type = "button";
   cursor.className = "cm-code-status-item";
-  const cursorText = new LiveText("");
+  const cursorText = new LiveText("cm-code-status-cursor");
   const selection = new LiveText("cm-code-status-dim");
   cursor.append(cursorText.dom, selection.dom);
   cursor.onclick = () => {
     if (!runCodeCommand("goto.line", undefined, { view, source: "menu" })) gotoLine(view);
   };
-  const statics = new LiveText("cm-code-status-static");
+  const formats = Object.fromEntries(FORMAT_ORDER.map((k) => [k, new LiveText("cm-code-status-static")])) as Record<FormatKey, LiveText>;
 
   let plugins: StatusItemView[] = [];
   /** Segments a narrow bar may drop, with what each is worth. */
@@ -143,7 +160,7 @@ function createStatusPanel(view: EditorView): Panel {
     droppable = [
       { el: cursor, priority: 90 },
       { el: selection.dom, priority: 30 },
-      { el: statics.dom, priority: 30 },
+      ...FORMAT_ORDER.map((k) => ({ el: formats[k].dom, priority: FORMAT_PRIORITY[k] })),
     ];
     realVault = vaultBacked(view.state.facet(featureContext));
     for (const item of registeredStatusItems()) {
@@ -159,12 +176,12 @@ function createStatusPanel(view: EditorView): Panel {
       // never sets this off.
       resize?.observe(v.dom);
     }
-    right.append(cursor, statics.dom);
-    resize?.observe(statics.dom);
+    right.append(cursor, ...FORMAT_ORDER.map((k) => formats[k].dom));
     scheduleFit();
   };
 
   let labelLength = -1;
+  let lineDigits = -1;
   const render = (state: EditorState, u: { doc: boolean; selection: boolean; saved: boolean; config: boolean }) => {
     if (u.doc || u.saved || u.config) dirty.set(isDirty(state) ? "●" : "");
     if (u.doc || u.selection || u.config) {
@@ -177,11 +194,20 @@ function createStatusPanel(view: EditorView): Panel {
         labelLength = c.length + sel.length;
         scheduleFit();
       }
+      // The cursor text holds the width of the widest label this document
+      // can show, so moving the cursor never slides the segments to its
+      // left. It changes only when the line count gains or loses a digit.
+      const digits = String(state.doc.lines).length;
+      if (digits !== lineDigits) {
+        lineDigits = digits;
+        cursorText.dom.style.minWidth = `${cursorWidthCh(state.doc.lines)}ch`;
+      }
       cursorText.set(c);
       selection.set(sel);
     }
     if (u.config) {
-      statics.set(staticSegments(state).join("   "));
+      const seg = formatSegments(state);
+      for (const k of FORMAT_ORDER) formats[k].set(seg[k]);
       lock.hidden = !state.readOnly;
       // Items rebind on a reconfiguration and may change width with it.
       scheduleFit();
@@ -231,16 +257,19 @@ const statusTheme = EditorView.theme({
     gap: `${STATUS_GAP}px`,
     height: "24px",
     padding: "0 10px",
-    fontFamily: EDITOR_FONT,
-    fontSize: "11px",
+    // The chrome's face and size, as the tab strip and breadcrumbs above;
+    // numbers tabular so a changing count never shifts its neighbors.
+    fontFamily: "var(--font-ui)",
+    fontSize: "var(--fs-meta)",
+    lineHeight: "16px",
+    fontVariantNumeric: "tabular-nums",
     color: "var(--sol-text-dim)",
     userSelect: "none",
     whiteSpace: "nowrap",
   },
   ".cm-code-status-side": { display: "flex", alignItems: "center", gap: `${STATUS_GAP}px`, minWidth: "0", flex: "0 1 auto", overflow: "hidden" },
+  // Segments drop whole by priority; none is ever cut mid-word.
   ".cm-code-status-side > *": { flexShrink: "0" },
-  // What is left still never spills: the file format truncates.
-  ".cm-code-status-side > .cm-code-status-static": { flexShrink: "1", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis" },
   ".cm-code-status [data-dropped]": { display: "none !important" },
   ".cm-code-status-item": {
     display: "inline-flex",
@@ -257,12 +286,14 @@ const statusTheme = EditorView.theme({
   "button.cm-code-status-item:hover": { color: "var(--sol-text)" },
   ".cm-code-status-dim": { opacity: "0.75" },
   ".cm-code-status-static": { whiteSpace: "pre" },
+  ".cm-code-status-cursor": { textAlign: "left" },
   ".cm-code-status-dirty": { color: "var(--sol-yellow)", fontSize: "10px" },
   ".cm-code-status-lock": { display: "inline-flex", alignItems: "center", gap: "4px", color: "var(--sol-text-muted)" },
   ".cm-code-status-lock[hidden], .cm-code-status [hidden]": { display: "none" },
   // Vim's mode chip (vimFeature.ts): one color per mode, as vim statuslines do.
   ".cm-vim-mode": {
     padding: "0 6px",
+    fontSize: "var(--fs-mark)",
     borderRadius: "3px",
     fontWeight: "600",
     letterSpacing: "0.04em",
@@ -273,9 +304,14 @@ const statusTheme = EditorView.theme({
   ".cm-vim-mode[data-mode=insert]": { "--vim-mode": "var(--sol-green)" },
   ".cm-vim-mode[data-mode^=visual]": { "--vim-mode": "var(--sol-magenta)" },
   ".cm-vim-mode[data-mode=replace]": { "--vim-mode": "var(--sol-red)" },
-  ".cm-vim-mode[data-mode=off]": { fontWeight: "400", letterSpacing: "0" },
+  ".cm-vim-mode[data-mode=off]": { fontWeight: "400", letterSpacing: "0", fontSize: "var(--fs-meta)" },
+  // An operator waiting for its motion: the normal chip, outlined.
+  ".cm-vim-mode[data-mode=op-pending]": { background: "transparent", boxShadow: "inset 0 0 0 1px var(--vim-mode)" },
+  // A macro recording: a red dot and its register inside the chip.
+  ".cm-vim-rec": { display: "inline-flex", alignItems: "center", gap: "3px", marginLeft: "6px", color: "var(--sol-red)" },
+  ".cm-vim-rec::before": { content: '""', width: "6px", height: "6px", borderRadius: "50%", background: "var(--sol-red)" },
   // Keys vim holds toward a command (vimFeature.ts showcmd).
-  ".cm-vim-showcmd": { color: "var(--sol-text)", whiteSpace: "pre", minWidth: "0" },
+  ".cm-vim-showcmd": { color: "var(--sol-text)", whiteSpace: "pre", minWidth: "0", fontFamily: EDITOR_FONT },
 });
 
 export function statusBar(): Extension {
