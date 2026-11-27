@@ -34,7 +34,8 @@ conversation the person is steering. The editor shows those facts in place.
   default) would hand half-typed code to watchers, typecheckers and agents
   reading the disk. A setting turns autosave on.
 - **Vim is on when a vimrc is found**, off otherwise, toggled from the status
-  bar mode chip and in Settings > Editor.
+  bar mode chip (on screen while off too, as a dim "Vim") and in Settings >
+  Editor.
 - **The daemon is the backend.** Reads, writes, search (ripgrep), git, blame,
   vimrc and language servers all run on the machine that holds the files,
   behind the loopback bridge's existing envelope (`authorizeLocalRequest`).
@@ -110,6 +111,12 @@ packages/web/app/settings/editor/ Settings > Editor (vim, vimrc report, LSP serv
 9. **One "editor the person was in".** Commands run without a view (the
    palette, a chip) act on `focusedEditorView()` from features.ts, never a
    tracker of their own.
+10. **Idle costs what is on screen.** Agents save files all day, so an open
+   editor pays per save only for what it shows: watcher events land in
+   batches, the daemon is asked once per burst, one request per kind is in
+   flight, a hidden page asks nothing until it is shown (`whenVisible`,
+   idle.ts), and a file no buffer holds is not read again. The budgets and
+   their numbers are in packages/web/perf/README.md ("Editor").
 
 ## Vim
 
@@ -132,13 +139,22 @@ packages/web/app/settings/editor/ Settings > Editor (vim, vimrc report, LSP serv
   its body is a plain ex command. macOS option-key glyphs (`˙`, `∆`) map as
   the characters they are.
 - **Ex adapters.** Ex commands that name editor or plugin features run the
-  codecast equivalent: `:w :q :wq :x :e :sp :vs :bn :bp :bd :tabnew`, `<C-w>`
-  window moves to split groups, NERDTree/netrw/Explore to the file tree,
+  codecast equivalent: `:w :q :wq :x :e :sp :vs :bn :bp :bd :tabnew`, `:b#`,
+  `:e#` and `<C-^>` to the alternate tab, every `<C-w>` key to split groups
+  (moves, `w`/`W`/`p`/`t`/`b` focus, `x`/`r` swap, `H J K L` to an edge,
+  `=`, `_`, `|` and counted `+ - < >` sizes; a key with no counterpart is
+  spent with a note, never passed to the engine as a command), NERDTree/netrw/Explore to the file tree,
   CtrlP/FZF/Files/Telescope find_files to quick open, CtrlPBuffer/Buffers to
   the tab switcher, grep/Rg/Ag/Ack/Telescope live_grep to project search,
   Gdiffsplit/Gvdiffsplit/DiffviewOpen to diff vs HEAD, Git blame to the
   session blame gutter. A map whose right side calls an adapted command works
   through the adapter.
+- **Command line.** gdefault flips `:s`'s `g` flag on the way into the
+  engine (vim/gdefault.ts), which has no such option. Tab completes command
+  names, paths for `:e :sp :vs :tabe` and open tabs for `:b`, wildmenu style
+  (vim/complete.ts). While vim runs, `<C-o>`/`<C-i>` stops are the engine's
+  own jumps (G, gg, /, n, *, %, marks) plus file switches, never a line
+  distance.
 - **Plugins built in.** commentary (`gc`, `gcc`), surround (`ys`, `cs`, `ds`,
   visual `S`), `ae`/`ie` and `ii`/`ai` text objects, and LSP motions (`gd`,
   `gr`, `K`, `[d`/`]d`).
@@ -160,12 +176,14 @@ packages/web/app/settings/editor/ Settings > Editor (vim, vimrc report, LSP serv
   the file at those lines. Cmd-K asks for an instruction inline and sends it to
   the linked session with the range; the agent's edit then streams into the
   buffer. A vimrc's own Cmd maps win over both (vim takes the key first), so
-  each has vim ways in that never collide: `:Ask [instruction]` opens the box
-  on the line, a typed range or the visual selection (prefilled with the
-  argument), `:Quote` quotes it, and `<leader>k` / `<leader>l` (normal and
+  each has vim ways in that never collide: `:Ask instruction` sends it about
+  the line, a typed range or the visual selection to the linked session at
+  once (bare `:Ask`, or no linked session, opens the box instead, prefilled),
+  `:Quote` quotes it, and `<leader>k` / `<leader>l` (normal and
   visual) are bound unless the vimrc maps those keys or keys that start with
   them.
-- **Which session.** A session the person picks for the folder wins, then the
+- **Which session.** A session the person picks for the folder wins (kept per
+  vault in localStorage beside the code workspace), then the
   conversation beside this editor's Files pane (the one it was opened from,
   `AppTab.editorOpenedFrom`, while it is on stage; when the active tab holds
   Files only that tab counts, and a conversation on another tab counts only
@@ -186,17 +204,31 @@ packages/web/app/settings/editor/ Settings > Editor (vim, vimrc report, LSP serv
   for presence dots, and used to name the writer of a change only when no
   other open tab in the vault shares the name. An edit no working session
   names takes a neutral color, never a guessed name.
-- **Sent marker.** After a Cmd-K send the range says "sent to <session>"
-  until the file changes under it or the turn that read the message ends:
+- **Sent marker.** After a Cmd-K send the range says "sent to <session>",
+  with a dot that is hollow while the message waits and filled in the
+  session's color once its turn runs, until that range's lines change (typed,
+  or written on disk; a write elsewhere only maps it) or the turn that read
+  the message ends:
   keyed by the message's client id, it waits for the message to reach the
   transcript before a turn end counts, so an instruction queued behind a
   running turn keeps its marker past that turn.
 - **Agent edits, live.** When a session writes an open file, the changed
-  ranges flash in that session's color and stay marked until the person moves
-  on; the tab shows which session is editing the file now.
+  ranges flash in that session's color (the fade starts when the buffer is
+  first on screen) and keep a gutter bar and a scrollbar tick until the cursor
+  enters them, the bar is clicked, or `:AgentClear` / the status item's ×
+  clears them; Escape never does. The status bar counts them in the writer's
+  color, and a press on the count, `]a`/`[a` or Cmd-Alt-↓/↑ steps through
+  them. Over unsaved edits the write merges at once: lines only disk changed
+  land (marked the same way) and the person's own stay unsaved; a region both
+  wrote opens the merge view, its conflicts red-barred, counted apart from the
+  person's clean edits and stepped to first. Keep mine writes the person's
+  text over that disk version on its etag; Take disk drops theirs. The tab
+  shows which session is editing the file now.
 - **Session blame.** A gutter names the session that wrote each line (git
-  trailer for committed lines, content match for uncommitted ones); a click
-  opens that conversation.
+  trailer for committed lines, content match for uncommitted ones), in the
+  same color the session takes everywhere in the editor (sessionColor); a
+  click opens that conversation beside, scrolled to the message that made
+  the edit (`/conversation/<id>#msg-<mid>` as a stage leaf).
 - **Review.** Diff vs HEAD (and vs a session's base) opens as a merge view
   with per-hunk revert.
 - **Elsewhere.** The command palette opens any file and runs editor commands;
