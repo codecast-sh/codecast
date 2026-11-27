@@ -10,14 +10,20 @@ import { useVaultStore } from "../../store/vaultStore";
 import { useCodeStore, type CodeConflict } from "../../store/codeStore";
 import { bufferKey, codeBuffers } from "../../lib/code/buffers";
 import { parseCursorTarget, type EditorHost } from "../../lib/code/editorHost";
-import { diskRemoved, mergeWithDisk, recreateFile, saveBuffer, takeDisk } from "../../lib/code/fileSync";
-import { loadMergeKit } from "../../lib/code/merge";
+import { diskRemoved, keepMine, mergeWithDisk, recreateFile, saveBuffer, takeDisk } from "../../lib/code/fileSync";
+import { loadMergeKit, stepMerge } from "../../lib/code/merge";
 import { loadHotExit } from "../../lib/code/hotExit";
 import { useIsNewFile } from "../../lib/code/newFiles";
 import { CodeEditor } from "./CodeEditor";
 import { BlameCardHost } from "./blame/BlameCardHost";
 import { modernButton } from "../ui/modernLook";
 import { ConflictWriter } from "./agent/ConflictWriter";
+import { FileUnavailable } from "../vault/FileUnavailable";
+import { LoadingBar } from "../ui/LoadingBar";
+import { WifiOff } from "lucide-react";
+
+/** How long a cached boot waits on the daemon before saying so. */
+const STALL_MS = 4000;
 
 const stripButton = modernButton({ variant: "outline", size: "xs" });
 
@@ -31,7 +37,7 @@ function ConflictStrip({ conflict, bufferId, hostRef }: { conflict: CodeConflict
   const step = (dir: 1 | -1) => () => {
     const view = hostRef.current?.view;
     if (!view) return;
-    void loadMergeKit().then((kit) => (dir === 1 ? kit.goToNextChunk : kit.goToPreviousChunk)(view));
+    void loadMergeKit().then((kit) => stepMerge(kit, view, dir));
     view.focus();
   };
 
@@ -43,17 +49,24 @@ function ConflictStrip({ conflict, bufferId, hostRef }: { conflict: CodeConflict
       <span className="font-medium text-sol-text">{title}</span>
       {(conflict.kind === "stale" || conflict.kind === "merge") && <ConflictWriter bufferKey={bufferId} />}
       {conflict.kind === "merge" && (
-        <span className="tabular-nums text-sol-text-muted">
-          {conflict.remaining} {conflict.remaining === 1 ? "difference" : "differences"}
-          {conflict.conflicts > 0 && ` · ${conflict.conflicts} ${conflict.conflicts === 1 ? "conflict" : "conflicts"}`}
+        <span className="flex items-center gap-1.5 tabular-nums text-sol-text-muted">
+          {conflict.conflicts > 0 && (
+            <span data-merge-conflicts className="text-sol-red">
+              {conflict.conflicts} {conflict.conflicts === 1 ? "conflict" : "conflicts"}
+            </span>
+          )}
+          {conflict.conflicts > 0 && <span className="text-sol-text-dim">·</span>}
+          <span>
+            {conflict.remaining} {conflict.remaining === 1 ? "difference" : "differences"}
+          </span>
         </span>
       )}
       {conflict.kind === "error" && <span className="truncate text-sol-text-muted" title={conflict.message}>{conflict.message}</span>}
       <span className="ml-auto flex items-center gap-1.5">
         {conflict.kind === "merge" && (
           <>
-            <button type="button" className={stripButton} onClick={step(-1)} aria-label="Previous difference">↑</button>
-            <button type="button" className={stripButton} onClick={step(1)} aria-label="Next difference">↓</button>
+            <button type="button" className={stripButton} onClick={step(-1)} aria-label={conflict.conflicts > 0 ? "Previous conflict" : "Previous difference"}>↑</button>
+            <button type="button" className={stripButton} onClick={step(1)} aria-label={conflict.conflicts > 0 ? "Next conflict" : "Next difference"}>↓</button>
           </>
         )}
         {conflict.kind === "stale" && (
@@ -66,13 +79,19 @@ function ConflictStrip({ conflict, bufferId, hostRef }: { conflict: CodeConflict
             Take disk
           </button>
         )}
-        {conflict.kind === "deleted" ? (
+        {(conflict.kind === "stale" || conflict.kind === "merge") && (
+          <button type="button" className={stripButton} onClick={run(keepMine)}>
+            Keep mine
+          </button>
+        )}
+        {conflict.kind === "deleted" && (
           <button type="button" className={stripButton} onClick={run(recreateFile)}>
             Recreate
           </button>
-        ) : (
+        )}
+        {(conflict.kind === "merge" || conflict.kind === "error") && (
           <button type="button" className={stripButton} onClick={run(saveBuffer)}>
-            {conflict.kind === "merge" ? "Save merge" : conflict.kind === "error" ? "Retry" : "Keep mine"}
+            {conflict.kind === "error" ? "Retry" : conflict.conflicts > 0 ? "Save merge" : "Save"}
           </button>
         )}
       </span>
@@ -121,6 +140,17 @@ export function CodeFileView({ path, line, missing = false, newFile: noFile = fa
   }, [waiting, key]);
   const preview = waiting && held?.key === key ? held.text : null;
 
+  // A cached boot reads the file once the daemon answers. When that takes
+  // longer than a beat, the wait turns into the read-failure state, with a
+  // Retry that reconnects, rather than an empty editor with no end.
+  const reconnecting = useVaultStore((s) => s.connection === "cached" && !s.endpoint && !s.isRemote);
+  const [stalled, setStalled] = useState<string | null>(null);
+  useWatchEffect(() => {
+    if (!waiting || preview !== null || !reconnecting) return;
+    const t = setTimeout(() => setStalled(key), STALL_MS);
+    return () => clearTimeout(t);
+  }, [waiting, preview !== null, reconnecting, key]);
+
   if (!vaultId) return null;
   // While the file's text is on its way the editor stays mounted, empty, so
   // opening a file never rebuilds the view or jumps the layout.
@@ -129,7 +159,21 @@ export function CodeFileView({ path, line, missing = false, newFile: noFile = fa
       {conflict && <ConflictStrip conflict={conflict} bufferId={key} hostRef={hostRef} />}
       <div className="relative min-h-0 flex-1">
         {waiting && !preview && (
-          <div className="pointer-events-none absolute left-14 top-2 z-10 text-meta text-sol-text-dim">Loading…</div>
+          <LoadingBar className="absolute inset-x-0 top-0 z-10" />
+        )}
+        {waiting && !preview && reconnecting && stalled === key && (
+          <div className="absolute inset-0 z-20 bg-sol-bg">
+            <FileUnavailable
+              path={path}
+              icon={<WifiOff className="h-8 w-8 text-sol-yellow opacity-70" />}
+              title="Couldn't read"
+              detail="Daemon reconnecting"
+              onRetry={() => {
+                setStalled(null);
+                void useVaultStore.getState().reconnect();
+              }}
+            />
+          </div>
         )}
         <CodeEditor
           vaultId={vaultId}
