@@ -3,6 +3,7 @@
 import { approvalButtonLabel } from "@codecast/shared/contracts/assistant";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { cancelDraftWrite } from "../lib/pendingDraftWrites";
 import { useDecisionAnswer } from "../hooks/useDecisionAnswer";
 import { useDecisionDraftText } from "../hooks/useDecisionDraft";
 import { PermissionStack } from "./PermissionCard";
@@ -145,18 +146,16 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const full = size === "full";
   // A typed answer left on this ask (before stepping to another, or on its
   // page) comes back open in the sheet rather than behind the button.
-  const [otherOpen, setOtherOpen] = useState(() => item.source === "decide" && !!item.decisionId && (item.kind ?? "single") === "single"
-    && !!useInboxStore.getState().drafts[decisionDraftKey(item.decisionId)]?.otherText);
+  // What is typed as an answer lives in the store's draft, as a decision's
+  // page keeps it, so stepping to another of the thread's asks, folding the
+  // card or leaving the page never loses it. A `cast decide` ask keeps it under
+  // its decision row; a terminal ask has no row, so it keeps it under its
+  // queue key, and the draft goes when the ask is answered or set aside here.
+  const draftId = item.source === "decide" ? (item.decisionId ?? "") : item.key;
+  const [otherOpen, setOtherOpen] = useState(() => !!draftId && (item.kind ?? "single") === "single"
+    && !!useInboxStore.getState().drafts[decisionDraftKey(draftId)]?.otherText);
   const [passOpen, setPassOpen] = useState(false);
-  // What is typed as an answer. A `cast decide` ask keeps it in the store's
-  // draft, as its page does, so stepping to another of the thread's asks,
-  // folding the card or leaving the thread never loses it; a terminal ask has
-  // no row to keep it under.
-  const [draftText, setDraftText] = useDecisionDraftText(item.source === "decide" ? (item.decisionId ?? "") : "", "otherText");
-  const [typedText, setTypedText] = useState("");
-  const drafted = item.source === "decide" && !!item.decisionId;
-  const otherText = drafted ? draftText : typedText;
-  const setOtherText = drafted ? setDraftText : setTypedText;
+  const [otherText, setOtherText] = useDecisionDraftText(draftId, "otherText");
   const otherRef = useRef<HTMLTextAreaElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -244,10 +243,16 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const detailDecision = detail ? (decisionRow ?? detail.decision) : null;
 
   const stepperDone = stepper?.onDone;
+  // answerDecision drops a decision's draft; a terminal ask's is dropped here.
+  const askDraftKey = item.source === "decide" ? null : decisionDraftKey(item.key);
   const onDone = useCallback(() => {
+    if (askDraftKey) {
+      cancelDraftWrite(askDraftKey);
+      useInboxStore.getState().clearDraft(askDraftKey);
+    }
     if (size === "full") settledFromSheet = { conversationId: item.conversationId, at: Date.now() };
     stepperDone?.();
-  }, [size, item.conversationId, stepperDone]);
+  }, [askDraftKey, size, item.conversationId, stepperDone]);
   const held = useHeldOption(decisionRow);
   const answer = useCallback((index: number) => {
     if (held(index)) return;
