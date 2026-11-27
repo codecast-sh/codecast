@@ -74,14 +74,26 @@ function startSessionExit(id: string): SessionExit {
   const card = typeof document === "undefined" ? null : document.querySelector(`[data-session-id="${id}"]`);
   const wrapper = card?.parentElement as HTMLElement | null | undefined;
   if (!wrapper) return { card: null, done: Promise.resolve(), cutShort: () => {} };
-  // Measure the real height (parent + any subagent rows) so the collapse
+  // The row stops taking presses at once, but its height is read on the next
+  // frame: this runs inside the press handler, right after the menu closed, so
+  // a read here lays out the whole page inside the press (ct-102770: 126 ms).
+  // In the frame callback the read reuses the layout that frame does anyway.
+  // The real height (parent + any subagent rows) drives the collapse, so it
   // animates the whole stack, not just the first 80px the old cap allowed.
-  wrapper.style.setProperty('--row-h', `${wrapper.offsetHeight}px`);
   wrapper.classList.add('session-dismissing');
   let finished = false;
+  const frame = typeof requestAnimationFrame === "function"
+    ? { cancel: cancelAnimationFrame, id: requestAnimationFrame(() => collapse()) }
+    : { cancel: clearTimeout as (id: any) => void, id: setTimeout(() => collapse(), 0) as any };
+  function collapse() {
+    if (finished) return;
+    wrapper!.style.setProperty('--row-h', `${wrapper!.offsetHeight}px`);
+    wrapper!.classList.add('session-collapsing');
+  }
   const done = new Promise<void>((resolve) => {
     const finish = () => {
       finished = true;
+      frame.cancel(frame.id);
       resolve();
     };
     wrapper.addEventListener('animationend', finish, { once: true });
@@ -93,7 +105,8 @@ function startSessionExit(id: string): SessionExit {
     cutShort: () => {
       if (finished) return;
       finished = true;
-      wrapper.classList.remove('session-dismissing');
+      frame.cancel(frame.id);
+      wrapper.classList.remove('session-dismissing', 'session-collapsing');
       wrapper.style.removeProperty('--row-h');
     },
   };

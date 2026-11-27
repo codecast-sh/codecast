@@ -1630,9 +1630,15 @@ diffs-container {
 }
 
 .session-dismissing {
+  pointer-events: none;
+}
+
+/* Added a frame after .session-dismissing, once --row-h is measured
+   (store/undoActions.ts startSessionExit): measuring in the press forced a
+   whole-page layout inside the handler. */
+.session-dismissing.session-collapsing {
   animation: sessionDismiss 200ms ease-out forwards;
   overflow: hidden;
-  pointer-events: none;
 }
 
 /* ---- Phone-width shell (below 768px, the useIsPhone threshold) ----
