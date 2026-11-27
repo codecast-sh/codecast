@@ -44,7 +44,7 @@ import { useVaultStore } from "../store/vaultStore";
 import { filesHref, isFilesPath } from "../lib/vault/vaultHref";
 import { openFiles } from "../lib/filesPane";
 import { rankPaletteFiles } from "../lib/paletteFiles";
-import { EDITOR_PALETTE_COMMANDS, editorCommandsLead, runEditorPaletteCommand } from "../lib/editorPaletteCommands";
+import { EDITOR_PALETTE_COMMANDS, editorCommandsLead, editorPaletteKey, editorPaletteLabel, runEditorPaletteCommand } from "../lib/editorPaletteCommands";
 import { useInboxStore, isConvexId, InboxSession, TaskItem, DocItem, BucketItem, BucketAssignmentItem, placeInboxRows, lastPlacedInbox, filterInboxScopeFromState, convBucketMap, sortLabels, computeChipCounts, projectOfFromState, getProjectName, RecentVisit, selectSessionRailOpen, sessionRowFromSummary } from "../store/inboxStore";
 import { projectChipLabel } from "../store/workProjects";
 import { resolveRecentVisits, visitTimeAgo, visitObjectLabel, type ResolvedVisit } from "../lib/recentVisits";
@@ -112,7 +112,7 @@ import { formatDateSmart } from "@codecast/shared/time";
 // composer module (and the HMR cycle that comes with an eager import).
 const PaletteMessageInput = lazyNamed(() => import("./MessageInput"), "MessageInput");
 import { forkSessionAsAgent, switchSessionAgent } from "../lib/sessionAgentActions";
-import { PALETTE_KIND, PALETTE_ORG, paletteActions, paletteObjectPath, paletteDigitIndex, paletteActionForKey, paletteItemScore, palettePageValue, paletteValue, type PaletteTargetType, type PalettePerson } from "../lib/paletteActions";
+import { PALETTE_KIND, PALETTE_ORG, paletteActions, paletteObjectPath, paletteDigitIndex, paletteActionForKey, paletteItemScore, paletteNameIs, paletteNamedValue, palettePageValue, paletteValue, type PaletteTargetType, type PalettePerson } from "../lib/paletteActions";
 import { useOpenDm } from "../hooks/useOpenDm";
 import { useLiveRoomOfMember } from "../hooks/useLiveRooms";
 import { useMemberHuddle } from "./presence/useMemberHuddle";
@@ -404,7 +404,7 @@ export function TeammateItem({
     : title ? cleanTitle(title) : fetched === null ? "a session that no longer opens" : "a session";
   return (
     <CommandPrimitive.Item
-      value={`__teammate__ ${row.name}|||${row.id}`}
+      value={`${paletteNamedValue("__teammate__", row.name)}|||${row.id}`}
       data-palette-type="person" data-palette-id={row.id} data-palette-title={row.name}
       onSelect={() => onOpen(palettePerson(row, following, fetched))}
       className={className}
@@ -1973,7 +1973,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     return rows;
   }, [wantsChat, activeTeamId, pickingChannels]);
   const chatChannelRows = useMemo(() => {
-    const q = rankQuery.trim().toLowerCase();
+    // A room is written `#core` and a person `@ada`; the name is the same without it.
+    const q = rankQuery.trim().toLowerCase().replace(/^[#@]/, "");
     const ranked: Array<ChatRow & { s: number }> = [];
     for (const row of chatCandidates) {
       const s = matchScore(row.label, q);
@@ -2416,7 +2417,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       // The palette's row can predate a toggle; the store says what the star shows now.
       if (actionKey === "session_parent") { navigate(`/conversation/${session.parent_conversation_id}`); return; }
       if (actionKey === "session_branch") { void copyToClipboard(session.git_branch || "").then(() => toast.success("Branch copied")); closePalette(); return; }
-      if (actionKey === "session_files") { navigate(filesHref({ localPath: session.project_path || session.git_root })); return; }
+      if (actionKey === "session_files") { navigate(filesHref({ localPath: session.project_path || session.git_root, device: session.owner_device_id })); return; }
       const each: Record<string, (id: string) => void> = {
         session_restore: (id) => state.restoreSession(id),
         // The teardown rides the hide transition server side (dispatch.applyPatches);
@@ -2747,8 +2748,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     <CommandPrimitive.Group heading="Editor" className={groupClass}>
       {EDITOR_PALETTE_COMMANDS.map((c) => (
         <CommandPrimitive.Item
-          key={`editor-${c.id}`}
-          value={`editor ${c.label} ${c.keywords}`}
+          key={`editor-${editorPaletteKey(c)}`}
+          value={`editor ${editorPaletteLabel(c)} ${c.keywords}`}
           onSelect={() => {
             closePalette();
             runEditorPaletteCommand(c);
@@ -2756,7 +2757,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
           className={itemClass}
         >
           <c.icon className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
-          <span className="truncate flex-1">{c.label}</span>
+          <span className="truncate flex-1">{editorPaletteLabel(c)}</span>
           {c.shortcut && <MenuKeyCaps action={c.shortcut} />}
           {c.editorKey && (
             <span className="ml-auto flex items-center gap-[2px]">
@@ -2952,6 +2953,128 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       </>
   );
 
+  const chatGroup = (
+    <>
+      {(!picking || pickAllows("channel")) && chatChannelRows.length > 0 && (
+        <CommandPrimitive.Group heading="Chat" className={groupClass}>
+          {chatChannelRows.map((c) => (
+            <CommandPrimitive.Item
+              key={`chatc-${c.id}`}
+              value={`${paletteNamedValue("__chat__", c.label)}|||${c.id}`}
+              onSelect={() => {
+                if (pick) {
+                  finishPick(
+                    c.kind === "person"
+                      ? { kind: "person", id: c.id, label: c.label }
+                      : { kind: "channel", id: c.id, label: c.label },
+                  );
+                  return;
+                }
+                navigate(`/chat/${c.id}`);
+              }}
+              className={itemClass}
+            >
+              {c.kind === "dm" || c.kind === "person" ? (
+                <AvatarImg
+                  src={c.image}
+                  alt=""
+                  className="w-4 h-4 rounded-full flex-shrink-0"
+                  fallback={<User className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />}
+                />
+              ) : c.isPrivate ? (
+                <Lock className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
+              ) : (
+                <Hash className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
+              )}
+              <span className="truncate flex-1">{c.label}</span>
+              <span className="text-meta text-sol-text-dim flex-shrink-0">
+                {c.kind === "dm" ? "direct message" : c.kind === "person" ? "new direct message" : "channel"}
+              </span>
+            </CommandPrimitive.Item>
+          ))}
+        </CommandPrimitive.Group>
+      )}
+    </>
+  );
+  const taskGroup = (
+    <>
+      {taskMatches.length > 0 && (
+        <CommandPrimitive.Group heading="Tasks" className={groupClass}>
+          {taskMatches.map((t: any) => (
+            <PaletteTaskRow key={`task-${t._id}`} task={t} status={TASK_STATUS_META[t.status]} valuePrefix={entityValuePrefix("task")} onSelect={() => chooseEntity("task", t, `/tasks/${t._id}`)} />
+          ))}
+        </CommandPrimitive.Group>
+      )}
+    </>
+  );
+  const docGroup = (
+    <>
+      {docMatches.length > 0 && (
+        <CommandPrimitive.Group heading="Documents" className={groupClass}>
+          {docMatches.map((d: any) => (
+            <CommandPrimitive.Item
+              key={`doc-${d._id}`}
+              data-palette-type="doc" data-palette-id={d._id} data-palette-title={d.title} data-palette-short-id={d.short_id}
+              value={`${paletteNamedValue(entityValuePrefix("doc"), d.title, d.doc_type || "")}|||${d._id}`}
+              onSelect={() => chooseEntity("doc", d, `/docs/${d._id}`)}
+              className={itemClass}
+            >
+              {docTypeIcon(d.doc_type) ? <DocTypeMark type={d.doc_type} size={16} /> : <FileText className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />}
+              <span className="truncate flex-1">{d.title || "Untitled"}</span>
+              {d.source_file && (
+                <span className="text-meta text-sol-text-dim/70 font-mono truncate max-w-[140px] flex-shrink-0">{d.source_file.split("/").pop()}</span>
+              )}
+              <span className="text-meta text-sol-text-dim flex-shrink-0 capitalize">{d.doc_type || "note"}</span>
+              <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{formatDateSmart(d.updated_at, Date.now())}</span>
+            </CommandPrimitive.Item>
+          ))}
+        </CommandPrimitive.Group>
+      )}
+    </>
+  );
+  const planGroup = (
+    <>
+      {planMatches.length > 0 && (
+        <CommandPrimitive.Group heading="Plans" className={groupClass}>
+          {planMatches.map((p: any) => {
+            const st = PLAN_STATUS_META[p.status];
+            return (
+              <CommandPrimitive.Item
+                key={`plan-${p._id}`}
+              data-palette-type="plan" data-palette-id={p._id} data-palette-title={p.title} data-palette-short-id={p.short_id}
+                value={`${paletteNamedValue("__entity__", p.title, p.short_id)}|||${p._id}`}
+                onSelect={() => chooseEntity("plan", p, `/plans/${p.short_id || p._id}`)}
+                className={itemClass}
+              >
+                <MapIcon className="w-4 h-4 flex-shrink-0 text-sol-yellow" />
+                <span className="truncate flex-1">{p.title || "Untitled"}</span>
+                {st && <span className={`text-meta flex-shrink-0 ${st.color}`}>{st.label}</span>}
+                <ShortId id={p.short_id} className="text-meta text-sol-text-dim tabular-nums" />
+                <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{formatDateSmart(p.updated_at, Date.now())}</span>
+              </CommandPrimitive.Item>
+            );
+          })}
+        </CommandPrimitive.Group>
+      )}
+    </>
+  );
+  // cmdk orders the rows inside a group by score but keeps the groups in the
+  // order they mount, so a group holding an object the query names exactly
+  // (`#core`, a doc's title) mounts above the sessions.
+  const nameLeads = {
+    chat: chatChannelRows.some((c) => paletteNameIs(c.label, rankQuery)),
+    task: taskMatches.some((t: any) => paletteNameIs(t.title, rankQuery)),
+    doc: docMatches.some((d: any) => paletteNameIs(d.title, rankQuery)),
+    plan: planMatches.some((p: any) => paletteNameIs(p.title, rankQuery)),
+  };
+  const objectGroups = (leading: boolean) => (
+    <>
+      {nameLeads.chat === leading && chatGroup}
+      {nameLeads.task === leading && taskGroup}
+      {nameLeads.doc === leading && docGroup}
+      {nameLeads.plan === leading && planGroup}
+    </>
+  );
 
   // Root mode: navigation + context actions
   const paletteContent = (
@@ -3275,7 +3398,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             {goalMatches.map((g: any) => (
               <CommandPrimitive.Item
                 key={`goal-${g._id}`}
-                value={`${PALETTE_ORG} ${g.title} ${g.short_id}|||${g._id}`}
+                value={`${paletteNamedValue(PALETTE_ORG, g.title, g.short_id)}|||${g._id}`}
                 data-palette-type="initiative" data-palette-id={g._id} data-palette-title={g.title} data-palette-short-id={g.short_id}
                 onSelect={() => navigate(objectHref("initiative", g.short_id))}
                 className={itemClass}
@@ -3293,7 +3416,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             {roleMatches.map((r) => (
               <CommandPrimitive.Item
                 key={`role-${r._id}`}
-                value={`${PALETTE_ORG} ${r.name} @${r.handle} ${r.short_id}|||${r._id}`}
+                value={`${paletteNamedValue(PALETTE_ORG, [r.name, r.handle && `@${r.handle}`], r.short_id)}|||${r._id}`}
                 data-palette-type="role" data-palette-id={r._id} data-palette-title={r.name} data-palette-short-id={r.short_id}
                 onSelect={() => navigate(objectHref("role", r.short_id))}
                 className={itemClass}
@@ -3309,7 +3432,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         {!picking && projectMatches.length > 0 && (
           <CommandPrimitive.Group heading="Projects" className={groupClass}>
             {projectMatches.map(project => (
-              <CommandPrimitive.Item key={`project-${project._id}`} value={`${PALETTE_ORG} ${project.title}|||${project._id}`} data-palette-type="project" data-palette-id={project._id} data-palette-title={project.title} onSelect={() => navigate(paletteObjectPath("project", project))} className={itemClass}>
+              <CommandPrimitive.Item key={`project-${project._id}`} value={`${paletteNamedValue(PALETTE_ORG, project.title)}|||${project._id}`} data-palette-type="project" data-palette-id={project._id} data-palette-title={project.title} onSelect={() => navigate(paletteObjectPath("project", project))} className={itemClass}>
                 <Folder className="w-4 h-4 shrink-0 text-sol-blue" /><span className="truncate flex-1">{project.title}</span>
               </CommandPrimitive.Item>
             ))}
@@ -3365,6 +3488,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
           </CommandPrimitive.Group>
         )}
 
+        {objectGroups(true)}
+
         {recentMatches.length > 0 && pickAllows("session") && (
           <CommandPrimitive.Group heading={query.trim() ? "Sessions" : "Recent Sessions"} className={groupClass}>
             {recentMatches.map((conv: any) => (
@@ -3375,98 +3500,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
 
         {serverSearchGroups}
 
-        {(!picking || pickAllows("channel")) && chatChannelRows.length > 0 && (
-          <CommandPrimitive.Group heading="Chat" className={groupClass}>
-            {chatChannelRows.map((c) => (
-              <CommandPrimitive.Item
-                key={`chatc-${c.id}`}
-                value={`__chat__ ${c.label}|||${c.id}`}
-                onSelect={() => {
-                  if (pick) {
-                    finishPick(
-                      c.kind === "person"
-                        ? { kind: "person", id: c.id, label: c.label }
-                        : { kind: "channel", id: c.id, label: c.label },
-                    );
-                    return;
-                  }
-                  navigate(`/chat/${c.id}`);
-                }}
-                className={itemClass}
-              >
-                {c.kind === "dm" || c.kind === "person" ? (
-                  <AvatarImg
-                    src={c.image}
-                    alt=""
-                    className="w-4 h-4 rounded-full flex-shrink-0"
-                    fallback={<User className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />}
-                  />
-                ) : c.isPrivate ? (
-                  <Lock className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
-                ) : (
-                  <Hash className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
-                )}
-                <span className="truncate flex-1">{c.label}</span>
-                <span className="text-meta text-sol-text-dim flex-shrink-0">
-                  {c.kind === "dm" ? "direct message" : c.kind === "person" ? "new direct message" : "channel"}
-                </span>
-              </CommandPrimitive.Item>
-            ))}
-          </CommandPrimitive.Group>
-        )}
-
-        {taskMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Tasks" className={groupClass}>
-            {taskMatches.map((t: any) => (
-              <PaletteTaskRow key={`task-${t._id}`} task={t} status={TASK_STATUS_META[t.status]} valuePrefix={entityValuePrefix("task")} onSelect={() => chooseEntity("task", t, `/tasks/${t._id}`)} />
-            ))}
-          </CommandPrimitive.Group>
-        )}
-
-        {docMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Documents" className={groupClass}>
-            {docMatches.map((d: any) => (
-              <CommandPrimitive.Item
-                key={`doc-${d._id}`}
-                data-palette-type="doc" data-palette-id={d._id} data-palette-title={d.title} data-palette-short-id={d.short_id}
-                value={`${entityValuePrefix("doc")} ${d.title} ${d.doc_type || ""}|||${d._id}`}
-                onSelect={() => chooseEntity("doc", d, `/docs/${d._id}`)}
-                className={itemClass}
-              >
-                {docTypeIcon(d.doc_type) ? <DocTypeMark type={d.doc_type} size={16} /> : <FileText className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />}
-                <span className="truncate flex-1">{d.title || "Untitled"}</span>
-                {d.source_file && (
-                  <span className="text-meta text-sol-text-dim/70 font-mono truncate max-w-[140px] flex-shrink-0">{d.source_file.split("/").pop()}</span>
-                )}
-                <span className="text-meta text-sol-text-dim flex-shrink-0 capitalize">{d.doc_type || "note"}</span>
-                <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{formatDateSmart(d.updated_at, Date.now())}</span>
-              </CommandPrimitive.Item>
-            ))}
-          </CommandPrimitive.Group>
-        )}
-
-        {planMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Plans" className={groupClass}>
-            {planMatches.map((p: any) => {
-              const st = PLAN_STATUS_META[p.status];
-              return (
-                <CommandPrimitive.Item
-                  key={`plan-${p._id}`}
-                data-palette-type="plan" data-palette-id={p._id} data-palette-title={p.title} data-palette-short-id={p.short_id}
-                  value={`__entity__ ${p.title} ${p.short_id}|||${p._id}`}
-                  onSelect={() => chooseEntity("plan", p, `/plans/${p.short_id || p._id}`)}
-                  className={itemClass}
-                >
-                  <MapIcon className="w-4 h-4 flex-shrink-0 text-sol-yellow" />
-                  <span className="truncate flex-1">{p.title || "Untitled"}</span>
-                  {st && <span className={`text-meta flex-shrink-0 ${st.color}`}>{st.label}</span>}
-                  <ShortId id={p.short_id} className="text-meta text-sol-text-dim tabular-nums" />
-                  <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{formatDateSmart(p.updated_at, Date.now())}</span>
-                </CommandPrimitive.Item>
-              );
-            })}
-          </CommandPrimitive.Group>
-        )}
+        {objectGroups(false)}
 
         {!picking && decisionRef && (
           <CommandPrimitive.Group heading={decisionRef.kind === "stack" ? "Decision stack" : decisionRef.kind === "proposal" ? "Staffing proposal" : "Decision"} className={groupClass}>
@@ -3493,7 +3527,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
               <CommandPrimitive.Item
                 key={`trigger-${t._id}`}
                 data-palette-type="trigger" data-palette-id={t._id} data-palette-title={t.title} data-palette-short-id={t.short_id}
-                value={`${entityValuePrefix("routine")} ${t.title} ${t.short_id || ""}|||${t._id}`}
+                value={`${paletteNamedValue(entityValuePrefix("routine"), t.title, t.short_id || "")}|||${t._id}`}
                 onSelect={() => navigate(`/triggers/${t._id}`)}
                 className={itemClass}
               >
