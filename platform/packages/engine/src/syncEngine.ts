@@ -303,13 +303,14 @@ export function createSyncEngine(config: PlatformConfig): SyncEngine {
     const prevCollection = base[field] || {};
     let { table, pending } = applySyncTable(
       field, incoming, base.pending, prevCollection,
-      (cfg.isDelta || cfg.ignoreFields || cfg.deepFields || cfg.preserveFields || cfg.pruneAbsentScope || optionalClearFields)
+      (cfg.isDelta || cfg.ignoreFields || cfg.deepFields || cfg.preserveFields || cfg.pruneAbsentScope || cfg.incomingLiftsExcludes || optionalClearFields)
         ? {
             isDelta: cfg.isDelta,
             ignoreFields: cfg.ignoreFields,
             deepFields: cfg.deepFields,
             preserveFields: cfg.preserveFields,
             pruneAbsentScope: cfg.pruneAbsentScope,
+            incomingLiftsExcludes: cfg.incomingLiftsExcludes,
             optionalClearFields,
           }
         : undefined,
@@ -419,7 +420,10 @@ export function createSyncEngine(config: PlatformConfig): SyncEngine {
       draft.pending = pending;
       if (isDraft(draft)) writes(draft).pending = pending;
     }
-    if (cfg.transform) cfg.transform(draft, table, incoming, false, prevCollection);
+    if (cfg.transform) {
+      const replaced = cfg.transform(draft, table, incoming, false, prevCollection);
+      if (replaced && replaced !== table) draft[field] = replaced;
+    }
     if (cfg.extra) Object.assign(draft, cfg.extra);
     dirtyAfterHooks(draft, cfg, field);
   }

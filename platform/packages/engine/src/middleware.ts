@@ -2,6 +2,7 @@ import { defaultStampClock, type StampClock } from "./stampClock";
 import { watchFieldWrites, type FieldWrite } from "./sameValueWrites";
 import { withServerRows } from "./serverRows";
 import { create as mutativeCreate, type Patch } from "mutative";
+import { revokedDraftPaths } from "./freeze";
 import { deriveRegistryMaps, type RegistryMaps } from "./registry";
 import { defaultIsServerId } from "./cacheContract";
 export { defaultIsServerId };
@@ -4278,6 +4279,15 @@ export function mutativeMiddleware(
           [nextState, patches] = isAct || isAsyncAct ? run() : withServerRows(noteConfirmedRows, run);
         } finally {
           commitEffectFrames.pop();
+        }
+        if (process.env.NODE_ENV !== "production") {
+          const revoked = revokedDraftPaths(state, nextState);
+          if (revoked.length > 0) {
+            throw new TypeError(
+              `[local-first] ${key} committed a revoked draft at ${revoked.slice(0, 5).join(", ")}: ` +
+                `a frozen value held a draft, which the commit cannot finalize. Build it from plain state and freeze it with freezeTable.`,
+            );
+          }
         }
         if (largeKeys.length > 0) {
           // A large key is held sharded: put anything written flat back in
