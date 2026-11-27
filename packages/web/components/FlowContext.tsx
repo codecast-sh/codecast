@@ -13,7 +13,7 @@ import { CheckCircle2, ChevronLeft, ChevronRight, Circle, CircleDot, GitBranch, 
 import { flowName } from "@codecast/shared/contracts/flowPool";
 import { useRunGraph, useSessionRun, useWorkflowRun } from "../hooks/useSyncWorkflows";
 import { flowContext, flowOrigin, runStanding, stepTarget, type FlowFocus, type FlowOrigin, type FlowStation, type StationState } from "../lib/flowContext";
-import { formatRunDuration } from "../lib/workflowRun";
+import { formatRunDuration, scriptLine } from "../lib/workflowRun";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { useInboxStore } from "../store/inboxStore";
 import { runHref } from "../lib/decisionLinks";
@@ -52,7 +52,7 @@ export function FlowContextOf({ run: given, focus: givenFocus, className }: { ru
   const ctx = useMemo(() => flowContext(run, graph, focus), [run, graph, focus?.conversationId, focus?.decisionId, focus?.nodeId]);
   const originId: string | undefined = run.task_origin_conversation_id;
   const originTitle = useInboxStore((s) => (originId ? ((s.sessions as any)[originId]?.title ?? (s.conversations as any)[originId]?.title) : undefined) as string | undefined);
-  const origin = useMemo(() => flowOrigin(run, originTitle), [run.task_short_id, run.task_title, originId, originTitle]);
+  const origin = useMemo(() => flowOrigin(run, originTitle), [run.task_short_id, run.task_title, originId, run.task_origin_title, originTitle]);
   // A station that ran no session (a command, a check) opens here, under the strip; one that did opens its page.
   const [peek, setPeek] = useState<number | null>(null);
   const [showAhead, setShowAhead] = useState(false);
@@ -92,29 +92,26 @@ export function FlowContextOf({ run: given, focus: givenFocus, className }: { ru
         else if (e.key === "Escape" && open) { e.stopPropagation(); setPeek(null); }
       }}
     >
-      <div className="flex items-center gap-2 px-2 pt-1.5">
+      <div className="flex items-center gap-1.5 px-2 pt-1.5 min-w-0">
         <GitBranch className="w-3.5 h-3.5 shrink-0 text-sol-violet" />
-        <Link href={runHref(run._id)} className="font-medium text-sol-violet hover:underline truncate" title="Open the run">{name}</Link>
-        <span className={MARK[standing.state].color}>{standing.words}</span>
+        <Link href={runHref(run._id)} className="shrink-0 font-medium text-sol-violet hover:underline" title="Open the run">{name}</Link>
+        <span className={`min-w-0 truncate ${MARK[standing.state].color}`} title={standing.words}>{standing.words}</span>
+        {ctx.lineChanged && (
+          <span className="shrink-0 whitespace-nowrap text-sol-orange" title="This run ran an earlier version of the flow; its stations are the ones it ran" data-line-changed>
+            · older flow
+          </span>
+        )}
         {runs.length > 1 && (
-          <span className="flex items-center gap-0.5 shrink-0 text-sol-text-dim" data-flow-runs>
+          <span className="ml-auto flex items-center shrink-0 text-sol-text-dim" data-flow-runs>
             <button type="button" onClick={() => pickRun(runIndex - 1)} disabled={runIndex <= 0} className="p-0.5 rounded hover:text-sol-text hover:bg-sol-bg-alt disabled:opacity-30" aria-label="Earlier run" title="Earlier run"><ChevronLeft className="w-3 h-3" /></button>
-            <span className="tabular-nums">run {runIndex + 1}/{runs.length}</span>
+            <span className="tabular-nums whitespace-nowrap">run {runIndex + 1} of {runs.length}</span>
             <button type="button" onClick={() => pickRun(runIndex + 1)} disabled={runIndex >= runs.length - 1} className="p-0.5 rounded hover:text-sol-text hover:bg-sol-bg-alt disabled:opacity-30" aria-label="Later run" title="Later run"><ChevronRight className="w-3 h-3" /></button>
           </span>
         )}
-        {ctx.lineChanged && (
-          <span className="px-1.5 py-px rounded border border-sol-orange/40 text-sol-orange" title="This run ran an earlier version of the flow; its stations are the ones it ran" data-line-changed>
-            flow changed
-          </span>
-        )}
-        <span className="ml-auto flex items-center gap-0.5 shrink-0">
-          <span className="tabular-nums text-sol-text-dim mr-1">{here + 1}/{ctx.stations.length}</span>
-          <StepButton dir="prev" target={ctx.stations[prev]} onClick={() => go(prev)} />
-          <StepButton dir="next" target={ctx.stations[next]} onClick={() => go(next)} />
-        </span>
       </div>
-      <ol ref={rowRef} className="relative flex items-center gap-0 px-2 pt-1 pb-1.5 overflow-x-auto [scrollbar-width:thin]">
+      <div className="flex items-center gap-0.5 pl-1 pr-1 pt-1 pb-1.5">
+        <StepButton dir="prev" target={ctx.stations[prev]} onClick={() => go(prev)} />
+      <ol ref={rowRef} className="relative min-w-0 flex-1 flex items-center gap-0 overflow-x-auto [scrollbar-width:none] [mask-image:linear-gradient(to_right,transparent,black_14px,black_calc(100%-14px),transparent)] px-2">
         {origin.map((o) => (
           <li key={o.key} className="flex items-center shrink-0" data-flow-origin={o.key}>
             <OriginChip o={o} />
@@ -144,6 +141,8 @@ export function FlowContextOf({ run: given, focus: givenFocus, className }: { ru
           </li>
         )}
       </ol>
+        <StepButton dir="next" target={ctx.stations[next]} onClick={() => go(next)} />
+      </div>
       {open && <StationPeek s={open} onClose={() => setPeek(null)} />}
     </nav>
   );
@@ -166,6 +165,7 @@ function StationChip({ s, here, onPeek }: { s: FlowStation; here: boolean; onPee
     <>
       <Icon className={`w-3.5 h-3.5 shrink-0 ${m.color}`} />
       {s.label}
+      {s.visits && <span className="tabular-nums text-sol-text-dim" title={`Ran ${s.visits} times`}>×{s.visits}</span>}
     </>
   );
   const cls = `inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border whitespace-nowrap hover:bg-sol-bg-alt hover:text-sol-text ${tone}`;
@@ -190,9 +190,40 @@ function StationPeek({ s, onClose }: { s: FlowStation; onClose: () => void }) {
         {s.started_at && <span className="tabular-nums text-sol-text-dim">{new Date(s.started_at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>}
         <button type="button" onClick={onClose} className="ml-auto p-0.5 rounded text-sol-text-dim hover:text-sol-text" aria-label="Close"><X className="w-3 h-3" /></button>
       </div>
-      {s.output
-        ? <pre className="max-h-60 overflow-auto px-2 pb-2 whitespace-pre-wrap break-words font-mono text-meta leading-snug text-sol-text-muted">{s.output}</pre>
-        : <div className="px-2 pb-2 text-sol-text-dim">{s.state === "next" ? "Not reached yet" : "Printed nothing"}</div>}
+      {s.output ? <PeekOutput output={s.output} /> : <div className="px-2 pb-2 text-sol-text-dim">{s.state === "next" ? "Not reached yet" : "Printed nothing"}</div>}
+    </div>
+  );
+}
+
+/** A station's output read the way a person reads it: its sentence first, its yes/no facts beside, the raw text on ask. */
+function PeekOutput({ output }: { output: string }) {
+  const [raw, setRaw] = useState(false);
+  const sentence = scriptLine(output);
+  const facts = useMemo(() => {
+    try {
+      const o = JSON.parse(output.trim());
+      return o && typeof o === "object" && !Array.isArray(o)
+        ? Object.entries(o).filter(([, v]) => typeof v === "boolean" || typeof v === "number").map(([k, v]) => ({ k: k.replace(/_/g, " "), v: v as boolean | number }))
+        : [];
+    } catch { return []; }
+  }, [output]);
+  const plain = !sentence || sentence === output;
+  return (
+    <div className="px-2 pb-2 space-y-1.5">
+      {!plain && <p className="text-[12.5px] leading-snug text-sol-text">{sentence}</p>}
+      {facts.length > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {facts.map((f) => (
+            <span key={f.k} className={`px-1.5 py-px rounded border text-meta ${f.v === false ? "border-sol-red/30 text-sol-red" : f.v === true ? "border-sol-green/30 text-sol-green" : "border-sol-border text-sol-text-muted"}`}>
+              {typeof f.v === "boolean" ? `${f.v ? "" : "not "}${f.k}` : `${f.k} ${f.v}`}
+            </span>
+          ))}
+        </div>
+      )}
+      {plain || raw
+        ? <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-snug text-sol-text-muted">{output}</pre>
+        : null}
+      {!plain && <button type="button" onClick={() => setRaw((v) => !v)} className="text-meta text-sol-text-dim hover:text-sol-text">{raw ? "Hide raw output" : "Raw output"}</button>}
     </div>
   );
 }

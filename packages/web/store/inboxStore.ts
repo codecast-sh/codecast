@@ -57,6 +57,7 @@ import { applySyncTable, applySyncRecord, applySyncPatch, applyShapeLocks, noteA
 import { syncTransaction } from "./syncTransaction";
 import { installStoreListenerCensus } from "./storeListenerCensus";
 import { current, isDraft, original } from "mutative";
+import { plainOf } from "./draftSnapshot";
 import { soundDismiss, soundKill } from "../lib/sounds";
 import type { AppPermissionKind } from "../lib/osPermissions";
 import { cacheFloorUnderSnapshot, keysWithSnapshotDrops, noteEvictedRows, noteSnapshotSync } from "./idbCollectionDiff";
@@ -3139,6 +3140,7 @@ export function computeInboxVisible(
   },
   opts?: { focusedId?: string | null; scope?: "mine" | "team"; now?: number; deps?: InboxOverlayDeps },
 ): InboxVisible {
+  state = plainOf(state);
   // opts.scope overrides the synced view key for surfaces that are always
   // personal whatever the panel shows (the sidebar/dock badges via
   // placeInboxRows' "mine" force) — the ONE sanctioned way around the key.
@@ -4505,6 +4507,8 @@ export function placeInboxRows(
   state: PlaceInboxState,
   opts: { focusedId?: string | null; scope?: "mine" | "team"; now?: number; nowMono?: number } = {},
 ): PlacedInbox {
+  // The memo outlives the call: an action placing on its draft places a snapshot.
+  state = plainOf(state);
   // While the liveness facts are held (livenessHeldAt), every time-driven term
   // is read at the moment they were last known current, never past it.
   const now = Math.min(opts.now ?? Date.now(), state.livenessHeldAt ?? Infinity);
@@ -8198,14 +8202,10 @@ export const MAX_IN_MEMORY_CONVERSATIONS = 400;
 
 // Values read inside a draft are draft proxies: rows a merged array carried
 // over from the store, and the pagination object itself when a merge passes
-// it through. mutative revokes them when the draft ends, so the deferred cache
-// write threw when it serialized them. The throw was swallowed, and streamed
-// rows never reached the disk cache on either platform.
-function plain<T>(value: T): T {
-  return isDraft(value) ? (current(value as object) as T) : value;
-}
+// it through. The deferred cache write serializes them after the draft ends
+// (store/draftSnapshot).
 function plainMessages(messages: Message[]): Message[] {
-  return messages.some(isDraft) ? messages.map(plain) : messages;
+  return messages.some(isDraft) ? messages.map(plainOf) : messages;
 }
 
 export function evictInactiveMessages(draft: any, activeConvId: string) {
@@ -14316,7 +14316,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     this.messages[convId] = merged;
     const pag = { ...(this.pagination[convId] || DEFAULT_PAGINATION), ...meta };
     this.pagination[convId] = pag;
-    if (source !== "cache") writeConversationMessages(convId, plainMessages(merged), plain(pag));
+    if (source !== "cache") writeConversationMessages(convId, plainMessages(merged), plainOf(pag));
     evictInactiveMessages(this, convId);
   }),
 
@@ -14345,7 +14345,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     this.messages[convId] = merged;
     const pag = { ...(this.pagination[convId] || DEFAULT_PAGINATION), initialized: true };
     this.pagination[convId] = pag;
-    writeConversationMessages(convId, plainMessages(merged), plain(pag));
+    writeConversationMessages(convId, plainMessages(merged), plainOf(pag));
     evictInactiveMessages(this, convId);
   }),
 
@@ -14381,7 +14381,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     this.messages[convId] = merged;
     const pag = meta ? { ...(this.pagination[convId] || DEFAULT_PAGINATION), ...meta } : this.pagination[convId];
     if (meta) this.pagination[convId] = pag;
-    writeConversationMessages(convId, plainMessages(merged), plain(pag));
+    writeConversationMessages(convId, plainMessages(merged), plainOf(pag));
     evictInactiveMessages(this, convId);
   }),
 
