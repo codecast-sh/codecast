@@ -9,6 +9,7 @@
 
 import { Suspense, useCallback, useMemo, useRef, useState } from "react";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { useOnRequest } from "../../hooks/useOnRequest";
 import { useTabContext } from "../../lib/tabParams";
 import { useVaultLocalPath } from "../../hooks/useVaultLocalPath";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -21,6 +22,7 @@ import {
 } from "react-resizable-panels";
 import {
   ArrowUpDown,
+  ChevronRight,
   CopyMinus,
   FilePlus2,
   FolderPlus,
@@ -32,10 +34,10 @@ import {
   RefreshCw,
   Search,
   Waypoints,
-  WifiOff,
   X,
 } from "lucide-react";
 import { AuthGuard } from "../../components/AuthGuard";
+import { LoadingBar } from "../../components/ui/LoadingBar";
 import { LocalDaemonUnreachable } from "../../components/LocalDaemonUnreachable";
 import {
   DropdownMenu,
@@ -56,9 +58,9 @@ import { VaultRightPanel } from "../../components/vault/VaultRightPanel";
 import { VaultFindBar } from "../../components/vault/VaultFindBar";
 import { HoverPreviewProvider } from "../../components/vault/VaultHoverPreview";
 import { VaultSearchPane } from "../../components/vault/VaultSearchPane";
+import { projectSearch } from "../../lib/code/search/controller";
 import { VaultPicker } from "../../components/vault/VaultPicker";
 import { VaultMachineBar } from "../../lib/vault/hosts/VaultMachineBar";
-import { hostOfVault } from "../../lib/vault/hosts/routes";
 import { EmptyVaultTeaching } from "../../components/vault/EmptyVaultTeaching";
 import { VaultScopeLine } from "../../components/vault/VaultScopeLine";
 import { useDocForFile, useVaultTeamResolver } from "../../components/vault/useVaultScope";
@@ -261,10 +263,13 @@ function VaultContent() {
   // binding, which shares it.
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   usePaneShortcutAction("vault.search", () => {
-    setLeftTab("search");
-    requestAnimationFrame(() => searchInputRef.current?.select());
+    useVaultStore.getState().openSearch();
+    projectSearch.requestBox();
     return true;
   });
+  // Every way of asking for search (the chord, :grep, the palette, a saved
+  // search) goes through openSearch; a hidden tree opens to show it.
+  useOnRequest(useVaultStore((s) => s.searchPaneRequest), () => setTreeOpen(true));
 
   const [editModeBump, bumpEditMode] = useState(0);
   // Mode memory is per vault: scoping it here means a vault switch forgets the
@@ -422,13 +427,7 @@ function VaultContent() {
     );
   if ((connection === "connected" || connection === "cached") && vaults.length === 0 && !activeVaultId)
     return <EmptyVaultTeaching />;
-  if (connection === "idle" || connection === "discovering") {
-    return (
-      <div className="h-full flex items-center justify-center text-sm text-sol-text-dim">
-        Connecting to your files…
-      </div>
-    );
-  }
+  if (connection === "idle" || connection === "discovering") return <ConnectingShell path={localPath ?? activePath} />;
 
   // The explorer column, rendered either as a split panel (wide pane) or an
   // overlay drawer (narrow pane).
@@ -572,13 +571,6 @@ function VaultContent() {
     // (CodeWorkspace's code.closeTab).
     <div ref={rootRef} data-files-surface className="h-full flex flex-col">
       <VaultMachineBar activePath={activePath} onNavigate={(href) => router.push(href)} />
-      {/* A host vault's reconnect shows on its machine chip above. */}
-      {connection === "cached" && !hostOfVault(activeVaultId) && (
-        <div className="flex items-center gap-2 px-3 py-1 text-meta bg-sol-bg-alt text-sol-text-muted border-b border-sol-border/30">
-          <WifiOff className="w-3 h-3" />
-          Showing cached copy — reconnecting to the local daemon…
-        </div>
-      )}
       {opError && (
         <div className="flex items-center gap-2 px-3 py-1 text-meta bg-sol-red/10 text-sol-red border-b border-sol-red/30">
           <span className="flex-1 truncate" title={opError}>
@@ -748,6 +740,28 @@ function VaultContent() {
           </>
         )}
       </Group>
+    </div>
+  );
+}
+
+/** Files while this machine's daemon is first reached: the file a link asked
+ *  for, named where its breadcrumbs will be, over the loading sweep. */
+function ConnectingShell({ path }: { path: string | null }) {
+  const segments = path ? path.split("/").filter(Boolean) : [];
+  const name = segments.pop();
+  const dir = segments.slice(-2);
+  return (
+    <div className="h-full flex flex-col" data-files-connecting>
+      <div className="flex h-7 shrink-0 items-center border-b border-sol-border/30 pl-3 pr-2 text-meta text-sol-text-dim whitespace-nowrap overflow-hidden">
+        {dir.map((seg, i) => (
+          <span key={i} className="flex min-w-0 shrink items-center">
+            <span className="truncate">{seg}</span>
+            <ChevronRight className="mx-0.5 h-3 w-3 shrink-0 opacity-60" />
+          </span>
+        ))}
+        {name && <span className="shrink-0 text-sol-text-muted">{name}</span>}
+      </div>
+      <LoadingBar />
     </div>
   );
 }

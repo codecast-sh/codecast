@@ -39,6 +39,7 @@ import {
   type Hunk,
 } from "./hunks";
 import { mountSplit, splitTheme, type SplitHandle } from "./split";
+export { splitOwner } from "./split";
 import { gitTheme } from "./gitTheme";
 
 export interface GitDiffTarget {
@@ -46,6 +47,8 @@ export interface GitDiffTarget {
   ref: string;
   /** What the picker shows; the ref when absent. */
   label?: string;
+  /** A dot in the picker: the color of the session the ref belongs to. */
+  color?: string;
 }
 
 export type DiffLayout = "unified" | "split";
@@ -58,8 +61,8 @@ export interface GitEditorConfig {
   base: Text;
   /** The file's text at a ref, null when it does not exist there. */
   fetchBase: (ref: string) => Promise<string | null>;
-  /** Refs the picker offers besides HEAD. */
-  targets: () => GitDiffTarget[];
+  /** Refs the picker offers besides HEAD, for the editor's current state. */
+  targets: (state: EditorState) => GitDiffTarget[];
 }
 
 const gitConfig = Facet.define<GitEditorConfig, GitEditorConfig | null>({ combine: (v) => v[0] ?? null });
@@ -504,7 +507,8 @@ function createDiffPanel(view: EditorView): Panel {
     const config = view.state.facet(gitConfig);
     if (!config || menu) return;
     const current = view.state.field(gitDiffField, false)?.diff?.ref;
-    const targets: GitDiffTarget[] = [{ ref: "HEAD" }, ...config.targets()];
+    const seen = new Set<string>();
+    const targets = [{ ref: "HEAD" } as GitDiffTarget, ...config.targets(view.state)].filter((t) => !seen.has(t.ref) && !!seen.add(t.ref));
     menu = el("div", "cm-git-menu");
     menu.setAttribute("role", "listbox");
     // Typing filters the listed refs; text matching none is taken as a ref.
@@ -534,6 +538,11 @@ function createDiffPanel(view: EditorView): Panel {
         item.type = "button";
         item.tabIndex = -1;
         item.setAttribute("role", "option");
+        if (t.color) {
+          const dot = el("span", "cm-git-menu-dot");
+          dot.style.background = t.color;
+          item.append(dot);
+        }
         item.append(el("span", "", t.label ?? t.ref));
         if (t.label && t.label !== t.ref) item.append(el("span", "cm-git-dim", t.ref));
         item.onmousedown = (e) => e.preventDefault();

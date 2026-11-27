@@ -274,6 +274,11 @@ const statusTheme = EditorView.theme({
   ".cm-vim-mode[data-mode^=visual]": { "--vim-mode": "var(--sol-magenta)" },
   ".cm-vim-mode[data-mode=replace]": { "--vim-mode": "var(--sol-red)" },
   ".cm-vim-mode[data-mode=off]": { fontWeight: "400", letterSpacing: "0" },
+  // An operator waiting for its motion: the normal chip, outlined.
+  ".cm-vim-mode[data-mode=op-pending]": { background: "transparent", boxShadow: "inset 0 0 0 1px var(--vim-mode)" },
+  // A macro recording: a red dot and its register inside the chip.
+  ".cm-vim-rec": { display: "inline-flex", alignItems: "center", gap: "3px", marginLeft: "6px", color: "var(--sol-red)" },
+  ".cm-vim-rec::before": { content: '""', width: "6px", height: "6px", borderRadius: "50%", background: "var(--sol-red)" },
   // Keys vim holds toward a command (vimFeature.ts showcmd).
   ".cm-vim-showcmd": { color: "var(--sol-text)", whiteSpace: "pre", minWidth: "0" },
 });

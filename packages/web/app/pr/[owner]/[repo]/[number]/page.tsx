@@ -27,6 +27,7 @@ import { useCurrentUser } from "../../../../../hooks/useCurrentUser";
 import { useEventListener } from "../../../../../hooks/useEventListener";
 import { useWatchEffect } from "../../../../../hooks/useWatchEffect";
 import { repoBlobHref } from "../../../../../lib/repoView";
+import { useLocalEditAction } from "../../../../../components/repo/LocalEditButton";
 import { landOn, useDiffAddress } from "../../../../../hooks/useDiffAddress";
 import { useFollowScroll } from "../../../../../hooks/useFollowSurface";
 import { useLinkedSessions } from "../../../../../hooks/useLinkedSessions";
@@ -459,6 +460,12 @@ export function PRContent({
     changes: f.changes,
     patch: f.patch,
   })), [prFiles]);
+  // Each file's "Edit": the file in this machine's checkout of the head
+  // branch, with the editor's diff against the pull request's base. A checkout
+  // on another branch holds another version: the file opens alone there.
+  const editAction = useLocalEditAction(repository, pr?.head_ref ?? "", (c) =>
+    c.onRef && pr?.base_sha ? { ref: pr.base_sha, label: "PR base" } : null,
+  );
 
   if (!pr) {
     const error = prFeed.error?.message || lookup.error;
@@ -573,6 +580,7 @@ export function PRContent({
                 flow={flow}
                 // The name opens the whole file as the pull request has it.
                 fileHref={pr.head_sha ? (path) => repoBlobHref(repository, pr.head_sha, path, family) : undefined}
+                fileAction={editAction}
                 lineThreads={lineThreads}
                 fileMarks={fileMarks}
                 onToggleViewed={isAuthenticated ? toggleViewed : undefined}
