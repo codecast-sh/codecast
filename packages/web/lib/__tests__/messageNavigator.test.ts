@@ -15,6 +15,7 @@ import {
   mergeNavigatorSources,
   topVisibleIndexFromRects,
   resolveNavigatorCurrentId,
+  navigatorReferenceIndex,
   navigatorHeaderLabels,
   countCommentsByMessage,
   matchIndex,
@@ -720,5 +721,21 @@ describe("resolveNavigatorAuthors", () => {
     const rows = buildNavigatorRows(merged);
     const a = resolveNavigatorAuthors(rows, { ownerId: "u_jason", viewerId: "u_ashot", lookup });
     expect(a.byRow.get("stub")?.label).toBe("You");
+  });
+});
+
+describe("navigatorReferenceIndex", () => {
+  // Timeline: prompt 0, reply 1, prompt 2, reply 3, prompt 4 (newest), reply 5.
+  const navIndices = [0, 2, 4];
+  const timelineIds = ["p0", "r1", "p2", "r3", "p4", "r5"];
+
+  test("mid-feed, the prompt at or above the top visible row is current", () => {
+    const idx = navigatorReferenceIndex(3, new Set([3, 4, 5]), false);
+    expect(resolveNavigatorCurrentId(navIndices, timelineIds, idx, null)).toBe("p2");
+  });
+
+  test("at the end of the feed, the newest prompt on screen is current", () => {
+    const idx = navigatorReferenceIndex(3, new Set([3, 4, 5]), true);
+    expect(resolveNavigatorCurrentId(navIndices, timelineIds, idx, null)).toBe("p4");
   });
 });
