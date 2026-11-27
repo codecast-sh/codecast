@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
 
-// The new-session composer's Personal | Team switch (setStubTeam) and its
-// Hidden / Summary / Full picker (setStubVisibility) stamp the local stub, and
-// createSessionFromStub folds them into the create: Team as `team`, Hidden as
-// `private`, Summary or Full as `team_visibility`, the level ignored for Team;
-// no pick sends nothing, so the folder rule decides. A pick lost on this hop would start a
-// session the person said was theirs as the team's, or the other way round.
+// The new-session composer's audience chip (NewSessionAudience) stamps one
+// pick on the local stub (setStubAudience) and createSessionFromStub folds it
+// into the create: Only me as `private`, Summary or Full as `team_visibility`,
+// Team as `team`; no pick sends nothing, so the folder rule decides. A pick
+// lost on this hop would start a session the person said was theirs as the
+// team's, or the other way round.
 
 const STUB = "stubteampick1";
 
@@ -38,39 +38,25 @@ async function createOpts(): Promise<any> {
   return calls[0];
 }
 
-describe("the new-session Personal | Team and visibility picks", () => {
-  it("no pick sends neither, so the folder rule decides", async () => {
+describe("the new-session audience pick", () => {
+  it("no pick sends nothing, so the folder rule decides", async () => {
     seedStub();
     const opts = await createOpts();
     expect(opts.private).toBeUndefined();
     expect(opts.team).toBeUndefined();
+    expect(opts.team_visibility).toBeUndefined();
   });
 
-  it("Hidden sends private, Summary and Full send the level, Team outranks them", async () => {
+  it("each step sends exactly its own field", async () => {
     seedStub();
-    useInboxStore.getState().setStubVisibility(STUB, "private");
-    expect(await createOpts()).toMatchObject({ private: true });
-
-    useInboxStore.getState().setStubVisibility(STUB, "summary");
-    const summary = await createOpts();
-    expect(summary.private).toBeUndefined();
-    expect(summary.team_visibility).toBe("summary");
-
-    useInboxStore.getState().setStubTeam(STUB, "team");
-    const teamOpts = await createOpts();
-    expect(teamOpts.team_visibility).toBeUndefined();
-    expect(teamOpts.team).toBe(true);
-  });
-
-  it("Team sends team; Personal sends nothing, so the folder rule still decides", async () => {
-    seedStub();
-    useInboxStore.getState().setStubTeam(STUB, "team");
-    expect((useInboxStore.getState().sessions[STUB] as any)._team).toBe("team");
-    expect(await createOpts()).toMatchObject({ team: true });
-
-    useInboxStore.getState().setStubTeam(STUB, "mine");
-    const opts = await createOpts();
-    expect(opts.private).toBeUndefined();
-    expect(opts.team).toBeUndefined();
+    const sent = async (audience: any) => {
+      useInboxStore.getState().setStubAudience(STUB, audience);
+      const o = await createOpts();
+      return { private: o.private, team_visibility: o.team_visibility, team: o.team };
+    };
+    expect(await sent("private")).toEqual({ private: true, team_visibility: undefined, team: undefined });
+    expect(await sent("summary")).toEqual({ private: undefined, team_visibility: "summary", team: undefined });
+    expect(await sent("full")).toEqual({ private: undefined, team_visibility: "full", team: undefined });
+    expect(await sent("team")).toEqual({ private: undefined, team_visibility: undefined, team: true });
   });
 });
