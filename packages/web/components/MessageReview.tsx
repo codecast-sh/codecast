@@ -31,7 +31,7 @@ import { useCollectionRows } from "../hooks/useCollectionRows";
 import { quoteDraftsOn } from "../lib/quoteDraftWire";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { useCommentTools } from "../hooks/useCommentTools";
-import { KeyCap } from "./KeyboardShortcutsHelp";
+import { KeyCap, MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { useReviewComposer } from "./reviewContext";
 import { ChevronLeft, Copy, Forward, Link2, MessageCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -461,7 +461,7 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
 
   // ----- keyboard nav (only while this message is the review target) -----
   // ↑/↓ (j/k, ⌥J/⌥K) walk chunks, crossing into the neighbouring reply at
-  // either edge and back into the composer past the last; c/Enter (or n/e) quotes
+  // either edge and back into the composer past the last; r (conv.review), c, Enter, n or e quotes
   // the active block and opens its note (like clicking ❝); x/⌫ removes it; Esc leaves. The
   // outgoing message auto-attaches the batch on send, so there's no submit key.
   const handleKeyDown = useCallback(
@@ -472,19 +472,19 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
       const cur = useInboxStore.getState().reviewActiveBlock;
       const blockComments = myComments.filter((c) => c.blockIndex === cur);
       const key = e.key;
-      // `r` quotes the current text selection — the same key the floating
-      // selection button advertises. The global conv.review shortcut can't reach
-      // us here: this region owns its single-letter keys (data-review-region),
-      // so the dispatcher skips it once focus is inside.
-      if (key === "r") {
-        if (quoteSelectionIntoReply(conversationId)) {
-          e.preventDefault();
-          return;
-        }
+      const native = e.nativeEvent;
+      // conv.review (`r`) is the one quote key, named on both the floating
+      // selection button and the lit block's gutter handle: it quotes the text
+      // selection when there is one, else the lit block (below). The global
+      // shortcut can't reach us here: this region owns its single-letter keys
+      // (data-review-region), so the dispatcher skips it once focus is inside.
+      const quoteKey = matchesAction(native, "conv.review");
+      if (quoteKey && quoteSelectionIntoReply(conversationId)) {
+        e.preventDefault();
+        return;
       }
       // a / d: a typed verdict on the active block, then on to the next block
       // so a long plan reads as one pass. z takes the last verdict back.
-      const native = e.nativeEvent;
       const verdict: ReviewVerdict | null = matchesAction(native, "review.approveBlock") ? "approve"
         : matchesAction(native, "review.cutBlock") ? "cut" : null;
       if (verdict) {
@@ -512,7 +512,7 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
       if (dir) {
         e.preventDefault();
         stepReviewBlock(messageId, dir === "down" ? 1 : -1);
-      } else if (key === "c" || key === "Enter" || key === "n" || key === "e") {
+      } else if (quoteKey || key === "c" || key === "Enter" || key === "n" || key === "e") {
         // Quote the active block and write its note: quoting opens the editor
         // (createReviewComment); on an already-quoted block just reopen it.
         e.preventDefault();
@@ -623,7 +623,7 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => startComment(i)}
           >
-            {i === keyLitBlock && <KeyCap size="xs">C</KeyCap>}
+            {i === keyLitBlock && <MenuKeyCaps action="conv.review" className="contents" />}
             <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M9.6 6C7 7.5 5.2 9.9 5.2 13.1c0 2.4 1.5 4 3.5 4 1.8 0 3.1-1.3 3.1-3 0-1.6-1.1-2.8-2.7-2.8-.3 0-.6 0-.7.1.3-1.6 1.6-3.2 3-4.1L9.6 6zm8 0c-2.6 1.5-4.4 3.9-4.4 7.1 0 2.4 1.5 4 3.5 4 1.8 0 3.1-1.3 3.1-3 0-1.6-1.1-2.8-2.7-2.8-.3 0-.6 0-.7.1.3-1.6 1.6-3.2 3-4.1L17.6 6z" />
             </svg>
