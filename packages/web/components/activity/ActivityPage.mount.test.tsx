@@ -252,6 +252,30 @@ describe("Activity in Modern", () => {
     }
   }, 30_000);
 
+  test("in an open row, the session text is a real link, and a click that ends a text selection stays put", async () => {
+    const { el, unmount } = await mount("modern");
+    try {
+      const row = el.querySelector(`[data-activity-days] [data-activity-row='${S.samOld}']`)!;
+      await click(row.querySelector("button[aria-expanded]"));
+      const links = q(row, "[data-activity-detail] [data-activity-open-text]");
+      expect(links.length).toBe(2);
+      for (const a of links) expect(a.getAttribute("href")).toBe(`/conversation/${S.samOld}`);
+      const summary = [...row.querySelectorAll("[data-activity-detail] p")].find((p) => p.textContent?.includes("Boosted exact title matches"))!;
+      const sel = dom.window.getSelection()!;
+      const range = dom.window.document.createRange();
+      range.selectNodeContents(summary);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      where.url = "";
+      await click(summary);
+      expect(where.url).toBe("");
+      sel.removeAllRanges();
+      // The facts and the blank space of the detail do not navigate.
+      await click(row.querySelector("[data-activity-detail] dl"));
+      expect(where.url).toBe("");
+    } finally { await unmount(); }
+  }, 30_000);
+
   test("Needs someone: pinned with its actions, and a filter in the address", async () => {
     const restarts: string[] = [];
     const { el, unmount } = await mount("modern");

@@ -139,6 +139,26 @@ export const ActivityRow = memo(function ActivityRow({ item, relative, showActor
   );
 });
 
+/** Text that describes the session opens it, the way the title does on the
+ *  line: a real link (new tab on cmd/ctrl/middle click), except a click that
+ *  ends a drag selecting the text, which stays a selection. */
+function SessionText({ id, className, children }: { id: string; className?: string; children: React.ReactNode }) {
+  const keepSelection = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.toString().trim() && e.currentTarget.contains(sel.anchorNode)) e.preventDefault();
+  };
+  return (
+    <Link
+      href={`/conversation/${id}`}
+      onClick={keepSelection}
+      data-activity-open-text
+      className={`-mx-1.5 block rounded-[4px] px-1.5 py-0.5 outline-none transition-colors hover:bg-sol-text/[0.04] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[color:var(--focus-ring)] ${className ?? ""}`}
+    >
+      {children}
+    </Link>
+  );
+}
+
 const Label = ({ children }: { children: React.ReactNode }) => (
   <div className="mb-1 text-mark font-medium uppercase tracking-wide text-sol-text-dim">{children}</div>
 );
@@ -170,13 +190,17 @@ function ActivityRowDetail({ item, teamId }: { item: ActivityItem; teamId?: stri
         <Face actor={item.actor} size={20} className="mt-px" />
         <div className="min-w-0 flex-1">
           <div className="text-ui text-sol-text-muted">{item.actor.name}</div>
-          {summary ? <p className="mt-1 whitespace-pre-line break-words text-body leading-relaxed text-sol-text">{summary}</p> : null}
+          {summary ? (
+            <SessionText id={item.id} className="mt-0.5">
+              <p className="whitespace-pre-line break-words text-body leading-relaxed text-sol-text">{summary}</p>
+            </SessionText>
+          ) : null}
         </div>
       </div>
       {(firstPrompt || lastPrompt || exchange.length > 0) && (
         <div>
           <Label>Asked</Label>
-          <div className="space-y-1.5">
+          <SessionText id={item.id} className="space-y-1.5">
             {firstPrompt && <p className="line-clamp-4 whitespace-pre-line break-words text-sol-text-muted">{firstPrompt}</p>}
             {exchange.map((m, i) => (
               <p key={i} className="line-clamp-3 whitespace-pre-line break-words text-sol-text-muted">
@@ -187,7 +211,7 @@ function ActivityRowDetail({ item, teamId }: { item: ActivityItem; teamId?: stri
             {lastPrompt && lastPrompt !== firstPrompt && (
               <p className="line-clamp-4 whitespace-pre-line break-words text-sol-text-muted"><span className="mr-1.5 font-medium text-sol-text">Last</span>{lastPrompt}</p>
             )}
-          </div>
+          </SessionText>
         </div>
       )}
       {hasOutcomes && (
