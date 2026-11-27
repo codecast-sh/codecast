@@ -27,6 +27,8 @@ export type FlowStation = {
   output?: string;
   /** The verdict it routed on, when one differs from plain success. */
   outcome?: string;
+  /** How many times the run passed through it, when more than once (a loop back after a fix). */
+  visits?: number;
 };
 
 /** Where the run's work came from, read before its first station: the session the task was filed from, then the task. */
@@ -110,7 +112,11 @@ export function flowContext(
   const lineChanged = graphNodes.length > 0 && [...reachedIds, ...(alive && standing ? [standing] : [])].some((id) => !STRUCTURAL.has(id) && !inGraph.has(id));
   const types = new Map(graphNodes.map((n) => [n.id, n.type]));
   const labels = new Map(graphNodes.map((n) => [n.id, n.label]));
-  const rows = runNodeRows(run, lineChanged ? null : graph);
+  // The run's own history reads in the order its stations started, not the order their statuses were last written.
+  const rows = lineChanged
+    ? runNodeRows(run, null).sort((a, b) => (a.started_at ?? Infinity) - (b.started_at ?? Infinity))
+    : runNodeRows(run, graph);
+  const visitsOf = new Map<string, number>((run.node_statuses ?? []).map((n: any) => [n.node_id, n.visits ?? 1]));
   const stations: FlowStation[] = [];
   for (const r of rows) {
     if (!isStation(r, lineChanged ? undefined : types.get(r.id), run.gate_node_id)) continue;
@@ -134,13 +140,15 @@ export function flowContext(
       completed_at: r.completed_at,
       output: r.result_preview || r.activity || (r.status === "failed" && r.id === run.current_node_id ? run.fail_reason : undefined) || undefined,
       ...(r.outcome && r.outcome !== "success" && r.outcome !== "failure" ? { outcome: r.outcome } : {}),
+      ...((visitsOf.get(r.id) ?? 1) > 1 ? { visits: visitsOf.get(r.id) } : {}),
     });
   }
   // What happened leads, in the order it ran; what has not happened folds: a station not reached that the graph lists
   // before the last one reached is a branch the run passed by, and the rest are still ahead.
   const graphAt = new Map(graphNodes.map((n, i) => [n.id, i]));
   const lastReached = stations.reduce((last, s) => (s.state !== "next" ? Math.max(last, graphAt.get(s.id) ?? -1) : last), -1);
-  const ahead = stations.filter((s) => s.state === "next" && (graphAt.get(s.id) ?? Infinity) > lastReached);
+  // An ended run has nothing ahead: what it never reached is simply not part of it.
+  const ahead = alive ? stations.filter((s) => s.state === "next" && (graphAt.get(s.id) ?? Infinity) > lastReached) : [];
   const shown = stations.filter((s) => s.state !== "next");
   stations.length = 0;
   stations.push(...shown);
@@ -161,12 +169,12 @@ export function stepTarget(ctx: FlowContext, from: number, dir: -1 | 1): number 
 
 /** Where the run's work came from: the session its task was filed from (with its title when known), then the task. */
 export function flowOrigin(
-  run: { task_short_id?: string; task_title?: string; task_origin_conversation_id?: string } | null | undefined,
+  run: { task_short_id?: string; task_title?: string; task_origin_conversation_id?: string; task_origin_title?: string } | null | undefined,
   originTitle?: string | null,
 ): FlowOrigin[] {
   const out: FlowOrigin[] = [];
   if (!run) return out;
-  if (run.task_origin_conversation_id) out.push({ key: "session", label: originTitle?.trim() || "Where it started", href: `/conversation/${run.task_origin_conversation_id}` });
+  if (run.task_origin_conversation_id) out.push({ key: "session", label: originTitle?.trim() || run.task_origin_title?.trim() || "Where it started", href: `/conversation/${run.task_origin_conversation_id}` });
   if (run.task_short_id) out.push({ key: "task", label: run.task_title?.trim() || run.task_short_id, ref: run.task_short_id, href: `/tasks/${run.task_short_id}` });
   return out;
 }
@@ -176,9 +184,10 @@ const RUN_WORDS: Record<string, string> = { pending: "starting", running: "runni
 /** Where the run stands, in a few words ("waiting at Decide"), and the state its tone follows. */
 export function runStanding(run: { status?: string }, ctx: FlowContext): { words: string; state: StationState } {
   const where = ctx.at >= 0 ? ctx.stations[ctx.at] : null;
+  const last = ctx.stations[ctx.stations.length - 1];
   const status = run.status ?? "";
   return {
-    words: `${RUN_WORDS[status] ?? status}${where ? ` at ${where.label}` : ""}`,
+    words: `${RUN_WORDS[status] ?? status}${where ? ` at ${where.label}` : !ALIVE.has(status) && last ? ` after ${last.label}` : ""}`,
     state: where?.state ?? (status === "failed" ? "failed" : status === "completed" ? "done" : "next"),
   };
 }

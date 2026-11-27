@@ -26,6 +26,7 @@ import {
   FilePlus2,
   FolderPlus,
   FolderTree,
+  History,
   MoreHorizontal,
   PanelLeft,
   PanelLeftClose,
@@ -57,6 +58,8 @@ import { VaultRightPanel } from "../../components/vault/VaultRightPanel";
 import { VaultFindBar } from "../../components/vault/VaultFindBar";
 import { HoverPreviewProvider } from "../../components/vault/VaultHoverPreview";
 import { VaultSearchPane } from "../../components/vault/VaultSearchPane";
+import { SessionFilesPane } from "../../components/code/agent/SessionFilesPane";
+import type { VaultLeftTab } from "../../store/vaultTypes";
 import { projectSearch } from "../../lib/code/search/controller";
 import { VaultPicker } from "../../components/vault/VaultPicker";
 import { VaultMachineBar } from "../../lib/vault/hosts/VaultMachineBar";
@@ -91,8 +94,9 @@ const headerButtonClass = "inline-flex size-6 shrink-0 items-center justify-cent
 const separatorClass =
   "relative z-10 w-px bg-black/10 cursor-col-resize before:absolute before:inset-y-0 before:-left-[2px] before:-right-[2px] before:content-[''] before:transition-colors before:duration-150 hover:before:bg-sol-cyan data-[resize-handle-active]:before:bg-sol-cyan";
 
-const LEFT_TABS: { id: "files" | "search"; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+const LEFT_TABS: { id: VaultLeftTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: "files", label: "Files", icon: FolderTree },
+  { id: "session", label: "Session", icon: History },
   { id: "search", label: "Search", icon: Search },
 ];
 
@@ -138,7 +142,7 @@ function VaultContent() {
   // The side panel (backlinks / outline / tags): open state and its panel.
   const inSplitPane = !!useTabContext()?.leafId;
   const { rightPanelOpen, setRightPanelOpen, sidePanelRef, sideAppliedRef } = useVaultSidePanel(inSplitPane, showGraph, connection);
-  const { treePanelRef, rootRef, paneNarrow, treeOpen, setTreeOpen, rememberTreeWidth, onTreeResize } = useFilesTree(inSplitPane, connection, activePath);
+  const { treePanelRef, rootRef, paneNarrow, treeOpen, setTreeOpen, holdTreeOpen, rememberTreeWidth, onTreeResize } = useFilesTree(inSplitPane, connection, activePath);
   const leftTab = useVaultStore((s) => s.leftPaneTab);
   const setLeftTab = useVaultStore((s) => s.setLeftPaneTab);
 
@@ -484,6 +488,16 @@ function VaultContent() {
             <div className={`flex-1 min-h-0 ${leftTab === "files" ? "px-1 py-1" : ""}`}>
               {leftTab === "files" ? (
                 <VaultExplorer activePath={activePath} onOpen={openNote} />
+              ) : leftTab === "session" && activeVaultId ? (
+                <SessionFilesPane
+                  vaultId={activeVaultId}
+                  activePath={activePath}
+                  onOpen={openNote}
+                  onStep={(p) => {
+                    holdTreeOpen();
+                    openNote(p);
+                  }}
+                />
               ) : (
                 <VaultSearchPane
                   activePath={activePath}
