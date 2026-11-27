@@ -71,6 +71,7 @@ import { attributeMeasurementsByKey } from "../lib/virtualList/attributeByKey";
 import { createScrollHold, type ScrollHold } from "../lib/virtualList/scrollHold";
 import { VLIST_LEGACY } from "../lib/virtualList/legacyFlags";
 import { adjustScrollForResizeRule } from "../lib/virtualList/resizeAdjust";
+import { msUntilInputQuiet, TYPING_QUIET_MS } from "../lib/inputQuiet";
 
 // ── Height cache ────────────────────────────────────────────────────────────
 
@@ -179,6 +180,18 @@ export type BottomAnchoredList = {
   scrollToBottom: (opts?: { smooth?: boolean }) => void;
   scrollToIndex: (index: number, opts?: { align?: "start" | "center" | "end"; smooth?: boolean }) => void;
 };
+
+// An idle callback where the browser has one (Safari does not), else the next
+// macrotask; either way after the current task's DOM writes.
+const IDLE_TIMEOUT_MS = 500;
+function scheduleIdle(fn: () => void): number {
+  if (typeof requestIdleCallback === "function") return requestIdleCallback(fn, { timeout: IDLE_TIMEOUT_MS });
+  return setTimeout(fn, 0) as unknown as number;
+}
+function cancelIdle(id: number): void {
+  if (typeof requestIdleCallback === "function") cancelIdleCallback(id);
+  else clearTimeout(id);
+}
 
 // ── The hook ────────────────────────────────────────────────────────────────
 
@@ -653,8 +666,16 @@ export function useBottomAnchoredList(opts: BottomAnchoredListOptions): BottomAn
   // A height filed under the wrong key never heals on its own: the observer only
   // reports CHANGES, and attach-measure echoes the cached belief. That is the
   // settled overlapping rows state. Once a second, feed DOM truth back in.
+  //
+  // The timer only decides whether to measure; the measuring runs in an idle
+  // callback. Read inside the timer itself, these reads land right after
+  // whatever DOM writes a sync apply just made and force a layout of the whole
+  // page in the callback (a replay caught 2.35 s of it, ct-102637). In the idle
+  // period after a frame the layout is already clean, and the reads are cheap.
   useWatchEffect(() => {
-    const tick = () => {
+    let idle: number | null = null;
+    const heal = () => {
+      idle = null;
       const sc = containerRef.current;
       // offsetParent null means a hidden pane: every rect reads 0 there and
       // feeding those through resizeItem would zero the whole layout.
@@ -680,10 +701,21 @@ export function useBottomAnchoredList(opts: BottomAnchoredListOptions): BottomAn
         virtualizer.scrollToIndex(Math.max(0, count - 1), { align: "end", behavior: "auto" });
       }
     };
-    // Plain setInterval, not rAF: rAF never fires in a backgrounded tab and
-    // drift must heal there too, so the layout is right on return.
+    const tick = () => {
+      // Cheap gates only: no layout read happens in this callback.
+      if (idle !== null || !containerRef.current || virtualizer.isScrolling) return;
+      if (msUntilInputQuiet(TYPING_QUIET_MS) > 0) return;
+      idle = scheduleIdle(heal);
+    };
+    // Plain setInterval and an idle callback, not rAF: rAF never fires in a
+    // backgrounded tab and drift must heal there too, so the layout is right
+    // on return. The idle timeout keeps a busy page from starving the heal.
     const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
+    return () => {
+      clearInterval(id);
+      if (idle !== null) cancelIdle(idle);
+      idle = null;
+    };
   }, [virtualizer, count, bottomThresholdPx]);
 
   const items = virtualizer.getVirtualItems();
