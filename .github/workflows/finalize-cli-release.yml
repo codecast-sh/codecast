@@ -432,10 +432,10 @@ jobs:
             fi
           done < /tmp/cli-object-snapshot.tsv
 
-      # The CI gate for a release (deploy.toml's cli target leaves it here): the
-      # cut builds and signs while CI runs on the same commit, and nothing is
-      # published until CI's verify job is green on it. A red or missing verdict
-      # within 40 minutes fails the release before any public object is written.
+      # Nothing is published until CI's verify job is green on the source
+      # commit. A cut sent through `cast deploy` starts only after that verdict
+      # (deploy.toml's cli target), so this passes at once; a cut dispatched by
+      # hand earlier waits here, holding this runner, up to 40 minutes.
       - name: Wait for CI on the source commit
         shell: bash
         env:
