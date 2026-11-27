@@ -224,14 +224,17 @@ function QueueCard({ id, lit, row, title, where, flow, href, onSelect, showAgent
     <>
       <span className="flex h-5 w-5 shrink-0 items-center justify-center"><WorkspaceTile row={row ?? {}} size={20} showAgent={showAgent} /></span>
       <span className="min-w-0 flex-1 truncate text-body font-medium text-sol-text">{title}</span>
-      {rank && <PriorityRankChip rank={rank} />}
+      {/* The compact list hides the chip line; the rank stays on the title line, as on a session card. */}
+      {rank && <span data-mc-compact-rank className="hidden"><PriorityRankChip rank={rank} /></span>}
     </>
   );
-  const chips = (where || workProject || flow) && (
-    <span className="flex min-w-0 shrink items-center gap-1" data-decision-queue-chips>
-      {(where || workProject) && <ModernProjectChip project={where?.project ?? "unknown"} label={null} directory={where?.directory} workProject={workProject || undefined} className="shrink-[10] min-w-[3rem]" />}
+  // The session card's chip line, in its order: rank, project, flow.
+  const chips = (
+    <div data-mc-line3 data-decision-queue-chips className="mt-1.5 flex min-w-0 items-center gap-1 overflow-hidden pl-7">
+      {rank && <PriorityRankChip rank={rank} />}
+      {(where || workProject) && <ModernProjectChip project={where?.project ?? "unknown"} label={null} directory={where?.directory} workProject={workProject || undefined} className="shrink-[1000] min-w-[3rem]" />}
       {flow && <QueueFlowChip runId={flow.runId} name={flow.name} />}
-    </span>
+    </div>
   );
   const headClass = "flex min-w-0 flex-1 items-center gap-2 text-left no-underline";
   return (
@@ -245,9 +248,9 @@ function QueueCard({ id, lit, row, title, where, flow, href, onSelect, showAgent
         {href
           ? <Link href={href} className={headClass}>{head}</Link>
           : <button type="button" onClick={onSelect} className={headClass}>{head}</button>}
-        {chips}
       </div>
       {children && <div className="mt-1">{children}</div>}
+      {chips}
     </div>
   );
 }
