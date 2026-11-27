@@ -132,8 +132,12 @@ export function AgentPicker({
 }) {
   const [q, setQ] = useState("");
   const excluded = useMemo(() => new Set(exclude ?? []), [exclude]);
-  const candidates = useAgentCandidates(excluded, q);
-  const on = new Set(picked.map(chatAgentId));
+  // The picks always lead the list, whatever the query and the candidate
+  // cap, so the person sees everything chosen so far while searching for
+  // the next one; the search below them lists only what is not picked yet.
+  const pickedViews = useAgentViews(picked);
+  const on = useMemo(() => new Set([...excluded, ...picked.map(chatAgentId)]), [excluded, picked]);
+  const candidates = useAgentCandidates(on, q);
   return (
     <div className="ch-picker">
       <div className="ch-picker-search">
@@ -153,19 +157,23 @@ export function AgentPicker({
         />
       </div>
       <div className="ch-picker-list">
-        {candidates.map((v) => (
-          <button
-            type="button"
-            key={v.id}
-            className={`ch-people-row ch-picker-row ${on.has(v.id) ? "ch-picker-on" : ""}`}
-            onClick={() => onToggle(v.ref)}
-          >
-            <AgentIcon kind={v.ref.kind} />
-            <span className="ch-people-name truncate">{v.name}</span>
-            <span className="ch-agent-sub">{v.sub}</span>
-            {on.has(v.id) ? <Check className="w-3.5 h-3.5 text-sol-cyan shrink-0" /> : <Plus className="w-3 h-3 opacity-50 shrink-0" />}
-          </button>
-        ))}
+        {[...pickedViews, ...candidates].map((v, i) => {
+          const isOn = i < pickedViews.length;
+          return (
+            <button
+              type="button"
+              key={v.id}
+              className={`ch-people-row ch-picker-row ${isOn ? "ch-picker-on" : ""}`}
+              aria-pressed={isOn}
+              onClick={() => onToggle(v.ref)}
+            >
+              <AgentIcon kind={v.ref.kind} />
+              <span className="ch-people-name truncate">{v.name}</span>
+              <span className="ch-agent-sub">{v.sub}</span>
+              {isOn ? <Check className="w-3.5 h-3.5 text-sol-cyan shrink-0" /> : <Plus className="w-3 h-3 opacity-50 shrink-0" />}
+            </button>
+          );
+        })}
         {candidates.length === 0 && <div className="ch-picker-empty">{q ? "Nothing matches" : "No roles or sessions to add"}</div>}
       </div>
     </div>
