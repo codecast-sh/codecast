@@ -277,10 +277,14 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
 }
 
 function DecisionNext({ decisionId, step, openSession }: { decisionId: string; step: DecisionStep; openSession?: () => Promise<boolean> }) {
-  // The list's next, else the first decision still waiting in the queue.
+  // Only a decision still waiting on the viewer: the list's next when it waits
+  // (working down a list keeps its order), else the first one in the queue.
+  // The list's order can hold settled rows; those stay for the ‹ › pager.
   const queue = useDecisionQueue();
-  const queued = queue.find((q) => q.decisionId && q.decisionId !== decisionId);
-  const next = step.pos.next ?? (queued ? queued.shortId ?? queued.decisionId ?? null : null);
+  const waiting = queue.filter((q) => q.decisionId && q.decisionId !== decisionId);
+  const listNext = step.pos.next?.toLowerCase();
+  const queued = (listNext && waiting.find((q) => q.shortId?.toLowerCase() === listNext || q.decisionId!.toLowerCase() === listNext)) || waiting[0];
+  const next = queued ? queued.shortId ?? queued.decisionId ?? null : null;
   return (
     // Pinned to the bottom of the page's scroll, so the next step shows where the answer was given.
     <div className="decision-next-bar mt-4 flex items-center gap-2.5 flex-wrap" data-decision-next>

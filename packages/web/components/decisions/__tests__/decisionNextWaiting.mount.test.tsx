@@ -63,6 +63,7 @@ beforeEach(() => {
       // Settled four days ago; the list's next row after d1.
       d2: dec(2, { status: "answered", answer_index: 1, created_at: NOW - 4 * DAY, resolved_at: NOW - 4 * DAY }),
       // Still waiting on the viewer.
+      d3: dec(3),
       d9: dec(9),
     },
   } as any);
@@ -86,6 +87,15 @@ test("Next decision opens the decision still waiting, skipping a settled list ne
   expect(btn!.disabled).toBe(false);
   await act(async () => { btn!.click(); });
   expect(navigated).toEqual(["/decisions/sd-9"]);
+  await unmount();
+}, 30_000);
+
+test("a waiting list neighbour still opens next, so working down a list keeps its order", async () => {
+  publishDecisionOrder(["sd-1", "sd-3", "sd-9"]);
+  queue = [waiting(9), waiting(3)];
+  const { host, unmount } = await mount();
+  await act(async () => { nextButton(host)!.click(); });
+  expect(navigated).toEqual(["/decisions/sd-3"]);
   await unmount();
 }, 30_000);
 
