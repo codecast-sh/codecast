@@ -1,0 +1,100 @@
+// ct-102651: after a person answers a decision, its page's Next decision
+// button must open a decision still waiting on them, never a settled one, and
+// say "No decisions waiting" when nothing waits. The Decisions list the page
+// was opened from publishes an order that can hold answered and resolved rows
+// (the report: sd-5034 answered, Next opened sd-4346, resolved four days
+// earlier, at 1 of 393 with the sidebar badge at 0). The ‹ › pager keeps
+// walking that whole list; only the Next decision button is about waiting.
+import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import React, { act } from "react";
+import { JSDOM } from "jsdom";
+import { replaceGlobals } from "../../../test-helpers/globals";
+import { closeDomWindow } from "../../../test-helpers/domGlobals";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true, url: "https://codecast.sh/decisions/sd-1" });
+const restoreGlobals = replaceGlobals({
+  window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
+  HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, Node: dom.window.Node,
+  KeyboardEvent: dom.window.KeyboardEvent, MouseEvent: dom.window.MouseEvent, Event: dom.window.Event,
+  localStorage: dom.window.localStorage, getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  IS_REACT_ACT_ENVIRONMENT: true, CSS: { escape: (s: string) => s }, MutationObserver: dom.window.MutationObserver,
+  requestAnimationFrame: (f: any) => setTimeout(f, 0), cancelAnimationFrame: clearTimeout,
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IntersectionObserver: class { observe() {} disconnect() {} },
+});
+afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
+
+const navigated: string[] = [];
+mock.module("next/link", () => ({ default: ({ href, children, ...rest }: any) => React.createElement("a", { href, ...rest }, children) }));
+mock.module("next/navigation", () => ({
+  useRouter: () => ({ push: (href: string) => { navigated.push(href); }, replace: (href: string) => { navigated.push(href); } }),
+  useSearchParams: () => new URLSearchParams(), usePathname: () => "/decisions/sd-1", useParams: () => ({}),
+}));
+const convexReact = await import("convex/react");
+mock.module("convex/react", () => ({ ...convexReact, useQuery: () => undefined, useQueries: () => ({}), useMutation: () => async () => undefined, useConvex: () => ({ query: async () => null, mutation: async () => null }) }));
+const noThrow = await import("../../../hooks/useQueryNoThrow");
+mock.module("../../../hooks/useQueryNoThrow", () => ({ ...noThrow, useQueryNoThrow: () => ({ data: undefined }) }));
+
+// The sidebar's queue: what waits on the viewer. The answered decision has left it.
+let queue: any[] = [];
+const realQueue = { ...(await import("../../../hooks/useDecisionQueue")) };
+mock.module("../../../hooks/useDecisionQueue", () => ({ ...realQueue, useDecisionQueue: () => queue }));
+
+const { createRoot } = await import("react-dom/client");
+const { useInboxStore } = await import("../../../store/inboxStore");
+const { publishDecisionOrder } = await import("../../../lib/decisions/decisionSet");
+const { DecisionDocument } = await import("../DecisionDocument");
+const { MemoryRouter } = await import("react-router");
+
+const NOW = Date.now();
+const DAY = 86_400_000;
+const dec = (n: number, over: Record<string, unknown> = {}) => ({
+  _id: `d${n}`, short_id: `sd-${n}`, conversation_id: `c${n}`, session_id: `s${n}`, question: `Question ${n}?`,
+  options: [{ label: `Yes ${n}` }, { label: `No ${n}` }], blocking: true, status: "pending", created_at: NOW - 60_000, ...over,
+});
+const waiting = (n: number) => ({ key: `decide:d${n}`, source: "decide", conversationId: `c${n}`, decisionId: `d${n}`, shortId: `sd-${n}`, question: `Question ${n}?`, options: [], blocking: true, createdAt: NOW - 60_000 });
+
+beforeEach(() => {
+  navigated.length = 0;
+  useInboxStore.setState({
+    currentUser: { _id: "u1", name: "Me" }, tasks: {}, decisionStacks: {}, decisionDetails: {},
+    sessionDecisions: {
+      // Just answered by the viewer.
+      d1: dec(1, { status: "answered", answer_index: 0, resolved_at: NOW - 1_000 }),
+      // Settled four days ago; the list's next row after d1.
+      d2: dec(2, { status: "answered", answer_index: 1, created_at: NOW - 4 * DAY, resolved_at: NOW - 4 * DAY }),
+      // Still waiting on the viewer.
+      d9: dec(9),
+    },
+  } as any);
+  // The Decisions list ("All") the page was opened from: settled rows included.
+  publishDecisionOrder(["sd-1", "sd-2", "sd-9"]);
+});
+
+async function mount() {
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () => { root.render(<MemoryRouter><DecisionDocument id="d1" /></MemoryRouter>); });
+  return { host, unmount: () => act(async () => root.unmount()) };
+}
+const nextButton = (host: Element) => host.querySelector("[data-decision-next-decision]") as HTMLButtonElement | null;
+
+test("Next decision opens the decision still waiting, skipping a settled list neighbour", async () => {
+  queue = [waiting(9)];
+  const { host, unmount } = await mount();
+  const btn = nextButton(host);
+  expect(btn).not.toBeNull();
+  expect(btn!.disabled).toBe(false);
+  await act(async () => { btn!.click(); });
+  expect(navigated).toEqual(["/decisions/sd-9"]);
+  await unmount();
+}, 30_000);
+
+test("with nothing waiting, the button says so instead of opening settled history", async () => {
+  queue = [];
+  const { host, unmount } = await mount();
+  const btn = nextButton(host);
+  expect(btn).not.toBeNull();
+  expect(btn!.textContent).toContain("No decisions waiting");
+  expect(btn!.disabled).toBe(true);
+  await unmount();
+}, 30_000);
