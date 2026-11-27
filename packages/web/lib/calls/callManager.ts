@@ -191,7 +191,9 @@ async function controlJoin(roomKey: string, opts?: { walkieJoin?: boolean; priva
     // Only ever true, never false: the stamp says a conversation started here
     // and nothing takes that back but leaving.
     ...(opts?.walkieJoin || walkieJoinedSeat === roomKey ? { walkie_join: true } : {}),
-    ...(opts?.private ? { private: true } : {}),
+    // Either choice is sent when one was made: absent lets the server pick
+    // the room's default (private for a people room).
+    ...(opts?.private !== undefined ? { private: opts.private } : {}),
     ...(opts?.intent === "deliberate" ? { deliberate: true } : {}),
   });
 }
