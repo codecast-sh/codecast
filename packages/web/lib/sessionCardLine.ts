@@ -76,10 +76,12 @@ function reasonOf(input: CardLineInput): { reason: string | null; reasonTitle?: 
   const { row, status, now } = input;
   const live = input.live ?? {};
   // The person's own move in flight outranks whatever the row last said: the
-  // section re-files it the moment the agent confirms.
+  // section re-files it the moment the agent confirms. A send to a failed agent
+  // is the exception: it will not land, so the failure (and its recovery) is
+  // the reason, not "Sending".
   if (status !== "stashed" && status !== "killed") {
     if (live.restarting) return { reason: "Restarting", reasonTitle: "Kill and restart in flight" };
-    if (live.pendingSend && !input.hosted) return { reason: "Sending", reasonTitle: "Sent; waiting for the agent to confirm delivery" };
+    if (live.pendingSend && !input.hosted && status !== "error") return { reason: "Sending", reasonTitle: "Sent; waiting for the agent to confirm delivery" };
     if (row.subagent_slot === "queued") return { reason: "Queued", reasonTitle: "Waiting for a subagent slot" };
   }
   switch (status) {
