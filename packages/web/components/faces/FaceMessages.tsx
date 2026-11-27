@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { ArrowUpRight, CornerDownRight } from "lucide-react";
 import { dmKeyFor } from "@codecast/shared/chat";
@@ -7,6 +7,7 @@ import { findDmChannelId } from "../../store/chatSlice";
 import { useChannelMessagesSync, useEnsureChatMessage, useThreadSync } from "../../hooks/useChatSync";
 import { useOpenChatPath } from "../../hooks/useOpenDm";
 import { activeTeamIdOf } from "../../lib/activeTeam";
+import { chatDraftKey } from "../../lib/chatDraftKey";
 import { isConvexId } from "../../lib/entityLinks";
 import { useFaceChatRecent, useFaceChatUnreadIds } from "../../lib/chat/faceChat";
 import { timeAgo, viewerHandles, whereOf } from "../../lib/chat/faceChatText";
@@ -151,7 +152,7 @@ export function FaceMessages({
   const elsewhereSig = useInboxStore((s: any) => threadsSig(s.chatMessages, elsewhereIds));
   const unreadIds = useFaceChatUnreadIds(memberId);
   const listRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Where you had read the DM up to when the card opened: lines after it
   // keep their dot while the card is up, even once it marks them read.
@@ -287,8 +288,19 @@ export function FaceMessages({
   // answered here (it would land in the channel): the thread opens instead.
   const replyHere = !(target?.inThread && !target.threadRootId);
 
+  // The box's draft lives where the full chat's composer keeps it for the
+  // same place, so a close keeps it and the full chat opens on it.
+  const draftKey = toDm ? (dmId ? chatDraftKey(dmId) : null) : chatDraftKey(target.channelId, target.threadRootId);
+  /** The full chat's composer reads the draft as it mounts, before the card's
+   *  unmount writes it: leaving writes it first. */
+  const keepDraft = () => {
+    const box = inputRef.current;
+    if (draftKey && box) writeDraft(draftKey, box.value);
+  };
+
   /** A permalink to a reply opens its thread on that line (app/chat/page.tsx). */
   const openRow = (r: Row) => {
+    keepDraft();
     onLeave();
     openChat(`/chat/${r.channelId}?m=${r.id}`);
   };
@@ -297,6 +309,7 @@ export function FaceMessages({
     if (at) return openRow(at);
     const channelId = useInboxStore.getState().openDmChannel([memberId]);
     if (!channelId) return;
+    keepDraft();
     onLeave();
     openChat(`/chat/${channelId}`);
   };
@@ -314,6 +327,7 @@ export function FaceMessages({
       st.sendChatMessage(target.channelId, text, target.threadRootId ? { threadRootId: target.threadRootId } : undefined);
     }
     input.value = "";
+    if (draftKey) writeDraft(draftKey, "");
   };
 
   // A run is one speaker, one place, without a long pause: it sits tight and
@@ -375,21 +389,87 @@ export function FaceMessages({
         </div>
       ) : (
         <div className="fc-reply">
-          <input
-            ref={inputRef}
+          <ReplyBox
+            key={draftKey ?? "new-dm"}
+            draftKey={draftKey}
+            inputRef={inputRef}
             placeholder={toDm ? `Message ${name.split(/\s+/)[0]}…` : `Reply ${replyWhere}…`}
-            aria-label={toDm ? `Message ${name}` : `Reply ${replyWhere}`}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                send();
-              }
-            }}
+            label={toDm ? `Message ${name}` : `Reply ${replyWhere}`}
+            onSend={send}
           />
-          <KeyCap size="xs">↵</KeyCap>
+          <div className="fc-reply-foot">
+            <button type="button" className="fc-reply-open" onClick={openChatAt}>
+              Open in chat <ArrowUpRight className="h-3 w-3" />
+            </button>
+            <KeyCap size="xs">↵</KeyCap>
+          </div>
         </div>
       )}
     </div>
+  );
+}
+
+/** How long typing pauses before the draft is written: the store sees a
+ *  pause, never a keystroke. */
+const DRAFT_PAUSE_MS = 400;
+
+/** Writes the box's text to the place's stored draft, the shape the full
+ *  chat's composer writes (MessageInput's commitDraftText). */
+function writeDraft(key: string, text: string) {
+  const st = useInboxStore.getState();
+  const existing = st.getDraft(key);
+  if ((existing?.draft_message ?? "") === text) return;
+  if (!text && !existing?.draft_image_storage_ids?.length) st.clearDraftFinal(key);
+  else st.setDraft(key, { ...existing, draft_message: text || null });
+}
+
+/** The card's reply box: uncontrolled, so a keystroke renders nothing; it
+ *  grows with its text to a cap (CSS field-sizing), opens on the place's
+ *  draft, writes it after a pause in typing and when the card closes. */
+function ReplyBox({
+  draftKey,
+  inputRef,
+  placeholder,
+  label,
+  onSend,
+}: {
+  draftKey: string | null;
+  inputRef: React.MutableRefObject<HTMLTextAreaElement | null>;
+  placeholder: string;
+  label: string;
+  onSend: () => void;
+}) {
+  const [initial] = useState(() => (draftKey ? String(useInboxStore.getState().getDraft(draftKey)?.draft_message ?? "") : ""));
+  const text = useRef(initial);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flush = () => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    if (draftKey) writeDraft(draftKey, text.current);
+  };
+  useEffect(() => flush, []); // eslint-disable-line react-hooks/exhaustive-deps -- the key remounts the box
+  return (
+    <textarea
+      ref={inputRef}
+      rows={1}
+      defaultValue={initial}
+      placeholder={placeholder}
+      aria-label={label}
+      onInput={(e) => {
+        text.current = e.currentTarget.value;
+        if (timer.current) clearTimeout(timer.current);
+        if (draftKey) timer.current = setTimeout(flush, DRAFT_PAUSE_MS);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          onSend();
+          text.current = e.currentTarget.value;
+          if (timer.current) clearTimeout(timer.current);
+          timer.current = null;
+        }
+      }}
+    />
   );
 }
 

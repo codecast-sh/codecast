@@ -128,3 +128,42 @@ test("the full chat is offered in words on screen, not only as the arrow icon", 
   expect(openChat).toHaveBeenCalled();
   expect(String(openChat.mock.calls[0]?.[0] ?? "")).toStartWith(`/chat/${DM}`);
 });
+
+async function key(el: HTMLTextAreaElement, init: { key: string; shiftKey?: boolean }) {
+  await act(async () => {
+    el.dispatchEvent(new dom.window.KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }));
+  });
+}
+
+test("Enter sends and clears the kept draft; Shift+Enter keeps typing", async () => {
+  seed();
+  useInboxStore.getState().clearDraftFinal(chatDraftKey(DM));
+  const sent: string[] = [];
+  const realSend = useInboxStore.getState().sendChatMessage;
+  useInboxStore.setState({ sendChatMessage: ((_c: string, text: string) => void sent.push(text)) as any } as any);
+  try {
+    await mount();
+    const el = field() as HTMLTextAreaElement;
+    await type(el, "line one");
+    await key(el, { key: "Enter", shiftKey: true });
+    expect(sent).toEqual([]);
+    await key(el, { key: "Enter" });
+    expect(sent).toEqual(["line one"]);
+    expect(el.value).toBe("");
+    await unmount();
+    await mount();
+    expect(field()?.value).toBe("");
+    expect(useInboxStore.getState().getDraft(chatDraftKey(DM))?.draft_message ?? "").toBe("");
+  } finally {
+    useInboxStore.setState({ sendChatMessage: realSend } as any);
+  }
+});
+
+test("opening the full chat writes the box's text to its draft first", async () => {
+  seed();
+  await mount();
+  await type(field()!, "carry this over");
+  const open = Array.from(host!.querySelectorAll<HTMLElement>(".fc-reply button")).find((b) => /chat/i.test(b.textContent ?? ""))!;
+  await act(async () => open.click());
+  expect(useInboxStore.getState().getDraft(chatDraftKey(DM))?.draft_message).toBe("carry this over");
+});

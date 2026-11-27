@@ -161,7 +161,7 @@ describe("a face opens one card", () => {
     expect(card).not.toBeNull();
     expect(card.textContent).toContain("Ann");
     expect(h.all(".face-action-word").map((w) => w.textContent)).toEqual(["Talk", "Huddle"]);
-    expect(h.q<HTMLInputElement>(".fc-reply input")?.placeholder).toBe("Message Ann…");
+    expect(h.q<HTMLTextAreaElement>(".fc-reply textarea")?.placeholder).toBe("Message Ann…");
     await act(async () => {
       circle.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
@@ -222,7 +222,7 @@ describe("a face opens one card", () => {
     await h.click(h.circle(ANN));
     expect(h.q("[data-member-card]")).not.toBeNull();
     expect(h.all(".face-action-word")).toEqual([]);
-    expect(h.q(".fc-reply input")).not.toBeNull();
+    expect(h.q(".fc-reply textarea")).not.toBeNull();
   });
 
   test("the card shows your DMs with them, both sides, and still shows them after it closes and reopens", async () => {
@@ -271,7 +271,7 @@ describe("a face opens one card", () => {
         ["#team", "Deploys no longer re-run the tests"],
         ["#team", "Who owns the desktop build?"],
       ]);
-      expect(h.q<HTMLInputElement>(".fc-reply input")!.placeholder).toBe("Reply in the #team thread…");
+      expect(h.q<HTMLTextAreaElement>(".fc-reply textarea")!.placeholder).toBe("Reply in the #team thread…");
       openedChat.length = 0;
       await h.click(seps[0]);
       expect(openedChat).toEqual([`/chat/${TEAM}?m=t1`]);
@@ -307,7 +307,7 @@ describe("a face opens one card", () => {
         ["me", "nope thats not it"],
         ["them", "will find it"],
       ]);
-      expect(h.q<HTMLInputElement>(".fc-reply input")!.placeholder).toBe("Reply in #team…");
+      expect(h.q<HTMLTextAreaElement>(".fc-reply textarea")!.placeholder).toBe("Reply in #team…");
     } finally {
       off();
       faceChat.__resetFaceChat();

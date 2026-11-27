@@ -330,13 +330,23 @@
 }
 .fc-reply {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
   padding: 0 13px 6px;
 }
-.fc-reply input {
-  flex: 1;
+/* Grows with its text to about six lines, then scrolls; wraps, never scrolls sideways. */
+.fc-reply textarea {
+  display: block;
+  width: 100%;
   min-width: 0;
+  min-height: calc(1.45em + 16px);
+  max-height: calc(6 * 1.45em + 16px);
+  field-sizing: content;
+  resize: none;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
   padding: 7px 10px;
   border: 1px solid var(--sol-border);
   border-radius: 9px;
@@ -360,14 +370,35 @@
   font-size: 12px;
   transition: background 120ms ease, color 120ms ease;
 }
+.fc-reply-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fc-reply-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border-radius: 6px;
+  color: var(--sol-text-muted);
+  font-size: 11px;
+  transition: background 120ms ease, color 120ms ease;
+}
+.fc-reply-open:hover {
+  background: color-mix(in srgb, var(--sol-text) 6%, transparent);
+  color: var(--sol-text);
+}
 .fc-reply-thread:hover {
   background: color-mix(in srgb, var(--sol-text) 6%, transparent);
   color: var(--sol-text);
 }
-.fc-reply input::placeholder {
+.fc-reply textarea::placeholder {
   color: var(--sol-text-dim);
 }
-.fc-reply input:focus {
+.fc-reply textarea:focus {
   border-color: color-mix(in srgb, var(--sol-text) 30%, var(--sol-border));
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--sol-text) 5%, transparent);
 }

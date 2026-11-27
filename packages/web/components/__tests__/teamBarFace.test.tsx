@@ -489,7 +489,7 @@ describe("the one card under a face", () => {
     expect(card.querySelector("img")).toBeNull();
     // Talk and a huddle under the reply box: what you can do, on the card.
     expect(h.all("[data-member-card] .face-action-word").map((w) => w.textContent)).toEqual(["Talk", "Huddle"]);
-    expect(card.querySelector(".fc-reply input")).not.toBeNull();
+    expect(card.querySelector(".fc-reply textarea")).not.toBeNull();
     // The profile door.
     await h.fire(card.querySelector("[data-door]")!, "click");
     expect(nav.pushed).toEqual(["/org/@ann"]);
