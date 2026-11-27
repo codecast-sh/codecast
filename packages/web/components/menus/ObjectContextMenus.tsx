@@ -39,6 +39,9 @@ import {
 import { toast } from "sonner";
 import { CtxItem, CtxHeader, CtxMenuClose, CtxSeparator, CtxSub, CtxSubTrigger, CtxSubContent } from "../ui/context-menu";
 import { useMenuTarget } from "../../lib/hoverTarget";
+import { isInboxSessionView } from "../../lib/inboxRouting";
+import { focusedActionSessionId } from "../../shortcuts/actions";
+import { useTriageActions } from "../triage/useTriageActions";
 import { SessionAccountLine } from "../conversation/SessionAccountLabel";
 import {
   PRIORITY_OPTIONS,
@@ -420,7 +423,6 @@ export function SessionMenuItems({
   onKill,
   onClose,
   onStash,
-  onDefer,
   onRename,
   onPickCharacter,
   extra,
@@ -435,7 +437,6 @@ export function SessionMenuItems({
   onKill?: () => void;
   onClose?: () => void;
   onStash?: () => void;
-  onDefer?: () => void;
   onRename?: () => void;
   /** Opens the character picker for this session (session-characters.md S2). */
   onPickCharacter?: () => void;
@@ -446,6 +447,15 @@ export function SessionMenuItems({
   // the menu.
   const closeMenu = React.useContext(CtxMenuClose);
   useMenuTarget([id], closeMenu ?? undefined, { foreign: !!isForeign });
+  // Defer and Sleeping show their advancing chords (session.deferAdvance,
+  // session.dormantAdvance), so they run the same triage verb the chord does:
+  // stamp the row, then move to the next one when this row is the one being
+  // viewed, and stay put when it is another row (rowVerbTarget's rule).
+  // Read from the location, not usePathname: menus also mount outside a router.
+  const onInboxView = () => isInboxSessionView(window.location.pathname, useInboxStore.getState().currentConversation?.source);
+  const triage = useTriageActions(onInboxView());
+  const parkFromMenu = (verb: "defer" | "dormant") =>
+    triage.park(id, verb, "button", focusedActionSessionId(useInboxStore.getState(), onInboxView()) === id);
   const prefs = identityPrefsNow();
   // The card's row can predate a toggle; the store says what the star shows now.
   const isFavorite = isFavoriteInStore(useInboxStore.getState(), id);
@@ -609,14 +619,14 @@ export function SessionMenuItems({
           <CtxItem
             icon={Clock}
             shortcut="session.deferAdvance"
-            onSelect={onDefer ?? (() => useInboxStore.getState().deferSession(id))}
+            onSelect={() => parkFromMenu("defer")}
           >
             Defer
           </CtxItem>
           <CtxItem
             icon={Moon}
             shortcut="session.dormantAdvance"
-            onSelect={() => animatedSetSessionRest(id, "dormant")}
+            onSelect={() => parkFromMenu("dormant")}
           >
             Sleeping — a machine wakes it
           </CtxItem>

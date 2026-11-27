@@ -54,6 +54,7 @@ beforeEach(() => {
   useInboxStore.setState({
     sessions: { a, b }, conversations: {}, agentTasks: {}, buckets: {}, bucketAssignments: {}, currentUser: { _id: "me" },
     // Needs you, in on-screen order: the person is on "a", "b" is next.
+    sidePanelSessionId: "a",
     visualOrder: () => [a, b],
     deferSession: (id: string) => { calls.push(`defer ${id}`); },
     setCurrentSession: (id: string) => { calls.push(`select ${id}`); },
@@ -78,6 +79,19 @@ describe("the session menu's Defer", () => {
     await press(item!);
     expect(calls).toContain("defer a");
     expect(calls).toContain("select b");
+  });
+
+  test("on a row other than the one being viewed, defers it and leaves the view alone, as the chord does", async () => {
+    await React.act(async () => root.render(
+      <DropdownMenu open>
+        <DropdownMenuTrigger asChild><button type="button">open</button></DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <SessionMenuItems session={useInboxStore.getState().sessions.b!} />
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    ));
+    await press(itemNamed("Defer")!);
+    expect(calls).toEqual(["defer b"]);
   });
 
   test("the sidebar does not hand the menu the bare, non-advancing deferSession", () => {

@@ -3136,7 +3136,6 @@ function SessionListPanelImpl({
                   onCardContextMenu={handleCardContextMenu}
                   onPickCharacter={handlePickCharacter}
                   onClose={handleAnimatedClose}
-                  onDefer={s.deferSession}
                   onPin={s.pinSession}
                   variant={sectionVariant || "default"}
                   sectionStatus={INBOX_SECTION_DECLARED_STATUS[key]}
@@ -3595,7 +3594,6 @@ function SessionListPanelImpl({
                   onCardContextMenu={handleCardContextMenu}
                   onPickCharacter={handlePickCharacter}
                   onClose={handleAnimatedClose}
-                  onDefer={s.deferSession}
                   onPin={s.pinSession}
                   forkColorKey={forkColorKeyOf(session)}
                   sessionLabel={labelByConv[session._id] ?? null}
