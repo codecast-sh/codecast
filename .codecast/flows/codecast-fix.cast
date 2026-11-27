@@ -1,0 +1,6 @@
+// Codecast's live flow (sd-3248, 2026-11-14): the Standard line as it ships,
+// under its own name so the team can make it live. It changes no station;
+// extending keeps it on the shipped line as that line improves.
+digraph codecast_fix {
+  graph [extends="line", label="Codecast fix"]
+}
