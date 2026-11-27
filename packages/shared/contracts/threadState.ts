@@ -323,3 +323,39 @@ export function clearedThreadStateFields(): ReturnType<typeof answeredThreadStat
 } {
   return { ...answeredThreadStateFields(), thread_state_result: undefined, thread_state_result_at: undefined };
 }
+
+/** A transcript row as the anchor resolver reads it. */
+export interface ThreadStateAnchorMessage {
+  _id: string;
+  role?: string | null;
+  timestamp?: number | null;
+  content?: string | null;
+}
+
+/**
+ * The agent message a blocked state's ask points into: the latest assistant
+ * message with text that existed when the state was written, so "answer the 5
+ * questions in the thread" can open the thread at those questions. The loaded
+ * rows locate that moment by the written count when they hold the whole
+ * thread, else by the state's timestamp; newer messages never move it. Null
+ * when the state locates no moment (no count or no timestamp: written before
+ * those fields) or no assistant message precedes it, and the caller opens the
+ * conversation as it always has.
+ */
+export function threadStateAskAnchor(
+  fields: ThreadStateFields | null | undefined,
+  messages: readonly ThreadStateAnchorMessage[] | null | undefined,
+  liveMessageCount: number,
+): ThreadStateAnchorMessage | null {
+  const count = fields?.thread_state_msg_count ?? null;
+  const at = fields?.thread_state_at ?? null;
+  if (count == null || at == null || !messages?.length) return null;
+  const before = messages.length >= liveMessageCount
+    ? messages.slice(0, count)
+    : messages.filter((m) => m.timestamp != null && m.timestamp <= at);
+  for (let i = before.length - 1; i >= 0; i--) {
+    const m = before[i];
+    if (m.role === "assistant" && m.content?.trim()) return m;
+  }
+  return null;
+}

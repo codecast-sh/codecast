@@ -49,6 +49,7 @@ import { useSubagentLines } from '@/hooks/useSubagentLines';
 import { flatAllItems, sectionItems, type InboxListItem } from '@/lib/inboxListItems';
 import { movedWeight } from '@codecast/web/lib/railActivity';
 import { useDormantSplit } from '@/hooks/useDormantSplit';
+import { rowOpenMessageId } from '@/lib/inboxRowOpen';
 
 // A thrown Convex query error (e.g. searchConversations timing out on a
 // multi-word query) must cost the user the RESULTS LIST, not the whole inbox —
@@ -119,6 +120,12 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     if (onOpenSession) onOpenSession(conversationId, messageId);
     else router.push(`/session/${conversationId}${messageId ? `?message=${messageId}` : ''}`);
   }, [onOpenSession, router]);
+  // A Needs-you row whose pinned ask points into the thread opens the native
+  // screen at the agent message holding the questions (rowOpenMessageId), the
+  // same message web's inbox card jumps to.
+  const openRow = useCallback((conversationId: string) => {
+    openSession(conversationId, rowOpenMessageId(useInboxStore.getState(), conversationId, Date.now()));
+  }, [openSession]);
 
   // The rows as the shared chokepoint places them (hooks/useInboxPlacement):
   // the same computation the slide-out panel's counts and web run. The body
@@ -373,7 +380,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       session={s as SessionData}
       isUnread={!!unreadByConv[s._id]}
       selected={currentId === s._id}
-      onPress={openSession}
+      onPress={openRow}
       onClose={handleClose}
       onLongPress={handleSessionLongPress as (session: SessionData) => void}
       roleSessions={roleSessionsByLead.get(s._id)}
@@ -392,7 +399,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     return s._id === heldKillId
       ? <RNView key={s._id} style={styles.heldKill} pointerEvents="none">{row}</RNView>
       : row;
-  }, [openSession, currentId, handleClose, handleSessionLongPress, openRole, rowMinute, reviveByConv, unreadByConv, roleSessionsByLead, heldKillId, placed, pendingSendIds, priorityView, subagentLinesByParent, statusLens, dormantSplit]);
+  }, [openRow, currentId, handleClose, handleSessionLongPress, openRole, rowMinute, reviveByConv, unreadByConv, roleSessionsByLead, heldKillId, placed, pendingSendIds, priorityView, subagentLinesByParent, statusLens, dormantSplit]);
 
   // Collapsible section — collapse state lives in the shared store's
   // collapsedSections. Grouped-view sections keep their historical label keys;

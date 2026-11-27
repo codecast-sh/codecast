@@ -12,10 +12,13 @@ import {
   threadStateHeadline,
   threadStateCardLine,
   threadStateRows,
+  threadStateAskRow,
+  threadStateAskAnchor,
   parseThreadStateStatus,
   THREAD_STATE_AGING_MSGS,
   THREAD_STATE_STATUS_LABEL,
   type ThreadStateFields,
+  type ThreadStateAnchorMessage,
   type ThreadStateFreshness,
   type ThreadStateRow,
   type ThreadStateStatus,
@@ -192,4 +195,24 @@ export function threadStateView(
     provenance: parts.join(" · "),
     stamp: stamp.join(" · "),
   };
+}
+
+/**
+ * Where a press on a Needs-you row should open the thread: the agent message
+ * holding what the pinned ask sends the person to answer ("answer the 5
+ * questions in the thread"), so they land on the questions instead of
+ * searching a long reply for them. Only a viewable blocked state with an ask
+ * line has one; null opens the conversation as it always has. Web's inbox card
+ * and the phone's inbox row both read it, so they land on the same message.
+ */
+export function threadStateAskTarget(
+  fields: (ThreadStateFields & { message_count?: number | null }) | null | undefined,
+  messages: readonly ThreadStateAnchorMessage[] | null | undefined,
+  now: number,
+  placed?: ThreadStateStatus | null,
+): ThreadStateAnchorMessage | null {
+  const live = fields?.message_count ?? 0;
+  const view = threadStateView(fields, live, now, placed);
+  if (view?.status !== "blocked" || !threadStateAskRow(view.rows)) return null;
+  return threadStateAskAnchor(fields, messages, live);
 }

@@ -8,7 +8,7 @@ import { withSafetyBlock, isHostedAgentType } from "@codecast/shared/contracts";
 import { hostedStopOf } from "../../lib/hostedNotice";
 import { imageBytes } from "../../lib/imageByteCache";
 import { compressImage } from "../../lib/compressImage";
-import { threadStateView } from "../../lib/threadState";
+import { threadStateAskTarget, threadStateView } from "../../lib/threadState";
 import { sessionIdleAt, sessionLiveAt } from "../../lib/liveness";
 import { sessionPanePath, startPaneDrag } from "../../lib/stage";
 import { identityPrefsOf, identityRowOf, identitySig, roleLookingAfter } from "../../lib/sessionIdentity";
@@ -113,6 +113,18 @@ const openComments = (id: string) => {
   const st = useInboxStore.getState();
   st.requestNavigate(id, { source: "gesture" });
   st.setCommentRailOpen(true);
+};
+// A Needs-you row whose pinned ask points into the thread ("answer the 5
+// questions in the thread") opens the thread at the agent message holding
+// them, not at its tail: after the row's own open, a plain press moves the
+// view to that message (threadStateAskTarget). No target leaves the open
+// exactly as it was; a modified press (select, open in a tab or pane) is the
+// open's own business.
+const scrollToStateAsk = (session: InboxSession, e: React.MouseEvent | undefined, placed: SessionCardProps["sectionStatus"]) => {
+  if (e && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return;
+  const st = useInboxStore.getState();
+  const target = threadStateAskTarget(session, st.messages[session._id] as any[], Date.now(), placed);
+  if (target) st.requestNavigate(session._id, { scrollToMessageId: target._id, scrollToMessageTimestamp: target.timestamp ?? null, source: "gesture" });
 };
 const toggleSelect = (id: string) => useInboxSelection.getState().toggle(id);
 const paneDragStart = (sessionId: string) => (e: React.DragEvent, title: string) =>
@@ -371,6 +383,11 @@ export const SessionCard = memo(function SessionCard({
   );
   const handlePaneDragStart = useMemo(() => paneDragStart(cardId), [cardId]);
   const selecting = useInboxSelection((sel) => sel.ids.length > 0);
+  const { onSelect, sectionStatus } = rest;
+  const handleSelect = useCallback((s: InboxSession, e?: React.MouseEvent) => {
+    onSelect(s, e);
+    scrollToStateAsk(s, e, sectionStatus);
+  }, [onSelect, sectionStatus]);
 
   // A hosted draft (nothing sent yet) is something the person started, not
   // news: it never takes the unread weight, and it is named from what they
@@ -426,6 +443,7 @@ export const SessionCard = memo(function SessionCard({
       placeDevice={placeDevice}
       thumbSrc={thumbSrc}
       selecting={selecting}
+      onSelect={handleSelect}
       onToggleSelect={toggleSelect}
       onPin={handlePin}
       onNavigateToSession={onNavigateToSession}

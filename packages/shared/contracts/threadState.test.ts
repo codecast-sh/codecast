@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import {
   threadStateResult,
+  threadStateAskAnchor,
   normalizeThreadState,
   threadStateProseCut,
   threadStateHeadline,
@@ -302,5 +303,34 @@ describe("threadStateResult", () => {
   test("a block whose strings hold fences, closed on the json's last line, is read whole (ct-59945)", () => {
     const report = JSON.stringify({ outcome: "proposed", proposal_md: "## Fix\n\n```ts\nconst a = 1;\n```\n" }, null, 1);
     expect(JSON.parse(threadStateResult(`Proposed.\n\n\`\`\`json\n${report}\`\`\``)!)).toMatchObject({ outcome: "proposed" });
+  });
+});
+
+describe("threadStateAskAnchor", () => {
+  const AT = 1_000_000;
+  const m = (id: string, role: string, timestamp: number, content = "text") => ({ _id: id, role, timestamp, content });
+  const thread = [
+    m("u0", "user", AT - 500),
+    m("a1", "assistant", AT - 400, "the questions"),
+    m("a2", "assistant", AT - 300, ""), // a tool-only turn: nothing to read
+    m("u3", "user", AT + 100),
+    m("a4", "assistant", AT + 200, "later reply"),
+  ];
+  const fields = { thread_state: "x\nYou: answer", thread_state_at: AT, thread_state_msg_count: 3 };
+
+  test("the latest agent message with text written before the state, not a newer one", () => {
+    expect(threadStateAskAnchor(fields, thread, thread.length)?._id).toBe("a1");
+  });
+
+  test("a partly loaded thread locates the moment by the state's timestamp", () => {
+    expect(threadStateAskAnchor(fields, thread.slice(1), thread.length)?._id).toBe("a1");
+  });
+
+  test("no anchor without the locating fields or an agent message before them", () => {
+    expect(threadStateAskAnchor({ ...fields, thread_state_msg_count: null }, thread, thread.length)).toBeNull();
+    expect(threadStateAskAnchor({ ...fields, thread_state_at: null }, thread, thread.length)).toBeNull();
+    expect(threadStateAskAnchor({ ...fields, thread_state_msg_count: 1 }, thread, thread.length)).toBeNull();
+    expect(threadStateAskAnchor(fields, [], 0)).toBeNull();
+    expect(threadStateAskAnchor(fields, undefined, 5)).toBeNull();
   });
 });
