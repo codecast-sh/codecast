@@ -190,6 +190,9 @@ export const MAX_BUFFER_CHARS = 64 * 1024 * 1024;
 export class BufferCache {
   private buffers = new Map<string, CodeBuffer>();
   private clock = 0;
+  /** A buffer left the cache (closed or evicted): whatever else holds its
+   *  text for it can let go (fileSync drops the vault store's copy). */
+  onDrop: ((buffer: CodeBuffer) => void) | null = null;
 
   constructor(
     private readonly limit = MAX_CLEAN_BUFFERS,
@@ -245,8 +248,13 @@ export class BufferCache {
     buffer.lastUsed = ++this.clock;
   }
 
-  close(key: string): void {
+  /** `keepText`: what else holds this path's text stays (a file renamed onto
+   *  the path brought it, and the next buffer opens from it). */
+  close(key: string, opts?: { keepText?: boolean }): void {
+    const buffer = this.buffers.get(key);
+    if (!buffer) return;
     this.buffers.delete(key);
+    if (!opts?.keepText) this.onDrop?.(buffer);
   }
 
   /** Drop clean, off-screen buffers, oldest first, until both limits hold
@@ -264,6 +272,7 @@ export class BufferCache {
     for (const b of candidates) {
       if (count <= this.limit && chars <= this.charLimit) break;
       this.buffers.delete(b.key);
+      this.onDrop?.(b);
       count--;
       chars -= size(b);
     }
