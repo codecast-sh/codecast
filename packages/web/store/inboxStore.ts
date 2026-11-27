@@ -6488,11 +6488,18 @@ export function computeVisualOrder(state: Parameters<typeof visualOrderOf>[0], o
 }
 
 // Advance past a removed set: the first session below the current one in the
-// on-screen order, wrapping to the top when the current row was last.
-function nextSessionPastRemoved(ordered: InboxSession[], currentId: string, removed: ReadonlySet<string>): InboxSession | undefined {
+// on-screen order, wrapping to the top when the current row was last. A
+// Sleeping row never asks for the person's eyes, so it is landed on only when
+// nothing else is left (ct-102411: closing the last Done row opened one).
+function nextSessionPastRemoved(state: Parameters<typeof computeVisualOrder>[0], currentId: string, removed: ReadonlySet<string>): InboxSession | undefined {
+  const ordered = computeVisualOrder(state);
+  const sleeping = new Set(placeInboxRows(state as PlaceInboxState, { focusedId: state.currentSessionId ?? null }).dormant.map((s) => s._id));
   const idx = ordered.findIndex((s) => s._id === currentId);
-  return ordered.slice(idx + 1).find((s) => !removed.has(s._id))
-    ?? ordered.find((s) => !removed.has(s._id));
+  const after = ordered.slice(idx + 1);
+  const before = ordered.slice(0, Math.max(idx, 0));
+  const pick = (ok: (s: InboxSession) => boolean) => after.find(ok) ?? before.find(ok);
+  const open = (s: InboxSession) => !removed.has(s._id);
+  return pick((s) => open(s) && !sleeping.has(s._id)) ?? pick(open);
 }
 
 // Quick-create pre-warms a server conversation (and a daemon agent) per summon;
@@ -9801,7 +9808,7 @@ function releaseCloseAdoptionsInDraft(draft: any, leadId: string) {
 // mode, same as j/k), not the default grouped layout's order.
 function sessionPastRemoved(draft: any, removedIds: string[]): string | null {
   if (!draft.currentSessionId || !removedIds.includes(draft.currentSessionId)) return draft.currentSessionId;
-  const next = nextSessionPastRemoved(computeVisualOrder(draft), draft.currentSessionId, new Set(removedIds));
+  const next = nextSessionPastRemoved(draft, draft.currentSessionId, new Set(removedIds));
   return next?._id ?? null;
 }
 
@@ -12288,7 +12295,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
 
   snoozeSession: action(function (this: Draft, id: string, until: number) {
     const ids = [id, ...Object.values(this.sessions).filter((row) => nestParentIdOf(row) === id).map((row) => row._id)];
-    const next = nextSessionPastRemoved(computeVisualOrder(this), id, new Set(ids));
+    const next = nextSessionPastRemoved(this, id, new Set(ids));
     if (!setSessionSnoozeInDraft(this, id, until)) return;
     for (const sid of ids.slice(1)) setSessionSnoozeInDraft(this, sid, until);
     if (ids.includes(this.currentSessionId ?? "")) {
@@ -14245,7 +14252,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   markKilling: action(function (this: Draft, id: string) {
     let newSessionId = this.currentSessionId;
     if (this.currentSessionId === id) {
-      const next = nextSessionPastRemoved(computeVisualOrder(this), id, new Set([id]));
+      const next = nextSessionPastRemoved(this, id, new Set([id]));
       newSessionId = next?._id ?? null;
     }
     delete this.sessions[id];
