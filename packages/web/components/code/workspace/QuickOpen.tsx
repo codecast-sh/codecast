@@ -63,6 +63,10 @@ export const QuickOpen = memo(function QuickOpen({ vaultId, initialQuery = "", r
   const results = useMemo(() => rankFiles(targets, parsed.text, recent), [targets, parsed.text, recent]);
   const at = parsed.line ? (parsed.column ? `${parsed.line}:${parsed.column}` : `${parsed.line}`) : undefined;
   const gotoOnly = !parsed.text && !!parsed.line;
+  // A path the scan does not list (ignored, generated, past the cap) still
+  // opens by name: the file view asks the daemon for it.
+  const typedPath = parsed.text.replace(/^\.\//, "");
+  const openTyped = results.length === 0 && typedPath.includes("/") && !typedPath.startsWith("/") ? typedPath : null;
 
   useWatchEffect(() => {
     requestAnimationFrame(() => inputRef.current?.select());
@@ -73,6 +77,7 @@ export const QuickOpen = memo(function QuickOpen({ vaultId, initialQuery = "", r
 
   const activate = (i: number, split: boolean) => {
     if (gotoOnly) return onGotoLine(at!);
+    if (openTyped) return onOpen(openTyped, at, split);
     const r = results[i];
     if (r) onOpen(r.target.path, at, split);
   };
@@ -159,7 +164,23 @@ export const QuickOpen = memo(function QuickOpen({ vaultId, initialQuery = "", r
               );
             })
           )}
-          {!gotoOnly && results.length === 0 && <div className="px-4 py-5 text-center text-meta text-sol-text-dim">No matching files</div>}
+          {openTyped ? (
+            <button
+              type="button"
+              data-row={0}
+              onClick={(e) => activate(0, e.metaKey || e.ctrlKey)}
+              className="flex w-full items-center gap-2.5 bg-sol-bg-highlight px-4 py-1 text-left text-[13px] text-sol-text"
+            >
+              <File className="h-3.5 w-3.5 shrink-0 opacity-50" />
+              <span className="shrink-0 text-sol-text-dim">Open</span>
+              <span className="min-w-0 truncate">{openTyped}</span>
+              <span className="ml-auto">
+                <KeyCap size="xs">↵</KeyCap>
+              </span>
+            </button>
+          ) : (
+            !gotoOnly && results.length === 0 && <div className="px-4 py-3 text-center text-meta text-sol-text-dim">No match</div>
+          )}
         </div>
         <div className="flex items-center gap-4 border-t border-sol-border/30 px-4 py-1.5 text-meta text-sol-text-dim">
           <span className="flex items-center gap-1">
