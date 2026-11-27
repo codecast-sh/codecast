@@ -80,6 +80,7 @@ import { RoleFailoverBanner } from '@/components/org/RoleFailoverBanner';
 import { useSessionHuddle } from '@/components/calls/SessionHuddleButton';
 import { RenameSessionSheet } from '@/components/session/RenameSessionSheet';
 import { appAlert, showActionSheet, type SheetItem } from '@/lib/popups';
+import { mutePatch, NOTIFY_LEVELS, useSessionNotify } from '@codecast/web/lib/sessionNotify';
 import { MessageIdentity } from '@codecast/web/lib/conversationBlockContexts';
 import { MessageLongPressContext, OutsideMessage, useMessageLongPress, type BlockCopy } from '@/components/MessageLongPress';
 import { openSelectText } from '@/components/SelectTextSheet';
@@ -1083,7 +1084,7 @@ function SessionMessageBlock({ from, name, body, timestamp, variant, intent }: {
         {hasRealSender ? (
           // Resolves the sender's title server-side and taps through to the
           // session — same as web's EntityIdPill in this header.
-          <EntityPill shortId={from} />
+          <EntityPill shortId={from} label={name} numberOfLines={1} />
         ) : (
           <RNView style={[styles.sessionMessageBadge, isAgentReport && { borderColor: accent + '4d', backgroundColor: accent + '1a' }]}>
             <RNText style={[styles.sessionMessageBadgeText, isAgentReport && { color: accent }]}>{(isAgentReport ? from : name) || 'codecast'}</RNText>
@@ -3331,6 +3332,33 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const setPrivacy = useInboxStore((s) => s.setPrivacy);
   const setTeamVisibility = useInboxStore((s) => s.setTeamVisibility);
 
+  // How loudly this session reaches the person, and the broader mutes that
+  // cover it: the same reader and writes as the web's Notifications menu.
+  const notify = useSessionNotify((conversation as any) ?? { _id: String(id) });
+  const notifyValue = notify.level === 'default'
+    ? (notify.broad ? 'Muted' : undefined)
+    : NOTIFY_LEVELS.find((l) => l.key === notify.level)?.label;
+  const handleNotifyMenu = useCallback(() => {
+    const store = useInboxStore.getState();
+    const convId = String(conversation?._id ?? id);
+    const items: SheetItem[] = NOTIFY_LEVELS.map((l) => ({
+      label: l.label,
+      detail: l.key === 'default' && notify.broad ? 'Muted by a project, folder or teammate mute' : undefined,
+      selected: notify.level === l.key,
+      onPress: () => store.setSessionNotify(convId, l.key),
+    }));
+    const scope = (key: 'project' | 'folder' | 'teammate', label: string, muted: boolean) => ({
+      label,
+      detail: muted ? 'Muted. Tap to unmute' : 'Mute everything from here',
+      selected: muted,
+      onPress: () => store.updateNotificationSettings(mutePatch(notify, key, !muted)),
+    });
+    if (notify.project) items.push(scope('project', `Project ${notify.project.title}`, notify.project.muted));
+    if (notify.folder) items.push(scope('folder', `Folder ${notify.folder.name}`, notify.folder.muted));
+    if (notify.teammate) items.push(scope('teammate', notify.teammate.name, notify.teammate.muted));
+    showActionSheet('Notifications', items);
+  }, [conversation?._id, id, notify]);
+
   const handleToggleFavorite = useCallback(() => {
     if (!id) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -3919,6 +3947,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     [
       { key: 'rename', label: 'Rename', icon: 'edit-3', onPress: () => setRenameVisible(true) },
       { key: 'favorite', label: 'Favorite', icon: 'star', on: !!conversation?.is_favorite, onPress: handleToggleFavorite },
+      ...(notify.me ? [{ key: 'notify', label: 'Notifications', icon: (notifyValue === 'Muted' ? 'bell-off' : 'bell') as 'bell', value: notifyValue, onPress: handleNotifyMenu }] : []),
       ...(moveVerbs.includes('switch') ? [{ key: 'switch', label: 'Switch agent', icon: 'repeat' as const, value: conversation ? agentDisplayName(conversation.agent_type) : undefined, onPress: () => pickAgentFor('switch') }] : []),
       ...(moveVerbs.includes('fork') && isRealConversation ? [{ key: 'fork', label: 'Fork as…', icon: 'git-branch' as const, onPress: () => pickAgentFor('fork') }] : []),
     ],
@@ -4517,9 +4546,23 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
               maxFontSizeMultiplier={CHROME_FONT_CAP}
             />
           </Pressable>
-          {/* The prompt list, More, and the compose pencil that starts the
-              next session from here. Huddle, images and the board live in
-              More, where a live huddle is listed first. */}
+          {/* The session's images, the prompt list, More, and the compose
+              pencil that starts the next session from here. Images stay
+              pinned here (magenta, as on web) so the gallery is reachable
+              while the metadata strip is collapsed; huddle and the board
+              live in More, where a live huddle is listed first. */}
+          {allSessionImages.length > 0 && (
+            <TouchableOpacity
+              onPress={openGalleryAtNewest}
+              style={styles.headerIconBtn}
+              hitSlop={{ top: 12, bottom: 12, left: 4, right: 4 }}
+              activeOpacity={0.6}
+              accessibilityRole="button"
+              accessibilityLabel={`${allSessionImages.length} images, open the gallery`}
+            >
+              <Feather name="image" size={17} color={Theme.magenta} />
+            </TouchableOpacity>
+          )}
           {navigatorRows.length > 0 && (
             <MessageListButton count={promptCount} onPress={openNavigatorSheet} />
           )}
@@ -4557,18 +4600,6 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                     <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.metaChipText, codeFont]} numberOfLines={1}>{sessionProject}</RNText>
                   </RNView>
                 ) : null}
-                {allSessionImages.length > 0 && (
-                  <Pressable
-                    onPress={openGalleryAtNewest}
-                    style={styles.metaChip}
-                    hitSlop={6}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${allSessionImages.length} images, open the gallery`}
-                  >
-                    <FontAwesome name="image" size={10} color={Theme.magenta} />
-                    <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.metaChipText}>{allSessionImages.length}</RNText>
-                  </Pressable>
-                )}
                 <SessionPagesChip conversationId={isConvexId(conversation._id) ? String(conversation._id) : null} />
                 {!hosted ? (
                   <ModelSwitcherChip
@@ -6336,6 +6367,7 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     marginBottom: 4,
   },
   sessionMessageLabel: {
+    flexShrink: 0,
     fontSize: 10,
     fontWeight: '600',
     textTransform: 'uppercase',
@@ -6361,6 +6393,7 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     flex: 1,
   },
   sessionMessageTime: {
+    flexShrink: 0,
     fontSize: 10,
     color: Theme.textDim,
     marginLeft: 'auto',
