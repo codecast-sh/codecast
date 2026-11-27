@@ -77,13 +77,12 @@ test("the Priorities legend lists what the list draws without its word, Prioriti
     const ids = groups.flatMap((g) => g.rows.map((row) => row.def.id));
     expect(ids).toEqual(expect.arrayContaining([
       "priority.new_session", "priority.ten_days", "priority.task_loading",
-      "session.needs_you", "session.working",
       "task.in_progress", "inbox.flow",
     ]));
+    // A milestone's state mark carries its word on the line (ct-102652), so the legend leaves it out.
+    expect(ids).not.toContain("session.needs_you");
+    expect(ids).not.toContain("session.working");
     const rows = groups.flatMap((g) => g.rows);
-    // The milestone's bordered Needs you is a picture of session.needs_you, on the same row as the bare glyph.
-    const needs = rows.find((row) => row.def.id === "session.needs_you")!;
-    expect(needs.glyphs.some((g) => g.seen.markup.includes("border-sol-yellow"))).toBe(true);
     // Two milestones' New session buttons are one glyph: the mark is the button's face, never its link (which differs by href).
     expect(rows.find((row) => row.def.id === "priority.new_session")!.glyphs).toHaveLength(1);
     expect(b.querySelectorAll('[data-mark="priority.new_session"]')).toHaveLength(2);

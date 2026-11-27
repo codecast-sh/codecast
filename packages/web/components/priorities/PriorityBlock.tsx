@@ -325,7 +325,7 @@ function MilestoneRow({ model, m, layout, now, lookups, defaultOpen = false }: {
           open && "bg-sol-bg-alt/60",
         )}
       >
-        <MilestoneStateMark row={row} m={m} />
+        <MilestoneStateMark row={row} m={m} labeled />
         {/* A phone keeps the title's width: its marks go on a line of their own under it. */}
         <span className={cn("flex min-w-0 flex-1", wide ? "items-center gap-2" : "flex-col items-start")}>
           <span className={cn("flex min-w-0 items-center gap-1", renaming && "w-full")}>

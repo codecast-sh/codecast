@@ -345,10 +345,11 @@ test("a teammate's priorities follow the viewer's own under their name; each per
   try {
     await act(async () => { (page2.container.querySelector("[data-past-toggle]") as HTMLElement).click(); });
     expect(states(block(page2.container, "pri-21"))).toEqual({ s1: "none" });
-    // No mark at all: the box column stays, empty.
+    // No mark and no word at all: the box and word columns stay, empty.
     const box = block(page2.container, "pri-21").querySelector('[data-milestone="s1"] [data-state="none"]')!;
-    expect(box.childElementCount).toBe(0);
-    expect(box.className).toContain("size-6");
+    expect(box.textContent).toBe("");
+    expect(box.querySelector("[data-mark]")).toBeNull();
+    expect(box.firstElementChild!.className).toContain("size-6");
   } finally {
     await page2.unmount();
   }

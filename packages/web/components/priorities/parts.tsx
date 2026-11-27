@@ -20,7 +20,7 @@ import { dayDate } from "../../lib/priorityBreakdown";
 import { deployPillState } from "../../lib/deploys/deployPill";
 import { deployMarkId } from "../../lib/marks/work";
 import { MILESTONE_STATE_WORD, TOUCH_AREA, type MilestoneModel } from "../../lib/priorityList";
-import type { SessionStatus } from "../../lib/sessionStatus";
+import { SESSION_STATUS, type SessionStatus } from "../../lib/sessionStatus";
 import { cn } from "../../lib/utils";
 import { useTrackedStore } from "../../store/inboxStore";
 import { stableRefId } from "../../store/wakeSig";
@@ -143,18 +143,20 @@ const BOX = "flex size-6 shrink-0 items-center justify-center";
  * you (session.needs_you), drawn as the milestone's action. `href`: the
  * session to answer; without one it is the mark alone.
  */
-export function NeedsYouMark({ href, label }: { href?: string; label?: string }) {
+export function NeedsYouMark({ href, label, labeled }: { href?: string; label?: string; labeled?: boolean }) {
   // The mark is the box alone, never the link around it, so every milestone's is one glyph in the legend.
   const box = (
-    <Mark id="session.needs_you">
+    <Mark id="session.needs_you" labeled={labeled}>
       <span className={cn(BOX, "rounded-control border border-sol-yellow/70 bg-sol-yellow/15 shadow-sm group-hover/needs:bg-sol-yellow/25")}>
         {/* The glyph inside is named by the box around it. */}
-        <SessionStatusMark status="needs_you" size={13} quiet />
+        <SessionStatusMark status="needs_you" size={13} quiet labeled={labeled} />
       </span>
     </Mark>
   );
-  if (!href) return box;
-  return <Link href={href} onClick={stop} data-state-action="needs_you" aria-label={label} className={cn("group/needs flex rounded-control outline-none focus-visible:ring-2 focus-visible:ring-sol-text-dim/60", TOUCH_AREA)}>{box}</Link>;
+  // Labeled: the word is part of the link, so the whole "Needs you" opens the session.
+  const face = labeled ? <>{box}<StateWord kind="needs_you" /></> : box;
+  if (!href) return labeled ? <span className="flex items-center gap-1.5">{face}</span> : box;
+  return <Link href={href} onClick={stop} data-state-action="needs_you" aria-label={label} className={cn("group/needs flex items-center gap-1.5 rounded-control outline-none focus-visible:ring-2 focus-visible:ring-sol-text-dim/60", TOUCH_AREA)}>{face}</Link>;
 }
 
 /**
@@ -194,8 +196,28 @@ export function NewSessionMark({ href }: { href: string }) {
   );
 }
 
-/** A quiet state as its mark alone: working, sleeping, idle, done. */
-function QuietMark({ kind }: { kind: keyof typeof QUIET_MARK }) {
+/**
+ * A milestone state's word, in its session colour, in a column of one width so
+ * the titles after it line up whatever the state.
+ */
+function StateWord({ kind }: { kind?: Exclude<MilestoneStateKind, "none" | "start"> }) {
+  return (
+    <span data-state-word={kind} className={cn("w-[4.75rem] shrink-0 truncate text-left text-meta", kind && SESSION_STATUS[kind === "needs_you" ? "needs_you" : QUIET_MARK[kind]].text)}>
+      {kind && MILESTONE_STATE_WORD[kind]}
+    </span>
+  );
+}
+
+/** A quiet state: working, sleeping, idle, done. Unlabeled, its mark alone, named for a screen reader. */
+function QuietMark({ kind, labeled }: { kind: keyof typeof QUIET_MARK; labeled?: boolean }) {
+  if (labeled) {
+    return (
+      <span data-state={kind} className="flex shrink-0 items-center gap-1.5">
+        <span className={BOX}><SessionStatusMark status={QUIET_MARK[kind]} size={13} labeled /></span>
+        <StateWord kind={kind} />
+      </span>
+    );
+  }
   return (
     <span data-state={kind} role="img" aria-label={MILESTONE_STATE_WORD[kind]} className={BOX}>
       <SessionStatusMark status={QUIET_MARK[kind]} size={13} />
@@ -203,14 +225,19 @@ function QuietMark({ kind }: { kind: keyof typeof QUIET_MARK }) {
   );
 }
 
-/** A milestone's state in its line's first column (lib/priorityList MilestoneModel.state). */
-export function MilestoneStateMark({ row, m }: { row: Pick<PriorityRow, "short_id" | "plan">; m: Pick<MilestoneModel, "state" | "step" | "plan" | "tasks"> }) {
+/**
+ * A milestone's state in its line's first column (lib/priorityList MilestoneModel.state).
+ * `labeled`: its word sits beside the mark (the Priorities list), so it reads
+ * without the legend; New session keeps its pen alone, and every state keeps
+ * the word's column so titles line up.
+ */
+export function MilestoneStateMark({ row, m, labeled }: { row: Pick<PriorityRow, "short_id" | "plan">; m: Pick<MilestoneModel, "state" | "step" | "plan" | "tasks">; labeled?: boolean }) {
   const { kind, session } = m.state;
-  if (kind === "needs_you") return <span data-state="needs_you" className="flex"><NeedsYouMark href={session?.href} label={`Needs you: ${session?.title || "open the session"}`} /></span>;
-  if (kind === "start") return <span data-state="start" className="flex"><StartMark row={row} m={m} /></span>;
+  if (kind === "needs_you") return <span data-state="needs_you" className="flex shrink-0"><NeedsYouMark href={session?.href} label={`Needs you: ${session?.title || "open the session"}`} labeled={labeled} /></span>;
+  if (kind === "start") return <span data-state="start" className="flex shrink-0 items-center gap-1.5"><StartMark row={row} m={m} />{labeled && <StateWord />}</span>;
   // Nobody on it, and nothing to start (a past priority): no mark, the column kept.
-  if (kind === "none") return <span data-state="none" className={BOX} />;
-  return <QuietMark kind={kind} />;
+  if (kind === "none") return <span data-state="none" className="flex shrink-0 items-center gap-1.5"><span className={BOX} />{labeled && <StateWord />}</span>;
+  return <QuietMark kind={kind} labeled={labeled} />;
 }
 
 /** New session on a milestone: the composer seeded with its brief, which names its open tasks by title from the store's task rows. */
