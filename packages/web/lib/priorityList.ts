@@ -279,7 +279,8 @@ export function waitingOf(models: readonly PriorityModel[]): WaitingItem[] {
 
 // ── Today and the ten days ───────────────────────────────────────────────
 
-export type TodaySegment = { key: string; title: string; count: number; tone: "top" | "rest" | "none" };
+/** `short_id` names the priority a share opens; the No priority share has none. */
+export type TodaySegment = { key: string; title: string; count: number; tone: "top" | "rest" | "none"; short_id?: string };
 export type TodayShare = { label: string; count: number; pct: number };
 
 /** Whole percentages that add up to exactly 100 (largest remainder). */
@@ -316,7 +317,7 @@ export function todayOf(history: PriorityHistory | undefined, rows: readonly Pri
     .map((l) => {
       const r = l.short_id ? rank.get(l.short_id) ?? null : null;
       const tone: TodaySegment["tone"] = !l.short_id ? "none" : r != null && r <= 3 ? "top" : "rest";
-      return { key: l.key, title: l.short_id ? `${r != null ? `#${r} ` : ""}${l.title}` : "No priority", count: l.counts[at] ?? 0, tone, r, order: !l.short_id ? 1e9 : r ?? 1e6 };
+      return { key: l.key, title: l.short_id ? `${r != null ? `#${r} ` : ""}${l.title}` : "No priority", count: l.counts[at] ?? 0, tone, r, short_id: l.short_id || undefined, order: !l.short_id ? 1e9 : r ?? 1e6 };
     })
     .sort((a, b) => a.order - b.order);
   const byRank = (n: number) => segs.filter((s) => s.r === n).reduce((c, s) => c + s.count, 0);
@@ -330,7 +331,7 @@ export function todayOf(history: PriorityHistory | undefined, rows: readonly Pri
     { label: "none", count: none, pct: pct[4] },
   ].filter((p) => p.count > 0);
   return {
-    segments: segs.map(({ key, title, count, tone }) => ({ key, title, count, tone })),
+    segments: segs.map(({ key, title, count, tone, short_id }) => ({ key, title, count, tone, short_id })),
     parts,
     total: segs.reduce((c, s) => c + s.count, 0),
     topPct: pct[0] + pct[1] + pct[2],

@@ -2,7 +2,8 @@
 // ten days (the days in miniature), then where today's messages went, as one
 // bar split by priority (the top three strong, the rest lighter, "no
 // priority" hatched) and the shares in words, which add up to 100. The No
-// priority segment opens today's sessions outside every priority. The
+// priority segment opens today's sessions outside every priority; each
+// ranked segment opens its priority's page. The
 // chevron opens the full band.
 import { useState } from "react";
 import Link from "next/link";
@@ -10,6 +11,7 @@ import { ChevronDown } from "lucide-react";
 import type { PriorityLooseSession } from "@codecast/shared/contracts/priorities";
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover";
 import { TOUCH_AREA, ago, type Landed, type ListLayout, type TodaySegment, type TodayShare } from "../../lib/priorityList";
+import { priorityHref } from "../../lib/priorities";
 import { cn } from "../../lib/utils";
 
 const MAX_MARKS = 8;
@@ -116,7 +118,7 @@ export function StatsLine({ days, landed, todayIndex, today, loose, now, layout 
   );
 }
 
-/** The bar: priorities in rank order, then the hatched No priority share, which opens its sessions. */
+/** The bar: priorities in rank order, each opening its page, then the hatched No priority share, which opens its sessions. */
 function TodayBar({ today, loose, now, full }: { today: TodayView; loose: PriorityLooseSession[]; now: number; full?: boolean }) {
   const [noneOpen, setNoneOpen] = useState(false);
   const none = today.parts.find((p) => p.label === "none");
@@ -137,6 +139,17 @@ function TodayBar({ today, loose, now, full }: { today: TodayView; loose: Priori
                 onClick={() => setNoneOpen(true)}
                 title={`${s.title} · ${s.count} messages`}
                 className={cn(look, "cursor-pointer border border-sol-text-dim/50 p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sol-blue/50", TOUCH_AREA)}
+                style={style}
+              />
+            ) : s.short_id ? (
+              // A ranked share opens its priority's page.
+              <Link
+                key={s.key}
+                href={priorityHref(s.short_id)}
+                data-today-seg={s.key}
+                aria-label={`${s.title} · ${s.count} messages`}
+                title={`${s.title} · ${s.count} messages`}
+                className={cn(look, "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sol-blue/50", TOUCH_AREA)}
                 style={style}
               />
             ) : (
