@@ -107,13 +107,14 @@ import { useThreadUnreadSync, useThreadUnreadByWorkspaceSync } from "../hooks/us
 import { ProfileSignInDialogHost } from "./ProfileSignInDialog";
 import { useChatToasts } from "../hooks/useChatToasts";
 import { ChatPrefetchFeeder } from "../hooks/useChatPrefetch";
+import { AddressedPrefetchFeeder } from "../hooks/useAddressedPrefetch";
 import { useSyncLineDecisionsEverywhere } from "../hooks/useSyncSessionDecisions";
 import { useSyncOpenDecisionDetails } from "../hooks/useSyncDecisionDetail";
 import { DecisionPagesFeeder, DecisionFramesPreload } from "./decisions/DecisionPagePrefetch";
 import { useSyncCallsAhead } from "../hooks/useSyncCalls";
 import { useSyncPlanDetailsAhead } from "../hooks/useSyncPlans";
 import { useSyncDocs } from "../hooks/useSyncDocs";
-import { isInboxRoute, isInboxSessionView, pageOwnsRailHighlight, railPointerOnNavigate, sessionListActiveIdOf } from "../lib/inboxRouting";
+import { isInboxRoute, isInboxSessionView, railPointerOnNavigate, sessionListActiveIdOf } from "../lib/inboxRouting";
 import { useOpenSession } from "../hooks/useOpenSession";
 import { useIsModernFocused } from "../hooks/useVisualStyle";
 import { RecentSwitcherHost } from "./RecentSwitcher";
@@ -554,6 +555,7 @@ export function DashboardSyncEffects({ windowEffects = !PANE_EMBED }: { windowEf
     <LocalDeviceProbe />
     {isSyncHost ? <HostFeeders /> : null}
     {isSyncHost ? <ChatPrefetchFeeder /> : null}
+    {isSyncHost ? <AddressedPrefetchFeeder /> : null}
   </>;
 }
 
@@ -862,7 +864,6 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
       store.clearSidePanelSession();
     }
     if (selectSessionRailUserClosed(store)) return;
-    if (pageOwnsRailHighlight(pathname)) return;
     const isNowConvPage = pathname?.includes("/conversation/");
     // Arriving at a conversation page (from notification, link, etc.) — open side panel
     if (isNowConvPage && !isOnInboxPage) {

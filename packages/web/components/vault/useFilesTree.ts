@@ -90,9 +90,15 @@ export function useFilesTree(inSplitPane: boolean, connection: VaultConnection, 
     }
   }, [treeOpen, paneNarrow]);
   // Picking a file from the overlay closes it — on a narrow pane the reader
-  // is the point, and the drawer covers most of it.
+  // is the point, and the drawer covers most of it. Stepping through a list
+  // from the keyboard (holdTreeOpen) keeps it, so the next step is still there.
+  const holdOpenRef = useRef(false);
+  const holdTreeOpen = useCallback(() => {
+    holdOpenRef.current = true;
+  }, []);
   useWatchEffect(() => {
-    if (paneNarrow) setTreeOpen(false);
+    if (paneNarrow && !holdOpenRef.current) setTreeOpen(false);
+    holdOpenRef.current = false;
   }, [activePath, paneNarrow]);
 
   // A drag ended: remember the tree's width.
@@ -113,5 +119,5 @@ export function useFilesTree(inSplitPane: boolean, connection: VaultConnection, 
     }
   }, []);
 
-  return { treePanelRef, rootRef, paneNarrow, treeOpen, setTreeOpen, rememberTreeWidth, onTreeResize };
+  return { treePanelRef, rootRef, paneNarrow, treeOpen, setTreeOpen, holdTreeOpen, rememberTreeWidth, onTreeResize };
 }
