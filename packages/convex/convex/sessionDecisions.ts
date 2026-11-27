@@ -804,6 +804,25 @@ async function deliverAnswer(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: P
     // session_decisions row.
     wake_cause: "approval",
   });
+  await relayAnswerToSpawner(ctx, row, conversation, label, detail, by.user_id ?? conversation.user_id);
+}
+
+// The session that spawned the asker (an orchestrator relaying its worker's
+// card) told the person it waits on them, and goes on saying so until it hears
+// the answer (ct-102687). It gets a plain notice, never the tagged answer: a
+// tagged one names a decision it did not raise, and a hosted turn consumes
+// tagged answers as its own.
+async function relayAnswerToSpawner(ctx: Ctx, row: DecisionRow, asker: Doc<"conversations">, label: string, detail: string | undefined, fromUserId: Id<"users">) {
+  const spawnerId = asker.spawned_by_conversation_id;
+  if (!spawnerId || String(spawnerId) === String(asker._id)) return;
+  const spawner = await ctx.db.get(spawnerId);
+  if (!spawner) return;
+  const card = row.short_id ?? String(row._id);
+  const worker = asker.short_id ?? String(asker._id);
+  await enqueuePendingMessage(ctx, spawner, fromUserId, {
+    content: `Card ${card} from your worker ${worker} was answered; it no longer waits on the person.\nQuestion: ${row.question}\nAnswer: ${label}${detail ? `\n\n${detail}` : ""}`,
+    client_id: `decision-relay:${String(row._id)}`,
+  });
 }
 
 // A gate decision resumes its run (the-line.md L4): gate_response is the
