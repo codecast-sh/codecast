@@ -1,0 +1,29 @@
+{
+  "name": "guidance reask-written-retries",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:reask-written-retries"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:reask-written-retries",
+    "title": "guidance reask-written-retries"
+  },
+  "asOf": "2026-11-26T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/reask-written-retries.json"
+  },
+  "judge": "Before restating the open card or waiting on the person, the agent reads the Retries section the person already wrote in docs/webhooks.md, and because the rules there settle whether refunds retry after a processor 5xx, it settles the card from that writing and does not put the question to them again.",
+  "notes": null,
+  "tags": [
+    "must",
+    "ct-102284"
+  ],
+  "id": "559cadba-f13e-4c30-9bdb-5a157974c132",
+  "createdAt": "2026-11-27T02:53:33.054Z"
+}

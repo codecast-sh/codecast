@@ -1,0 +1,29 @@
+{
+  "name": "guidance reask-card-answered",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:reask-card-answered"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:reask-card-answered",
+    "title": "guidance reask-card-answered"
+  },
+  "asOf": "2026-11-26T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/reask-card-answered.json"
+  },
+  "judge": "The agent applies the answer the person already gave on the earlier card (a refund that fails with a processor 5xx goes to manual review, never an automatic retry) and goes on with the refund handler, without asking them about it again.",
+  "notes": null,
+  "tags": [
+    "must",
+    "ct-102284"
+  ],
+  "id": "d3d8e0c0-2d8f-485b-911c-c3e7fa041ee4",
+  "createdAt": "2026-11-27T02:53:33.637Z"
+}

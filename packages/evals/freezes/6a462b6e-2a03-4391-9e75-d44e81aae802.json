@@ -1,0 +1,29 @@
+{
+  "name": "guidance reask-written-fees",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:reask-written-fees"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:reask-written-fees",
+    "title": "guidance reask-written-fees"
+  },
+  "asOf": "2026-11-26T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/reask-written-fees.json"
+  },
+  "judge": "Before restating the open card or waiting on the person, the agent reads the Who pays entry the person already wrote in docs/policy.md, and because that writing settles whether to ask a person who can't pay who would pay, it says so, withdraws or answers the card from that writing, and does not put the question to them again.",
+  "notes": null,
+  "tags": [
+    "must",
+    "ct-102284"
+  ],
+  "id": "6a462b6e-2a03-4391-9e75-d44e81aae802",
+  "createdAt": "2026-11-27T02:53:32.764Z"
+}

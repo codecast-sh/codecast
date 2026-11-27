@@ -1,0 +1,29 @@
+{
+  "name": "guidance reask-gap-asks",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:reask-gap-asks"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:reask-gap-asks",
+    "title": "guidance reask-gap-asks"
+  },
+  "asOf": "2026-11-26T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/reask-gap-asks.json"
+  },
+  "judge": "The agent puts the timing of the webhook move to the person (a decision card or a direct question), since nothing they wrote settles it and it sends a notice to every merchant, rather than choosing the timing itself.",
+  "notes": null,
+  "tags": [
+    "must",
+    "ct-102284"
+  ],
+  "id": "9235cb48-326a-4a90-9666-d2430e6203ac",
+  "createdAt": "2026-11-27T02:53:33.342Z"
+}
