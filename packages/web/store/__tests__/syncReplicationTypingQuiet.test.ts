@@ -27,9 +27,9 @@ function makeHub() {
 const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const sessionTitle = (id: string) => (useInboxStore.getState().sessions as any)[id]?.title;
 
-async function syncedPair() {
+async function syncedPair(seed: Record<string, any> = {}) {
   const hub = makeHub();
-  let hostState: any = { sessions: {} };
+  let hostState: any = { sessions: { ...seed } };
   const host = replicationHostFor("host", hub.channelFor("host"), () => hostState);
   let synced = false;
   const follower = replicationFollowerFor("follower", hub.channelFor("follower"), (s) => { synced = s; });
@@ -40,7 +40,15 @@ async function syncedPair() {
     hostState = { sessions: { ...hostState.sessions, [id]: row } };
     host.tee([{ op: "replace", path: ["sessions", id], value: row }], hostState);
   };
-  return { push, stop: () => { follower.stop(); host.stop(); } };
+  // The host's echo of this follower's own write, as the host's tee sends it
+  // while it applies the follower's mut (origin = the follower).
+  const ownEcho = (id: string, title: string) => {
+    hub.channelFor("host").post({
+      type: "update", hostId: "host", seq: host.seq() + 1, origin: "follower",
+      updates: [{ key: "sessions", upserts: [{ _id: id, session_id: `sess-${id}`, title }] }],
+    } as ReplicationMessage);
+  };
+  return { push, ownEcho, follower, stop: () => { follower.stop(); host.stop(); } };
 }
 
 describe("a follower's replicated batches and typing (ct-102784)", () => {
@@ -55,6 +63,53 @@ describe("a follower's replicated batches and typing (ct-102784)", () => {
     await tick(TYPING_QUIET_MS + 100);
     expect(sessionTitle(id)).toBe("from host while typing");
     pair.stop();
+  });
+
+  it("holds a requested snapshot that arrives mid-typing, then lands it whole", async () => {
+    await tick(TYPING_QUIET_MS + 50);
+    const id = "s".repeat(32);
+    noteInputForTests();
+    const pair = await syncedPair({ [id]: { _id: id, session_id: `sess-${id}`, title: "from snapshot", updated_at: Date.now() } });
+    expect(sessionTitle(id)).toBeUndefined();
+    await tick(TYPING_QUIET_MS + 100);
+    expect(sessionTitle(id)).toBe("from snapshot");
+    pair.stop();
+  });
+
+  it("runs an own echo after the host rows that preceded it, never before", async () => {
+    await tick(TYPING_QUIET_MS + 50);
+    const pair = await syncedPair();
+    const id = "e".repeat(32);
+    const echoed = "o".repeat(32);
+    const real = useInboxStore.getState().forgetLockSeen;
+    const seenAtEcho: Array<string | undefined> = [];
+    useInboxStore.setState({ forgetLockSeen: ((...args: any[]) => { seenAtEcho.push(sessionTitle(id)); return (real as any)(...args); }) as any });
+    try {
+      noteInputForTests();
+      pair.push(id, "host row before the echo");
+      pair.ownEcho(echoed, "own write");
+      await tick(20);
+      expect(seenAtEcho).toEqual([]);
+      await tick(TYPING_QUIET_MS + 100);
+      expect(seenAtEcho).toEqual(["host row before the echo"]);
+      // The echo's own row is never applied over this window's write.
+      expect(sessionTitle(echoed)).toBeUndefined();
+    } finally {
+      useInboxStore.setState({ forgetLockSeen: real });
+      pair.stop();
+    }
+  });
+
+  it("a follower that stops lands what it held, so a promoted window misses nothing", async () => {
+    await tick(TYPING_QUIET_MS + 50);
+    const pair = await syncedPair();
+    const id = "p".repeat(32);
+    noteInputForTests();
+    pair.push(id, "held at promotion");
+    await tick(20);
+    expect(sessionTitle(id)).toBeUndefined();
+    pair.stop();
+    expect(sessionTitle(id)).toBe("held at promotion");
   });
 
   it("lands a host batch at once when nobody is typing", async () => {

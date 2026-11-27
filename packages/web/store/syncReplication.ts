@@ -32,6 +32,7 @@ import { INBOX_FACT_FIELDS } from "@codecast/shared/contracts";
 import { CACHE_SCHEMA_VERSION, writePatchesToIDB } from "./idbCache";
 import { followerPersistencePatches } from "./followerPersistence";
 import { syncTransaction } from "./syncTransaction";
+import { msUntilInputQuiet, TYPING_QUIET_MS, whenInputQuiet } from "../lib/inputQuiet";
 import type { GestureMessage } from "./gestureBridge";
 import {
   isMutRowKey,
@@ -332,17 +333,57 @@ export function forgetSeenBeforeOwnEcho(updates: MutUpdate[]): void {
   if (keys.length > 0 || rowPrefixes.length > 0) useInboxStore.getState().forgetLockSeen(keys, rowPrefixes);
 }
 
+/** Longest a host batch waits on typing before it lands anyway. */
+export const REPLICA_TYPING_MAX_DEFER_MS = 1500;
+
+/**
+ * Host batches wait for a pause in typing (ct-102784). One batch costs a busy
+ * account 200-430 ms of MessagePort.onmessage, and the host sends them every
+ * few seconds, so applying each on arrival froze the composer between two
+ * keys. Every step (a batch, a snapshot chunk, an own echo) runs in arrival
+ * order through one queue: an echo's lock bookkeeping must follow the host
+ * rows that preceded it. With nothing queued and nobody typing a step runs at
+ * once. `flush` lands whatever is held, for a follower that stops (a promoted
+ * window must hold every host row before it starts hosting).
+ */
+function typingQuietQueue() {
+  const held: Array<() => void> = [];
+  let cancel: (() => void) | null = null;
+  const flush = () => {
+    cancel?.();
+    cancel = null;
+    while (held.length > 0) held.shift()!();
+  };
+  const run = (step: () => void) => {
+    if (held.length === 0 && msUntilInputQuiet(TYPING_QUIET_MS) === 0) {
+      step();
+      return;
+    }
+    held.push(step);
+    if (!cancel) cancel = whenInputQuiet(flush, REPLICA_TYPING_MAX_DEFER_MS);
+  };
+  return { run, flush };
+}
+
 /** The follower runtime. The host's rows land through applyUpdatesToStore, authoritative for this window. */
 export function replicationFollowerFor(selfId: string, channel: ReplicationChannel, onSynced: (synced: boolean) => void): ReplicationFollower {
-  return createReplicationFollower({
+  const queue = typingQuietQueue();
+  const follower = createReplicationFollower({
     selfId,
     channel,
     replicatedKeys: REPLICATED_STORE_KEYS,
     isCollectionKey: isReplicatedCollectionKey,
-    applyUpdates: (updates) => applyUpdatesToStore(updates),
-    onOwnEcho: forgetSeenBeforeOwnEcho,
+    applyUpdates: (updates) => queue.run(() => applyUpdatesToStore(updates)),
+    onOwnEcho: (updates) => queue.run(() => forgetSeenBeforeOwnEcho(updates)),
     onSynced,
   });
+  return {
+    ...follower,
+    stop: () => {
+      follower.stop();
+      queue.flush();
+    },
+  };
 }
 
 /**

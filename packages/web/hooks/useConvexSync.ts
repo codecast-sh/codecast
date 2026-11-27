@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useServerIdentityLost } from "./useServerAuthSettled";
-import { whenInputQuiet } from "../lib/inputQuiet";
+import { msUntilInputQuiet, TYPING_QUIET_MS, whenInputQuiet } from "../lib/inputQuiet";
 
 // A coalesced flush never waits more than this past its window for a pause
 // in typing.
@@ -24,6 +24,10 @@ const TYPING_MAX_DEFER_MS = 1500;
  * so the window collapses into one apply with the newest data. While the person
  * is typing, the flush waits for a pause in the keys (at most 1.5s more).
  *
+ * Pass `waitForTypingPause` for a background feed that should apply at once
+ * but never between two keystrokes: a push that arrives while the person
+ * types is held the same way, newest value wins (ct-102784).
+ *
  * Nothing is applied while the server has lost an identity it had confirmed
  * (useServerIdentityLost): the push was computed for an anonymous caller, so
  * an empty answer means "not yours to see", not "you have none". The store
@@ -32,9 +36,10 @@ const TYPING_MAX_DEFER_MS = 1500;
 export function useConvexSync<T>(
   data: T | undefined,
   sync: (data: T) => void,
-  opts?: { coalesceMs?: number },
+  opts?: { coalesceMs?: number; waitForTypingPause?: boolean },
 ): void {
   const coalesceMs = opts?.coalesceMs ?? 0;
+  const waitForTypingPause = opts?.waitForTypingPause ?? false;
   // Newest sync/value, so a scheduled flush never fires a stale closure or data.
   const syncRef = useRef(sync);
   syncRef.current = sync;
@@ -53,14 +58,17 @@ export function useConvexSync<T>(
   // eslint-disable-next-line no-restricted-syntax
   useEffect(() => {
     if (data === undefined || refused(data)) return;
-    // Default path: identical to the original (apply on every data/sync change).
-    if (coalesceMs <= 0) {
+    // Default path: apply on every data/sync change. A feed that waits for a
+    // typing pause still does, unless the keys are moving or an earlier push
+    // is already held (it then joins that one, so order holds).
+    if (coalesceMs <= 0 && (!waitForTypingPause || (!cancelRef.current && msUntilInputQuiet(TYPING_QUIET_MS) === 0))) {
       sync(data);
       return;
     }
-    // Coalescing path: collapse a burst into one trailing apply. A coalesced
-    // feed is background bulk (the inbox), so while the person is typing the
-    // flush waits for a pause in the keys, never longer than TYPING_MAX_DEFER_MS.
+    // Deferred path: collapse a burst into one trailing apply of the newest
+    // value. Every deferred feed is background bulk (the inbox, a workspace
+    // collection), so while the person is typing the flush waits for a pause
+    // in the keys, never longer than TYPING_MAX_DEFER_MS.
     latestRef.current = data;
     if (cancelRef.current) return; // flush already scheduled; it will use latestRef
     const flush = () => {
@@ -71,7 +79,7 @@ export function useConvexSync<T>(
     let cancelQuiet: (() => void) | null = null;
     const timer = setTimeout(() => { cancelQuiet = whenInputQuiet(flush, TYPING_MAX_DEFER_MS); }, coalesceMs);
     cancelRef.current = () => { clearTimeout(timer); cancelQuiet?.(); };
-  }, [data, sync, coalesceMs]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data, sync, coalesceMs, waitForTypingPause]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // eslint-disable-next-line no-restricted-syntax
   useEffect(() => () => { cancelRef.current?.(); }, []);

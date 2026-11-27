@@ -29,6 +29,7 @@ import { getFunctionName } from "convex/server";
 import { captureError } from "../lib/analytics";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
 import type { SyncOpts } from "../store/inboxStore";
+import { DATA_SCOPE } from "../store/clientSyncRegistry.scope";
 import { useConvexSync } from "./useConvexSync";
 import { useServerAuthSettled } from "./useServerAuthSettled";
 import { useQueryNoThrow } from "./useQueryNoThrow";
@@ -125,6 +126,17 @@ export function applyCollectionFeed(
   store.syncTable(key, rows, typeof syncOpts === "function" ? syncOpts(data) : syncOpts);
 }
 
+/**
+ * A workspace or team collection is background bulk: a push into it waits for
+ * a pause in typing rather than landing between two keys (ct-102784). A
+ * viewer or entity feed (the open conversation, a page's own object) applies
+ * on arrival.
+ */
+export function waitsForTypingPause(key: string): boolean {
+  const scope = (DATA_SCOPE as Record<string, string | undefined>)[key];
+  return scope === "workspace" || scope === "team";
+}
+
 export function useSyncCollection<Query extends FunctionReference<"query">>(
   key: string,
   query: Query,
@@ -147,7 +159,7 @@ export function useSyncCollection<Query extends FunctionReference<"query">>(
       (payload: any) => applyCollectionFeed(key, payload, select, syncOpts, dropAbsent),
       [key, select, syncOpts, dropAbsent],
     ),
-    opts?.coalesceMs ? { coalesceMs: opts.coalesceMs } : undefined,
+    { coalesceMs: opts?.coalesceMs, waitForTypingPause: waitsForTypingPause(key) },
   );
   return { ready: data !== undefined, error, refused: data === null, retry, data };
 }
