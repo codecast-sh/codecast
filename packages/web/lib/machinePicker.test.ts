@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { dedupeProjectsByRepoName, defaultMachineId, listedMachines, pathOnMyMachines, resolveMachineSelection, resolveScopedProjects, type MachineCandidate } from "./machinePicker";
+import { dedupeProjectsByRepoName, defaultMachineId, listedMachines, pathOnMyMachines, resolveMachineSelection, resolveScopedProjects, strandedMoveTarget, type MachineCandidate } from "./machinePicker";
 
 const dev = (id: string, over: Partial<MachineCandidate> = {}): MachineCandidate => ({
   device_id: id,
@@ -368,5 +368,38 @@ describe("defaultMachineId with a machine reserved for one job", () => {
 
   it("keeps a conversation it already owns", () => {
     expect(defaultMachineId([line, offload], { projectPath: path, ownerDeviceId: "line-4" })).toBe("line-4");
+  });
+});
+
+// A laptop went dark with a person's message queued for its session
+// (jx778vh, Nov 26): the note on the message offers the move sd-213 leaves to a click.
+describe("strandedMoveTarget", () => {
+  const dev = (id: string, o: Partial<MachineCandidate> = {}): MachineCandidate =>
+    ({ device_id: id, is_remote: false, online: true, last_seen: 1_000, platform: "darwin", local_project_roots: [], ...o });
+  const dead = dev("second-mac", { online: false, last_seen: 0 });
+
+  it("offers nothing while the owner is online", () => {
+    expect(strandedMoveTarget([dev("owner"), dev("main")], { ownerDeviceId: "owner", localDeviceId: "main" })).toBeNull();
+  });
+
+  it("offers nothing for a cloud host, which boots when work waits", () => {
+    const host = dev("host", { is_remote: true, platform: "linux", online: false });
+    expect(strandedMoveTarget([host, dev("main")], { ownerDeviceId: "host", localDeviceId: "main" })).toBeNull();
+  });
+
+  it("prefers the machine this window runs on", () => {
+    const got = strandedMoveTarget([dead, dev("other", { last_seen: 9_000 }), dev("main")], { ownerDeviceId: "second-mac", localDeviceId: "main" });
+    expect(got?.device_id).toBe("main");
+  });
+
+  it("then a machine holding the checkout, then the latest heartbeat", () => {
+    const roster = [dead, dev("fresh", { last_seen: 9_000 }), dev("holds", { local_project_roots: ["/Users/a/src/codecast"] })];
+    expect(strandedMoveTarget(roster, { ownerDeviceId: "second-mac", localDeviceId: null, projectPath: "/Users/a/src/codecast" })?.device_id).toBe("holds");
+    expect(strandedMoveTarget(roster, { ownerDeviceId: "second-mac", localDeviceId: null })?.device_id).toBe("fresh");
+  });
+
+  it("never offers a remote, an offline machine or a reserved one", () => {
+    const roster = [dead, dev("remote", { is_remote: true, platform: "linux" }), dev("asleep", { online: false }), dev("line", { reserved_for: "Union line" })];
+    expect(strandedMoveTarget(roster, { ownerDeviceId: "second-mac", localDeviceId: null })).toBeNull();
   });
 });

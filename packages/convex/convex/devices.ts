@@ -98,35 +98,21 @@ export async function resolveOwnerDevice(
 }
 
 /**
- * Union of `local_project_roots` across the user's currently-online devices.
- *
- * Replaces the legacy per-user `users.local_project_roots`, which every daemon
- * overwrote on each heartbeat — so a multi-machine user (e.g. a local Mac plus a
- * remote one) saw the field flip-flop every 30s, and the recent-projects filter
- * flickered with it. Per-device roots are stable, so unioning the online ones
- * gives every machine's real checkouts at once.
- *
- * Returns [] when no device is online / reporting — callers treat that as
- * "don't filter" (show unfiltered rather than nothing).
+ * Every project folder any of the person's machines reports, online or not,
+ * cloud hosts included: the new-session picker lists one set of projects for
+ * the person across all their machines and routes each pick to a machine that
+ * holds it. Roots are stored state, so a sleeping machine's folders count.
  */
-export async function getOnlineLocalRoots(
+export async function getAllDeviceRoots(
   ctx: { db: any },
   userId: Id<"users">,
 ): Promise<string[]> {
-  const now = Date.now();
   const devices = await ctx.db
     .query("devices")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
     .collect();
   const roots = new Set<string>();
-  for (const d of devices) {
-    // A remote box's roots are its own $HOME work dirs — surfacing them as
-    // project suggestions invites blank/new sessions onto the remote. New
-    // sessions belong to local checkouts; the remote is reached by explicit move.
-    if (d.is_remote) continue;
-    if (now - d.last_seen >= DEVICE_ONLINE_MS) continue;
-    for (const r of d.local_project_roots ?? []) roots.add(r);
-  }
+  for (const d of devices) for (const r of d.local_project_roots ?? []) roots.add(r);
   return Array.from(roots);
 }
 

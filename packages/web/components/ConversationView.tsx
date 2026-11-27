@@ -133,7 +133,7 @@ import { instancesFromMatches, planActivation, skipDeadHit, stepIndex, walkSearc
 import { FilePathContext } from "../lib/filePathLinks";
 import { WorktreesProvider } from "./worktree/WorktreesContext";
 import { SessionWorktreePills } from "./worktree/WorktreePill";
-import { isStickyEligible, pickStickyFallback, stickyPromptContent, mergeNavigatorSources, buildNavigatorRows, resolveStickyPrompt, resolveNavigatorCurrentId, topVisibleIndexFromRects } from "../lib/messageNavigator";
+import { isStickyEligible, pickStickyFallback, stickyPromptContent, mergeNavigatorSources, buildNavigatorRows, resolveStickyPrompt, resolveNavigatorCurrentId, navigatorReferenceIndex, topVisibleIndexFromRects } from "../lib/messageNavigator";
 import { isToolResultCarrier, foldNudgeRuns, nudgeLabel, type NudgeRow, type ChatWakePrompt } from "./sessionMessage";
 import { CollabRequestBanner, OwnerComposerPresence } from "./CollabComposer";
 import { GhostDrafts } from "./conversation/GhostDrafts";
@@ -166,8 +166,7 @@ import { openSessionAtMessage } from "../lib/openSessionAtMessage";
 import type { MentionItem } from "./editor/MentionList";
 import { HeaderPinMenuItem } from "./anchor/AnchorPanel";
 import { Headphones, MessageSquare, CornerDownRight, Split, Workflow, Loader2, Bot, Forward, ArrowRightLeft, Cpu, FolderTree, ChevronLeft } from "lucide-react";
-import { filesHref } from "../lib/vault/vaultHref";
-import { openFiles } from "../lib/filesPane";
+import { openInEditor } from "../lib/filesPane";
 import { openForwardToChat } from "../lib/forwardToChat";
 import { useCallsAvailable, useTeamFeature } from "../lib/teamFeatures";
 import { CursorPopover, useContextMenu } from "./ui/context-menu";
@@ -178,6 +177,7 @@ import { useConversationIdentityRow } from "../hooks/useLiveIdentityRow";
 import { SessionIdentityLine } from "./identity/SessionIdentityLine";
 import { buildMentionItems } from "../hooks/useMentionQuery";
 import { ECHO_SKEW_MS, isActiveAgentStatus, serverPendingBubbles, type LiveAgentStatus } from "../lib/pendingBanner";
+import { provisionalLastUserRow } from "../lib/provisionalTranscript";
 import { sessionStartupState, SESSION_STARTING_GRACE_MS } from "../lib/sessionLifecycle";
 import { messageRowKey, uniqueRowKeys } from "../lib/messageRowKey";
 import { messageAgentTypes, sameMessageAuthor } from "../lib/messageAuthors";
@@ -1078,6 +1078,20 @@ const ConversationViewInner = (
   // message to EVERY viewer, and to CLI-originated `cast send`s that no browser optimistically
   // rendered, so it shows as pending immediately (before the JSONL echo) instead of nothing.
   const serverPending = usePendingMessageStatus(isConvexId(pendingConvId) ? pendingConvId : null);
+  // The session row's latest user message, painted while the transcript is
+  // still on the way (lib/provisionalTranscript). Strings only, so the row's
+  // heartbeat churn never re-renders this.
+  const rowLastUser = useInboxStore((s) => s.sessions[pendingConvId]?.last_user_message ?? null);
+  const rowStartedAt = useInboxStore((s) => s.sessions[pendingConvId]?.started_at ?? null);
+  const provisionalUserRow = useMemo(
+    () => provisionalLastUserRow(pendingConvId, conversation ? {
+      last_user_message: rowLastUser,
+      message_count: conversation.message_count,
+      started_at: rowStartedAt,
+      fork_status: conversation.fork_status,
+    } : null, messages.length),
+    [pendingConvId, rowLastUser, rowStartedAt, conversation?.message_count, conversation?.fork_status, messages.length, !!conversation],
+  );
   // Slack-style "New" divider anchor: "seen up to" advances only when you leave
   // a session, so it holds steady for the whole visit. Everything strictly after
   // it arrived while you were away.
@@ -1155,8 +1169,14 @@ const ConversationViewInner = (
     // Server-side pending rows: every queued message, whichever device or CLI sent it
     // (serverPendingBubbles).
     toAdd.push(...serverPendingBubbles(serverPending, { seen, seenContent, local: toAdd, newestServerTs, atLiveTail: !hasMoreBelow, normalize: normalizePendingContent }));
+    // Nothing of this transcript is in the window yet (a send made from another
+    // window, or an evicted cache): the row's last message paints now.
+    if (toAdd.length === 0 && provisionalUserRow && !base.some((item) => item.type === 'message')) toAdd.push(provisionalUserRow);
     return mergeTimelineMessages(base as Parameters<typeof mergeTimelineMessages>[0], toAdd) as TimelineItem[];
-  }, [messages, allCommits, allPullRequests, conversationExternalEvents, pendingMsgs, serverPending, pendingConvId, hasMoreAbove, hasMoreBelow]);
+  }, [messages, allCommits, allPullRequests, conversationExternalEvents, pendingMsgs, serverPending, pendingConvId, hasMoreAbove, hasMoreBelow, provisionalUserRow]);
+  // The row counts more than the one message painted from it: the rest is loading.
+  const provisionalLoading = messages.length === 0 && (conversation?.message_count ?? 0) > 1
+    && messageTimeline.some((item) => item.type === 'message' && (item.data as any)._isProvisional);
   // Live replies: the reply Claude Code is writing gets a row of its own, drawn
   // by ReplyStreamTail as the assistant text row it will become, in the place
   // its message will sort (by when it began: after what came before it, ahead
@@ -2543,11 +2563,15 @@ const ConversationViewInner = (
         resolvedIndex === undefined ? -Infinity : timeline[resolvedIndex]?.timestamp ?? -Infinity,
         stickyEligibleServerIds,
       );
-      const navAbove = laterUnloaded(resolveStickyPrompt(navigatorTimelineIndices, topVisibleIndex, new Set())?.index);
+      const atEnd = !paginationPropsRef.current.hasMoreBelow && el.scrollHeight - scrollTop - el.clientHeight < 100;
+      const navIndex = navigatorReferenceIndex(topVisibleIndex, visible, atEnd);
+      const navAbove = navIndex === topVisibleIndex
+        ? laterUnloaded(resolveStickyPrompt(navigatorTimelineIndices, topVisibleIndex, new Set())?.index)
+        : null;
       const navId = navAbove?.id ?? resolveNavigatorCurrentId(
         navigatorTimelineIndices,
         timelineMessageIds,
-        topVisibleIndex,
+        navIndex,
         null,
       );
       setNavigatorCurrentId(navId);
@@ -4910,9 +4934,9 @@ const ConversationViewInner = (
                       </DropdownMenuSubContent>
                     </DropdownMenuSub>
                     {filePathBase && !guest && (
-                      <DropdownMenuItem onSelect={() => setTimeout(() => openFiles(filesHref({ localPath: filePathBase })))}>
+                      <DropdownMenuItem onSelect={() => setTimeout(() => openInEditor({ path: filePathBase, ctx: filePathCtx }))}>
                         <FolderTree className="w-3 h-3 mr-1.5" />
-                        Browse project files
+                        Open project in editor
                       </DropdownMenuItem>
                     )}
                     {hasAnyThinking && (
@@ -5400,10 +5424,10 @@ const ConversationViewInner = (
             }}
           >
             {/* Earlier messages indicator at top (chevron, or spinner while loading) */}
-            {(hasMoreAbove || isLoadingOlder) && (
-              <EdgeMessagesIndicator dir="up" loading={!!isLoadingOlder}>
+            {(hasMoreAbove || isLoadingOlder || provisionalLoading) && (
+              <EdgeMessagesIndicator dir="up" loading={!!isLoadingOlder || provisionalLoading}>
                 {conversation?.message_count && messages.length < conversation.message_count
-                  ? `${conversation.message_count - messages.length} earlier messages`
+                  ? `${conversation.message_count - Math.max(messages.length, provisionalLoading ? 1 : 0)} earlier messages`
                   : "Scroll up to load more"}
               </EdgeMessagesIndicator>
             )}
