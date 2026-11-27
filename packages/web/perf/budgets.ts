@@ -17,7 +17,7 @@ import type { Report, Workload } from "./harness";
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "diff"]) {
+  for (const workload of ["switch", "append", "send", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "diff"]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -77,6 +77,26 @@ await test("append", "a message arriving in an open conversation writes the stor
       // and fetches no history.
       convexQueries: 0, convexActions: 0, convexMutations: 0, convexSubscribes: 0, asked: [],
     });
+  }
+});
+
+// ct-102476: pressing Enter froze the page for 1.4 s, all of it the render the
+// keydown handler set off across the conversation and the sidebar. A send
+// changes one thing in each: a new row in the transcript and the sent
+// session's card. Every other row and card has nothing new to draw.
+await test("send", "sending a reply re-renders only the new transcript row and the sent session's card", async () => {
+  await setup("send");
+  const count = (r: Report, name: string) => Number(r.detail.rendered.find((x) => x.startsWith(`${name} x`))?.split(" x")[1] ?? 0);
+  for (const r of await twice()) {
+    expect({
+      // The rows already on screen (ten answers, ten prompts) draw nothing new.
+      assistantRows: count(r, "AssistantBlockImpl"),
+      // The sent message's own bubble, once.
+      userRows: count(r, "UserPromptImpl"),
+      // Card renders beyond the sent session's own one: the other 50 drawn
+      // cards have nothing new.
+      otherCards: Math.max(0, count(r, "CardBars") - 1),
+    }).toEqual({ assistantRows: 0, userRows: 1, otherCards: 0 });
   }
 });
 

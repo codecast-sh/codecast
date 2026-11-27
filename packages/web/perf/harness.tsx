@@ -17,7 +17,7 @@ import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = "switch" | "append" | "send" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -472,6 +472,44 @@ async function setupAppend(): Promise<Bench> {
   };
 }
 
+
+// Sending a reply: the open conversation (200 cached messages, its composer)
+// beside the session list over the same 2,000 sessions, as the inbox draws
+// them, with the open session asking the person something (Needs you). A run
+// types a reply into the composer and presses Enter, until the composer is
+// empty and the sent message is drawn: everything the keydown handler's own
+// render costs (ct-102476).
+async function setupSend(): Promise<Bench> {
+  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  const { SessionListPanel } = await import("../components/GlobalSessionPanel");
+  await seedStore(2000);
+  const a = convId(1);
+  const row = useInboxStore.getState().sessions[a] as any;
+  useInboxStore.getState().syncTable("sessions", [{ ...row, status: "active", is_idle: true, agent_status: "idle", awaiting_input: true }] as any, { isDelta: true } as any);
+  useInboxStore.getState().setMessages(a, messages(a, 200), { hasMoreAbove: true, initialized: true });
+  mount();
+  await render(<><SessionListPanel activeSessionId={a} onSessionSelect={() => {}} /><InboxConversation sessionId={a} isIdle autoFocusInput={false} /></>);
+  await until(() => host.textContent!.includes(`Last line of answer 199 in ${a.slice(-6)}`), `conversation ${a} to paint`);
+  await until(() => cards() > 0, "the session list to draw");
+  await settle();
+  const box = () => host.querySelector<HTMLTextAreaElement>("textarea")!;
+  const setValue = Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value")!.set!;
+  let n = 0;
+  return {
+    run: () => measure(async () => {
+      const text = `Reply ${n++}: yes, go ahead with the second option.`;
+      await act(async () => { setValue.call(box(), text); box().dispatchEvent(new w.Event("input", { bubbles: true })); });
+      await settle();
+      // Only the press is counted here: typing is the typing guard's.
+      commits = 0; renderMs = 0; commitMs = []; rendered = new Map();
+      await act(async () => { box().dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true })); });
+      await until(() => box().value === "" && host.textContent!.includes(text), "the composer to clear and the sent message to draw");
+      await settle();
+    }),
+    reset: async () => { await settle(); },
+  };
+}
+
 // The inbox's session list over a cache of 5,000 sessions, the size a busy
 // account holds. The panel caps what it draws (GLOBAL_CARD_BUDGET), so the
 // cost that grows with the cache is the walk over every row.
@@ -754,6 +792,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "palette-idle": () => setupPalette("idle"),
   switch: setupSwitch,
   append: setupAppend,
+  send: setupSend,
   "inbox-load": () => setupInboxLoad(),
   "inbox-heartbeat": () => setupInboxHeartbeat(),
   "inbox-load-modern": () => setupInboxLoad(true),
