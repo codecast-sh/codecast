@@ -92,29 +92,26 @@ export function FlowContextOf({ run: given, focus: givenFocus, className }: { ru
         else if (e.key === "Escape" && open) { e.stopPropagation(); setPeek(null); }
       }}
     >
-      <div className="flex items-center gap-2 px-2 pt-1.5">
+      <div className="flex items-center gap-1.5 px-2 pt-1.5 min-w-0">
         <GitBranch className="w-3.5 h-3.5 shrink-0 text-sol-violet" />
-        <Link href={runHref(run._id)} className="font-medium text-sol-violet hover:underline truncate" title="Open the run">{name}</Link>
-        <span className={MARK[standing.state].color}>{standing.words}</span>
+        <Link href={runHref(run._id)} className="shrink-0 font-medium text-sol-violet hover:underline" title="Open the run">{name}</Link>
+        <span className={`min-w-0 truncate ${MARK[standing.state].color}`} title={standing.words}>{standing.words}</span>
+        {ctx.lineChanged && (
+          <span className="shrink-0 whitespace-nowrap text-sol-orange" title="This run ran an earlier version of the flow; its stations are the ones it ran" data-line-changed>
+            · older flow
+          </span>
+        )}
         {runs.length > 1 && (
-          <span className="flex items-center gap-0.5 shrink-0 text-sol-text-dim" data-flow-runs>
+          <span className="ml-auto flex items-center shrink-0 text-sol-text-dim" data-flow-runs>
             <button type="button" onClick={() => pickRun(runIndex - 1)} disabled={runIndex <= 0} className="p-0.5 rounded hover:text-sol-text hover:bg-sol-bg-alt disabled:opacity-30" aria-label="Earlier run" title="Earlier run"><ChevronLeft className="w-3 h-3" /></button>
-            <span className="tabular-nums">run {runIndex + 1}/{runs.length}</span>
+            <span className="tabular-nums whitespace-nowrap">run {runIndex + 1} of {runs.length}</span>
             <button type="button" onClick={() => pickRun(runIndex + 1)} disabled={runIndex >= runs.length - 1} className="p-0.5 rounded hover:text-sol-text hover:bg-sol-bg-alt disabled:opacity-30" aria-label="Later run" title="Later run"><ChevronRight className="w-3 h-3" /></button>
           </span>
         )}
-        {ctx.lineChanged && (
-          <span className="px-1.5 py-px rounded border border-sol-orange/40 text-sol-orange" title="This run ran an earlier version of the flow; its stations are the ones it ran" data-line-changed>
-            flow changed
-          </span>
-        )}
-        <span className="ml-auto flex items-center gap-0.5 shrink-0">
-          <span className="tabular-nums text-sol-text-dim mr-1">{here + 1}/{ctx.stations.length}</span>
-          <StepButton dir="prev" target={ctx.stations[prev]} onClick={() => go(prev)} />
-          <StepButton dir="next" target={ctx.stations[next]} onClick={() => go(next)} />
-        </span>
       </div>
-      <ol ref={rowRef} className="relative flex items-center gap-0 px-2 pt-1 pb-1.5 overflow-x-auto [scrollbar-width:thin]">
+      <div className="flex items-center gap-0.5 pl-1 pr-1 pt-1 pb-1.5">
+        <StepButton dir="prev" target={ctx.stations[prev]} onClick={() => go(prev)} />
+      <ol ref={rowRef} className="relative min-w-0 flex-1 flex items-center gap-0 overflow-x-auto [scrollbar-width:none]">
         {origin.map((o) => (
           <li key={o.key} className="flex items-center shrink-0" data-flow-origin={o.key}>
             <OriginChip o={o} />
@@ -144,6 +141,8 @@ export function FlowContextOf({ run: given, focus: givenFocus, className }: { ru
           </li>
         )}
       </ol>
+        <StepButton dir="next" target={ctx.stations[next]} onClick={() => go(next)} />
+      </div>
       {open && <StationPeek s={open} onClose={() => setPeek(null)} />}
     </nav>
   );
