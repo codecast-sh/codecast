@@ -1,16 +1,18 @@
 // Tabs follow the files they show. A rename in the tree moves every tab, the
 // closed-tab stack and the cursor history onto the new path, and unsaved
-// edits move with it; a delete closes the file's clean tabs and forgets it;
-// a folder never holds a tab. Driven by the vault store's file table and its
+// edits move with it; the person's own delete closes the file's clean tabs
+// and forgets it, while a file that leaves disk under the app (an agent's rm,
+// a branch switch, a stash) keeps its tabs, marked deleted, so it comes back
+// into them when it returns; a folder never holds a tab. Driven by the vault store's file table and its
 // move ledger (resolveRecentMove), the way bookmarks follow their files
 // (lib/vault/bookmarksHost.ts), so the store's own file operations stay as
 // they are.
 
 import type { Text } from "@codemirror/state";
 import { bufferKey, useCodeStore } from "../../../store/codeStore";
-import { resolveRecentMove, useVaultStore } from "../../../store/vaultStore";
+import { resolveRecentDelete, resolveRecentMove, useVaultStore } from "../../../store/vaultStore";
 import { codeBuffers, currentState, encodeFileText, isDirty, savedDocField, type CodeBuffer } from "../buffers";
-import { applyToBuffer } from "../fileSync";
+import { applyToBuffer, diskRemoved } from "../fileSync";
 import { clearHotExit, scheduleHotExit } from "../hotExit";
 import { forgetPath, renameInHistory } from "./navHistory";
 import * as M from "./model";
@@ -42,9 +44,22 @@ const update = (vaultId: string, fn: (w: M.Workspace) => M.Workspace) => useCode
 /** A path is gone: clean tabs close, and nothing reopens it. A tab with
  *  unsaved edits stays, showing the deleted strip and its Recreate. */
 export function forgetFile(vaultId: string, path: string): void {
-  const dirty = !!useCodeStore.getState().dirty[bufferKey(vaultId, path)];
+  const key = bufferKey(vaultId, path);
+  const dirty = !!useCodeStore.getState().dirty[key];
   update(vaultId, (w) => M.forgetPath(w, path, { keepTabs: dirty }));
-  if (!dirty) forgetPath(vaultId, path);
+  if (!dirty) {
+    forgetPath(vaultId, path);
+    useCodeStore.getState().setConflict(key, null);
+  }
+}
+
+/** The file left disk under the app: its tabs, closed-tab entry and cursor
+ *  history stay, and an open buffer is marked deleted (the tab strikes its
+ *  name). A version arriving clears the mark (applyDiskVersion, and
+ *  `returned` below for a buffer not on screen). */
+function markGone(vaultId: string, path: string): void {
+  const b = codeBuffers.get(bufferKey(vaultId, path));
+  if (b) diskRemoved(b, { evenIfClean: true });
 }
 
 // ── unsaved edits follow a rename ─────────────────────────────────────────────
@@ -111,8 +126,9 @@ function carryEdits(vaultId: string, from: string, to: string): void {
   scheduleHotExit(key, () => ({ key, vaultId, path: to, mine: edits.mine, base: () => edits.base, baseEtag: edits.baseEtag, savedAt: Date.now() }), 0);
   const existing = codeBuffers.get(key);
   // A buffer left from an earlier file at this path describes text that is
-  // gone: a fresh one is built from disk and takes the edits.
-  if (existing && !existing.view && !existing.dirty) codeBuffers.close(key);
+  // gone: a fresh one is built from disk and takes the edits. The store's
+  // text at this path is the moved file's, kept for that fresh buffer.
+  if (existing && !existing.view && !existing.dirty) codeBuffers.close(key, { keepText: true });
   const target = codeBuffers.get(key);
   if (target) applyEdits(target, edits.doc);
   else pendingEdits.set(key, edits);
@@ -246,10 +262,16 @@ function reconcile(vaultId: string, files: FileTable, prev: FileTable, scanned: 
   const folders: string[] = [];
   const unseen: string[] = [];
   const booting = !nonEmpty(prev);
+  const conflicts = useCodeStore.getState().conflicts;
   for (const path of namedPaths(vaultId, ws)) {
     const row = files[path];
     if (row) {
       if (row.dir) folders.push(path);
+      // Back on disk: a tab not on screen drops its deleted mark now; the
+      // editor that shows it reads the new version then.
+      else if (!prev[path] && conflicts[bufferKey(vaultId, path)]?.kind === "deleted" && !codeBuffers.get(bufferKey(vaultId, path))?.view) {
+        useCodeStore.getState().setConflict(bufferKey(vaultId, path), null);
+      }
       continue;
     }
     if (prev[path]) {
@@ -269,7 +291,7 @@ function reconcile(vaultId: string, files: FileTable, prev: FileTable, scanned: 
   // exist (its cap, its filters, show-all-files turned off), so it closes
   // nothing. Asking the daemon instead races the delete itself: the store
   // drops the row before the file leaves disk.
-  if (!scanned) for (const path of left) forgetFile(vaultId, path);
+  if (!scanned) for (const path of left) (resolveRecentDelete(path) ? forgetFile : markGone)(vaultId, path);
   // The first table after a reload: tabs saved for files the scan does not
   // list may be past its cap, or deleted while the page was closed. No delete
   // is in flight now, so the daemon's answer is the truth.
