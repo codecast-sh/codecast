@@ -7,6 +7,8 @@
 // text and the fetch (gutter.ts) load the first time either turns on.
 
 import { EditorView } from "@codemirror/view";
+import type { EditorState } from "@codemirror/state";
+import type { CodeBlameHunk } from "@codecast/shared/contracts";
 import { useVaultStore } from "../../../store/vaultStore";
 import { registerCodeCommand } from "../commands";
 import { editorSetting, onEditorSettingsChange } from "../editorSettings";
@@ -31,6 +33,11 @@ function loadGutter(): Promise<GutterModule> {
     },
   );
   return loading;
+}
+
+/** The blame an editor holds, once its gutter or inline blame has read it. */
+export function blameHunksOf(state: EditorState): readonly CodeBlameHunk[] {
+  return gutterModule?.blameValue(state)?.hunks ?? [];
 }
 
 function readGutterOn(): boolean {
