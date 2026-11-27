@@ -8,6 +8,7 @@ import type { EditorState } from "@codemirror/state";
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 import { crumbsForView, onCrumbsBound } from "./groupRegistry";
+import { jumpTo } from "../jump";
 
 type SyntaxNode = ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]>;
 
@@ -103,8 +104,7 @@ function render(view: EditorView, el: HTMLElement, crumbs: SymbolCrumb[]): void 
     b.onclick = () => {
       const now = symbolPathAt(view.state, view.state.selection.main.head)[i];
       const from = now && now.name === c.name ? now.from : Math.min(c.from, view.state.doc.length);
-      view.dispatch({ selection: { anchor: from }, effects: EditorView.scrollIntoView(from, { y: "center" }) });
-      view.focus();
+      jumpTo(view, from, { focus: true });
     };
     el.append(chevron(), b);
   });

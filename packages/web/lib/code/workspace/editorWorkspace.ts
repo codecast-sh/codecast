@@ -9,7 +9,8 @@ import { EditorView, ViewPlugin, keymap, type KeyBinding, type ViewUpdate } from
 import { bufferKey, codeBuffers, currentState } from "../buffers";
 import { runCodeCommand, type CodeCommandId } from "../commands";
 import { featureContext, registerEditorFeature } from "../features";
-import { noteLocation } from "./navHistory";
+import { noteJump, noteLocation } from "./navHistory";
+import { JUMP_EVENT } from "../jump";
 import { setCursorReader } from "./persist";
 import { primaryOf, runHistory } from "./splitSync";
 import { symbolPathPlugin } from "./symbolPath";
@@ -34,9 +35,16 @@ const navRecorder = [
     },
   }),
   EditorView.updateListener.of((u: ViewUpdate) => {
-    if (!u.selectionSet || !u.view.hasFocus) return;
+    if (!u.selectionSet) return;
+    // An explicit jump (jumpTo) is a stop wherever focus is: quick open and
+    // the pickers move an editor they are drawn over.
+    const jump = u.transactions.some((tr) => tr.isUserEvent(JUMP_EVENT));
+    if (!jump && !u.view.hasFocus) return;
     const loc = where(u.view);
-    if (loc) noteLocation(loc);
+    if (!loc) return;
+    if (jump) noteJump();
+    // Vim's own jumps mark the stops (installVimTweaks), never the distance.
+    noteLocation(loc, undefined, { byDistance: !u.view.scrollDOM.classList.contains("cm-vimMode") });
   }),
 ];
 
@@ -78,6 +86,15 @@ function installVimTweaks(): void {
       commands[side] = (cm) => {
         if (primaryOf(cm.cm6)) runHistory(cm.cm6, side);
         else original(cm);
+      };
+    }
+    // Every jump the engine records (G, gg, /, n, *, %, ', `) starts a stop.
+    const jumps = (Vim.getVimGlobalState_() as { jumpList?: { add: (...args: unknown[]) => unknown } }).jumpList;
+    if (jumps) {
+      const add = jumps.add;
+      jumps.add = function (...args) {
+        noteJump();
+        return add.apply(this, args);
       };
     }
     // codecastCommand (vim/plugins.ts) runs a workspace command by id.

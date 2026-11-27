@@ -11,7 +11,7 @@
 
 import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { useConvex } from "convex/react";
-import { Group, Panel, Separator } from "react-resizable-panels";
+import { Group, Panel, Separator, useGroupRef } from "react-resizable-panels";
 import type { EditorView } from "@codemirror/view";
 import { useCodeStore, workspaceFor } from "../../../store/codeStore";
 import { useInboxStore } from "../../../store/inboxStore";
@@ -27,13 +27,15 @@ import { groupKeyOfView, viewOfGroup } from "../../../lib/code/workspace/groupRe
 import { followVaultFiles, forgetFile, isFolderPath } from "../../../lib/code/workspace/followFiles";
 import { peekHistory, stepHistory } from "../../../lib/code/workspace/navHistory";
 import { persistWorkspaces } from "../../../lib/code/workspace/persist";
-import { MAX_GROUPS, activeGroup, groupById, mruTabs, neighborGroup, type FocusDirection, type MruEntry } from "../../../lib/code/workspace/model";
+import { registerExCompletionSource } from "../../../lib/code/vim/completionSource";
+import { MAX_GROUPS, activeGroup, alternateTab, cycleGroup, groupById, mruTabs, neighborGroup, previousGroup, type FocusDirection, type GroupEdge, type MruEntry } from "../../../lib/code/workspace/model";
 import { EditorGroup } from "./EditorGroup";
 import { QuickOpen } from "./QuickOpen";
 import { TabSwitcher } from "./TabSwitcher";
 import { GotoLine } from "./GotoLine";
 import type { TabMenuAction } from "./TabBar";
 import { resolveVaultPath } from "../../../lib/code/vaultPath";
+import { filesHref, navigateToFiles } from "../../../lib/vault/vaultHref";
 import { AgentLayer } from "../agent/AgentLayer";
 
 let persisting = false;
@@ -44,6 +46,16 @@ function startPersistence(): void {
 }
 
 let instances = 0;
+
+/** What a group with tabs gets for its recent list: the same empty array
+ *  every render, so a tab change elsewhere leaves it alone. */
+const NO_RECENT: readonly string[] = [];
+
+/** The real file the focused group shows, if any. */
+const activeOf = (ws: Parameters<typeof activeGroup>[0]): string | null => {
+  const path = activeGroup(ws).active;
+  return path && !isVirtualTab(path) ? path : null;
+};
 
 // A hairline between groups with a wider grab area, lit while dragged.
 // One status bar for the workspace: every group keeps the bar's row, so the
@@ -209,6 +221,16 @@ export const CodeWorkspace = memo(function CodeWorkspace(props: CodeWorkspacePro
     return !!target;
   };
 
+  /** Run a layout verb with the command's group focused; false when the
+   *  command came from another workspace. */
+  const onGroup = (ctx: CodeCommandContext | undefined, verb: () => void) => {
+    const g = groupFor(ctx);
+    if (!g) return false;
+    A.focusGroup(vaultId, g);
+    verb();
+  };
+  const axisOf = (args: Record<string, unknown> | undefined) => (args?.axis === "height" ? "height" : "width");
+
   const showGotoLine = () => {
     const key = `${instance}:${live.current.ws.activeGroup}`;
     const view = viewOfGroup(key) as EditorView | null;
@@ -234,6 +256,17 @@ export const CodeWorkspace = memo(function CodeWorkspace(props: CodeWorkspacePro
     if (existing) terms.setActiveTab(existing.id);
     else terms.openTerminal({ endpoint, kind: "shell", cwd: root });
   };
+
+  // The `:` line's Tab completion reads this folder's files and tabs.
+  useMountEffect(() =>
+    registerExCompletionSource((view) => {
+      if (!groupKeyOfView(view)?.startsWith(`${instance}:`)) return null;
+      return {
+        files: () => useVaultStore.getState().files,
+        tabs: () => [...new Set(mruTabs(live.current.ws).map((e) => e.path))].filter((p) => !isVirtualTab(p)),
+      };
+    }),
+  );
 
   useMountEffect(() =>
     registerCodeCommands({
@@ -336,6 +369,36 @@ export const CodeWorkspace = memo(function CodeWorkspace(props: CodeWorkspacePro
         if (!g) return false;
         A.only(vaultId, g);
       },
+      "tabs.alternate": (_a, ctx) => {
+        const g = groupFor(ctx);
+        if (!g) return false;
+        A.focusGroup(vaultId, g);
+        const alt = alternateTab(live.current.ws);
+        if (!alt) return false;
+        A.activate(vaultId, alt.groupId, alt.path);
+      },
+      // Window commands act on the group the command came from.
+      "split.equalize": (_a, ctx) => onGroup(ctx, () => A.equalize(vaultId)),
+      "split.maximize": (args, ctx) => onGroup(ctx, () => A.maximize(vaultId, axisOf(args))),
+      "split.resize": (args, ctx) => onGroup(ctx, () => A.resize(vaultId, axisOf(args), typeof args?.by === "number" ? args.by : 1)),
+      "split.exchange": (_a, ctx) => onGroup(ctx, () => A.exchange(vaultId)),
+      "split.rotate": (args, ctx) => onGroup(ctx, () => A.rotate(vaultId, args?.delta === -1 ? -1 : 1)),
+      "split.moveToEdge": (args, ctx) => onGroup(ctx, () => A.moveToEdge(vaultId, (args?.edge as GroupEdge) ?? "left")),
+      "focus.previous": (_a, ctx) => {
+        if (!groupFor(ctx)) return false;
+        const target = previousGroup(live.current.ws);
+        if (target) A.focusGroup(vaultId, target);
+        return !!target;
+      },
+      "focus.cycle": (args, ctx) => {
+        const g = groupFor(ctx);
+        if (!g) return false;
+        A.focusGroup(vaultId, g);
+        const w = live.current.ws;
+        const target = args?.to === "first" ? w.groups[0].id : args?.to === "last" ? w.groups[w.groups.length - 1].id : cycleGroup(w, args?.delta === -1 ? -1 : 1);
+        if (target) A.focusGroup(vaultId, target);
+        return !!target;
+      },
       "focus.left": (_a, ctx) => !!groupFor(ctx) && focusDir("left"),
       "focus.right": (_a, ctx) => !!groupFor(ctx) && focusDir("right"),
       "focus.up": (_a, ctx) => !!groupFor(ctx) && focusDir("up"),
@@ -428,6 +491,7 @@ export const CodeWorkspace = memo(function CodeWorkspace(props: CodeWorkspacePro
       onActivate: (g: string, p: string) => A.activate(vaultId, g, p),
       onClose: (g: string, p: string) => A.close(vaultId, g, p),
       onKeep: (g: string, p: string) => A.keepOpen(vaultId, g, p),
+      onOpen: (g: string, p: string) => A.open(vaultId, p, { groupId: g, preview: true }),
       onMove: (from: string, p: string, to: string, i: number) => A.move(vaultId, from, p, to, i),
       onSplit: (g: string) => {
         const group = groupById(live.current.ws, g);
@@ -462,6 +526,18 @@ export const CodeWorkspace = memo(function CodeWorkspace(props: CodeWorkspacePro
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groups.map((g) => g.id).join(","), ws.orientation]);
 
+  // Sizes set by a command (<C-w>=, <C-w>_, 5<C-w><) reach the panels here;
+  // a drag already shows its sizes and comes back equal, so it sets nothing.
+  const groupRef = useGroupRef();
+  useWatchEffect(() => {
+    const handle = groupRef.current;
+    if (!handle || !multi) return;
+    const want = ws.sizes && ws.sizes.length === groups.length ? ws.sizes : groups.map(() => 100 / groups.length);
+    const have = handle.getLayout();
+    if (groups.every((g, i) => Math.abs((have[g.id] ?? 0) - want[i]) < 0.5)) return;
+    handle.setLayout(Object.fromEntries(groups.map((g, i) => [g.id, want[i]])));
+  }, [ws.sizes, groups, multi]);
+
   const groupNumbers = useMemo(() => (multi ? new Map(groups.map((g, i) => [g.id, i + 1])) : null), [groups, multi]);
 
   return (
@@ -484,6 +560,7 @@ export const CodeWorkspace = memo(function CodeWorkspace(props: CodeWorkspacePro
       <AgentLayer vaultId={vaultId} root={props.vaultRoot} />
       <Group
         key={horizontal ? "h" : "v"}
+        groupRef={groupRef}
         orientation={horizontal ? "horizontal" : "vertical"}
         className="h-full min-h-0"
         defaultLayout={layout}
@@ -501,6 +578,8 @@ export const CodeWorkspace = memo(function CodeWorkspace(props: CodeWorkspacePro
               leftInset={!treeOpen && i === 0}
               rightInset={horizontal ? i === groups.length - 1 : i === 0}
               canSplit={canSplit}
+              recent={g.tabs.length ? NO_RECENT : recent}
+              deepLinking={!!props.deepLinking}
               renderNote={renderNote}
               onMenu={onMenu}
               {...handlers}
@@ -511,6 +590,8 @@ export const CodeWorkspace = memo(function CodeWorkspace(props: CodeWorkspacePro
       {overlay?.kind === "quickOpen" && (
         <QuickOpen
           vaultId={vaultId}
+          root={props.vaultRoot}
+          activePath={activeOf(ws)}
           initialQuery={overlay.query}
           recent={recent}
           onClose={closeOverlay}
@@ -524,6 +605,10 @@ export const CodeWorkspace = memo(function CodeWorkspace(props: CodeWorkspacePro
             const group = activeGroup(live.current.ws);
             if (split) A.split(vaultId, group.id, path, "right", { at, preview: true });
             else A.open(vaultId, path, { preview: true, at });
+          }}
+          onOpenLocal={(localPath, at) => {
+            setOverlay(null);
+            navigateToFiles(filesHref({ localPath, line: at }));
           }}
         />
       )}
