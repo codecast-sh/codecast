@@ -107,6 +107,7 @@ import { useThreadUnreadSync, useThreadUnreadByWorkspaceSync } from "../hooks/us
 import { ProfileSignInDialogHost } from "./ProfileSignInDialog";
 import { useChatToasts } from "../hooks/useChatToasts";
 import { ChatPrefetchFeeder } from "../hooks/useChatPrefetch";
+import { AddressedPrefetchFeeder } from "../hooks/useAddressedPrefetch";
 import { useSyncLineDecisionsEverywhere } from "../hooks/useSyncSessionDecisions";
 import { useSyncOpenDecisionDetails } from "../hooks/useSyncDecisionDetail";
 import { DecisionPagesFeeder, DecisionFramesPreload } from "./decisions/DecisionPagePrefetch";
@@ -554,6 +555,7 @@ export function DashboardSyncEffects({ windowEffects = !PANE_EMBED }: { windowEf
     <LocalDeviceProbe />
     {isSyncHost ? <HostFeeders /> : null}
     {isSyncHost ? <ChatPrefetchFeeder /> : null}
+    {isSyncHost ? <AddressedPrefetchFeeder /> : null}
   </>;
 }
 
