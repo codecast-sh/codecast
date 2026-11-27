@@ -1,7 +1,8 @@
 import { StatusDot } from "./StatusDot";
 import { TopbarButton, TopbarChip } from "./TopbarButton";
 import { Check, TriangleAlert, Unplug } from "lucide-react";
-import { useState } from "react";
+import { useContext, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { copyToClipboard } from "../lib/utils";
 import { useDaemonHealth, blocksDelivery } from "../hooks/useDaemonHealth";
@@ -14,6 +15,8 @@ import { useAppOffline } from "../hooks/useAppOffline";
 import { useInboxStore } from "../store/inboxStore";
 import { deviceDisplayName, isRemoteHost } from "@codecast/shared/contracts";
 import { HoverCard } from "./ui/HoverCard";
+import { Button } from "./ui/button";
+import { HoverCardClose } from "../lib/hoverCardsOff";
 import { StatusPanelHeader, StatusPanelSection } from "./StatusPanel";
 import { useHooksReminderHidden } from "../lib/hooksReminder";
 import { useHostRunLimit, useHostWake } from "../hooks/useHostWake";
@@ -30,27 +33,34 @@ import { SessionHostWakeChip, SessionRunLimitChip } from "./HostWakeStatus";
 // The pill carries only the short state ("stalled · 365"), never the machine
 // name or the word "daemon": the header has no room for a sentence, and the
 // panel says both. Its width holds steady through a copy too: the check
-// replaces the dot, not the text.
+// replaces the dot, not the text. A state with a page that acts on it (under
+// load: Resources) opens that page on click instead of copying a command.
 function DaemonHealthPill({ view, machine, quiet = false }: { view: DaemonHealthCopy; machine?: string; quiet?: boolean }) {
   const [copied, setCopied] = useState(false);
+  const router = useRouter();
   const color = `var(${view.colorVar})`;
   const label = machine ? `${machine}: ${view.label}` : view.label;
 
-  const handleClick = async (e: React.MouseEvent) => {
+  const copyCommand = async (e: React.MouseEvent) => {
     e.stopPropagation();
     await copyToClipboard(view.command);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
+  const open = view.open;
+  const handleClick = open
+    ? (e: React.MouseEvent) => { e.stopPropagation(); router.push(open.href); }
+    : copyCommand;
 
   const panel = (
     <div className="min-w-0">
       <StatusPanelHeader kicker="CLI daemon" color={color} headline={view.label} sub={machine} />
       <StatusPanelSection>
         <p className="text-xs leading-snug text-sol-text-dim">{view.detail}</p>
+        {open && <OpenPageButton {...open} />}
       </StatusPanelSection>
       <StatusPanelSection className="p-0">
-        <button type="button" onClick={handleClick} className="group flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-sol-bg-alt/60">
+        <button type="button" onClick={copyCommand} className="group flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-sol-bg-alt/60">
           <code className="rounded border border-sol-border/60 bg-sol-bg-alt px-1.5 py-px font-mono text-meta text-sol-text">{view.command}</code>
           <span className="ml-auto shrink-0 text-meta text-sol-text-dim group-hover:text-sol-text">{copied ? "Copied" : "Copy"}</span>
         </button>
@@ -82,6 +92,17 @@ function DaemonHealthPill({ view, machine, quiet = false }: { view: DaemonHealth
         <span className="max-w-[112px] truncate">{view.short}</span>
       </TopbarChip>
     </HoverCard>
+  );
+}
+
+// Rendered inside the hover card, so it can close the card as it navigates.
+function OpenPageButton({ href, label }: { href: string; label: string }) {
+  const router = useRouter();
+  const close = useContext(HoverCardClose);
+  return (
+    <Button type="button" variant="outline" size="xs" className="mt-2" onClick={() => { close?.(); router.push(href); }}>
+      {label}
+    </Button>
   );
 }
 

@@ -3,7 +3,9 @@
 // the short chip text; `detail` is a full sentence for a tooltip or a bubble
 // note; `short` is the header pill's text, which drops the word "daemon" and
 // the machine name because the pill's tooltip carries both and the header has
-// no room for either; `command` is what the user can run (click to copy).
+// no room for either; `command` is what the user can run (click to copy);
+// `open` is the in-app page that acts on the state, when one exists: clicking
+// the pill opens it instead of copying, and the panel offers it first.
 import { formatDuration, OVERLOADED_FREEZE_MS, OVERLOADED_HOUR_MS, type DaemonHealth } from "../hooks/useDaemonHealth";
 
 export interface DaemonHealthCopy {
@@ -12,6 +14,7 @@ export interface DaemonHealthCopy {
   short: string;
   detail: string;
   command: string;
+  open?: { href: string; label: string };
 }
 
 const secs = (ms: number) => `${Math.max(1, Math.round(ms / 1000))}s`;
@@ -82,6 +85,8 @@ export function describeDaemonHealth(health: DaemonHealth): DaemonHealthCopy | n
         short: "under load",
         detail,
         command: "cast status",
+        // Resources shows which sessions load the machine and can move them.
+        open: { href: "/resources", label: "Open Resources" },
       };
     }
     case "sync_stalled":
