@@ -17,8 +17,9 @@ import { usePageInfoRow } from "../hooks/usePageInfo";
 import { galleryItemKey, isGalleryPage, type GalleryImage, type GalleryItem } from "../lib/galleryItems";
 import { pageThumbUrl } from "../lib/publishedPageUrls";
 import { PageFavicon, PublishedPageEmbed } from "./PublishedPageEmbed";
-import { dockSessionPage } from "../hooks/useSessionCanvas";
-import { canOpenBeside } from "../lib/stage";
+import { CANVAS_NO_ROOM, dockSessionPage } from "../hooks/useSessionCanvas";
+import { canOpenBeside, openBeside } from "../lib/stage";
+import { browserRoutePath } from "../lib/browserPane";
 import { hasStoredAuthToken } from "../lib/localAuth";
 
 export type { GalleryImage, GalleryItem } from "../lib/galleryItems";
@@ -262,7 +263,26 @@ export function ImageGalleryProvider({ conversationId, onJumpToMessage, quotable
   const count = list.length;
 
   const dockedPin = useInboxStore((s) => (conversationId ? s.clientState.ui?.session_canvas?.[conversationId]?.pin ?? null : null));
-  const canDock = !!currentPage && !!conversationId && hasStoredAuthToken() && canOpenBeside();
+  // A page docks as the session's canvas; a picture with an address docks in
+  // one reused pane beside the conversation, so docking the next picture
+  // re-points it rather than stacking panes.
+  const dockable = !!currentPage || !!current?.href;
+  const canDock = dockable && !!conversationId && hasStoredAuthToken() && canOpenBeside();
+  const dock = useCallback(() => {
+    if (currentPage) {
+      if (dockSessionPage(conversationId!, currentPage)) close();
+    } else if (current?.href) {
+      if (openBeside(browserRoutePath({ kind: "url", url: current.href }), { reuse: true })) close();
+      else toast.error(CANVAS_NO_ROOM);
+    }
+  }, [currentPage, current?.href, conversationId, close]);
+  // The message the picture came from, so its words sit under it: the row,
+  // not its text, is the dependency, so a long body is never compared.
+  const currentMessageId = current?.messageId;
+  const sourceMessage = useInboxStore((s) => (conversationId && currentMessageId
+    ? s.messages[conversationId]?.find((m) => m._id === currentMessageId)
+    : undefined));
+  const messageText = typeof sourceMessage?.content === "string" ? sourceMessage.content.trim() : "";
 
   const copyLink = useCallback((href: string) => {
     copyToClipboard(href).then(() => toast.success("Image link copied")).catch(() => toast.error("Failed to copy link"));
@@ -298,11 +318,11 @@ export function ImageGalleryProvider({ conversationId, onJumpToMessage, quotable
           <div className="absolute top-4 right-4 flex items-center gap-0.5 z-10" onClick={e => e.stopPropagation()}>
             {canDock && (
               <button
-                onClick={() => { if (dockSessionPage(conversationId!, currentPage!)) close(); }}
-                className={`${ACTION_CLASS} ${dockedPin === currentPage ? "!text-sol-cyan" : ""}`}
-                title="Keep this page open beside the conversation"
+                onClick={dock}
+                className={`${ACTION_CLASS} ${currentPage && dockedPin === currentPage ? "!text-sol-cyan" : ""}`}
+                title={currentPage ? "Keep this page open beside the conversation" : "Keep this picture open beside the conversation"}
                 aria-label="Keep beside the conversation"
-                aria-pressed={dockedPin === currentPage}
+                aria-pressed={currentPage ? dockedPin === currentPage : undefined}
               >
                 <PanelRight className="w-4 h-4" strokeWidth={2} />
               </button>
@@ -384,7 +404,7 @@ export function ImageGalleryProvider({ conversationId, onJumpToMessage, quotable
                 src={currentSrc}
                 alt="Gallery image"
                 draggable={false}
-                className={`block max-w-[90vw] object-contain rounded ${count > 1 ? "max-h-[78vh]" : "max-h-[86vh]"} ${
+                className={`block max-w-[90vw] object-contain rounded ${messageText ? "max-h-[58vh]" : count > 1 ? "max-h-[78vh]" : "max-h-[86vh]"} ${
                   canPin && !zoom.zoomed ? "cursor-crosshair" : ""}`}
                 onClick={pinAt}
               />
@@ -404,6 +424,11 @@ export function ImageGalleryProvider({ conversationId, onJumpToMessage, quotable
               <div className="mt-2 flex items-center gap-1.5 text-meta font-mono text-white/35">
                 <MessageSquarePlus className="h-3 w-3" strokeWidth={2} />
                 click anywhere on the image to pin a note for the agent
+              </div>
+            )}
+            {messageText && (
+              <div className="mt-3 w-[min(900px,90vw)] max-h-[18vh] overflow-y-auto whitespace-pre-wrap break-words rounded bg-white/5 px-3 py-2 text-sm leading-relaxed text-white/75">
+                {messageText}
               </div>
             )}
           </div>}
