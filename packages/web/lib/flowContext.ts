@@ -27,6 +27,8 @@ export type FlowStation = {
   output?: string;
   /** The verdict it routed on, when one differs from plain success. */
   outcome?: string;
+  /** How many times the run passed through it, when more than once (a loop back after a fix). */
+  visits?: number;
 };
 
 /** Where the run's work came from, read before its first station: the session the task was filed from, then the task. */
@@ -110,7 +112,11 @@ export function flowContext(
   const lineChanged = graphNodes.length > 0 && [...reachedIds, ...(alive && standing ? [standing] : [])].some((id) => !STRUCTURAL.has(id) && !inGraph.has(id));
   const types = new Map(graphNodes.map((n) => [n.id, n.type]));
   const labels = new Map(graphNodes.map((n) => [n.id, n.label]));
-  const rows = runNodeRows(run, lineChanged ? null : graph);
+  // The run's own history reads in the order its stations started, not the order their statuses were last written.
+  const rows = lineChanged
+    ? runNodeRows(run, null).sort((a, b) => (a.started_at ?? Infinity) - (b.started_at ?? Infinity))
+    : runNodeRows(run, graph);
+  const visitsOf = new Map<string, number>((run.node_statuses ?? []).map((n: any) => [n.node_id, n.visits ?? 1]));
   const stations: FlowStation[] = [];
   for (const r of rows) {
     if (!isStation(r, lineChanged ? undefined : types.get(r.id), run.gate_node_id)) continue;
@@ -134,6 +140,7 @@ export function flowContext(
       completed_at: r.completed_at,
       output: r.result_preview || r.activity || (r.status === "failed" && r.id === run.current_node_id ? run.fail_reason : undefined) || undefined,
       ...(r.outcome && r.outcome !== "success" && r.outcome !== "failure" ? { outcome: r.outcome } : {}),
+      ...((visitsOf.get(r.id) ?? 1) > 1 ? { visits: visitsOf.get(r.id) } : {}),
     });
   }
   // What happened leads, in the order it ran; what has not happened folds: a station not reached that the graph lists
