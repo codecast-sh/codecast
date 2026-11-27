@@ -5,6 +5,8 @@ import { TabBarIcon, useTabSignals } from '@/components/nav/TabBarIcon';
 import { AppMenu } from '@/components/nav/AppMenu';
 import { MenuButton } from '@/components/nav/MenuButton';
 import { setAppMenuOpen, useAppMenuOpen } from '@/lib/appMenu';
+import { openCompose } from '@/lib/compose';
+import * as Haptics from 'expo-haptics';
 import { TAB_BAR_HEIGHT, useAppearanceKey, useTheme } from '@/constants/Theme';
 import { TYPE_SCALE } from '@codecast/shared/render/typeScale';
 import { Mono, useMonoFace } from '@/constants/fonts';
@@ -96,6 +98,19 @@ export default function TabLayout() {
             />
           ),
         }}
+      />
+      <Tabs.Screen
+        name="new"
+        options={{
+          title: 'New',
+          headerShown: false,
+          // An action, in the app's action color on every tab.
+          tabBarActiveTintColor: Theme.blue,
+          tabBarInactiveTintColor: Theme.blue,
+          tabBarAccessibilityLabel: 'New session',
+          tabBarIcon: ({ color }) => <TabBarIcon name="pencil-square-o" color={color} />,
+        }}
+        listeners={{ tabPress: (e) => { e.preventDefault(); void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {}); openCompose(); } }}
       />
       <Tabs.Screen
         name="tasks"

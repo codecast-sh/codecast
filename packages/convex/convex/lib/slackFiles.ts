@@ -11,6 +11,31 @@ const MAX_FILE_BYTES = 20 * 1024 * 1024;
 
 const isMedia = (mime: string) => mime.startsWith("image/") || mime.startsWith("video/");
 
+// A snippet or a pasted long message is text Slack keeps as a file: its words
+// belong on the line itself. Slack answers a token that cannot read the file
+// with its sign-in page, so HTML never counts as the file's text.
+const MAX_TEXT_CHARS = 6_000;
+const isText = (f: any) => f.mode === "snippet" || /^text\/(?!html)/.test(String(f.mimetype ?? ""));
+const isReadableText = (contentType: string) => /^text\/(?!html)/.test(contentType);
+
+// Slack titles a pasted snippet "untitled": that names nothing, so the link
+// reads as the kind of file instead.
+export function fileLabel(f: any): string {
+  const title = String(f.title || f.name || "").trim();
+  if (title && !/^untitled(\.\w+)?$/i.test(title)) return title;
+  return String(f.pretty_type || "").trim() || "file";
+}
+
+// Prose reads as prose; code keeps its fence and language.
+function inlineText(f: any, text: string, label: string): string {
+  const body = text.replace(/\s+$/, "");
+  const cut = body.length > MAX_TEXT_CHARS ? `${body.slice(0, MAX_TEXT_CHARS)}…` : body;
+  const lang = String(f.filetype ?? "");
+  const block = lang === "text" || lang === "markdown" || lang === "" ? cut : `\`\`\`${lang}\n${cut}\n\`\`\``;
+  const more = cut.length < body.length && f.permalink ? `\n📎 [${label}, full text](${f.permalink})` : "";
+  return block + more;
+}
+
 export async function mirrorFiles(ctx: ActionCtx, install: Doc<"slack_installations">, files: any[]): Promise<{ attachments: ChatAttachment[]; extra: string[] }> {
   const attachments: ChatAttachment[] = [];
   const extra: string[] = [];
@@ -40,7 +65,21 @@ export async function mirrorFiles(ctx: ActionCtx, install: Doc<"slack_installati
         // fall through to a link line
       }
     }
-    const label = f.title || f.name || "file";
+    const label = fileLabel(f);
+    if (isText(f) && url && size <= MAX_FILE_BYTES) {
+      try {
+        const resp = await fetch(url, { headers: { Authorization: `Bearer ${install.bot_token}` } });
+        if (resp.ok && isReadableText(resp.headers.get("content-type") ?? "")) {
+          const text = await resp.text();
+          if (text.trim()) {
+            extra.push(inlineText(f, text, label));
+            continue;
+          }
+        }
+      } catch {
+        // fall through to a link line
+      }
+    }
     if (f.permalink) extra.push(`📎 [${label}](${f.permalink})`);
   }
   return { attachments, extra };
@@ -59,8 +98,8 @@ export function slackFileLinkLines(content: string): Array<{ line: string; file_
   return out;
 }
 
-// Every link line in a mirrored line's content that the token can now read,
-// as attachments, with those lines dropped from the content.
+// Every link line in a mirrored line's content that the token can now read:
+// media becomes attachments and the line goes, text takes the line's place.
 export async function recoverLinkedFiles(ctx: ActionCtx, install: Doc<"slack_installations">, content: string): Promise<{ attachments: ChatAttachment[]; content: string }> {
   const attachments: ChatAttachment[] = [];
   let rest = content;
@@ -68,9 +107,10 @@ export async function recoverLinkedFiles(ctx: ActionCtx, install: Doc<"slack_ins
     const info = await slackApi(install.bot_token, "files.info", { file: file_id });
     if (!info.ok || !info.file) continue;
     const mirrored = await mirrorFiles(ctx, install, [info.file]);
-    if (mirrored.attachments.length === 0) continue;
+    const replacement = mirrored.extra.filter((l) => !slackFileLinkLines(l).length || mirrored.attachments.length > 0 ? true : false);
+    if (mirrored.attachments.length === 0 && mirrored.extra.every((l) => slackFileLinkLines(l).length > 0)) continue;
     attachments.push(...mirrored.attachments);
-    rest = rest.split("\n").filter((l) => l !== line).join("\n");
+    rest = rest.split("\n").flatMap((l) => (l === line ? replacement : [l])).join("\n");
   }
   return { attachments, content: rest.trim() };
 }

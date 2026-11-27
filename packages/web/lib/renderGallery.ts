@@ -529,6 +529,7 @@ export function renderGalleryMessages(now: number): Row[] {
   user(formatUserMessage("Sarah Chen", "Sent from the dashboard by a teammate."));
   user(formatJointMessage([{ from: "Sarah Chen", body: "Ship it." }, { from: "Maya Ortiz", body: "After the e2e passes." }]));
   user(formatSessionMessage("jx7bm3n", "Parser cost on open is **under 2ms**; no action needed.", { name: "iOS perf" }));
+  user(formatSessionMessage("jx7bm3q", "A sender whose name is longer than the card truncates on one line.", { name: "Customer success agent design and rollout for the outreach line" }));
   user(formatSessionMessage("jx7bm3n", "Main is red from 9f8e7d, not your change.", { intent: "inform" }));
   user(formatSessionMessage("jx7bm3n", "Auth half merged in 1a2b3c. Nothing left for you.", { intent: "done" }));
   user(`<agent-message from="critic-K-L">\nSweep done: no blocking findings.\n</agent-message>`);
