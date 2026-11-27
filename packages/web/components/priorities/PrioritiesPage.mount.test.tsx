@@ -525,6 +525,27 @@ test("the page paints from the store over the list's answer, and says how far be
   answers["priorities:list"] = listOf(ROWS);
 }, 60_000);
 
+test("the Behind chip over listed priorities offers a pass now, through the same review as the empty state (ct-102713)", async () => {
+  answers["priorities:history"] = HISTORY;
+  answers["priorities:list"] = listOf(ROWS);
+  answers["priorities:timing"] = { behind_by_ms: 15 * HOUR, next_pass_at: null };
+  const late = await mount(<PrioritiesPage />);
+  const { act } = React as any;
+  try {
+    const chip = late.container.querySelector("[data-priorities-behind]") as HTMLElement;
+    expect(chip.textContent).toContain("Behind by 15h");
+    // The chip is something a person can press, not a tooltip-only span.
+    const press = (chip.closest("button") ?? chip.querySelector("button")) as HTMLElement | null;
+    expect(press).not.toBeNull();
+    await act(async () => { press!.click(); });
+    // Pressing it opens the consequential review (Run now / Not now), never a bare run.
+    expect(document.querySelector("[data-switch-confirm]")).not.toBeNull();
+  } finally {
+    await late.unmount();
+  }
+  answers["priorities:timing"] = { behind_by_ms: null, next_pass_at: null };
+}, 60_000);
+
 test("no priorities yet: the next pass's time, Run now through its review, and the running state", async () => {
   const runs: string[] = [];
   const idle = await mount(<NoPrioritiesYet nextPass="Next pass 3:00 PM" running={false} onRun={() => runs.push("run")} />);
