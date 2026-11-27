@@ -14,6 +14,7 @@ import type { ListLayout, MilestoneModel, PriorityModel } from "../../lib/priori
 import { TOUCH_AREA, milestonesByState } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { useMountEffect } from "../../hooks/useMountEffect";
+import { useTrackedStore } from "../../store/inboxStore";
 import type { LinkLookups } from "../../hooks/usePriorityModels";
 import { usePriorityWrites } from "../../hooks/usePriorities";
 import { DayStrip, MilestoneStateMark } from "./parts";
@@ -263,14 +264,20 @@ export function Milestones({ model, layout, now, lookups, expand, focus }: {
   const unfolded = (m: MilestoneModel) => m.state.kind === "needs_you" || (m.tier === "critical" && !m.done);
   const polish = model.milestones.filter((m) => m.tier === "polish");
   const done = model.milestones.filter((m) => m.tier === "critical" && !unfolded(m));
-  const [doneOpen, setDoneOpen] = useState(() => done.some((m) => m.key === focus));
-  const [polishOpen, setPolishOpen] = useState(() => polish.some((m) => m.key === focus));
+  // Whether Done and Polish are open is the viewer's choice per priority, kept in the store's persisted fold map
+  // (collapsedSections, `true` = open) so it survives a remount; until they choose, a section opens when it holds
+  // the milestone a link named.
+  const doneKey = `pri_${model.row.short_id}_done_open`;
+  const polishKey = `pri_${model.row.short_id}_polish_open`;
+  const s = useTrackedStore([(st) => st.collapsedSections[doneKey], (st) => st.collapsedSections[polishKey]]);
+  const doneOpen = s.collapsedSections[doneKey] ?? done.some((m) => m.key === focus);
+  const polishOpen = s.collapsedSections[polishKey] ?? polish.some((m) => m.key === focus);
   if (expand) return <ul data-milestone-list>{milestonesByState(model.milestones).map((m) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} now={now} lookups={lookups} defaultOpen page />)}</ul>;
   const line = (m: MilestoneModel) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} now={now} lookups={lookups} defaultOpen={m.key === focus} />;
   const sections: Section[] = [];
-  if (done.length) sections.push({ kind: "done", label: "Done", count: `${done.length}`, open: doneOpen, toggle: () => setDoneOpen((o) => !o), rows: done });
+  if (done.length) sections.push({ kind: "done", label: "Done", count: `${done.length}`, open: doneOpen, toggle: () => s.setCollapsedSection(doneKey, !doneOpen), rows: done });
   const polishFolded = polish.filter((m) => !unfolded(m));
-  if (polishFolded.length) sections.push({ kind: "polish", label: "Polish", count: `${polish.filter((m) => m.done).length}/${polish.length}`, open: polishOpen, toggle: () => setPolishOpen((o) => !o), rows: polishFolded });
+  if (polishFolded.length) sections.push({ kind: "polish", label: "Polish", count: `${polish.filter((m) => m.done).length}/${polish.length}`, open: polishOpen, toggle: () => s.setCollapsedSection(polishKey, !polishOpen), rows: polishFolded });
   // In order: consecutive closed sections share one line; an open one is its head over its milestones. Every head
   // stays a child of this one container, keyed by its kind, and only CSS moves it, so pressing one never remounts
   // it and its focus stays put. A section starts a line when it is open or follows an open one.

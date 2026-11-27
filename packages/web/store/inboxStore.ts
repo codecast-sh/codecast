@@ -7216,6 +7216,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setCurrentSession: (id: string, source?: ViewNavSource) => void;
   clearSelection: () => void;
   toggleCollapsedSection: (key: string) => void;
+  /** Sets one fold key outright, for a fold whose shown state is not just its stored flag (a /priorities section a link opened). */
+  setCollapsedSection: (key: string, value: boolean) => void;
   // Publish the schedule projection (standing sessions, runs grouped under a
   // schedule row) for keyboard nav. Ephemeral raw-set state — the schedule data
   // itself lives in the agentTasks.webList Convex subscription, never the store.
@@ -14037,6 +14039,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
 
   toggleCollapsedSection: action(function (this: Draft, key: string) {
     this.collapsedSections = { ...this.collapsedSections, [key]: !this.collapsedSections[key] };
+  }),
+
+  setCollapsedSection: sync(function (this: Draft, key: string, value: boolean) {
+    this.collapsedSections = { ...this.collapsedSections, [key]: value };
   }),
 
   // Raw set: ephemeral nav bookkeeping — no draft, no persistence, no dispatch.
