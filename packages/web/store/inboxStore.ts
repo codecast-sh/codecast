@@ -12517,7 +12517,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (this.sessions[id]) (this.sessions[id] as any).is_favorite = next;
     if (!this.conversations[id]) this.conversations[id] = { _id: id } as any;
     (this.conversations[id] as any).is_favorite = next;
-    this.favorites = withFavoriteMembership(this.favorites as any[], id, next, this.conversations[id]);
+    // A session the inbox holds only as a `sessions` row has just a stub
+    // conversation; the favorite row draws its title and stamp from the session.
+    const entry = { ...(this.sessions[id] as any), ...(this.conversations[id] as any) };
+    this.favorites = withFavoriteMembership(this.favorites as any[], id, next, entry);
   }),
 
   // The folder-transfer strip's Cancel paints at once; the
