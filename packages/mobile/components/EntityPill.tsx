@@ -93,8 +93,14 @@ function entityQueryArgs(type: EntityType, id: string): { short_id?: string; id?
  * not a bare id. Text-based so it sits inline in markdown prose as well as in
  * header rows. Tap navigates to the object's screen.
  */
-export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to }: {
+export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to, label: labelProp, numberOfLines }: {
   shortId?: string;
+  /** What the pill reads when the object does not resolve on this phone (a
+   *  sender's name carried by the message itself), instead of the bare id. */
+  label?: string;
+  /** One line in a header row: the pill shrinks and truncates rather than
+   *  running past the edge of its row. */
+  numberOfLines?: number;
   type?: EntityType;
   id?: string;
   fallback?: React.ReactNode;
@@ -204,7 +210,7 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to }
   // same rule as the web pill: its face in place of the glyph, its name as the
   // label. A session nobody personified reads exactly as it did before.
   const identityRow = isSession && entity?._id ? identityRowOf(entity) : null;
-  const label = (identityRow && identityLine(identityRow, refLabel, prefs).name) || refLabel;
+  const label = (identityRow && identityLine(identityRow, refLabel, prefs).name) || (!entity && labelProp?.trim() ? labelProp.trim() : refLabel);
 
   // A call keeps the whole reference, so the screen opens at the moment or
   // the lines it names, not at the top of the call.
@@ -219,7 +225,8 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to }
 
   return (
     <RNText
-      style={[styles.pill, { backgroundColor: color + (deployState === 'failed' ? FAILED_TINT : '1a'), color }]}
+      style={[styles.pill, numberOfLines != null && styles.shrink, { backgroundColor: color + (deployState === 'failed' ? FAILED_TINT : '1a'), color }]}
+      numberOfLines={numberOfLines}
       accessibilityLabel={deployState ? `${label}, ${deployPillSuffix(entity, now)}` : prLook?.word ? `${label}, ${prLook.word}` : type === 'priority' && entity ? [label, entity.owner, entity.rank != null ? `rank ${entity.rank}` : null].filter(Boolean).join(', ') : undefined}
       onPress={to ? () => void openLink(to) : route ? () => router.push(route as any) : undefined}
       onLongPress={messageLongPress ? () => messageLongPress([{ label: 'Copy ID', text: entity?.short_id ?? rawId }]) : undefined}
@@ -262,4 +269,5 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     overflow: 'hidden',
   },
+  shrink: { flexShrink: 1, minWidth: 0 },
 });

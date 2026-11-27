@@ -1083,7 +1083,7 @@ function SessionMessageBlock({ from, name, body, timestamp, variant, intent }: {
         {hasRealSender ? (
           // Resolves the sender's title server-side and taps through to the
           // session — same as web's EntityIdPill in this header.
-          <EntityPill shortId={from} />
+          <EntityPill shortId={from} label={name} numberOfLines={1} />
         ) : (
           <RNView style={[styles.sessionMessageBadge, isAgentReport && { borderColor: accent + '4d', backgroundColor: accent + '1a' }]}>
             <RNText style={[styles.sessionMessageBadgeText, isAgentReport && { color: accent }]}>{(isAgentReport ? from : name) || 'codecast'}</RNText>
@@ -6334,6 +6334,7 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     marginBottom: 4,
   },
   sessionMessageLabel: {
+    flexShrink: 0,
     fontSize: 10,
     fontWeight: '600',
     textTransform: 'uppercase',
@@ -6359,6 +6360,7 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     flex: 1,
   },
   sessionMessageTime: {
+    flexShrink: 0,
     fontSize: 10,
     color: Theme.textDim,
     marginLeft: 'auto',
