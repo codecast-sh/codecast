@@ -259,10 +259,13 @@ export function EngagementCard({
               <span className="engagement-card-title">{shortName(card.title)}</span>
             </Line>
           )}
-          {card.private && (
-            <span className="engagement-card-private" title="Private huddle: only people rung in see it, join it and read its record">
+          {(card.private || card.locked) && (
+            <span
+              className="engagement-card-private"
+              title={card.private ? "Private: only the people in it see it and can join" : "Locked: teammates knock to join"}
+            >
               <Lock aria-hidden="true" />
-              private
+              {card.private ? "private" : "locked"}
             </span>
           )}
           <LiveControls card={card} actions={actions} accessory={accessory} />
