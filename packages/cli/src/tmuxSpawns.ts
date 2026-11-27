@@ -102,6 +102,21 @@ export function registerAppServerSpawnTracking(
   });
 }
 
+// A fan-out names its sessions in a loop (`tmux new -s lead-$a`), so a
+// variable inside a name stands for any run of name characters. A name made
+// only of variables says nothing about which session it made, so it is no
+// launch; a literal run of three characters ties the pattern to this launch.
+function spawnNamePattern(raw: string): string | undefined {
+  const name = raw.replace(/\$(?:\{\w+\}|\w+)/g, "*");
+  return /^[\w.*-]+$/.test(name) && /[\w.-]{3}/.test(name) ? name : undefined;
+}
+
+export function spawnNameMatches(pattern: string, name: string): boolean {
+  if (!pattern.includes("*")) return pattern === name;
+  const source = pattern.split("*").map(part => part.replace(/[.]/g, "\\.")).join("[\\w.-]+");
+  return new RegExp(`^${source}$`).test(name);
+}
+
 export function tmuxSpawns(messages: readonly ParsedMessage[]): Array<{ name: string; timestamp: number }> {
   const spawns: Array<{ name: string; timestamp: number }> = [];
   for (const message of messages) {
@@ -121,7 +136,8 @@ export function tmuxSpawns(messages: readonly ParsedMessage[]): Array<{ name: st
             const at = words.indexOf("-s", 2);
             if (at >= 0) name = words[at + 1];
           }
-          if (name && /^[\w.-]+$/.test(name)) spawns.push({ name, timestamp: message.timestamp });
+          name = name && spawnNamePattern(name);
+          if (name) spawns.push({ name, timestamp: message.timestamp });
         }
       }
     }
@@ -175,9 +191,15 @@ export class TmuxSpawnRegistry {
   // launch IS the recorded one, and every run inside it belongs to the parent
   // however long it lives. tmux reports whole seconds, hence the slack below.
   parent(name: string, startedAt: number, sessionCreatedAt?: number): string | undefined {
-    const entry = this.load()[name];
-    if (!entry || !(startedAt >= entry.timestamp)) return undefined;
     const launched = sessionCreatedAt === undefined ? startedAt : sessionCreatedAt + 1000;
-    return launched >= entry.timestamp && launched - entry.timestamp < 5 * 60_000 ? entry.parent : undefined;
+    const near = (entry: Spawn) => startedAt >= entry.timestamp && launched >= entry.timestamp && launched - entry.timestamp < 5 * 60_000;
+    const entries = this.load();
+    const exact = entries[name];
+    if (exact) return near(exact) ? exact.parent : undefined;
+    let best: Spawn | undefined;
+    for (const [pattern, entry] of Object.entries(entries)) {
+      if (pattern.includes("*") && spawnNameMatches(pattern, name) && near(entry) && entry.timestamp > (best?.timestamp ?? -1)) best = entry;
+    }
+    return best?.parent;
   }
 }
