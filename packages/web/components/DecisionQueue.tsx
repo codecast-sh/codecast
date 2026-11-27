@@ -62,7 +62,13 @@ export function DecisionQueue({ onExit, initialConversationId, initialKey }: { o
     const leaving = queue[i];
     const id = leaving?.shortId ?? leaving?.decisionId;
     if (id) setAnswered((a) => [...a.filter((x) => x !== id), id]);
-    const next = queue.find((it, j) => j > i && it.key !== leavingKey) ?? null;
+    // The same session's other open question comes first, wherever it sits
+    // in the queue: the person is in that session's context and would
+    // otherwise have to click back to it (ct-102700). Then the queue walks on.
+    const sameSession = leaving
+      ? queue.find((it) => it.key !== leavingKey && it.conversationId === leaving.conversationId)
+      : undefined;
+    const next = sameSession ?? queue.find((it, j) => j > i && it.key !== leavingKey) ?? null;
     setAnchorKey(next?.key ?? null);
   }, [queue]);
 
