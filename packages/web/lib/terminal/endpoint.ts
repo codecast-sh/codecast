@@ -27,6 +27,8 @@ export interface TerminalSessionInfo {
   command: string;
   created: number;
   attached: number;
+  /** Where the session's shell is now (absent from an older daemon). */
+  cwd?: string;
 }
 
 // Discovery is capped tighter when we already know which machine the pane is
