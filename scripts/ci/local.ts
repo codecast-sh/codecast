@@ -88,7 +88,7 @@ export const DEFAULT_DROPS: Record<string, Record<string, string>> = {
 /** CI's typecheck steps, which cast check stands in for in both modes: they run a bare tsc per program. */
 export const CAST_CHECK_REPLACES = ["Typecheck"];
 /** The programs CI's typecheck matrix checks, which --full asks cast check for by name. */
-export const TYPECHECK_PROJECTS: string[] = (WORKFLOW.jobs.typecheck.strategy?.matrix?.include ?? []).flatMap((entry: any) => String(entry.programs).split(/\s+/));
+export const TYPECHECK_PROJECTS: string[] = matrixOf("typecheck").flatMap((entry) => String(entry.programs).split(/\s+/));
 /**
  * `cast check` exits with no verdict. A stale answer (75) restarts the watcher with --fresh. A tool failure (70:
  * a watcher that died or did not start) or a pass that outlived the wait (124) is asked again as it was: --fresh
@@ -273,18 +273,31 @@ export function stepRuns(cond: unknown, flags: Record<string, boolean>, matrix: 
         const value = cmp[2] ? String(matrix[cmp[2]]) : "pull_request";
         return (value === cmp[4]) === (cmp[3] === "==");
       }
+      const prefix = /^startsWith\(matrix\.([\w-]+), '([^']*)'\)$/.exec(text);
+      if (prefix) return String(matrix[prefix[1]]).startsWith(prefix[2]);
       if (text === "!cancelled()" || text === "always()" || text === "success()") return true;
       if (text === "failure()") return false;
       throw new Error(`ci.yml ${where}: no local reading of its if: ${cond}`);
     });
 }
 
+/**
+ * A matrix value as a pull request sees it. A value may be one expression that picks by event,
+ * `${{ fromJSON(github.event_name == 'push' && '<push>' || '<pull request>') }}`; a local run is a pull request.
+ */
+export function matrixValue(value: unknown): any {
+  if (typeof value !== "string") return value;
+  const byEvent = /^\$\{\{\s*fromJSON\(github\.event_name == 'push' && '([^']*)' \|\| '([^']*)'\)\s*\}\}$/.exec(value);
+  if (!byEvent) return value;
+  return JSON.parse(byEvent[2]);
+}
+
 /** A job's matrix entries, one per runner CI starts for it ([{}] for a job without a matrix). */
 export function matrixOf(job: string, workflow = WORKFLOW): Matrix[] {
   const matrix = workflow.jobs[job].strategy?.matrix;
   if (!matrix) return [{}];
-  if (matrix.include) return matrix.include;
-  return Object.entries(matrix).reduce<Matrix[]>((rows, [key, values]) => rows.flatMap((row) => (values as any[]).map((value) => ({ ...row, [key]: value }))), [{}]);
+  if (matrix.include) return matrixValue(matrix.include);
+  return Object.entries(matrix).reduce<Matrix[]>((rows, [key, values]) => rows.flatMap((row) => (matrixValue(values) as any[]).map((value) => ({ ...row, [key]: value }))), [{}]);
 }
 
 /**
