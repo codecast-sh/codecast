@@ -118,6 +118,9 @@ export const gitTheme = EditorView.theme({
   },
   ".cm-git-menu-item[aria-selected]": { backgroundColor: "color-mix(in srgb, var(--sol-cyan) 18%, transparent)", color: "var(--sol-text)" },
   ".cm-git-menu-on": { color: "var(--sol-text)" },
+  // A session's ref: its color, then its name, the ref at the right edge.
+  ".cm-git-menu-dot": { flex: "none", alignSelf: "center", width: "6px", height: "6px", borderRadius: "50%", marginRight: "-6px" },
+  ".cm-git-menu-dot + span": { marginRight: "auto" },
   ".cm-git-menu-input": {
     padding: "3px 6px",
     border: "1px solid color-mix(in srgb, var(--sol-border) 40%, transparent)",

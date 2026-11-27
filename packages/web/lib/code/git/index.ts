@@ -9,6 +9,7 @@
 // in the same transaction as its first paint.
 
 import type { EditorView } from "@codemirror/view";
+import type { EditorState } from "@codemirror/state";
 import { CODE_GIT_MERGE_BASE_REF as MERGE_BASE_REF } from "@codecast/shared/contracts";
 import { useVaultStore } from "../../../store/vaultStore";
 import { registerCodeCommands, type CodeCommandContext } from "../commands";
@@ -88,22 +89,30 @@ function dropBases(vaultId: string): void {
 
 // ── diff targets ────────────────────────────────────────────────────────────
 
-type TargetProvider = (ctx: { vaultId: string; path: string }) => GitDiffTarget[];
+/** `state` is the editor's, for providers that read its other features. */
+type TargetProvider = (ctx: { vaultId: string; path: string; state: EditorState }) => GitDiffTarget[];
 const targetProviders = new Set<TargetProvider>();
 
-/** Offer more refs in the diff picker (a session's base commit, say). */
+/** Offer more refs in the diff picker (a session's base commit, say). A
+ *  provider that throws offers nothing. */
 export function addGitDiffTargets(provider: TargetProvider): () => void {
   targetProviders.add(provider);
   return () => targetProviders.delete(provider);
 }
 
-function targetsFor(vaultId: string, path: string): GitDiffTarget[] {
+function targetsFor(vaultId: string, path: string, state: EditorState): GitDiffTarget[] {
   const status = gitStatusOf(vaultId);
   const out: GitDiffTarget[] = [{ ref: "HEAD~1", label: "Previous commit" }];
   if (status?.upstream) out.push({ ref: "@{u}", label: "Upstream" });
   // Everything this branch changed since it left the default branch.
   out.push({ ref: MERGE_BASE_REF, label: "Merge base" });
-  for (const p of targetProviders) out.push(...p({ vaultId, path }));
+  for (const p of targetProviders) {
+    try {
+      out.push(...p({ vaultId, path, state }));
+    } catch {
+      // One provider's failure never empties the picker.
+    }
+  }
   return out;
 }
 
@@ -141,7 +150,7 @@ function build(ctx: EditorFeatureContext, m: GutterModule, k: MergeKit, base: st
     path: ctx.path,
     base: textToDoc(decodeFileText(base).text),
     fetchBase: (ref) => readBase(ctx.vaultId, ctx.path, ref).promise,
-    targets: () => targetsFor(ctx.vaultId, ctx.path),
+    targets: (state) => targetsFor(ctx.vaultId, ctx.path, state),
   });
 }
 
