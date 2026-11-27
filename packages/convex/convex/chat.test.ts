@@ -4629,6 +4629,26 @@ describe("session thinking rows", () => {
     expect(messagesIn(ctx).find((m: any) => m._id === line.message_id)).toMatchObject({ user_id: BOB, author_kind: "user" });
   });
 
+  test("a role's DM lives in the role's team, not the team its host is looking at", async () => {
+    const ctx = context(BOB, seed({
+      conversations: [
+        ...seed().conversations,
+        { _id: "conv-hand", user_id: BOB, session_id: "sess-hand", org_role_id: ROLE, title: "Build · ct-1", status: "active", updated_at: 1, team_id: TEAM, is_private: false },
+      ],
+      session_owners: [...seed().session_owners, { _id: "so-h", conversation_id: "conv-hand", user_id: BOB, added_at: 1 }],
+      team_memberships: [...memberships(), { _id: "m-bob-other", user_id: BOB, team_id: OTHER_TEAM, role: "member" }],
+    }));
+    ctx.db._tables.users.find((u: any) => u._id === BOB).active_team_id = OTHER_TEAM;
+    const asHand = { origin: "agent" as const, origin_session_id: "sess-hand" };
+
+    for (const args of [{ handles: ["alice"] }, { team_id: OTHER_TEAM, handles: ["alice"] }]) {
+      const dm = await call(openDm, ctx, { ...args, ...asHand });
+      expect(dm.team_id).toBe(TEAM);
+      const room = ctx.db._tables.chat_channels.find((c: any) => String(c._id) === String(dm.channel_id));
+      expect(room.team_id).toBe(TEAM);
+    }
+  });
+
   test("a room member thinks at channel level; its turn ending closes the row only once it read the line", async () => {
     const ctx = context(ALICE, seed());
     await call(addChannelAgents, ctx, { channel_id: CHANNEL, refs: ["jx7bobb"] });
