@@ -17,6 +17,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { isConvexId } from "../lib/entityLinks";
 import { PresenceFacepile } from "./PresenceFacepile";
 import { SharedQueue } from "./conversation/SharedQueue";
+import { ReaderFace } from "./conversation/ReadingMarks";
 import { KeyCap } from "./KeyCap";
 import { isMac } from "../shortcuts";
 import { useJointComposer } from "../hooks/useJointComposer";
@@ -120,7 +121,8 @@ function SendTogether({ candidates, mineEmpty, onSend }: { candidates: JointCand
   );
 }
 
-export function CollabPresenceBar({ present, showHere, boxed = false, joint, shared, chat }: {
+export function CollabPresenceBar({ conversationId, present, showHere, boxed = false, joint, shared, chat }: {
+  conversationId: string;
   present: PresenceRow[];
   showHere: boolean;
   boxed?: boolean;
@@ -137,7 +139,6 @@ export function CollabPresenceBar({ present, showHere, boxed = false, joint, sha
   // A shared draft nobody is typing in is just people with the page open: their
   // faces are already on the header, so the strip waits for someone to type.
   const open = !!writer || typists.length > 0 || !!chat || (showHere && present.length > 0);
-  const names = present.map((p) => p.user_name).join(", ");
   return (
     <div
       data-sv-composer-presence={open ? (writer ? "typing" : "here") : "off"}
@@ -160,9 +161,11 @@ export function CollabPresenceBar({ present, showHere, boxed = false, joint, sha
                 {joint && joint.candidates.length > 0 && <SendTogether {...joint} />}
               </>
             ) : showHere && present.length > 0 ? (
-              // Presence alone is faces, not a sentence: nothing to act on yet.
-              <span className={chat ? "" : "ml-auto"} title={`${names} ${present.length > 1 ? "are" : "is"} here`}>
-                <PresenceFacepile present={present} size={18} />
+              // Presence alone is faces, not a sentence: each opens who it is and takes you to where they read.
+              <span className={`flex -space-x-1.5 ${chat ? "" : "ml-auto"}`}>
+                {present.slice(0, 4).map((p) => (
+                  <ReaderFace key={p.user_id} row={p} onJump={(id) => useInboxStore.getState().requestNavigate(conversationId, { scrollToMessageId: id })} />
+                ))}
               </span>
             ) : null}
             {chat && <span className="ml-auto shrink-0 inline-flex">{chat}</span>}
@@ -213,6 +216,7 @@ export const OwnerComposerPresence = memo(function OwnerComposerPresence({
   return (
     <div ref={rootRef} className="mx-auto conv-col px-2 sm:px-4">
       <CollabPresenceBar
+        conversationId={conversationId}
         present={present}
         showHere={showHere}
         boxed
@@ -477,6 +481,7 @@ export const CollabComposer = memo(function CollabComposer({
       {isConvexId(conversation._id.toString()) && <SharedQueue conversationId={conversation._id.toString()} canSteerQueue={canSend} />}
       {canSend && <MySuggestions rows={mySuggestions} ownerName={steeringName ?? owner} ownerHere={steering} onSendNow={sendNow} />}
       <CollabPresenceBar
+        conversationId={conversation._id.toString()}
         present={present}
         showHere={!!conversation.share_token}
         joint={canSend && !steering ? { candidates, mineEmpty: !message.trim(), onSend: () => handleSend(true) } : undefined}

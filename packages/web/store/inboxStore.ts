@@ -49,7 +49,7 @@ import {
   bindUndoStore,
   type DurableCreateContinuation,
 } from "./mutativeMiddleware";
-import { afterCommit, rekeyUndoIds, sameShape, withoutUndo } from "@platform/engine";
+import { afterCommit, freezeTable, rekeyUndoIds, sameShape, withoutUndo } from "@platform/engine";
 import { isAckSettledLockKey } from "./ackSettledLocks";
 import { adoptWorkspaceSnapshot, createWorkspace, serializeWorkspace, hydrateWorkspace, autoAllowed as wsAutoAllowedPure, isSessionRailOpen, isCommentRailOpen, SESSION_LIST_PANE, TERMINAL_PANE, type PersistedWorkspace, showPane, hidePane, togglePane, setPresentation as wsSetPresentationPure, setSize as wsSetSizePure, type WorkspaceState, type SlotId, type Pane, type Presentation } from "./workspace";
 import { applyWorkbench as applyWorkbenchPure, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, type WorkbenchSnapshot } from "./workbench";
@@ -365,7 +365,6 @@ import { sessionFocusKind, type SessionFocusKind } from "../lib/inboxRouting";
 import {
   createChatSlice,
   CHAT_SYNC_REGISTRY,
-  liftExcludesForIncoming,
   selectChannelReadMarker,
   type ChatSliceState,
 } from "./chatSlice";
@@ -8400,7 +8399,13 @@ export type SyncOpts = {
   merge?: Record<string, MergeSpec>;
   altKey?: string;
   keepSelected?: string;
-  transform?: (draft: any, result: any, incoming: any, initialized: boolean, prev?: any) => void;
+  // Runs after the merge has landed. For a collection, `result` is the frozen
+  // table just committed: read it and the draft, but never write into it, and
+  // never copy draft[field] (a copy made through the draft holds drafts the
+  // commit cannot finalize). To change rows, return a replacement built from
+  // `result`; syncTable commits it. A singleton or list transform edits
+  // `result` in place.
+  transform?: (draft: any, result: any, incoming: any, initialized: boolean, prev?: any) => Record<string, any> | void;
   extra?: Record<string, any>;
   // When true, `incoming` is treated as a partial set of changed records:
   // missing rows in `prev` are preserved instead of being dropped. Used for
@@ -8432,6 +8437,8 @@ export type SyncOpts = {
   // entry (the deletion contract the IDB diff honors). Per-call only — not for
   // SYNC_REGISTRY, since scope depends on what was crawled.
   pruneAbsentScope?: (record: any) => boolean;
+  // A row the push carries lifts its own exclude tombstone (RegistrySyncOpts).
+  incomingLiftsExcludes?: boolean;
   // Applied to `incoming` before the list/singleton equality bail. Use it to
   // quantize volatile fields (presence timestamps, streaming counters) whose
   // per-push value changes defeat the JSON compare even though nothing the UI
@@ -8883,7 +8890,6 @@ const STORE_SYNC_OPTS: Record<string, SyncOpts> = {
   // The calls list prunes the window each answer covers (useCallList), which
   // leaves a tombstone; a call the server lists again (a recording shared
   // back, a team rejoined) lifts it, the same rule as a chat room.
-  callList: { ...REGISTRY_SYNC_OPTS.callList, transform: liftExcludesForIncoming("callList") },
   // Server-authoritative call state: wholesale replace (no local edits to
   // protect — the optimistic layer for calls is the ephemeral `call` slice,
   // not these rows). Timestamps are bucketed server-side (calls.ts), so
@@ -13680,13 +13686,14 @@ const inboxStoreConfig = (set: any, get: any) => ({
     }
     let { table, pending } = applySyncTable(
       field, incoming, base.pending, prevCollection,
-      (config.isDelta || config.ignoreFields || config.deepFields || config.preserveFields || config.pruneAbsentScope)
+      (config.isDelta || config.ignoreFields || config.deepFields || config.preserveFields || config.pruneAbsentScope || config.incomingLiftsExcludes)
         ? {
             isDelta: config.isDelta,
             ignoreFields: config.ignoreFields,
             deepFields: config.deepFields as string[] | undefined,
             preserveFields: config.preserveFields,
             pruneAbsentScope: config.pruneAbsentScope,
+            incomingLiftsExcludes: config.incomingLiftsExcludes,
           }
         : undefined,
     );
@@ -13812,7 +13819,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // applySyncTable returns the PREVIOUS table/pending objects untouched when
     // a push changed nothing (whole-collection identity reuse) — skip the draft
     // writes so a no-op sync produces no commit at all.
-    if (base[field] !== table) (this as any)[field] = Object.freeze(table);
+    if (base[field] !== table) (this as any)[field] = freezeTable(table);
     if (base.pending !== (pending as any)) this.pending = pending as any;
     if (field === "sessions") this.pending = applyHeldOverlayFacts(this.sessions as Record<string, unknown>, this.pending);
     if (field === "bucketAssignments") {
@@ -13829,7 +13836,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
         clear(this.conversations[row.conversation_id]);
       }
     }
-    if (config.transform) config.transform(this, table, incoming, false, prevCollection);
+    if (config.transform) {
+      const replaced = config.transform(this, table, incoming, false, prevCollection);
+      if (replaced && replaced !== table) (this as any)[field] = freezeTable(replaced);
+    }
     if (config.extra) Object.assign(this, config.extra);
   }),
 
