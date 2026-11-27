@@ -156,7 +156,7 @@ describe("planJobs", () => {
     const p = plan(["packages/web/lib/x.ts", "packages/cli/src/x.ts"], true);
     expect(argvs(p.typecheck)).toEqual([["cast", "check", "web", "cli", "evals", "convex", "sim", "playground", "--json"]]);
     const web = p["test-web"].steps;
-    expect(web.map((s) => s.name)).toEqual([1, 2, 3, 4].map((n) => `Unit tests (web package) [${n}]`).concat("Perf budgets (web) [1]"));
+    expect(web.map((s) => s.name)).toEqual([1, 2, 3, 4].map((n) => `Unit tests (web package) [${n}/4]`).concat("Perf budgets (web) [1/4]"));
     expect(web.map((s) => !!s.shard)).toEqual([true, true, true, true, false]);
     expect(web[1].argv.at(-1)).toContain("test-shards.ts packages/web 2/4");
     expect(web[1].argv.at(-1)).toContain("bun test --parallel=4 --reporter=junit --reporter-outfile=/tmp/x/test-web.2/junit.xml");
@@ -200,8 +200,8 @@ describe("ci.yml's conditions, read for one matrix runner", () => {
   test.each([
     ["matrix.part != 'e2e'", { part: "1/3" }, true],
     ["matrix.part != 'e2e'", { part: "e2e" }, false],
-    ["matrix.shard == 1", { shard: 1 }, true],
-    ["matrix.shard == 1", { shard: 2 }, false],
+    ["startsWith(matrix.shard, '1/')", { shard: "1/4" }, true],
+    ["startsWith(matrix.shard, '1/')", { shard: "2/4" }, false],
     ["matrix.part == 'e2e' && needs.code_paths.outputs.run_test_injection == 'true'", { part: "e2e" }, true],
     ["github.event_name == 'push' && success()", {}, false],
     ["always() && matrix.part != 'e2e'", { part: "2/3" }, true],
@@ -213,11 +213,14 @@ describe("ci.yml's conditions, read for one matrix runner", () => {
     expect(() => stepRuns("contains(github.ref, 'release')", flags, {}, "test")).toThrow("no local reading");
   });
 
-  test("a matrix is one entry per runner: a list's values, or its include rows", () => {
-    expect(matrixOf("test-web").map((m) => m.shard)).toEqual([1, 2, 3, 4]);
+  test("a matrix is one entry per runner: a list's values, or its include rows, as a pull request picks them", () => {
+    expect(matrixOf("test-web").map((m) => m.shard)).toEqual(["1/4", "2/4", "3/4", "4/4"]);
     expect(matrixOf("test-cli").map((m) => m.part)).toEqual(["1/3", "2/3", "3/3", "e2e"]);
     expect(matrixOf("typecheck").map((m) => m.key)).toEqual(["web", "cli-evals", "convex-sim-playground"]);
     expect(matrixOf("lint")).toEqual([{}]);
+    // A value picked by event reads as its pull request side.
+    const picked = { jobs: { j: { strategy: { matrix: { n: "${{ fromJSON(github.event_name == 'push' && '[1]' || '[1,2]') }}" } } } } };
+    expect(matrixOf("j", picked).map((m) => m.n)).toEqual([1, 2]);
   });
 });
 

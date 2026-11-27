@@ -43,3 +43,21 @@ it("needsVault items skip a pseudo vault and mount for a real one", () => {
   parent.remove();
   offs.forEach((off) => off());
 });
+
+it("the cursor segment holds the widest label its document can show, so cursor moves never shift the bar", () => {
+  const { cursorWidthCh } = require("../statusBar") as typeof import("../statusBar");
+  const parent = document.createElement("div");
+  document.body.append(parent);
+  const doc = Array.from({ length: 120 }, (_, i) => `line ${i}`).join("\n");
+  const view = new EditorView({ parent, state: EditorState.create({ doc, extensions: [fields(), statusBar()] }) });
+  const cursor = view.dom.querySelector(".cm-code-status-cursor") as HTMLElement;
+  expect(cursor.style.minWidth).toBe(`${cursorWidthCh(120)}ch`);
+  view.dispatch({ selection: { anchor: doc.length } });
+  expect(cursor.textContent).toBe("Ln 120, Col 9");
+  expect(cursor.style.minWidth).toBe(`${cursorWidthCh(120)}ch`);
+  // The line count gaining a digit widens it.
+  view.dispatch({ changes: { from: 0, insert: "\n".repeat(900) } });
+  expect(cursor.style.minWidth).toBe(`${cursorWidthCh(1020)}ch`);
+  view.destroy();
+  parent.remove();
+});
