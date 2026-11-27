@@ -93,10 +93,15 @@ export function PassDecision({ decisionId, open, onOpenChange, onPassed, keys = 
         <ArrowUp className="w-3 h-3" aria-hidden /><span>{/^[a-z]/.test(label) ? "escalate" : "Escalate"}</span>
       </button>
       {open && (
-        <div className="absolute bottom-full left-0 mb-1 w-max min-w-[15rem] max-w-[22rem] bg-sol-bg border border-sol-border rounded-lg shadow-xl z-[250] py-1 max-h-80 overflow-y-auto">
-          {step.kind === "pick" ? (
-            <FilterOptionList options={options} value="" onChange={pick} searchable />
-          ) : (
+        <div className="absolute bottom-full left-0 mb-1 w-max min-w-[15rem] max-w-[22rem] bg-sol-bg border border-sol-border rounded-lg shadow-xl z-[250] py-1">
+          {/* The names stay up after a pick, the picked one marked, so a wrong
+              pick is corrected by clicking the right name: the note is kept. */}
+          {!escalating && (
+            <div className={`overflow-y-auto ${step.kind === "note" ? "max-h-40 border-b border-sol-border" : "max-h-80"}`}>
+              <FilterOptionList options={options} value={step.kind === "note" ? step.to.id : ""} onChange={pick} searchable />
+            </div>
+          )}
+          {step.kind !== "pick" && (
             <form className="flex flex-col gap-2 p-2" onSubmit={(e) => { e.preventDefault(); send(); }} data-decision-handoff-form={step.kind}>
               <div className="flex items-center gap-1.5 text-meta text-sol-text-dim">
                 <span className={escalating ? "text-sol-orange" : ""}>{escalating ? "Escalate to" : "Pass to"}</span>
@@ -113,7 +118,7 @@ export function PassDecision({ decisionId, open, onOpenChange, onPassed, keys = 
                 className="w-full resize-none rounded border border-sol-border bg-sol-bg-alt px-2 py-1.5 text-[12px] text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-blue"
               />
               <div className="flex items-center justify-end gap-2 text-meta">
-                <button type="button" onClick={() => (escalating ? setOpen(false) : setStep({ kind: "pick" }))} className={`text-sol-text-dim hover:text-sol-text ${modernButton({ variant: "ghost", size: "sm" })}`}>{escalating ? "Cancel" : "Back"}</button>
+                {escalating && <button type="button" onClick={() => setOpen(false)} className={`text-sol-text-dim hover:text-sol-text ${modernButton({ variant: "ghost", size: "sm" })}`}>Cancel</button>}
                 <button type="submit" disabled={!canSend} className={`flex items-center gap-1.5 px-2 py-1 rounded border ${escalating ? "border-sol-orange/40 text-sol-orange" : "border-sol-blue/40 text-sol-blue"} disabled:opacity-40 ${modernButton({ variant: "soft", tone: escalating ? "orange" : "blue", size: "sm" })}`}>
                   {escalating ? "Escalate" : "Pass"}<KeyCap size="xs">↵</KeyCap>
                 </button>
