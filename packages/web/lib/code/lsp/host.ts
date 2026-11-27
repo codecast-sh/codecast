@@ -18,6 +18,7 @@ import type { EditTarget } from "./edits";
 import { resolveUri, uriKey, type UriTarget } from "./uri";
 import { showNotice } from "./ui/notice";
 import { forgetClientDiagnostics } from "./diagnostics";
+import { jumpTo } from "../jump";
 
 const endpoint = () => {
   const ep = requestEndpointOf(useVaultStore.getState());
@@ -107,9 +108,7 @@ export function editTarget(vaultId: string, rootPath: string): EditTarget {
 export function goToLocation(view: EditorView, uri: string, range: lsp.Range, rootPath: string): void {
   const plugin = LSPPlugin.get(view);
   if (plugin && uriKey(plugin.uri) === uriKey(uri)) {
-    const pos = plugin.fromPosition(range.start);
-    view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: "center" }), userEvent: "select.definition" });
-    view.focus();
+    jumpTo(view, plugin.fromPosition(range.start), { focus: true });
     return;
   }
   const target = resolveUri(rootPath, uri);
