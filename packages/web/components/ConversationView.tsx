@@ -133,7 +133,7 @@ import { instancesFromMatches, planActivation, skipDeadHit, stepIndex, walkSearc
 import { FilePathContext } from "../lib/filePathLinks";
 import { WorktreesProvider } from "./worktree/WorktreesContext";
 import { SessionWorktreePills } from "./worktree/WorktreePill";
-import { isStickyEligible, pickStickyFallback, stickyPromptContent, mergeNavigatorSources, buildNavigatorRows, resolveStickyPrompt, resolveNavigatorCurrentId, topVisibleIndexFromRects } from "../lib/messageNavigator";
+import { isStickyEligible, pickStickyFallback, stickyPromptContent, mergeNavigatorSources, buildNavigatorRows, resolveStickyPrompt, resolveNavigatorCurrentId, navigatorReferenceIndex, topVisibleIndexFromRects } from "../lib/messageNavigator";
 import { isToolResultCarrier, foldNudgeRuns, nudgeLabel, type NudgeRow, type ChatWakePrompt } from "./sessionMessage";
 import { CollabRequestBanner, OwnerComposerPresence } from "./CollabComposer";
 import { GhostDrafts } from "./conversation/GhostDrafts";
@@ -2542,11 +2542,15 @@ const ConversationViewInner = (
         resolvedIndex === undefined ? -Infinity : timeline[resolvedIndex]?.timestamp ?? -Infinity,
         stickyEligibleServerIds,
       );
-      const navAbove = laterUnloaded(resolveStickyPrompt(navigatorTimelineIndices, topVisibleIndex, new Set())?.index);
+      const atEnd = !paginationPropsRef.current.hasMoreBelow && el.scrollHeight - scrollTop - el.clientHeight < 100;
+      const navIndex = navigatorReferenceIndex(topVisibleIndex, visible, atEnd);
+      const navAbove = navIndex === topVisibleIndex
+        ? laterUnloaded(resolveStickyPrompt(navigatorTimelineIndices, topVisibleIndex, new Set())?.index)
+        : null;
       const navId = navAbove?.id ?? resolveNavigatorCurrentId(
         navigatorTimelineIndices,
         timelineMessageIds,
-        topVisibleIndex,
+        navIndex,
         null,
       );
       setNavigatorCurrentId(navId);
