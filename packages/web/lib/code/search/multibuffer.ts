@@ -43,6 +43,7 @@ import {
   type Region,
 } from "./excerpts";
 import { editFiles, type FileEditOutcome, type WriteBackIO } from "./writeBack";
+import { excerptHighlight } from "./excerptHighlight";
 
 /** Replace the regions wholesale (a new layout). */
 const setRegions = StateEffect.define<Region[]>();
@@ -169,6 +170,9 @@ export function locationAt(state: EditorState, pos: number): SourceLocation | nu
   return next && next.kind === "excerpt" ? { path: paths[next.file], line: next.srcStart, column: 1 } : null;
 }
 
+/** Each excerpt in its own file's syntax colors. */
+const excerptColors = excerptHighlight({ regions: (s) => s.field(regionsField), paths: (s) => s.field(pathsField) });
+
 /** The app's code theme, reconfigured when the palette changes. */
 const themeSlot = new Compartment();
 export const refreshMultibufferTheme = () => themeSlot.reconfigure(solCodeTheme());
@@ -224,6 +228,7 @@ export function multibufferState(sources: ExcerptSource[], config: MultibufferCo
       multibufferCore(layout, config.vaultId),
       decorationsField,
       sourceLineNumbers,
+      excerptColors,
       config.matcher ? matchHighlighter(config.matcher) : [],
       highlightSpecialChars(),
       history(),
