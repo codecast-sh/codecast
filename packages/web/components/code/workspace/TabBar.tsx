@@ -3,7 +3,8 @@
 // at the left with a pin and no close button. A dirty tab shows a dot where
 // its close button is, and the button on hover. Middle click closes; tabs drag
 // to reorder and between groups; the strip scrolls sideways with the active
-// tab kept in view.
+// tab kept in view. Pinned tabs stay put at the left, outside the scroll, and
+// a count of the tabs scrolled out of view opens the group's tab list.
 
 import { memo, useMemo, useRef, useState } from "react";
 import { File, FileStack, FileText, Image as ImageIcon, Pin, SquareSplitHorizontal, X } from "lucide-react";
@@ -35,6 +36,8 @@ export interface TabBarProps {
   onMove(fromGroupId: string, path: string, toGroupId: string, toIndex: number): void;
   onMenu(groupId: string, action: TabMenuAction, path: string): void;
   onSplit(groupId: string): void;
+  /** List this group's tabs (the strip hides some). */
+  onListTabs(groupId: string): void;
 }
 
 /** A tab's handlers: one object per strip that never changes, so a tab
@@ -64,10 +67,28 @@ const nameOf = (path: string) => (isVirtualTab(path) ? virtualTabTitle(path) : p
 /** Width of the fade over a clipped edge of the strip. */
 const FADE_PX = 28;
 
-/** Fade whichever edges hide tabs. */
-function paintClip(strip: HTMLElement): void {
+/** A name's tail that stays whole when the name is cut: its extension, with a
+ *  test or spec marker before it. */
+const NAME_TAIL = /(?:\.(?:test|spec|stories|mount\.test|d))?\.[^.]+$/;
+
+/** Fade whichever edges hide tabs, and count the tabs not wholly in view. */
+function paintClip(strip: HTMLElement, chip: HTMLElement | null): void {
   const left = strip.scrollLeft > 1;
   const right = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1;
+  if (chip) {
+    let hidden = 0;
+    if (left || right) {
+      const from = strip.scrollLeft;
+      const to = from + strip.clientWidth;
+      for (const el of strip.children) {
+        const t = el as HTMLElement;
+        if (t.dataset.tabPath && (t.offsetLeft < from - 1 || t.offsetLeft + t.offsetWidth > to + 1)) hidden++;
+      }
+    }
+    const label = hidden ? `+${hidden}` : "";
+    if (chip.textContent !== label) chip.textContent = label;
+    chip.hidden = !hidden;
+  }
   const clip = left && right ? "both" : left ? "left" : right ? "right" : "";
   if ((strip.dataset.clip ?? "") === clip) return;
   if (clip) strip.dataset.clip = clip;
@@ -87,6 +108,18 @@ function revealTab(strip: HTMLElement, tab: HTMLElement): void {
   const last = !tab.nextElementSibling || !(tab.nextElementSibling as HTMLElement).dataset.tabPath;
   if (start - (first ? 0 : FADE_PX) < strip.scrollLeft) strip.scrollLeft = first ? 0 : start - FADE_PX;
   else if (end + (last ? 0 : FADE_PX) > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = last ? strip.scrollWidth : end + FADE_PX - strip.clientWidth;
+}
+
+/** The name, at most 22ch: the middle goes, the extension stays. */
+function TabName({ name, italic }: { name: string; italic: boolean }) {
+  const tail = NAME_TAIL.exec(name)?.[0] ?? "";
+  const stem = tail && tail.length < name.length ? name.slice(0, -tail.length) : name;
+  return (
+    <span className={`flex min-w-0 max-w-[22ch] whitespace-nowrap ${italic ? "italic" : ""}`}>
+      <span className="min-w-0 truncate">{stem}</span>
+      {stem !== name && <span className="shrink-0">{tail}</span>}
+    </span>
+  );
 }
 
 const Tab = memo(function Tab({
@@ -141,7 +174,7 @@ const Tab = memo(function Tab({
       {active && <span className="absolute inset-x-0 -bottom-px h-px bg-sol-bg" />}
       {dropBefore && <span className="absolute inset-y-1 -left-px w-0.5 rounded bg-sol-cyan" />}
       {tab.pinned ? <Pin className="h-3 w-3 shrink-0 -rotate-45 text-sol-text-dim" /> : tabIcon(tab.path)}
-      <span className={`whitespace-nowrap ${tab.preview ? "italic" : ""}`}>{name}</span>
+      <TabName name={name} italic={!!tab.preview} />
       {dir && <span className="max-w-[12ch] truncate text-sol-text-dim/80">{dir}</span>}
       {isNew && <span className="shrink-0 rounded-sm bg-sol-green/15 px-1 text-mark leading-4 text-sol-green">new</span>}
       {!isVirtualTab(tab.path) && <PresenceDot vaultId={vaultId} path={tab.path} />}
@@ -180,8 +213,10 @@ export const TabBar = memo(function TabBar({
   onMove,
   onMenu,
   onSplit,
+  onListTabs,
 }: TabBarProps) {
   const stripRef = useRef<HTMLDivElement | null>(null);
+  const chipRef = useRef<HTMLButtonElement | null>(null);
   const [dropAt, setDropAt] = useState<number | null>(null);
   const menu = useContextMenu<string>();
 
@@ -194,7 +229,7 @@ export const TabBar = memo(function TabBar({
     const el = [...tabs].find((t) => t.dataset.tabPath === group.active);
     const reveal = () => {
       if (el) revealTab(strip, el);
-      paintClip(strip);
+      paintClip(strip, chipRef.current);
     };
     reveal();
     // The tab can grow after it is shown (its "new" or dirty mark arriving).
@@ -208,7 +243,7 @@ export const TabBar = memo(function TabBar({
   useWatchEffect(() => {
     const strip = stripRef.current;
     if (!strip) return;
-    const paint = () => paintClip(strip);
+    const paint = () => paintClip(strip, chipRef.current);
     paint();
     strip.addEventListener("scroll", paint, { passive: true });
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(paint) : null;
@@ -238,6 +273,17 @@ export const TabBar = memo(function TabBar({
     setDropAt(null);
     if (d) onMove(d.groupId, d.path, group.id, index);
   };
+
+  const pinned = group.tabs.filter((t) => t.pinned);
+  const rest = pinned.length ? group.tabs.filter((t) => !t.pinned) : group.tabs;
+  const tabProps = (t: WsTab) => ({
+    vaultId,
+    tab: t,
+    active: t.path === group.active,
+    focused,
+    duplicateName: (names.get(nameOf(t.path)) ?? 0) > 1,
+    dropBefore: dropAt === indexOf(t.path),
+  });
 
   const latest = useRef({ group, accept, drop, dropIndex, menu, onActivate, onClose, onKeep });
   latest.current = { group, accept, drop, dropIndex, menu, onActivate, onClose, onKeep };
@@ -271,6 +317,13 @@ export const TabBar = memo(function TabBar({
       role="tablist"
       className={`flex h-8 shrink-0 items-stretch border-b border-sol-border/30 bg-sol-bg-alt/50 ${leftInset ? "pl-9" : ""} ${rightInset ? "pr-9" : ""}`}
     >
+      {pinned.length > 0 && (
+        <div className="flex shrink-0 items-stretch border-r border-sol-border/40">
+          {pinned.map((t) => (
+            <Tab key={t.path} {...tabProps(t)} events={events} />
+          ))}
+        </div>
+      )}
       <div
         ref={stripRef}
         className="relative flex min-w-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
@@ -290,20 +343,20 @@ export const TabBar = memo(function TabBar({
           drop(e.target === e.currentTarget ? group.tabs.length : (dropAt ?? group.tabs.length));
         }}
       >
-        {group.tabs.map((t, i) => (
-          <Tab
-            key={t.path}
-            vaultId={vaultId}
-            tab={t}
-            active={t.path === group.active}
-            focused={focused}
-            duplicateName={(names.get(nameOf(t.path)) ?? 0) > 1}
-            dropBefore={dropAt === i}
-            events={events}
-          />
+        {rest.map((t) => (
+          <Tab key={t.path} {...tabProps(t)} events={events} />
         ))}
         {dropAt === group.tabs.length && <span className="my-1 w-0.5 shrink-0 rounded bg-sol-cyan" />}
       </div>
+      {/* Filled in by paintClip; React never renders the count. */}
+      <button
+        ref={chipRef}
+        type="button"
+        hidden
+        aria-label="All tabs in this group"
+        onClick={() => onListTabs(group.id)}
+        className="my-auto ml-1 h-5 shrink-0 rounded px-1.5 text-meta tabular-nums text-sol-text-dim transition-colors hover:bg-sol-bg hover:text-sol-text"
+      />
       {canSplit && group.active && (
         <>
           <span className="my-auto h-4 w-px shrink-0 bg-sol-border/40" />
