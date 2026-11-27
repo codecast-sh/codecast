@@ -46,6 +46,23 @@ const causeByShortId = (tasks: Record<string, CauseRow> | undefined, ref: string
   return hit;
 };
 
+type DecisionRows = Record<string, SessionDecisionItem>;
+/** Short id → Convex id, one scan per change of sessionDecisions, cached by ref: the selector runs on every store change. */
+const decisionIdsByShortId = new WeakMap<object, Map<string, string>>();
+const decisionRowFor = (rows: DecisionRows, ref: string | undefined): SessionDecisionItem | undefined => {
+  if (!ref) return undefined;
+  const direct = rows[ref];
+  if (direct || !ref.startsWith("sd-")) return direct;
+  let byShort = decisionIdsByShortId.get(rows);
+  if (!byShort) {
+    byShort = new Map();
+    for (const key in rows) { const sid = rows[key]?.short_id; if (sid) byShort.set(sid, key); }
+    decisionIdsByShortId.set(rows, byShort);
+  }
+  const key = byShort.get(ref);
+  return key ? rows[key] : undefined;
+};
+
 /**
  * One decision's whole page, from the store: the live row from sessionDecisions
  * (optimistic answers land there first) and the page context from
@@ -57,7 +74,8 @@ export function useDecisionPage(id: string | undefined) {
   const detail = useDecisionDetail(id);
   // The store holds the row before the page's context arrives (the queue, or the team's line decisions): the decision
   // paints from it at once, and the context (its doc, task, ladder) fills in when getWithDoc answers.
-  const liveRow = useInboxStore((s) => s.sessionDecisions[detail?._id ?? id ?? ""] as SessionDecisionItem | undefined);
+  // A shared link names it by short id ("sd-N") and the detail is not stored yet on a cold load: find the row by short id.
+  const liveRow = useInboxStore((s) => decisionRowFor(s.sessionDecisions, detail?._id ?? id));
   const meId = useInboxStore((s) => String(s.currentUser?._id ?? ""));
   // The store row is the queue's or the team's; the detail's copy is the server's read.
   // Any signed-in reader answers either way: a role on the ladder that heard
