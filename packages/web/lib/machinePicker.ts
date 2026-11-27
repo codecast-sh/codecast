@@ -342,3 +342,29 @@ export function resolveScopedProjects<T extends { path: string }>(opts: {
 export function initialMachinePick(row?: { owner_device_id?: string | null; picked_device_id?: string | null }): string | null {
   return row?.owner_device_id ? null : (row?.picked_device_id ?? null);
 }
+
+/**
+ * Where a session stranded on a dead machine can move with one click, or null
+ * when it is not stranded. Stranded means its owner is offline and cannot be
+ * woken (a laptop or remote Mac gone dark; a sleeping cloud host boots on use,
+ * so its sessions wait for the wake instead). Only an online local is offered:
+ * the move restamps the owner and resumes there (devices.reassignToDevice),
+ * which needs no step on the dead source, while a move to a remote runs on the
+ * source daemon. Prefers the machine this window runs on, then one holding the
+ * checkout, then the latest heartbeat. Sessions never move on their own
+ * (sd-213); this is the click that decision leaves to a person.
+ */
+export function strandedMoveTarget<T extends MachineCandidate>(
+  devices: T[],
+  opts: { ownerDeviceId: string | null | undefined; localDeviceId: string | null; projectPath?: string | null },
+): T | null {
+  const owner = opts.ownerDeviceId ? devices.find((d) => d.device_id === opts.ownerDeviceId) : undefined;
+  if (!owner || owner.online || deviceWakesOnUse(owner)) return null;
+  const fit = devices.filter((d) => d.online && !d.is_remote && d.device_id !== owner.device_id && !isReservedDevice(d));
+  const holds = (d: T) => !!opts.projectPath && deviceServesPath(d, [opts.projectPath]);
+  fit.sort((a, b) =>
+    Number(b.device_id === opts.localDeviceId) - Number(a.device_id === opts.localDeviceId)
+    || Number(holds(b)) - Number(holds(a))
+    || b.last_seen - a.last_seen);
+  return fit[0] ?? null;
+}

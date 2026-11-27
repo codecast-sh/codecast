@@ -44,6 +44,11 @@ export type RegistrySyncOpts = {
   // row) the identity reuse compares by content — see the engine's SyncOpts.
   deepFields?: string[];
   preserveFields?: string[];
+  // A row a push carries lifts its own exclude tombstone, so a row removed
+  // locally (a room left, a call cleared) comes back once the server lists it
+  // again. Set it where the server's word on readability outranks a local
+  // removal; elsewhere a tombstone holds until the server stops sending the row.
+  incomingLiftsExcludes?: boolean;
 };
 
 export type ClientSyncRegistryEntry = {
@@ -1985,7 +1990,7 @@ export const CLIENT_SYNC_REGISTRY = {
   callList: {
     persistence: { kind: "collection", key: "callList" },
     hydration: { phase: "deferred" },
-    sync: { isDelta: true },
+    sync: { isDelta: true, incomingLiftsExcludes: true },
     feeds: ["transcripts.webListCalls"],
   },
   // The meeting bots the viewer sent (meetingBots.listMine, newest first): the
