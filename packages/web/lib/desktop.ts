@@ -264,6 +264,28 @@ export function sendShareCursors(cursors: ShareCursor[]): void {
   });
 }
 
+let shareFrameUnsupported = false;
+
+/** My screen share started or stopped: the shell borders what it captures. */
+export function sendShareFrame(sharing: boolean): void {
+  if (shareFrameUnsupported || !isElectron()) return;
+  const call = bridge("call");
+  if (!call) {
+    shareFrameUnsupported = true;
+    return;
+  }
+  call("share-frame", sharing).catch(() => {
+    shareFrameUnsupported = true;
+  });
+}
+
+/** The glass window's side: the border to draw around the share, if any. */
+export function onShareFrame(cb: (kind: "screen" | "window" | null) => void): () => void {
+  const subscribe = bridge("subscribe");
+  if (!subscribe) return () => {};
+  return subscribe("share-frame", (payload) => cb(payload === "screen" || payload === "window" ? payload : null));
+}
+
 /** The glass window's side: what the shell asks it to draw. */
 export function onShareCursors(cb: (cursors: ShareCursor[]) => void): () => void {
   const subscribe = bridge("subscribe");

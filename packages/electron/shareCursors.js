@@ -14,6 +14,10 @@
 // (native windowFrame, by the CGWindowID in "window:<id>:0"), and one glass
 // window covers that rect and draws the arrows (web route /share-cursors).
 //
+// The same glass draws a thin border around the shared area for as long as
+// the share is live (`app:share-frame`, from the renderer's share starting and
+// stopping), so the sharer can see at a glance what everyone else sees.
+//
 // The glass is content protected, which is what keeps this honest: a capture
 // of the screen leaves it out, so viewers never receive the sharer's copy of
 // their own arrow on top of the one they already draw. Verified against the
@@ -21,6 +25,7 @@
 // is underneath it, an unprotected one shows.
 
 const CHANNEL = "share-cursors";
+const FRAME_CHANNEL = "share-frame";
 const MAX_CURSORS = 24;
 // A shared window can move while arrows sit on it; follow it at this pace.
 const WINDOW_POLL_MS = 250;
@@ -69,6 +74,8 @@ function createShareCursors({ createGlass, screen, addon, timers = { setInterval
   let glass = null;
   let owner = null;
   let cursors = [];
+  // The owner's share is live: the glass draws the border even with no cursors.
+  let sharing = false;
   let rect = null;
   let poll = null;
 
@@ -83,23 +90,54 @@ function createShareCursors({ createGlass, screen, addon, timers = { setInterval
     if (glass && !glass.isDestroyed() && glass.isVisible()) glass.hide();
   }
 
+  const active = () => sharing || cursors.length > 0;
+
+  /** What the glass draws around the edge: the share's kind, or null for none. */
+  function frame() {
+    const id = owner ? sources.get(owner)?.id : null;
+    return sharing && id ? (id.startsWith("window:") ? "window" : "screen") : null;
+  }
+
+  // The frame goes out when it changes, not thirty times a second like the
+  // cursors; a new glass, or one that just finished loading, gets it again.
+  let sentFrame;
+
+  function send(g) {
+    g.webContents.send(`app:${CHANNEL}`, cursors);
+    const f = frame();
+    if (f === sentFrame) return;
+    sentFrame = f;
+    g.webContents.send(`app:${FRAME_CHANNEL}`, f);
+  }
+
+  function makeGlass() {
+    const g = createGlass();
+    sentFrame = undefined;
+    g.webContents.on?.("did-finish-load", () => {
+      if (glass !== g || g.isDestroyed()) return;
+      sentFrame = undefined;
+      send(g);
+    });
+    return g;
+  }
+
   function place() {
     const source = owner ? sources.get(owner) : null;
-    const next = cursors.length ? sourceRect(source, { screen, addon }) : null;
+    const next = active() ? sourceRect(source, { screen, addon }) : null;
     if (!next) {
       // The window went away or off screen: nothing honest to point at. Keep
-      // polling a window share, so the arrows come back when it does.
+      // polling a window share, so the glass comes back when it does.
       if (glass && !glass.isDestroyed() && glass.isVisible()) glass.hide();
       rect = null;
-      if (!cursors.length) stopPoll();
+      if (!active()) stopPoll();
       return;
     }
-    if (!glass || glass.isDestroyed()) glass = createGlass();
+    if (!glass || glass.isDestroyed()) glass = makeGlass();
     if (!sameRect(rect, next)) {
       rect = next;
       glass.setBounds(next);
     }
-    glass.webContents.send(`app:${CHANNEL}`, cursors);
+    send(glass);
     if (!glass.isVisible()) glass.showInactive();
   }
 
@@ -107,7 +145,7 @@ function createShareCursors({ createGlass, screen, addon, timers = { setInterval
     const source = owner ? sources.get(owner) : null;
     if (poll || !source?.id?.startsWith("window:")) return;
     poll = timers.setInterval(() => {
-      if (!cursors.length) return stopPoll();
+      if (!active()) return stopPoll();
       const next = sourceRect(sources.get(owner), { screen, addon });
       if (!sameRect(rect, next)) place();
     }, WINDOW_POLL_MS);
@@ -122,7 +160,7 @@ function createShareCursors({ createGlass, screen, addon, timers = { setInterval
       stopPoll();
       rect = null;
       place();
-      if (cursors.length) ensurePoll();
+      if (active()) ensurePoll();
     }
   }
 
@@ -131,8 +169,18 @@ function createShareCursors({ createGlass, screen, addon, timers = { setInterval
     if (owner === wc) {
       owner = null;
       cursors = [];
+      sharing = false;
       hide();
     }
+  }
+
+  function takeOwner(wc) {
+    if (owner === wc) return;
+    stopPoll();
+    rect = null;
+    owner = wc;
+    cursors = [];
+    sharing = false;
   }
 
   /** The cursors pointing at `wc`'s own share right now; empty clears. */
@@ -141,17 +189,29 @@ function createShareCursors({ createGlass, screen, addon, timers = { setInterval
     if (!next.length) {
       if (owner === wc) {
         cursors = [];
-        hide();
+        place();
       }
       return;
     }
     if (!sources.has(wc)) return;
-    if (owner !== wc) {
-      stopPoll();
-      rect = null;
-      owner = wc;
-    }
+    takeOwner(wc);
     cursors = next;
+    place();
+    ensurePoll();
+  }
+
+  /** `wc`'s own share started (true) or stopped (false). */
+  function setSharing(wc, on) {
+    if (!on) {
+      if (owner === wc && sharing) {
+        sharing = false;
+        place();
+      }
+      return;
+    }
+    if (!sources.has(wc)) return;
+    takeOwner(wc);
+    sharing = true;
     place();
     ensurePoll();
   }
@@ -161,9 +221,13 @@ function createShareCursors({ createGlass, screen, addon, timers = { setInterval
       update(e.sender, list);
       return true;
     });
+    ipc.handle(`app:${FRAME_CHANNEL}`, (e, on) => {
+      setSharing(e.sender, on === true);
+      return true;
+    });
   }
 
-  return { setSource, update, forget, install, get glass() { return glass; } };
+  return { setSource, update, setSharing, forget, install, get glass() { return glass; } };
 }
 
-module.exports = { CHANNEL, sanitizeCursors, sourceRect, createShareCursors };
+module.exports = { CHANNEL, FRAME_CHANNEL, sanitizeCursors, sourceRect, createShareCursors };
