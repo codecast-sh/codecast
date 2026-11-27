@@ -40,4 +40,29 @@ describe("an action's draft under the same-value watcher", () => {
     expect(s.seen).toBe(0);
     expect(s.items[A].title).toBe("t");
   });
+
+  it("still sees a whole new Map, Set or Date assigned to a record's field as a write of that field", async () => {
+    const sent: any[] = [];
+    const platform = createLocalFirstStore<any>(CONFIG, () => ({
+      items: { [A]: { _id: A, title: "s", when: new Date(0), tags: new Set<string>(), meta: new Map<string, number>() } },
+      pending: {},
+      assign: action(function (this: any) {
+        this.items[A].when = new Date(5);
+        this.items[A].tags = new Set(["a"]);
+        this.items[A].meta = new Map([["k", 1]]);
+      }),
+    }), { retryDelays: [], lockManager: null, stampClock: null });
+    const store = platform.useStore;
+    store.getState()._setDispatch(async (_a: string, _args: any, grouped: any) => { sent.push(grouped); return null; });
+    store.getState().assign();
+    await new Promise((r) => setTimeout(r, 10));
+    const s = store.getState();
+    // Each assigned field is a write: it plants its lock and goes out in the send's patch.
+    for (const f of ["when", "tags", "meta"]) expect(s.pending[`items:${A}:${f}`]?.type).toBe("field");
+    expect(Object.keys(sent[0]?.item_rows?.[A] ?? {}).sort()).toEqual(["meta", "tags", "when"]);
+    expect(s.items[A].when.getTime()).toBe(5);
+    expect([...s.items[A].tags]).toEqual(["a"]);
+    expect(s.items[A].meta.get("k")).toBe(1);
+  });
 });
+
