@@ -234,6 +234,29 @@ describe("side by side", () => {
     view.destroy();
   });
 
+  it("knows the editor its right side mirrors, so hunk keys there act on the diff", async () => {
+    const view = mount();
+    git.openGitDiff(view, { ref: "HEAD" }, "split");
+    await settle();
+    const b = rightSide(view)!;
+    expect(git.splitOwner(b)).toBe(view);
+    expect(git.splitOwner(view)).toBe(view);
+    git.closeGitDiff(view);
+    await settle();
+    expect(git.splitOwner(b)).toBe(b);
+    view.destroy();
+  });
+
+  it("offers Revert as the inline diff's one per-hunk action", async () => {
+    const view = mount();
+    git.openGitDiff(view, { ref: "HEAD" });
+    await settle();
+    expect(view.dom.querySelectorAll(".cm-git-merge-reject").length).toBeGreaterThan(0);
+    expect(view.dom.querySelector("[class*='cm-git-merge-accept']")).toBeNull();
+    expect([...view.dom.querySelectorAll(".cm-chunkButtons button, .cm-chunkButtons span:not([hidden])")].map((e) => e.textContent).filter(Boolean)).not.toContain("Keep");
+    view.destroy();
+  });
+
   it("puts back the base's unterminated last line exactly", async () => {
     const view = mount("x\nY\nz\n", "x\ny");
     git.openGitDiff(view, { ref: "HEAD" }, "split");
