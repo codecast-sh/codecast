@@ -332,3 +332,14 @@ export function wfFmtTokens(n?: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
   return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : `${n}`;
 }
+
+/** A station's yes/no and number results ("rebased": false), read from its JSON output, beside the sentence
+ *  scriptLine gives. Empty for output that is not one JSON object. */
+export function outputFacts(output: string | undefined): Array<{ key: string; value: boolean | number }> {
+  try {
+    const o = JSON.parse(output?.trim() ?? "");
+    return o && typeof o === "object" && !Array.isArray(o)
+      ? Object.entries(o).filter(([, v]) => typeof v === "boolean" || typeof v === "number").map(([k, v]) => ({ key: k.replace(/_/g, " "), value: v as boolean | number }))
+      : [];
+  } catch { return []; }
+}
