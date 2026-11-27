@@ -53,5 +53,13 @@ test("a session card still loading its row offers the Open link its href already
   ));
   const open = [...container.querySelectorAll("a")].find((a) => a.getAttribute("title") === "Open session");
   expect(open?.getAttribute("href")).toContain(`/conversation/${ID}`);
+
+  // A click on the card itself follows that link instead of toggling an empty detail.
+  let followed = 0;
+  open!.addEventListener("click", (e) => { followed++; e.preventDefault(); });
+  const card = container.querySelector<HTMLElement>("[role=button]")!;
+  await act(() => { card.dispatchEvent(new window.MouseEvent("click", { bubbles: true })); });
+  expect(followed).toBe(1);
+  expect(card.getAttribute("aria-expanded")).toBe("false");
   await act(() => root.unmount());
 });

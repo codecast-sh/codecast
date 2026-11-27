@@ -612,22 +612,33 @@ export function ObjectCardFrame({
     if (unmountTimer.current) clearTimeout(unmountTimer.current);
   });
 
-  const toggle = useCallback(() => {
+  // Still loading: the row is not in hand, but the link is known from the id
+  // and type. The Open link shows, and a click or Enter on the card follows it
+  // rather than toggling a detail there is nothing yet to fill.
+  const loading = !resolved && !served;
+  const followOpen = useCallback(
+    (card: HTMLElement) => card.querySelector<HTMLAnchorElement>(`a[title="${openLabel}"]`)?.click(),
+    [openLabel],
+  );
+
+  const toggle = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     // A click that ends a text selection is copying, not toggling.
     const sel = typeof window !== "undefined" ? window.getSelection() : null;
     if (sel && !sel.isCollapsed) return;
+    if (loading && !hideOpen) return followOpen(e.currentTarget);
     setOpen(!expanded);
-  }, [expanded, setOpen]);
+  }, [expanded, setOpen, loading, hideOpen, followOpen]);
 
   const onKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       if (e.target !== e.currentTarget) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
+        if (loading && !hideOpen) return followOpen(e.currentTarget as HTMLElement);
         setOpen(!expanded);
       }
     },
-    [expanded, setOpen],
+    [expanded, setOpen, loading, hideOpen, followOpen],
   );
 
   const openObject = useCallback(
@@ -698,7 +709,7 @@ export function ObjectCardFrame({
           <div className="ml-auto mt-[1px] flex flex-shrink-0 items-center gap-1.5">
             {header.timeAgo && !compact && <span className="text-meta text-sol-text-dim">{header.timeAgo}</span>}
             {resolved && !expanded && <RevealButton target={reveal} className={revealChrome} />}
-            {resolved && !expanded && !hideOpen && <RevealOpenLink href={href} label={openLabel} onOpen={openObject} variant="compact" />}
+            {(resolved || loading) && !expanded && !hideOpen && <RevealOpenLink href={href} label={openLabel} onOpen={openObject} variant="compact" />}
             <ChevronDown
               className={`h-3 w-3 text-sol-text-dim transition-transform duration-200 ${accent.chevronHover} ${expanded ? "rotate-180" : ""}`}
             />
