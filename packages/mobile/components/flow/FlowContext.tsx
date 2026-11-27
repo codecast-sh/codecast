@@ -20,7 +20,7 @@ import { openAppRoute } from '@/lib/links';
 import { flowName } from '@codecast/shared/contracts/flowPool';
 import { useRunGraph, useSessionRun, useWorkflowRun } from '@codecast/web/hooks/useSyncWorkflows';
 import { flowContext, flowOrigin, runStanding, stepTarget, type FlowFocus, type FlowOrigin, type FlowStation, type StationState } from '@codecast/web/lib/flowContext';
-import { formatRunDuration } from '@codecast/web/lib/workflowRun';
+import { formatRunDuration, scriptLine } from '@codecast/web/lib/workflowRun';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { runHref } from '@codecast/web/lib/decisionLinks';
@@ -80,7 +80,7 @@ export function FlowContextOf({ run: given, focus: givenFocus, style }: { run: a
   const ctx = useMemo(() => flowContext(run, graph, focus), [run, graph, focus?.conversationId, focus?.decisionId, focus?.nodeId]);
   const originId: string | undefined = run.task_origin_conversation_id;
   const originTitle = useInboxStore((s) => (originId ? ((s.sessions as any)[originId]?.title ?? (s.conversations as any)[originId]?.title) : undefined) as string | undefined);
-  const origin = useMemo(() => flowOrigin(run, originTitle), [run.task_short_id, run.task_title, originId, originTitle]);
+  const origin = useMemo(() => flowOrigin(run, originTitle), [run.task_short_id, run.task_title, originId, run.task_origin_title, originTitle]);
   // A station that ran no session (a command, a check) opens here, under the strip; one that did opens its screen.
   const [peek, setPeek] = useState<number | null>(null);
   const [showAhead, setShowAhead] = useState(false);
@@ -126,20 +126,19 @@ export function FlowContextOf({ run: given, focus: givenFocus, style }: { run: a
           {standing.words}
         </RNText>
         {ctx.lineChanged ? (
-          <RNText style={[styles.tag, { color: Theme.orange, borderColor: Theme.orange + '66' }]} maxFontSizeMultiplier={CHROME_FONT_CAP} testID="flow-context-changed">flow changed</RNText>
+          <RNText style={[styles.words, { color: Theme.orange, flexShrink: 0 }]} maxFontSizeMultiplier={CHROME_FONT_CAP} testID="flow-context-changed">· older flow</RNText>
         ) : null}
         <RNView style={{ flex: 1 }} />
-        <RNText style={[styles.count, { color: Theme.textDim }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{here + 1}/{ctx.stations.length}</RNText>
-        <Arrow dir="prev" label={ctx.stations[prev] ? `Previous station: ${ctx.stations[prev].label}` : 'No earlier station'} enabled={prev >= 0} onPress={() => go(prev)} testID="flow-context-prev" />
-        <Arrow dir="next" label={ctx.stations[next] ? `Next station: ${ctx.stations[next].label}` : 'No later station'} enabled={next >= 0} onPress={() => go(next)} testID="flow-context-next" />
+        {runs.length > 1 ? (
+          <RNView style={styles.runs} testID="flow-context-runs">
+            <Arrow dir="prev" small label="Earlier run" enabled={runIndex > 0} onPress={() => pickRun(runIndex - 1)} testID="flow-context-run-earlier" />
+            <RNText style={[styles.count, { color: Theme.textDim }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>run {runIndex + 1} of {runs.length}</RNText>
+            <Arrow dir="next" small label="Later run" enabled={runIndex < runs.length - 1} onPress={() => pickRun(runIndex + 1)} testID="flow-context-run-later" />
+          </RNView>
+        ) : null}
       </RNView>
-      {runs.length > 1 ? (
-        <RNView style={styles.runs} testID="flow-context-runs">
-          <Arrow dir="prev" small label="Earlier run" enabled={runIndex > 0} onPress={() => pickRun(runIndex - 1)} testID="flow-context-run-earlier" />
-          <RNText style={[styles.count, { color: Theme.textMuted }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>run {runIndex + 1}/{runs.length}</RNText>
-          <Arrow dir="next" small label="Later run" enabled={runIndex < runs.length - 1} onPress={() => pickRun(runIndex + 1)} testID="flow-context-run-later" />
-        </RNView>
-      ) : null}
+      <RNView style={styles.rowWrap}>
+        <Arrow dir="prev" label={ctx.stations[prev] ? `Previous station: ${ctx.stations[prev].label}` : 'No earlier station'} enabled={prev >= 0} onPress={() => go(prev)} testID="flow-context-prev" />
       <ScrollView
         ref={scroller}
         onLayout={(e) => { viewW.current = e.nativeEvent.layout.width; scrollToHere(); }}
@@ -147,6 +146,7 @@ export function FlowContextOf({ run: given, focus: givenFocus, style }: { run: a
         scrollEventThrottle={64}
         horizontal
         showsHorizontalScrollIndicator={false}
+        style={{ flex: 1 }}
         contentContainerStyle={styles.row}
       >
         {origin.map((o) => (
@@ -183,6 +183,8 @@ export function FlowContextOf({ run: given, focus: givenFocus, style }: { run: a
           </RNView>
         ) : null}
       </ScrollView>
+        <Arrow dir="next" label={ctx.stations[next] ? `Next station: ${ctx.stations[next].label}` : 'No later station'} enabled={next >= 0} onPress={() => go(next)} testID="flow-context-next" />
+      </RNView>
       {shown ? <StationPeek s={shown} onClose={() => setPeek(null)} /> : null}
     </RNView>
   );
@@ -226,6 +228,7 @@ function StationChip({ s, here, onPress }: { s: FlowStation; here: boolean; onPr
       <RNText style={[styles.chipText, { color: here ? Theme.text : Theme.textMuted, fontWeight: here ? '600' : '400' }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP}>
         {s.label}
       </RNText>
+      {s.visits ? <RNText style={[styles.chipText, { color: Theme.textDim, fontVariant: ['tabular-nums'] }]} maxFontSizeMultiplier={CHROME_FONT_CAP} accessibilityLabel={`ran ${s.visits} times`}>×{s.visits}</RNText> : null}
     </Pressable>
   );
 }
@@ -249,13 +252,52 @@ function StationPeek({ s, onClose }: { s: FlowStation; onClose: () => void }) {
           <Feather name="x" size={14} color={Theme.textDim} />
         </Pressable>
       </RNView>
-      {s.output ? (
-        <ScrollView style={styles.output} nestedScrollEnabled>
-          <RNText style={[styles.outputText, codeFont, { color: Theme.textMuted }]} selectable maxFontSizeMultiplier={CHROME_FONT_CAP}>{s.output}</RNText>
-        </ScrollView>
-      ) : (
+      {s.output ? <PeekOutput output={s.output} /> : (
         <RNText style={[styles.meta, { color: Theme.textDim, paddingHorizontal: 8, paddingBottom: 8 }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{s.state === 'next' ? 'Not reached yet' : 'Printed nothing'}</RNText>
       )}
+    </RNView>
+  );
+}
+
+/** A station's output read the way a person reads it: its sentence first, its yes/no and number fields as facts, the raw text on ask. */
+function PeekOutput({ output }: { output: string }) {
+  const Theme = useTheme();
+  const [raw, setRaw] = useState(false);
+  const sentence = scriptLine(output);
+  const facts = useMemo(() => {
+    try {
+      const o = JSON.parse(output.trim());
+      return o && typeof o === 'object' && !Array.isArray(o)
+        ? Object.entries(o).filter(([, v]) => typeof v === 'boolean' || typeof v === 'number').map(([k, v]) => ({ k: k.replace(/_/g, ' '), v: v as boolean | number }))
+        : [];
+    } catch { return []; }
+  }, [output]);
+  const plain = !sentence || sentence === output;
+  return (
+    <RNView style={styles.peekBody}>
+      {!plain ? <RNText style={[styles.sentence, { color: Theme.text }]} selectable maxFontSizeMultiplier={CHROME_FONT_CAP}>{sentence}</RNText> : null}
+      {facts.length > 0 ? (
+        <RNView style={styles.facts}>
+          {facts.map((f) => {
+            const tone = f.v === false ? Theme.red : f.v === true ? Theme.green : Theme.textMuted;
+            return (
+              <RNText key={f.k} style={[styles.fact, { color: tone, borderColor: (typeof f.v === 'boolean' ? tone : Theme.border) + '55' }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>
+                {typeof f.v === 'boolean' ? `${f.v ? '' : 'not '}${f.k}` : `${f.k} ${f.v}`}
+              </RNText>
+            );
+          })}
+        </RNView>
+      ) : null}
+      {plain || raw ? (
+        <ScrollView style={styles.output} nestedScrollEnabled>
+          <RNText style={[styles.outputText, codeFont, { color: Theme.textMuted }]} selectable maxFontSizeMultiplier={CHROME_FONT_CAP}>{output}</RNText>
+        </ScrollView>
+      ) : null}
+      {!plain ? (
+        <Pressable onPress={() => setRaw((v) => !v)} hitSlop={6} accessibilityRole="button" accessibilityState={{ expanded: raw }} testID="flow-peek-raw">
+          <RNText style={[styles.meta, { color: Theme.textDim }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{raw ? 'Hide raw output' : 'Raw output'}</RNText>
+        </Pressable>
+      ) : null}
     </RNView>
   );
 }
@@ -272,14 +314,18 @@ function Arrow({ dir, label, enabled, small, onPress, testID }: { dir: 'prev' | 
 const styles = StyleSheet.create({
   box: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingTop: 6 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10 },
-  runs: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingHorizontal: 6, paddingTop: 2 },
-  namePress: { flexShrink: 1 },
+  runs: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
+  rowWrap: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 2 },
+  namePress: { flexShrink: 0 },
   name: { fontSize: 12.5, fontWeight: '600' },
+  sentence: { fontSize: 12.5, lineHeight: 17 },
+  facts: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
+  fact: { fontSize: 11.5, borderWidth: StyleSheet.hairlineWidth, borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1 },
+  peekBody: { paddingHorizontal: 8, paddingBottom: 8, gap: 6 },
   words: { fontSize: 12, flexShrink: 1 },
-  tag: { fontSize: 10.5, borderWidth: StyleSheet.hairlineWidth, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 },
   count: { fontSize: 11.5, fontVariant: ['tabular-nums'], marginRight: 2 },
   step: { paddingHorizontal: 3, paddingVertical: 2 },
-  row: { alignItems: 'center', paddingHorizontal: 8, paddingTop: 4, paddingBottom: 6 },
+  row: { alignItems: 'center', paddingHorizontal: 4, paddingTop: 4, paddingBottom: 6 },
   cell: { flexDirection: 'row', alignItems: 'center' },
   joint: { width: 8, height: StyleSheet.hairlineWidth },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 7, borderWidth: StyleSheet.hairlineWidth },
@@ -290,6 +336,6 @@ const styles = StyleSheet.create({
   peekHead: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, paddingHorizontal: 8, paddingVertical: 6 },
   meta: { fontSize: 11.5, fontVariant: ['tabular-nums'] },
   outcome: { paddingHorizontal: 4, borderRadius: 4, overflow: 'hidden' },
-  output: { maxHeight: 240, paddingHorizontal: 8, paddingBottom: 8 },
+  output: { maxHeight: 240 },
   outputText: { fontSize: 11.5, lineHeight: 16 },
 });
