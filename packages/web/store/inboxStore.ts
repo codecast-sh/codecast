@@ -4133,6 +4133,7 @@ export const placementDecisionsSig = makeCollectionSig((d: any) =>
 const EMPTY_PLACEMENT_OBJ: Record<string, never> = {};
 let _placementDeadlineMemo: {
   sessions: PlaceInboxState["sessions"];
+  meId: string | null;
   revive: PlaceInboxState["blockedReviveRequestedAt"];
   stamps: NonNullable<PlaceInboxState["sessionsProjection"]>[string]["stamps"] | undefined;
   now: number;
@@ -4150,8 +4151,9 @@ let _placementDeadlineMemo: {
 function placementDeadlineSig(state: PlaceInboxState, now: number): string {
   const revive = state.blockedReviveRequestedAt;
   const stamps = state.sessionsProjection?.["mine"]?.stamps;
+  const meId = state.currentUser?._id?.toString?.() ?? null;
   const memo = _placementDeadlineMemo;
-  if (memo && memo.sessions === state.sessions && memo.revive === revive && memo.stamps === stamps && now >= memo.now && now < memo.validUntil) {
+  if (memo && memo.sessions === state.sessions && memo.meId === meId && memo.revive === revive && memo.stamps === stamps && now >= memo.now && now < memo.validUntil) {
     return memo.sig;
   }
   let validUntil = Infinity;
@@ -4178,6 +4180,10 @@ function placementDeadlineSig(state: PlaceInboxState, now: number): string {
     if (passed > 0) mix(`l${passed}`, id);
     if (row.inbox_snoozed_until && passedDeadline(row.inbox_snoozed_until)) mix("s", id);
     if (row._hasDraft) mix("d", id);
+    // A started-elsewhere blank shows in New while it qualifies, and leaves
+    // when its agent comes up (agent_status is not in the structural sig) or
+    // its start window ends.
+    if (isStartedElsewhereBlank(row, meId, now) && !passedDeadline(row.started_at! + STARTED_ELSEWHERE_BLANK_MS)) mix("n", id);
   }
   if (revive) {
     for (const id in revive) {
@@ -4191,7 +4197,7 @@ function placementDeadlineSig(state: PlaceInboxState, now: number): string {
     }
   }
   const sig = `${n}:${h.toString(16)}`;
-  _placementDeadlineMemo = { sessions, revive, stamps, now, validUntil, sig };
+  _placementDeadlineMemo = { sessions, meId, revive, stamps, now, validUntil, sig };
   return sig;
 }
 
@@ -4883,7 +4889,8 @@ export function placeInboxRows(
   // flight (the create_stub overlay's pending half).
   const isEngagedBlank = (s: InboxSession) =>
     deps.pendingCreateIds.has(s._id) || overlaysAffecting(s._id, deps).some((o) =>
-      (o === "focused" && !(s._landing && !isConvexId(s._id))) || o === "draft_blank");
+      (o === "focused" && !(s._landing && !isConvexId(s._id))) || o === "draft_blank")
+    || isStartedElsewhereBlank(s, meId, now);
   const holds = state.newSessionHolds ?? EMPTY_PLACEMENT_OBJ as Record<string, number>;
   const questions: InboxSession[] = [];
   const pinned: InboxSession[] = [];
@@ -6549,6 +6556,25 @@ function nextSessionPastRemoved(ordered: InboxSession[], currentId: string, remo
 // The fresh-launch landing blank before its first send: still a local stub
 // with no create in flight. Once the send materializes it, it is an ordinary
 // new session again.
+// A blank the viewer started on purpose in another tab, window or device
+// (ct-102780). This window never focused it and never had its create in
+// flight, so without this it reads as a pre-warm and renders nowhere; the
+// person then hunts for their own new session. The row carries no "started on
+// purpose" mark, so the signal is the shape of a start still underway: the
+// viewer's own human-started row, born moments ago, its agent not yet up. A
+// pre-warm whose agent comes up goes back to hidden, and none outlives the
+// window, so an abandoned summon never settles in New.
+export const STARTED_ELSEWHERE_BLANK_MS = 2 * 60 * 1000;
+
+export function isStartedElsewhereBlank(s: InboxSession, meId: string | null, now: number): boolean {
+  if (!meId || !s.user_id || String(s.user_id) !== meId) return false;
+  if (!isConvexId(s._id) || (s.message_count ?? 0) !== 0) return false;
+  if (s.agent_status != null && s.agent_status !== "starting") return false;
+  if (isSub(s) || s.is_subagent || s.workflow_run_id || s.agent_task_id) return false;
+  const born = s.started_at ?? 0;
+  return born > 0 && born <= now && now - born < STARTED_ELSEWHERE_BLANK_MS;
+}
+
 export function isIdleLandingStub(
   state: { sessions: Record<string, InboxSession>; pendingSessionCreates: Record<string, unknown> },
   id: string | null | undefined,
