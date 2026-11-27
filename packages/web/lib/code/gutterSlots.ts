@@ -13,7 +13,7 @@ import { EDITOR_FONT } from "./theme";
 type ColumnStyle = Record<string, string>;
 
 export const BLAME_GUTTER_CLASS = "cm-blame-gutter";
-export const BLAME_GUTTER_COLUMN: ColumnStyle = { width: "26ch", minWidth: "26ch", maxWidth: "26ch", fontFamily: EDITOR_FONT, fontSize: "11px" };
+export const BLAME_GUTTER_COLUMN: ColumnStyle = { width: "26ch", minWidth: "26ch", maxWidth: "26ch", fontFamily: EDITOR_FONT };
 
 export const LINT_GUTTER_CLASS = "cm-gutter-lint";
 export const LINT_GUTTER_COLUMN: ColumnStyle = { width: "10px" };
