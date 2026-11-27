@@ -208,6 +208,12 @@ describe("every state in the vocabulary", () => {
     // A room only its owner may enter is private with no lock.
     expect(roomIsPrivate({ callRooms: { "dm:me": { locked: false, private: true } } }, "dm:me")).toBe(true);
   });
+
+  test("a locked huddle says locked; a private one says only private", () => {
+    const occupancy = { "channel:c1": [seat(ME), seat(ANN)] };
+    expect(deriveFaceRow(input({ call: call("channel:c1"), occupancy, roomLocked: true }), null).card).toMatchObject({ private: false, locked: true });
+    expect(deriveFaceRow(input({ call: call("channel:c1"), occupancy, roomLocked: true, roomPrivate: true }), null).card).toMatchObject({ private: true, locked: false });
+  });
 });
 
 // ── links ───────────────────────────────────────────────────────────────────
