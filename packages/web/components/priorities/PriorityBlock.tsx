@@ -77,8 +77,9 @@ export function PriorityBlock({ model, layout, compact, filters, todayIndex, pea
   const polish = model.milestones.filter((m) => m.tier === "polish");
   const wide = layout === "wide";
   const rail = filters.show.sessions && wide ? model.rail : null;
+  // Open polish lists every line its counter counts, done ones included, whatever Hide done says: that counter is what the press promised.
   // Collapsed polish still shows the line holding the priority's action and any line asking the person: nothing waiting is out of sight.
-  const polishShown = polish.filter((m) => polishOpen ? !m.done || doneOpen : model.action?.milestone.key === m.key || m.sessions.some(asksPerson));
+  const polishShown = polish.filter((m) => polishOpen || model.action?.milestone.key === m.key || m.sessions.some(asksPerson));
 
   const line = (m: MilestoneModel) => (
     <MilestoneLine
