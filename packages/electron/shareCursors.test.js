@@ -77,7 +77,8 @@ test("the glass covers the shared display, draws the cursors, and hides when the
   const g = glasses[0];
   assert.deepEqual(g.bounds, DISPLAYS[1].bounds);
   assert.equal(g.visible, true);
-  assert.deepEqual(g.sent.at(-1), ["app:share-cursors", [{ id: "cam", name: "Person cam", nx: 0.5, ny: 0.25 }]]);
+  assert.deepEqual(g.sent.filter(([ch]) => ch === "app:share-cursors").at(-1)[1], [{ id: "cam", name: "Person cam", nx: 0.5, ny: 0.25 }]);
+  assert.equal(g.sent.filter(([ch]) => ch === "app:share-frame").length, 1, "the frame goes out once, not with every cursor");
 
   sc.update(call, []);
   assert.equal(g.visible, false);
@@ -133,4 +134,52 @@ test("a new share moves the glass to the new source", () => {
   sc.update(call, [cursor("cam", 0.5, 0.5)]);
   sc.setSource(call, { id: "screen:7:0", displayId: "7" });
   assert.deepEqual(glasses[0].bounds, DISPLAYS[1].bounds);
+});
+
+const lastFrame = (g) => g.sent.filter(([ch]) => ch === "app:share-frame").at(-1)?.[1];
+
+test("a live share draws its border with no cursors, and clears it when the share stops", () => {
+  const { sc, glasses, wc } = rig();
+  const call = wc();
+  sc.setSource(call, { id: "screen:7:0", displayId: "7" });
+  sc.setSharing(call, true);
+  const g = glasses[0];
+  assert.deepEqual(g.bounds, DISPLAYS[1].bounds);
+  assert.equal(g.visible, true);
+  assert.equal(lastFrame(g), "screen");
+
+  // Cursors coming and going leave the border up.
+  sc.update(call, [cursor("cam", 0.5, 0.5)]);
+  sc.update(call, []);
+  assert.equal(g.visible, true);
+
+  sc.setSharing(call, false);
+  assert.equal(g.visible, false);
+});
+
+test("a window share's border follows the window and names its kind", () => {
+  const frames = new Map([[42, { x: 10, y: 20, width: 300, height: 200, onscreen: true }]]);
+  const { sc, glasses, wc, tick } = rig({ frames });
+  const call = wc();
+  sc.setSource(call, { id: "window:42:0", displayId: null });
+  sc.setSharing(call, true);
+  const g = glasses[0];
+  assert.equal(lastFrame(g), "window");
+  frames.set(42, { x: 400, y: 20, width: 300, height: 200, onscreen: true });
+  tick();
+  assert.deepEqual(g.bounds, { x: 400, y: 20, width: 300, height: 200 });
+});
+
+test("a renderer with no captured source draws no border, and its stop touches nobody else's", () => {
+  const { sc, glasses, wc } = rig();
+  sc.setSharing(wc(), true);
+  assert.equal(glasses.length, 0);
+
+  const call = wc();
+  sc.setSource(call, { id: "screen:4:0", displayId: "4" });
+  sc.setSharing(call, true);
+  sc.setSharing(wc(), false);
+  assert.equal(glasses[0].visible, true);
+  call.destroy();
+  assert.equal(glasses[0].visible, false);
 });
