@@ -31,6 +31,9 @@ import { useInboxStore } from "../../store/inboxStore";
 import { RoundStrip } from "./RoundStrip";
 import { HandToAgentReview } from "./HandToAgent";
 import { isConvexId } from "../../lib/entityLinks";
+import { bridge } from "../../lib/desktop";
+import { isMac } from "../../shortcuts/registry";
+import { KeyCap } from "../KeyCap";
 // One chat message.
 //
 // The row is a two column grid: a fixed gutter (--ch-gutter in chat.css) and the body. When a message
@@ -99,9 +102,65 @@ export function relativeReplyTime(ts: number, now: number): string {
 /** Reactions the toolbar shows directly, one tap each, no picker. */
 export const TOOLBAR_REACTIONS = ["👍", "👎", "❤️"];
 
-/** The rest of the one-tap set, behind the toolbar's picker. Small on purpose:
- *  a full picker is a different surface. */
-export const QUICK_REACTIONS = ["🎉", "👀", "🚀", "😄"];
+const EMOJI_GRAPHEME = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u;
+
+/** The first emoji in what the picker field received, whole (a ZWJ family, a
+ *  flag, a skin tone stays one reaction), or null while only text has landed. */
+export function firstEmoji(text: string): string | null {
+  for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)) {
+    if (EMOJI_GRAPHEME.test(segment)) return segment;
+  }
+  return null;
+}
+
+/** Every other reaction comes from the OS's own emoji picker, not one we draw.
+ *  That picker types into the focused field, so this is a field: the desktop
+ *  shell opens the picker on it (app.showEmojiPanel), a browser cannot and
+ *  shows the shortcut that does, and the first emoji to land is the reaction. */
+function ReactionEmojiField({ onPick }: { onPick: (emoji: string) => void }) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [nativePanel, setNativePanel] = useState(false);
+  const openPanel = () => {
+    const call = bridge("call");
+    if (!call) return;
+    call<boolean>("showEmojiPanel").then((ok) => setNativePanel(!!ok), () => {});
+  };
+  useWatchEffect(() => {
+    inputRef.current?.focus();
+    openPanel();
+  }, []);
+  return (
+    <div className="ch-emoji-field">
+      <input
+        ref={inputRef}
+        className="ch-emoji-field-input"
+        aria-label="React with an emoji"
+        placeholder="Pick an emoji"
+        onClick={openPanel}
+        onInput={(e) => {
+          const emoji = firstEmoji(e.currentTarget.value);
+          if (emoji) onPick(emoji);
+        }}
+      />
+      {!nativePanel && (
+        <span className="ch-emoji-field-keys">
+          {isMac ? (
+            <>
+              <KeyCap size="xs">⌃</KeyCap>
+              <KeyCap size="xs">⌘</KeyCap>
+              <KeyCap size="xs">Space</KeyCap>
+            </>
+          ) : (
+            <>
+              <KeyCap size="xs">Win</KeyCap>
+              <KeyCap size="xs">.</KeyCap>
+            </>
+          )}
+        </span>
+      )}
+    </div>
+  );
+}
 
 export type ChatMessageProps = {
   message: ChatMessageView;
@@ -638,18 +697,8 @@ export const ChatMessage = memo(function ChatMessage({
           )}
 
           {pickerOpen && (
-            <div ref={placeToolsPopover} className="ch-emoji-picker" role="menu" aria-label="React">
-              {QUICK_REACTIONS.map((emoji) => (
-                <button
-                  key={emoji}
-                  type="button"
-                  className="ch-emoji-picker-item"
-                  title={`React ${emoji}`}
-                  onClick={() => react(emoji)}
-                >
-                  {emoji}
-                </button>
-              ))}
+            <div ref={placeToolsPopover} className="ch-emoji-picker">
+              <ReactionEmojiField onPick={react} />
             </div>
           )}
 

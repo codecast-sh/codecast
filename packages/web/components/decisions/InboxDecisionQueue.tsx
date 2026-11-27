@@ -21,26 +21,31 @@ import { rankLabelOf, sortByPriority, type PriorityRankLabel, type PriorityStand
 import { projectRootOf } from "../../lib/recentProjectPaths";
 import { compactAge } from "../../lib/threadState";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { priorityCardAsk } from "../../lib/priorityCardDecision";
 
 // The inbox panel's Decisions section IS the decision queue: one row per
 // decision waiting on the viewer, numbered in the order the stepper walks
 // them, grouped under the session that asked. Its count, the sidebar's and
 // the stepper's "2 of 32" are the same number (useDecisionQueue().length),
 // and the row the stepper is on is lit. Advisory asks (the agent already
-// went ahead on a default) are not in the queue; they fold into one row. In
-// the inbox's Priorities view each asking session leads with the rank of the
-// viewer's priority it serves, and the queue itself is in rank order
+// went ahead on a default) are not in the queue; they fold into one row. Each
+// asking session leads with the rank and title of the viewer's priority it
+// serves; in the inbox's Priorities view the queue itself is in rank order
 // (useDecisionQueue, store/priorityOrder sortQueueByPriority), so the rows'
 // numbers, the order they show and the stepper's walk agree.
 
 const advisoryWhere = (d: SessionDecisionItem) => d.status === "pending" && !d.trial && !isStackedAsk(d);
+// A priority card is its person's, not its session's question: it lists on
+// its own row in its short form, under no session.
+const cardWhere = (d: SessionDecisionItem) => d.status === "pending" && !!d.priority_card;
+const cardSig = (d: SessionDecisionItem) => `${d.status}:${d.priority_card?.changes.length ?? 0}`;
 const advisorySig = (d: SessionDecisionItem) => `${d.status}:${d.blocking ? 1 : 0}:${d.stack_id ?? ""}:${d.in_queue === false ? 0 : 1}:${(d.asked_user_ids ?? []).join(",")}`;
 
 // How many decisions the section draws before folding the rest into one row:
 // it leads the inbox, so it must leave the sections under it on screen.
 const SHOWN_ASKS = 8;
 
-type Group = { conversationId: string; title: string; where?: Where; flow?: { runId: string; name?: string }; asks: { item: QueueItem; n: number }[]; session?: InboxSession };
+type Group = { key: string; conversationId: string; title: string; card?: string; where?: Where; flow?: { runId: string; name?: string }; asks: { item: QueueItem; n: number }[]; session?: InboxSession };
 
 // Where the session runs: the folder (a managed worktree folds to the
 // repository it hangs off) and the repository's name, as the rail names it.
@@ -68,6 +73,7 @@ export function InboxDecisionQueue({
   onSelectSession,
   matches,
   priorityPlaceOf,
+  sortByRank,
 }: {
   collapsed: boolean;
   onToggle: () => void;
@@ -79,8 +85,10 @@ export function InboxDecisionQueue({
    *  lists only the decisions of sessions that pass it. Each keeps its place
    *  number in the whole queue, the one the stepper walks. */
   matches?: (conversationId: string) => boolean;
-  /** The Priorities view: where a session stands in the viewer's priority order. */
+  /** Where a session stands in the viewer's priority order: its chip. */
   priorityPlaceOf?: (s: InboxSession) => PriorityStanding;
+  /** The Priorities view: the asking sessions outside the queue also sort by that order. */
+  sortByRank?: boolean;
 }) {
   const fullQueue = useDecisionQueue();
   // A queue item carries the session row it was built from; a priority link
@@ -96,14 +104,20 @@ export function InboxDecisionQueue({
   const meId = useInboxStore((s) => s.currentUser?._id as string | undefined);
   const showAgent = useInboxStore((s) => s.clientState.ui?.show_agent_icon !== false);
   const advisoryRows = useCollectionRows<SessionDecisionItem>("sessionDecisions", { where: advisoryWhere, sig: advisorySig });
+  const cardRows = useCollectionRows<SessionDecisionItem>("sessionDecisions", { where: cardWhere, sig: cardSig });
+  const cardAsk = useMemo(() => new Map(cardRows.map((d) => [d._id, priorityCardAsk(d.priority_card!)])), [cardRows]);
   const advisory = useMemo(() => advisoryRows.filter((d) => askedOfViewer(d, meId) && (!matches || matches(d.conversation_id))).length, [advisoryRows, meId, matches]);
 
   const groups = useMemo(() => {
     const byConv = new Map<string, Group>();
     numbered.forEach(({ item, n }) => {
-      let g = byConv.get(item.conversationId);
+      const card = item.decisionId ? cardAsk.get(item.decisionId) : undefined;
+      const key = card ? `card:${item.key}` : item.conversationId;
+      let g = byConv.get(key);
       if (!g) {
         g = {
+          key,
+          card,
           conversationId: item.conversationId,
           title: item.session?.title || item.sessionTitle || "Session",
           where: whereOf(item.session, item.projectPath),
@@ -111,14 +125,14 @@ export function InboxDecisionQueue({
           asks: [],
           session: item.session,
         };
-        byConv.set(item.conversationId, g);
+        byConv.set(key, g);
       }
       g.asks.push({ item, n });
     });
     return [...byConv.values()];
-  }, [numbered]);
+  }, [numbered, cardAsk]);
   // The first groups up to SHOWN_ASKS decisions, plus the lit one wherever it sits.
-  const isLit = (g: Group) => (cursor ? g.asks.some((a) => a.item.key === cursor) : g.conversationId === activeSessionId);
+  const isLit = (g: Group) => (cursor || g.card ? g.asks.some((a) => a.item.key === cursor) : g.conversationId === activeSessionId);
   const shown: Group[] = [];
   let budget = SHOWN_ASKS;
   for (const g of groups) {
@@ -128,18 +142,41 @@ export function InboxDecisionQueue({
   const hidden = queue.length - shown.reduce((n, g) => n + g.asks.length, 0);
   const covered = useMemo(() => new Set(queue.map((i) => i.conversationId)), [queue]);
   const asking = extraSessions.filter((s) => !covered.has(s._id));
-  const extras = priorityPlaceOf ? sortByPriority(asking, priorityPlaceOf) : asking;
+  const extras = sortByRank && priorityPlaceOf ? sortByPriority(asking, priorityPlaceOf) : asking;
   const rankOf = (id: string, row?: InboxSession) => (priorityPlaceOf ? rankLabelOf(placeOfConv(id, row)) : undefined);
+  // Collapsed, the section still draws the open session's card under its
+  // header (the rail's peek, GlobalSessionPanel's renderSection), and nothing else.
+  const peekGroups = collapsed ? shown.filter(isLit) : shown;
+  const peekExtras = collapsed ? extras.filter((x) => x._id === activeSessionId) : extras;
+  const peeking = collapsed && (peekGroups.length > 0 || peekExtras.length > 0);
 
   if (queue.length === 0 && extras.length === 0 && advisory === 0) return null;
   return (
     <div>
     <SectionHeader label="Decisions" count={queue.length} color="text-sol-violet" sectionKey="questions" collapsed={collapsed} onToggle={onToggle} />
-    {!collapsed && <div className="pb-2 pt-1" data-inbox-decision-queue>
-      {shown.map((g) => {
+    {(!collapsed || peeking) && <div className={peeking ? "relative inbox-peek" : "pb-2 pt-1"} data-inbox-decision-queue>
+      {peekGroups.map((g) => {
         const lit = isLit(g);
+        if (g.card) {
+          const { item, n } = g.asks[0];
+          return (
+            <div key={g.key} data-mc="card" data-active={lit ? "true" : undefined} data-decision-queue-priority-card
+              className={`relative overflow-hidden py-2 pl-3 pr-3 transition-colors ${lit ? ACTIVE_CARD_CLASS : "hover:bg-sol-bg-alt/80"}`}>
+              <Link
+                href={stepHref(item.conversationId, item.key)}
+                data-decision-queue-row={n}
+                data-here={lit ? "true" : undefined}
+                className={`flex items-baseline gap-2 min-w-0 py-0.5 text-ui no-underline ${lit ? "text-sol-text font-medium" : "text-sol-text-muted hover:text-sol-text"}`}
+              >
+                <span className={`w-5 shrink-0 text-center tabular-nums font-mono text-mark ${lit ? "text-sol-cyan" : "text-sol-text-dim"}`}>{n}</span>
+                <span className="truncate">{g.card}</span>
+                <span className="ml-auto shrink-0 pl-1 tabular-nums text-meta text-sol-text-dim" title={`Asked ${new Date(item.createdAt).toLocaleString()}`} data-decision-queue-age>{compactAge(now - item.createdAt)}</span>
+              </Link>
+            </div>
+          );
+        }
         return (
-          <QueueCard key={g.conversationId} id={g.conversationId} lit={lit} row={g.session} title={g.title} where={g.where} flow={g.flow} href={stepHref(g.conversationId)} showAgent={showAgent} rank={rankOf(g.conversationId, g.session)}>
+          <QueueCard key={g.key} id={g.conversationId} lit={lit} row={g.session} title={g.title} where={g.where} flow={g.flow} href={stepHref(g.conversationId)} showAgent={showAgent} rank={rankOf(g.conversationId, g.session)}>
             {g.asks.map(({ item, n }) => {
               const here = cursor ? item.key === cursor : lit && n === g.asks[0].n;
               return (
@@ -160,7 +197,7 @@ export function InboxDecisionQueue({
           </QueueCard>
         );
       })}
-      {hidden > 0 && (
+      {hidden > 0 && !collapsed && (
         <Link
           href="/decisions?mode=step"
           data-decision-queue-more={hidden}
@@ -170,7 +207,7 @@ export function InboxDecisionQueue({
           <ChevronRight className="w-3 h-3" />
         </Link>
       )}
-      {extras.map((session) => (
+      {peekExtras.map((session) => (
         <QueueCard
           key={session._id}
           id={session._id}
@@ -184,7 +221,7 @@ export function InboxDecisionQueue({
           rank={rankOf(session._id, session)}
         />
       ))}
-      {advisory > 0 && (
+      {advisory > 0 && !collapsed && (
         <Link
           href="/decisions?tab=mine&blocking=advisory"
           data-decision-advisory={advisory}
@@ -213,7 +250,7 @@ function QueueCard({ id, lit, row, title, where, flow, href, onSelect, showAgent
   href?: string;
   onSelect?: (e: React.MouseEvent) => void;
   showAgent: boolean;
-  /** The Priorities view only: the card's rank label (PriorityRankChip). */
+  /** The card's priority label (PriorityRankChip). */
   rank?: PriorityRankLabel;
   children?: React.ReactNode;
 }) {
@@ -224,14 +261,15 @@ function QueueCard({ id, lit, row, title, where, flow, href, onSelect, showAgent
     <>
       <span className="flex h-5 w-5 shrink-0 items-center justify-center"><WorkspaceTile row={row ?? {}} size={20} showAgent={showAgent} /></span>
       <span className="min-w-0 flex-1 truncate text-body font-medium text-sol-text">{title}</span>
-      {rank && <PriorityRankChip rank={rank} />}
     </>
   );
-  const chips = (where || workProject || flow) && (
-    <span className="flex min-w-0 shrink items-center gap-1" data-decision-queue-chips>
-      {(where || workProject) && <ModernProjectChip project={where?.project ?? "unknown"} label={null} directory={where?.directory} workProject={workProject || undefined} className="shrink-[10] min-w-[3rem]" />}
+  // The session card's chip line, in its order: rank, project, flow.
+  const chips = (
+    <div data-mc-line3 data-decision-queue-chips className="mt-1.5 flex min-w-0 items-center gap-1 overflow-hidden pl-7">
+      {rank && <PriorityRankChip rank={rank} />}
+      {(where || workProject) && <ModernProjectChip project={where?.project ?? "unknown"} label={null} directory={where?.directory} workProject={workProject || undefined} className="shrink-[1000] min-w-[3rem]" />}
       {flow && <QueueFlowChip runId={flow.runId} name={flow.name} />}
-    </span>
+    </div>
   );
   const headClass = "flex min-w-0 flex-1 items-center gap-2 text-left no-underline";
   return (
@@ -245,9 +283,12 @@ function QueueCard({ id, lit, row, title, where, flow, href, onSelect, showAgent
         {href
           ? <Link href={href} className={headClass}>{head}</Link>
           : <button type="button" onClick={onSelect} className={headClass}>{head}</button>}
-        {chips}
+        {/* Beside the head, not in it: the chip is a link of its own. The
+            compact list hides the chip line, so the rank shows here, as on a session card. */}
+        {rank && <span data-mc-compact-rank className="hidden"><PriorityRankChip rank={rank} /></span>}
       </div>
       {children && <div className="mt-1">{children}</div>}
+      {chips}
     </div>
   );
 }
