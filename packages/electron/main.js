@@ -1935,7 +1935,9 @@ shellIpc.handle("close-call-panel", (e, opts) => {
 
 // Any window may raise the huddle: the elsewhere pill, a second huddle
 // click. The call already lives here; this only makes the window visible.
-shellIpc.handle("show-call-panel", () => {
+shellIpc.handle("show-call-panel", () => raiseCallWindow());
+
+function raiseCallWindow() {
   if (!callWindowHostsRoom()) {
     const owner = routedWindows().find((win) => windowStates.get(win.webContents.id)?.inCall);
     if (!owner) return false;
@@ -1956,7 +1958,7 @@ shellIpc.handle("show-call-panel", () => {
   if (!isCallSize(callWindowSize)) setCallWindowShape(callWindow, savedCallWindowSize(), { reveal: true });
   else revealCallWindow(callWindow, callWindowSize);
   return true;
-});
+}
 
 shellIpc.on("report-call-panel-state", (e, state) => {
   if (!senderIsCallWindow(e)) return;
@@ -2310,6 +2312,9 @@ function sendNavigate(win, navPath, tabId) {
 // window at all (macOS keeps the app alive with every window closed), boot the
 // main window and let the deep-link buffer deliver the path on load.
 function openNotificationTarget(data) {
+  // A teammate's screen share (lib/calls/shareBanner): the share is on the
+  // call's stage, so the click opens the stage wherever the call lives.
+  if (data?.kind === "screen_share" && raiseCallWindow()) return;
   const route = notificationRoute(data);
   const pick = pickWindow(describeWindows(), { route, kind: data?.kind || null });
   if (!pick) {
