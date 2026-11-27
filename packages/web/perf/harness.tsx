@@ -17,7 +17,7 @@ import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "diff" | "palette-open" | "palette-type" | "palette-idle" | "priorities-return";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -197,6 +197,7 @@ if (process.env.REACT_COMPILER === "1") await import("../test-helpers/reactCompi
 const React = await import("react");
 const { act, Profiler } = React;
 const { createRoot } = await import("react-dom/client");
+const { flushSync } = await import("react-dom");
 const { ConvexProviderWithAuth } = await import("convex/react");
 const { getFunctionName } = await import("convex/server");
 const { MemoryRouter } = await import("react-router");
@@ -748,7 +749,68 @@ async function setupPalette(mode: "open" | "type" | "idle"): Promise<Bench> {
     : { run: () => measure(open), reset: async () => { await close(); await churn(); } };
 }
 
+// The Priorities list as it mounts on a return to /priorities (Back, or the
+// sidebar link): the route swap is a discrete click, so React renders and
+// commits the whole page synchronously inside the click handler. Every layout
+// read made before that commit returns is a forced layout the click pays for
+// (ct-102764: about 100 ms of it on a busy account). 40 priorities across the
+// viewer's own workspace and a team's, so the workspace chips show, each with
+// four milestones and a linked session.
+async function setupPrioritiesReturn(): Promise<Bench> {
+  const { PrioritiesView } = await import("../components/priorities/PrioritiesPage");
+  const { lastDays, LIST_DAYS } = await import("../lib/priorityList");
+  const TEAM = "jd7perfteam0000000000000000000";
+  await seedStore(2000);
+  useInboxStore.setState({ teams: [{ _id: TEAM, name: "Perf Team" }] } as any);
+  const rows = Array.from({ length: 40 }, (_, i) => {
+    const steps = Array.from({ length: 4 }, (_, j) => ({ key: `s${j}`, title: `Milestone ${j} of priority ${i}`, tier: j < 3 ? "critical" : "polish", tier_set_by: "pass", refs: [], done: j === 0 }));
+    return {
+      _id: `p${i}`, short_id: `pri-${i}`, title: `Priority ${i}: ${["ship the inbox", "cut eval spend", "one ship flow", "trustworthy evals"][i % 4]}`,
+      summary: "", person_pos: null, rank_source: "ai", serves: null, rank: i + 1, ai_rank: i + 1,
+      workspace: i % 2 ? `team:${TEAM}` : `user:${ME}`, user_id: ME, owner: "Perf", owner_image: null, mine: true,
+      first_seen_at: now - 3 * 86_400_000, last_active_at: now - i * 60_000, done_at: null, session_count: 1, session_count_more: false, sessions: [],
+      status: "active", status_set_by: "pass", correction_pending: false, plan: null, steps,
+      counts: { critical_done: 1, critical_total: 3 },
+      links: steps.map((st, j) => ({ key: st.key, sessions: j === 1 ? [{ short_id: `jx7${i}`.slice(0, 7), conversation_id: convId(i), title: `Session ${i}`, state: "dormant", mine: true, workflow: false, why: ["mapped"], last_active_at: now - i * 60_000 }] : [], sessions_more: 0, plan: null, part_of: [], looks_done: false, correction_pending: false })),
+    };
+  });
+  const history = { days: lastDays(LIST_DAYS, now), lanes: [], sessions: {}, unassigned_today: [] };
+  const view = <PrioritiesView rows={rows as any} history={history as any} now={now} layout="wide" />;
+  mount();
+  // Mount once inside the router so lazy pieces load; every run after is a return to a warm page.
+  await render(<div />);
+  const tree = (node: React.ReactNode) => (
+    <ConvexProviderWithAuth client={convex} useAuth={useAuth}>
+      <MemoryRouter initialEntries={["/priorities"]}>
+        <Profiler id="perf" onRender={(_id, _phase, actualDuration) => { commits++; renderMs += actualDuration; commitMs.push(actualDuration); }}>{node}</Profiler>
+      </MemoryRouter>
+    </ConvexProviderWithAuth>
+  );
+  let syncReads: string[] = [];
+  const show = async () => {
+    // As the click does: a synchronous render and commit, layout effects and ref callbacks included.
+    const before = layoutReads.length;
+    await act(async () => { flushSync(() => root.render(tree(view))); syncReads = layoutReads.slice(before); });
+    await settle();
+  };
+  const hide = async () => { await act(async () => { root.render(tree(<div />)); }); await settle(); };
+  await show();
+  if (!host.querySelector("[data-workspace-chips]")) throw new Error("perf harness: the Priorities toolbar drew no workspace chips");
+  await hide();
+  return {
+    run: async () => {
+      const report = await measure(show);
+      report.counts.syncLayoutReads = syncReads.length;
+      report.detail.syncLayoutReads = tally(syncReads);
+      report.counts.priorities = host.querySelectorAll("li[data-priority]").length;
+      return report;
+    },
+    reset: hide,
+  };
+}
+
 const setups: Record<Workload, () => Promise<Bench>> = {
+  "priorities-return": setupPrioritiesReturn,
   "palette-open": () => setupPalette("open"),
   "palette-type": () => setupPalette("type"),
   "palette-idle": () => setupPalette("idle"),

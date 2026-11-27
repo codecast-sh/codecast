@@ -17,7 +17,7 @@ import type { Report, Workload } from "./harness";
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "diff"]) {
+  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "diff", "priorities-return"]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -197,6 +197,18 @@ await test("diff", "opening a long diff draws its first 150 rows in 2 commits an
       layoutReads: 32,
       reads: ["getBoundingClientRect x23", "scrollHeight x4", "getComputedStyle x3", "offsetHeight x2"],
     });
+  }
+});
+
+await test("priorities-return", "a return to the Priorities list reads no layout while its click commits the page", async () => {
+  await setup("priorities-return");
+  for (const r of await twice()) {
+    // The route swap is a discrete click: the page renders and commits inside
+    // the handler, so a layout read before the commit returns is a forced
+    // layout the click pays for (ct-102764: ~100 ms of it per return). What
+    // must be measured is measured after paint (a ResizeObserver's first
+    // callback), never in a ref callback or layout effect.
+    expect({ priorities: r.counts.priorities, syncLayoutReads: r.counts.syncLayoutReads, reads: r.detail.syncLayoutReads }).toEqual({ priorities: 40, syncLayoutReads: 0, reads: [] });
   }
 });
 
