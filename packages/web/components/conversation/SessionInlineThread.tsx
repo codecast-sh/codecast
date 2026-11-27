@@ -6,7 +6,8 @@
 // and the task page's Session section both draw it, so a session reads the
 // same wherever it is embedded.
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, type MouseEvent } from "react";
+import { useRouter } from "next/navigation";
 import { PanelRight, Wrench } from "lucide-react";
 import { useInboxStore, type InboxSession } from "../../store/inboxStore";
 import { summaryCount } from "../../lib/threadCards";
@@ -70,13 +71,35 @@ function toRows(messages: Message[], agentType?: string): SessionRow[] {
   return rows;
 }
 
+// What a click on the prompt's own controls (toolbar, links, images, a
+// decision's buttons) means stays theirs; only a click on its words opens.
+const PROMPT_CONTROLS = "a,button,input,textarea,select,summary,video,img,[role=button],[role=menuitem],[contenteditable=true],[data-cc-user-message-toolbar]";
+
+/** A plain click on a prompt's words opens the session at that message. A
+ *  click that ends a text selection inside the prompt, a modified click and a
+ *  click on one of the prompt's controls open nothing. */
+function usePromptOpen(conversationId: string, messageId: string) {
+  const router = useRouter();
+  return useCallback((e: MouseEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const target = e.target as Element | null;
+    if (target?.closest?.(PROMPT_CONTROLS)) return;
+    const sel = typeof window !== "undefined" ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed && sel.toString().trim() && sel.anchorNode && e.currentTarget.contains(sel.anchorNode)) return;
+    useInboxStore.getState().requestNavigate(conversationId, { scrollToMessageId: messageId, source: "gesture" });
+    router.push(`/conversation/${conversationId}`);
+  }, [router, conversationId, messageId]);
+}
+
 function SessionUserRow({ row, conversationId }: { row: Extract<SessionRow, { role: "user" }>; conversationId: string }) {
   const { msg, kind } = row;
+  const open = usePromptOpen(conversationId, msg._id);
   if (kind.kind === "session_message") {
     return <SessionMessageBlock variant={kind.variant === "agent" ? "agent" : "session"} from={kind.from} name={kind.name} body={kind.body} timestamp={msg.timestamp} intent={kind.intent} />;
   }
   const decision = kind.kind === "decision_answer" ? kind.decision : undefined;
   return (
+    <div className="th-session-prompt" title="Open this session at this message" onClick={open}>
     <UserPrompt
       content={kind.kind === "direct_user" ? kind.body : decision ? decision.answer : (msg.content || "")}
       decision={decision}
@@ -90,6 +113,7 @@ function SessionUserRow({ row, conversationId }: { row: Extract<SessionRow, { ro
       isPending={!!msg._isOptimistic}
       isQueued={!!msg._isQueued}
     />
+    </div>
   );
 }
 

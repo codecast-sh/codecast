@@ -662,6 +662,13 @@ a.th-task-meta:hover { color: var(--sol-cyan); }
 }
 .th-session-rows > .th-task-earlier { align-self: center; }
 
+/* A prompt's words open the session at that message (SessionInlineThread). */
+.th-session-prompt { cursor: pointer; }
+.th-session-prompt [data-cc-message="user"] { transition: background-color 120ms, border-color 120ms; }
+@media (hover: hover) {
+  .th-session-prompt:hover [data-cc-message="user"] { border-color: color-mix(in srgb, var(--sol-blue) 60%, transparent); background-color: color-mix(in srgb, var(--sol-blue) 16%, transparent); }
+}
+
 .th-session-row-tools {
   display: inline-flex;
   margin: 2px 0 10px 32px;
