@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, ChevronUp, Maximize2 } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp, Clock, Maximize2 } from "lucide-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { ModernAskCard } from "./ModernAsk";
@@ -42,7 +42,7 @@ const OTHERS_SHOWN = 3;
 /** Another open ask of the same thread, as the card lists it. */
 export type DockedAsk = { key: string; position: number; question: string };
 
-export function ModernDecisionDock({ question, excerpt, kicker, aside, options, recommended, proceedingWith, proceedingLabel, held, onAnswer, text, onText, onAnswerText, onOpen, answerable, others = [], othersOpen, onOthersOpen, onPick, collapsed = false, onCollapsed }: {
+export function ModernDecisionDock({ question, excerpt, kicker, aside, options, recommended, proceedingWith, proceedingLabel, held, onAnswer, text, onText, onAnswerText, onOpen, answerable, others = [], othersOpen, onOthersOpen, onPick, collapsed = false, onCollapsed, onLater }: {
   question: string;
   /** The ask's reasoning as plain text; its first lines show under the question. */
   excerpt?: string;
@@ -75,6 +75,8 @@ export function ModernDecisionDock({ question, excerpt, kicker, aside, options, 
   collapsed?: boolean;
   /** Absent when the card cannot fold. */
   onCollapsed?: (collapsed: boolean) => void;
+  /** Puts the decision off: it stays open, leaves the dock and comes back. Absent when it cannot be put off. */
+  onLater?: () => void;
 }) {
   const [openedHere, setOpenedHere] = useState(false);
   const allOthers = othersOpen ?? openedHere;
@@ -98,7 +100,12 @@ export function ModernDecisionDock({ question, excerpt, kicker, aside, options, 
       <Maximize2 aria-hidden />Expand
     </Button>
   );
-  const corner = <span className="inline-flex items-center gap-2">{aside}{!collapsed && expand}{fold}</span>;
+  const later = onLater && (
+    <Button type="button" size="sm" variant="ghost" onClick={onLater} title="Answer it later: it leaves until tomorrow, stays open, comes back then, and the agent is told" data-decision-later className="-my-1">
+      <Clock aria-hidden />Later
+    </Button>
+  );
+  const corner = <span className="inline-flex items-center gap-2">{aside}{!collapsed && later}{!collapsed && expand}{fold}</span>;
   const proceeding = !drawn && proceedingLabel ? `proceeding with ${proceedingLabel}` : null;
   if (collapsed && onCollapsed) return (
     <ModernAskCard

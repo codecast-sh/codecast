@@ -1621,6 +1621,8 @@ export type SessionDecisionItem = {
   silent?: boolean;
   // withdrawn: the agent took its question back (`cast decide cancel`).
   status: "pending" | "answered" | "dismissed" | "withdrawn";
+  // Put off until then by a person ("later"): out of every queue until it passes (shared isDeferredAsk).
+  deferred_until?: number;
   answer_index?: number;
   answer_text?: string;
   // multi: number[] (indexes); rank: number[] (ordered); form: Record<key, value>.
@@ -7523,6 +7525,9 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // viewer, leaves "Handled without you", and the reopenDecision side effect
   // does the server write.
   reopenDecision: (decisionId: string) => void;
+  // "Later": the decision stays open but leaves the queue, the rail and the
+  // dock until `until`; the deferDecision side effect tells its session.
+  deferDecision: (decisionId: string, until: number) => void;
   reaskDecision: (decisionId: string) => Promise<unknown>;
   reaskRefused: (decisionId: string) => void;
   // Hands an open question to a teammate (it leaves this viewer's queue) or a
@@ -11528,6 +11533,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
   passDecision: action(function (this: Draft, decisionId: string, to: { kind: "user" | "role"; id: string }, note?: string) {
     passDecisionDraft(this, decisionId, to, note);
+  }),
+  deferDecision: action(function (this: Draft, decisionId: string, until: number) {
+    const row = this.sessionDecisions[decisionId];
+    if (!row || row.status !== "pending") return;
+    row.deferred_until = until;
+    row.updated_at = Date.now();
   }),
   // Sent up (convex escalateCore) to whom the same rule picks from this roster; the echo settles it.
   escalateDecision: action(function (this: Draft, decisionId: string, note: string) {

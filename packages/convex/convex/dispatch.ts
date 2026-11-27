@@ -9,7 +9,7 @@ import { addWaitCore, removeWaitCore, type AddWaitInput } from "./taskWaits";
 import { relateCore } from "./taskLinks";
 import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionCharacter";
 import type { CodeAnchorText } from "@codecast/shared/comments";
-import { answerRefusal, guardClientResolution, personMayResolve, reopenCore, settleClientResolution, userMayRead } from "./sessionDecisions";
+import { answerRefusal, deferCore, guardClientResolution, personMayResolve, reopenCore, settleClientResolution, userMayRead } from "./sessionDecisions";
 import { escalateCore, passCore, type PassTarget, unassignCore } from "./decisionHandoff";
 import { applyAreasCore } from "./decisionAreas";
 import { shareOutCore } from "./decisionShareOut";
@@ -695,6 +695,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // patches sessionDecisions and decisionStacks on the draft first; these are
   // the server writes the optimistic rows reconcile against.
   reopenDecision: async (ctx, userId, [decisionId]: [string]) => reopenCore(ctx, userId, decisionId as Id<"session_decisions">),
+  // "Later" on a decision card: it stays open, leaves the person's queues until `until`, and its session is told.
+  deferDecision: async (ctx, userId, [decisionId, until]: [string, number]) => deferCore(ctx, userId, decisionId, until),
   // A person hands an open question to a teammate or a role, with a note; refused by return.
   passDecision: async (ctx, userId, [decisionId, to, note]: [string, PassTarget, string | undefined]) => passCore(ctx, userId, decisionId, to, note),
   // A person sends it up to the owner's manager, else the admins, with a required note.

@@ -121,6 +121,13 @@ export function isStackedAsk(d: StackedAskRow): boolean {
   return d.status === "pending" && (!!d.blocking || !!d.stack_id);
 }
 
+// A pending ask a person put off until later ("later" on a decision card):
+// it leaves every place that asks for an answer until `deferred_until`
+// passes, and stays answerable from its own page meanwhile.
+export function isDeferredAsk(d: { status?: string; deferred_until?: number | null }, now: number): boolean {
+  return d.status === "pending" && (d.deferred_until ?? 0) > now;
+}
+
 // Whether an answered ask still takes a person's answer. A person may go back
 // to a decision they or a stack policy answered and change it: the new answer
 // reaches the agent as one more message naming the answer it replaces (on an

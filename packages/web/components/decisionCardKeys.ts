@@ -16,6 +16,8 @@ export type DecisionCardKeys = {
   onSkip?: () => void;
   onPrev?: () => void;
   dismiss: () => void;
+  /** Absent when the card cannot be put off (only a `cast decide` row can). */
+  later?: () => void;
   onExit?: () => void;
   full: boolean;
   stepper?: { total?: number } | null;
@@ -36,7 +38,7 @@ export type DecisionCardKeys = {
 };
 
 export function useDecisionCardKeys(k: DecisionCardKeys): void {
-  const { options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, onExit, full, stepper, blocking, isPermissionCard, isInfraDialog, richControls, shrink, grow, hosted, passOpen, canPass, threadAsks, setOtherOpen, setPassOpen, otherRef, rootRef } = k;
+  const { options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, later, onExit, full, stepper, blocking, isPermissionCard, isInfraDialog, richControls, shrink, grow, hosted, passOpen, canPass, threadAsks, setOtherOpen, setPassOpen, otherRef, rootRef } = k;
   useWatchEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // The pass menu owns the keys while it is open: its search and Escape.
@@ -69,7 +71,7 @@ export function useDecisionCardKeys(k: DecisionCardKeys): void {
       // An answer, a dismissal or a typed answer is the card's only while it
       // is the thing in focus: a digit typed into anything else in this
       // window (another pane, a tab an agent drives) never answers it.
-      if ((action.kind === "answer" || action.kind === "dismiss" || action.kind === "pass" || action.kind === "open-free-text") && !keyScopeHasFocus(rootRef.current)) return;
+      if ((action.kind === "answer" || action.kind === "dismiss" || action.kind === "later" || action.kind === "pass" || action.kind === "open-free-text") && !keyScopeHasFocus(rootRef.current)) return;
       e.preventDefault();
       e.stopPropagation();
       switch (action.kind) {
@@ -80,6 +82,7 @@ export function useDecisionCardKeys(k: DecisionCardKeys): void {
         case "skip": onSkip?.(); break;
         case "prev": onPrev?.(); break;
         case "dismiss": if (!hosted) dismiss(); break;
+        case "later": if (!hosted) later?.(); break;
         case "pass": if (canPass) setPassOpen(true); break;
         case "open-free-text": if (!isPermissionCard && !isInfraDialog && !richControls) { setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0); } break;
         case "peek": shrink(); break;
@@ -94,5 +97,5 @@ export function useDecisionCardKeys(k: DecisionCardKeys): void {
     // list navigation and would eat them first.
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, onExit, full, stepper, isPermissionCard, isInfraDialog, richControls, shrink, grow, hosted, passOpen, canPass, threadAsks, blocking]);
+  }, [options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, later, onExit, full, stepper, isPermissionCard, isInfraDialog, richControls, shrink, grow, hosted, passOpen, canPass, threadAsks, blocking]);
 }

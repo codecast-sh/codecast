@@ -30,7 +30,7 @@
 // whatever its score, so blocked-and-reachable always leads (sd-3584).
 // Among equal scores the oldest leads: a parked agent's cost grows with its
 // age, so oldest-first minimizes fleet idle time.
-import { BLOCKED_BANNER_KINDS, escalatedAsks, isHostedAgentType, isStackedAsk } from "@codecast/shared/contracts";
+import { BLOCKED_BANNER_KINDS, escalatedAsks, isDeferredAsk, isHostedAgentType, isStackedAsk } from "@codecast/shared/contracts";
 import { APPROVAL_ANSWERS } from "@codecast/shared/contracts/assistant";
 import { byImpact } from "@codecast/shared/contracts/decisionImpact";
 import { nestParentIdOf } from "@codecast/convex/convex/ccAccountsShared";
@@ -128,6 +128,7 @@ export type QueueKeyAction =
   | { kind: "skip" }
   | { kind: "prev" }
   | { kind: "dismiss" }
+  | { kind: "later" }
   | { kind: "pass" }
   | { kind: "open-free-text" }
   | { kind: "peek" }
@@ -182,6 +183,8 @@ export function routeQueueKey(
   // Dismiss = "I am not going to answer this": the card leaves the queue for
   // good (a `cast decide` row resolves as dismissed), the session is not told.
   if (e.key === "x" || e.key === "X") return { kind: "dismiss" };
+  // Later = "not now": the decision stays open and comes back, and its session is told.
+  if (e.key === "l" || e.key === "L") return { kind: "later" };
   if (e.key === "t" || e.key === "T") return { kind: "open-free-text" };
   // Pass = "someone else should answer this": a teammate or a role.
   if (e.key === "p" || e.key === "P") return { kind: "pass" };
@@ -296,7 +299,7 @@ export function sortQueue(items: QueueItem[]): QueueItem[] {
  * pending-decide set (inboxProjection.ts), so an advisory ask lifts its session
  * on neither side.
  */
-export { isStackedAsk };
+export { isStackedAsk, isDeferredAsk };
 
 /** `cast decide` rows still awaiting an answer, newest-authored payload wins. */
 export function decisionQueueItems(
@@ -416,10 +419,11 @@ export function sessionHasOpenQuestion(
 export function pendingDecisionConvIds(
   decisions: Record<string, SessionDecisionItem>,
   meId?: string | null,
+  now: number = Date.now(),
 ): Set<string> {
   const ids = new Set<string>();
   for (const d of Object.values(decisions)) {
-    if (!isStackedAsk(d) || !inViewerQueue(d)) continue;
+    if (!isStackedAsk(d) || isDeferredAsk(d, now) || !inViewerQueue(d)) continue;
     if (meId && d.asked_user_ids && !d.asked_user_ids.some((id) => String(id) === String(meId))) continue;
     ids.add(d.conversation_id);
   }

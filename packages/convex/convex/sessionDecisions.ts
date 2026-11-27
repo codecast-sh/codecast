@@ -22,7 +22,8 @@ import { canAccessConversation, canAccessTask, computeWorkspaceKey } from "./lib
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
-import { pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
+import { pickAnsweredDecision, formatDecisionAnswer, formatUserMessage, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
+import { personName } from "./lib/sessionTell";
 import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
 import { nextShortId } from "./counters";
@@ -2127,6 +2128,36 @@ export const resolve = mutation({
 // A person reopens an answer a role gave under a grant ("disagree" on the
 // Handled without you list). The row goes back to pending, held by the
 // people; the person's own answer is then scored against the role's.
+/**
+ * "Later" on a decision card: a person puts an open question off until
+ * `until`. It stays pending (an agent waiting on `cast decide` keeps waiting,
+ * and the decision's page still takes an answer) but leaves the queue, the
+ * rail and the session's dock until then (shared isDeferredAsk). Unlike a
+ * dismiss, the asking session is told, so it does not ask again meanwhile.
+ * A refusal is returned, not thrown: the outbox would redrive a throw.
+ */
+export async function deferCore(ctx: Ctx, userId: Id<"users">, decisionId: string, until: number) {
+  const row: DecisionRow | null = await ctx.db.get(decisionId as Id<"session_decisions">);
+  if (!row) return { deferred: false, reason: "decision not found" };
+  if (!personMayResolve(row, userId)) return { deferred: false, reason: "not your decision" };
+  if (row.status !== "pending") return { deferred: false, reason: `already ${row.status}` };
+  const now = Date.now();
+  if (!Number.isFinite(until) || until <= now) return { deferred: false, reason: "the time to come back to it has passed" };
+  await ctx.db.patch(row._id, { deferred_until: until, updated_at: now });
+  const conversation = await ctx.db.get(row.conversation_id);
+  if (conversation && !row.silent) {
+    const hours = Math.max(1, Math.round((until - now) / 3_600_000));
+    const when = hours < 48 ? `${hours} hour${hours === 1 ? "" : "s"}` : `${Math.round(hours / 24)} days`;
+    const user = await ctx.db.get(userId);
+    await enqueuePendingMessage(ctx, conversation, userId, {
+      content: formatUserMessage(personName(user), `I put off your decision ${row.short_id ?? String(row._id)} ("${row.question}") for about ${when}. It stays open and comes back to me then; don't ask it again meanwhile. Carry on with anything that does not wait on it.`),
+      client_id: `decision-defer:${String(row._id)}:${until}`,
+      human: true,
+    });
+  }
+  return { deferred: true, deferred_until: until };
+}
+
 export async function reopenCore(ctx: Ctx, userId: Id<"users">, decisionId: Id<"session_decisions">) {
     const row: DecisionRow | null = await ctx.db.get(decisionId);
     if (!row) throw new Error("Decision not found");

@@ -9,7 +9,7 @@ import { useCollectionRows } from "../../hooks/useCollectionRows";
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
 import { useDecisionQueueCursor } from "../../lib/decisionQueueCursor";
 import { SectionHeader } from "../inbox/SectionHeader";
-import { askedOfViewer, isStackedAsk, type QueueItem } from "../../lib/decisionQueue";
+import { askedOfViewer, isDeferredAsk, isStackedAsk, type QueueItem } from "../../lib/decisionQueue";
 import { WorkspaceTile } from "../identity/WorkspaceTile";
 import { ACTIVE_CARD_CLASS } from "../inbox/sessionCardTypes";
 import { ModernFlowChip, ModernProjectChip } from "../inbox/ModernCardParts";
@@ -33,8 +33,8 @@ import { useCoarseNow } from "../../hooks/useCoarseNow";
 // (useDecisionQueue, store/priorityOrder sortQueueByPriority), so the rows'
 // numbers, the order they show and the stepper's walk agree.
 
-const advisoryWhere = (d: SessionDecisionItem) => d.status === "pending" && !d.trial && !isStackedAsk(d);
-const advisorySig = (d: SessionDecisionItem) => `${d.status}:${d.blocking ? 1 : 0}:${d.stack_id ?? ""}:${d.in_queue === false ? 0 : 1}:${(d.asked_user_ids ?? []).join(",")}`;
+const advisoryWhere = (d: SessionDecisionItem) => d.status === "pending" && !d.trial && !isStackedAsk(d) && !isDeferredAsk(d, Date.now());
+const advisorySig = (d: SessionDecisionItem) => `${d.status}:${d.blocking ? 1 : 0}:${d.stack_id ?? ""}:${d.in_queue === false ? 0 : 1}:${(d.asked_user_ids ?? []).join(",")}:${d.deferred_until ?? 0}`;
 
 // How many decisions the section draws before folding the rest into one row:
 // it leads the inbox, so it must leave the sections under it on screen.

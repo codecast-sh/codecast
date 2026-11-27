@@ -13,13 +13,14 @@ import {
   type QueueItem,
 } from "../lib/decisionQueue";
 import { SYNTHETIC_POLL_OPTION, type PollQuestion } from "../lib/pollPayload";
-import { agentAnswersRow } from "@codecast/shared/contracts";
+import { agentAnswersRow, isDeferredAsk } from "@codecast/shared/contracts";
+import { useCoarseNow } from "./useCoarseNow";
 
 // Structural signature for the decision collection: everything the queue
 // branches on, nothing that churns. Rows only change on ask/answer, so this
 // is cheap, but it keeps the queue from re-rendering on unrelated store work.
 const decisionsWakeSig = makeCollectionSig<any>(
-  (d) => `${d._id}:${d.status}:${d.blocking}:${d.stack_id ?? ""}:${d.created_at}:${d.updated_at ?? 0}:${d.options?.length ?? 0}`
+  (d) => `${d._id}:${d.status}:${d.blocking}:${d.stack_id ?? ""}:${d.created_at}:${d.updated_at ?? 0}:${d.options?.length ?? 0}:${d.deferred_until ?? 0}`
 );
 
 // listMessages pages newest-first; every other caller works oldest-first.
@@ -120,9 +121,11 @@ export function buildDecisionQueue(
   sessions: Record<string, any>,
   resolutions: Record<string, { at: number; message_count: number }> | undefined,
   meId: string | undefined,
+  now: number = Date.now(),
 ): QueueItem[] {
   const mine = filterInboxScope(sessions, "mine", meId);
-  const items = decisionQueueItems(decisions, sessions, (d) => isStackedAsk(d) && askedOfViewer(d, meId));
+  // A decision a person put off ("later") waits out of the queue until it comes back.
+  const items = decisionQueueItems(decisions, sessions, (d) => isStackedAsk(d) && !isDeferredAsk(d, now) && askedOfViewer(d, meId));
 
   // A session that has an authored decision open is already represented;
   // its AUQ row would be the same interruption counted twice.
@@ -164,15 +167,24 @@ export function useDecisionQueue(): QueueItem[] {
     (st: any) => prioritiesSig(st),
   ]);
   const byRank = prioritiesSig(s);
+  // A put-off decision comes back on its own: the minute clock re-reads the queue while one is deferred.
+  const minute = useCoarseNow(60_000);
+  const deferredClock = anyDeferred(s.sessionDecisions, minute) ? minute : 0;
 
   return useMemo(() => {
-    const queue = buildDecisionQueue(s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id);
+    const queue = buildDecisionQueue(s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id, minute);
     if (!byRank) return queue;
     // The inbox's Priorities view: the panel numbers and the stepper walks one order, by rank.
     const placeOf = priorityPlaceReader(s);
     return sortQueueByPriority(queue, (id) => placeOf(s.sessions[id] ?? {}));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- byRank is the signature of the priorities and links the sort reads
-  }, [s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id, byRank]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- byRank is the signature of the priorities and links the sort reads; deferredClock moves `minute` only while a decision is put off
+  }, [s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id, byRank, deferredClock]);
+}
+
+/** Whether any decision is still put off at `now`, so a clock tick can bring it back. */
+function anyDeferred(decisions: Record<string, any>, now: number): boolean {
+  for (const d of Object.values(decisions)) if (isDeferredAsk(d, now)) return true;
+  return false;
 }
 
 /** While the inbox's Priorities view is up, a signature of what orders the queue by rank (store/priorityOrder priorityOrderSig); "" otherwise. */
@@ -216,7 +228,7 @@ export function usePendingDecisionItems(conversationId: string | null | undefine
       if (!conversationId) return "";
       let sig = "";
       for (const d of Object.values(st.sessionDecisions) as any[]) {
-        if (d.conversation_id === conversationId && d.status === "pending") sig += `${d._id}:${d.created_at}:${d.updated_at ?? 0}|`;
+        if (d.conversation_id === conversationId && d.status === "pending") sig += `${d._id}:${d.created_at}:${d.updated_at ?? 0}:${d.deferred_until ?? 0}|`;
       }
       return sig;
     },
@@ -225,16 +237,20 @@ export function usePendingDecisionItems(conversationId: string | null | undefine
       return row ? `${row.title}|${row.project_path}|${row.is_idle}|${agentStatusAt(row, Date.now())}|${row.is_unresponsive}|${row.inbox_killed_at}` : "";
     },
   ]);
+  const minute = useCoarseNow(60_000);
+  const deferredClock = anyDeferred(s.sessionDecisions, minute) ? minute : 0;
   return useMemo(() => {
     if (!conversationId) return [];
     const mine: Record<string, any> = {};
     for (const d of Object.values(s.sessionDecisions) as any[]) {
-      if (d.conversation_id === conversationId) mine[d._id] = d;
+      // Put off ("later"): the dock and the session's card let it rest until it comes back.
+      if (d.conversation_id === conversationId && !isDeferredAsk(d, minute)) mine[d._id] = d;
     }
     // A blocking ask parks the session, so it outranks an advisory one that
     // happened to be posted earlier; otherwise oldest first, as in the queue.
     return decisionQueueItems(mine, s.sessions).sort(
       (a, b) => Number(b.blocking) - Number(a.blocking) || a.createdAt - b.createdAt
     );
-  }, [conversationId, s.sessionDecisions, s.sessions]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- deferredClock moves `minute` only while a decision is put off
+  }, [conversationId, s.sessionDecisions, s.sessions, deferredClock]);
 }

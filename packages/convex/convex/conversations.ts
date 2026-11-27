@@ -65,6 +65,7 @@ import {
   escalatedAsks,
   type OwnersModelRow,
   isStackedAsk,
+  isDeferredAsk,
   type InboxBucket,
   type InboxPlacement,
   type InboxProjection,
@@ -10435,13 +10436,15 @@ function isOpenAskUserQuestion(msg: any): boolean {
 export async function loadPendingDecisionConvIds(ctx: any, userId: Id<"users">): Promise<Set<string>> {
   const ids = new Set<string>();
   const uid = userId.toString();
+  // A question a person put off (isDeferredAsk) lifts nothing until it comes back.
+  const now = Date.now();
   const inbox = await ctx.db
     .query("decision_inbox")
     .withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending"))
     .collect();
   for (const r of inbox) {
     const d = await ctx.db.get(r.decision_id);
-    if (!d || !isStackedAsk(d)) continue;
+    if (!d || !isStackedAsk(d) || isDeferredAsk(d, now)) continue;
     if (d.asked_user_ids !== undefined && !d.asked_user_ids.some((id: any) => String(id) === uid)) continue;
     ids.add(d.conversation_id.toString());
   }
@@ -10450,7 +10453,7 @@ export async function loadPendingDecisionConvIds(ctx: any, userId: Id<"users">):
     .withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending"))
     .collect();
   for (const r of legacy) {
-    if (r.asked_user_ids !== undefined || !isStackedAsk(r)) continue;
+    if (r.asked_user_ids !== undefined || !isStackedAsk(r) || isDeferredAsk(r, now)) continue;
     ids.add(r.conversation_id.toString());
   }
   return ids;

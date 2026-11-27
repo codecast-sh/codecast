@@ -401,6 +401,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   moveFindingOut: never("create: the server files the findings under a new problem it mints; merging it back is the way back"),
   mergeProblem: never("machine control: the server moves the twin's findings and drops it; reopening the twin is the way back"),
   trialClose: never("send: the problem leaves Stopped for everyone watching the trial; reopening its task is the way back"),
+  deferDecision: never("send: the asking session is told at once that the person put the decision off; answering it from its page is the way back"),
   passDecision: never("send: the decision reaches the person or role it was passed to, who is told at once"),
   escalateDecision: never("send: the decision reaches the owner's manager or the admins, who are told at once with the note"),
   unassignDecision: never("send: the decision leaves the assignee's queue and is routed again; assigning it is the way back"),

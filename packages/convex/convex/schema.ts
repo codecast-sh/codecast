@@ -5731,6 +5731,10 @@ export default defineSchema({
     ),
     // Why it was withdrawn, when the withdrawing path knows (a problem closing takes its open questions with it).
     withdrawn_reason: v.optional(v.string()),
+    // A person put it off until then (deferCore): it stays pending and
+    // answerable, but leaves the queue, the rail and the session's dock until
+    // the time passes, and the asking session is told.
+    deferred_until: v.optional(v.number()),
     answer_index: v.optional(v.number()),
     answer_text: v.optional(v.string()),
     // multi: number[] (indexes); rank: number[] (ordered); form: Record<key, value>.

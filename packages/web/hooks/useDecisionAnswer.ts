@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import { isUsageLimitDialog } from "@codecast/shared/contracts";
+import { isUsageLimitDialog, sessionSnoozeUntil } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
 import { usePendingPermissions } from "./useSyncPendingPermissions";
 import { openQuestionFromMessages, lastAssistantText, visibleOptions } from "./useDecisionQueue";
@@ -22,6 +22,7 @@ import { useApproveGate } from "../lib/passkeyPresence";
 export function useDecisionAnswer(item: QueueItem | null) {
   const answerDecision = useInboxStore((s) => s.answerDecision);
   const resolveSessionQuestion = useInboxStore((s) => s.resolveSessionQuestion);
+  const deferDecision = useInboxStore((s) => s.deferDecision);
   const decisionRow = useInboxStore((s) => (item?.source === "decide" && item.decisionId ? s.sessionDecisions[item.decisionId] : undefined));
   // Approving an Ask first read confirms with Touch ID first (lib/passkeyPresence).
   const { gated, answer: gatedAnswer } = useApproveGate(decisionRow);
@@ -89,5 +90,15 @@ export function useDecisionAnswer(item: QueueItem | null) {
     else resolveSessionQuestion(item.conversationId);
   }, [item, answerDecision, resolveSessionQuestion]);
 
-  return { messages, needsMessages, poll, recentText, question, options, permissions, isPermissionCard, isInfraDialog, answer, gated, answerFreeText, dismiss };
+  // "Not now, but I will answer it." A `cast decide` row stays open, leaves the
+  // queue, the rail and the dock for a day (the session snooze's first step),
+  // then comes back; its session is told it was put off. Absent for a poll or
+  // permission card, which has no row to hold the time.
+  const later = useMemo(() => {
+    if (item?.source !== "decide" || !item.decisionId) return undefined;
+    const id = item.decisionId;
+    return () => deferDecision(id, sessionSnoozeUntil("1"));
+  }, [item?.source, item?.decisionId, deferDecision]);
+
+  return { messages, needsMessages, poll, recentText, question, options, permissions, isPermissionCard, isInfraDialog, answer, gated, answerFreeText, dismiss, later };
 }
