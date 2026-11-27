@@ -3,14 +3,17 @@
 import { useMemo, useRef, useState } from "react";
 import { ArrowUp } from "lucide-react";
 import { rosterEscalationTargets, useInboxStore } from "../../store/inboxStore";
-import { windowOrgTree } from "../../store/orgSlice";
+import { orgTreeFor, windowOrgTree } from "../../store/orgSlice";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useTeamRosterIdentity } from "../../hooks/useTeamRoster";
 import { useRolesAndPeopleOptions } from "../../hooks/useRolesAndPeopleOptions";
 import { FilterOptionList } from "../FilterDropdown";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import { modernButton } from "../ui/modernLook";
-import { teamMembersOf } from "../../lib/activeTeam";
+import { activeTeamIdOf, teamMembersFor } from "../../lib/activeTeam";
+import { useSyncTeamMembers } from "../../hooks/useSyncTeamMembers";
+
+const NO_ROLES: never[] = [];
 
 type Step = { kind: "pick" } | { kind: "note"; to: { kind: "user" | "role"; id: string; label: string } } | { kind: "escalate" };
 
@@ -18,7 +21,9 @@ type Step = { kind: "pick" } | { kind: "note"; to: { kind: "user" | "role"; id: 
 // or a role (it is woken on it and may answer), with an optional note for
 // them. Escalate sits beside it: up to the owner's manager, else the admins,
 // with a note it cannot go without. People and roles come from the one list
-// every picker shares; the current holder is left out.
+// every picker shares; the current holder is left out. Both read the
+// decision's own team, not the window's: the queue spans every workspace the
+// viewer is in, and the server lets a decision go only to its team's people.
 export function PassDecision({ decisionId, open, onOpenChange, onPassed, keys = true, label = "Pass to…" }: {
   decisionId: string;
   open: boolean;
@@ -32,14 +37,21 @@ export function PassDecision({ decisionId, open, onOpenChange, onPassed, keys = 
   const ref = useRef<HTMLDivElement>(null);
   const [step, setStep] = useState<Step>({ kind: "pick" });
   const [note, setNote] = useState("");
-  const roster = useTeamRosterIdentity();
-  const { people, roles } = useRolesAndPeopleOptions(roster);
+  // The decision's team (a personal one falls back to the window's team, as before).
+  const team = useInboxStore((s) => (s.sessionDecisions[decisionId] ?? s.decisionDetails[decisionId]?.decision)?.team_id ?? activeTeamIdOf(s) ?? null);
+  // Fed only while the panel is open; the active team's roster is already held.
+  useSyncTeamMembers(open ? team : null);
+  const roster = useTeamRosterIdentity(team);
+  const { people, roles: windowRoles } = useRolesAndPeopleOptions(roster);
   const meId = useInboxStore((s) => s.currentUser?._id as string | undefined);
   const holderKey = useInboxStore((s) => (s.sessionDecisions[decisionId] ?? s.decisionDetails[decisionId]?.decision)?.holder_key);
   const passDecision = useInboxStore((s) => s.passDecision);
   const escalateDecision = useInboxStore((s) => s.escalateDecision);
-  const orgTree = useInboxStore((s) => windowOrgTree(s));
-  const members = useInboxStore(teamMembersOf);
+  // The window's org tree speaks for the decision only when it is the decision's workspace.
+  const foreignOrg = useInboxStore((s) => !!team && !orgTreeFor(`team:${team}`, windowOrgTree(s)));
+  const orgTree = useInboxStore((s) => (foreignOrg ? null : windowOrgTree(s)));
+  const roles = foreignOrg ? NO_ROLES : windowRoles;
+  const members = useInboxStore((s) => teamMembersFor(s, team));
 
   const options = useMemo(() => [
     ...people.filter((p) => p.key !== meId && holderKey !== `user:${p.key}`).map((p) => ({ ...p, section: "People" })),

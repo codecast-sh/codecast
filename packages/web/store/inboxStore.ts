@@ -368,7 +368,7 @@ import {
   selectChannelReadMarker,
   type ChatSliceState,
 } from "./chatSlice";
-import { bindOptimisticMessageWriter, createOrgSlice, ORG_SYNC_REGISTRY, projectLeadScopeOutcome, pushRoleFieldsIntent, windowOrgTree, type OrgSliceState } from "./orgSlice";
+import { bindOptimisticMessageWriter, createOrgSlice, ORG_SYNC_REGISTRY, projectLeadScopeOutcome, orgTreeFor, pushRoleFieldsIntent, windowOrgTree, type OrgSliceState } from "./orgSlice";
 import { writeAsServerShape } from "./serverShape";
 import { replaceContents } from "./simSlot";
 import { attachProjectStubDraft, createInitiativeSlice, detachProjectStubDraft, moveProjectInGoals, moveProjectInLocks, rekeyInitiativeProjectDraft, type InitiativeSliceActions } from "./initiativeSlice";
@@ -1661,6 +1661,8 @@ export type SessionDecisionItem = {
   in_queue?: boolean;
   /** The workspace the team's line decisions read it from (sessionDecisions.listOpenForLines); that feed prunes by it. */
   line_workspace?: string;
+  /** Routing (convex lib/decisionTeam.ts): the team whose Decisions page lists it; whose people Pass and Escalate offer. */
+  team_id?: string;
   /** A line decision's problem: the worst finding's severity, 1 to 10, when a judge scored one. */
   problem_severity?: number | null;
   asked_user_ids?: string[];
@@ -2604,7 +2606,7 @@ function passDecisionDraft(draft: Draft, decisionId: string, to: { kind: "user" 
   if (!detail) return;
   if (detail.decision !== row) detail.decision = { ...row };
   if (to.kind === "user") {
-    const m = teamMembersOf(draft).find((u: any) => String(u._id) === to.id);
+    const m = teamMembersFor(draft, row.team_id ?? activeTeamIdOf(draft)).find((u: any) => String(u._id) === to.id);
     detail.asked_users = [{ _id: to.id, name: m?.name ?? m?.email ?? "a teammate" }];
     return;
   }
@@ -5717,7 +5719,7 @@ export { cardOfNested, drawnUnderParentIds, flatHeaderCount, fullRowsCounts, isO
 import { dropOrphanSubagents, hoistNestedUnderParent, inboxNestParentOf, isSpawnedWorker, nestedSessionIds } from "./inboxNesting";
 export { inboxNestParentOf, isSpawnedWorker } from "./inboxNesting";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
-import { teamMembersOf } from "../lib/activeTeam";
+import { activeTeamIdOf, teamMembersFor, teamMembersOf } from "../lib/activeTeam";
 import type { TeamShareMode } from "../lib/teamFeedRows";
 
 // Thin InboxSession synthesized from a `favorites` list entry (listFavorites) for
@@ -11555,7 +11557,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!row || row.status !== "pending" || !said) return;
     const me = String(this.currentUser?._id ?? "");
     const owner = row.holder?.kind === "user" ? row.holder.id : me;
-    const tree = windowOrgTree({ orgTree: this.orgTree, orgScope: this.orgScope, clientState: this.clientState, currentUser: this.currentUser });
+    // The decision's own team (the queue spans workspaces): the window's tree speaks for it only when it is that team's.
+    const team = row.team_id ?? activeTeamIdOf(this);
+    const held = windowOrgTree({ orgTree: this.orgTree, orgScope: this.orgScope, clientState: this.clientState, currentUser: this.currentUser });
+    const tree = team && !orgTreeFor(`team:${team}`, held) ? null : held;
     // A person whose one manager is a role escalates to that role (convex escalateCore).
     const managers = tree?.people.find((p) => String(p.user_id) === owner)?.managers ?? [];
     const sole = managers.length === 1 && managers[0].kind === "role" ? managers[0].role_id : null;
@@ -11566,7 +11571,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       passDecisionDraft(this, decisionId, { kind: "role", id: sole }, said);
       return;
     }
-    const to = rosterEscalationTargets(owner, tree, teamMembersOf(this), me);
+    const to = rosterEscalationTargets(owner, tree, teamMembersFor(this, team), me);
     const now = Date.now();
     row.escalated = { at: now, by: me, note: said, to };
     if (to.length) {

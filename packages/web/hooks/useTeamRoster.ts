@@ -12,7 +12,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { roleOfUser, type IdentityPrefs, type RoleRows } from "../lib/sessionIdentity";
 import { useIdentityPrefs } from "./useIdentityPrefs";
 import { roleRowsOf, roleRowsSig } from "../lib/roleRows";
-import { teamMembersOf } from "../lib/activeTeam";
+import { teamMembersFor, teamMembersOf } from "../lib/activeTeam";
 
 export type RosterIdentity = {
   _id: string;
@@ -87,15 +87,17 @@ export function withRoleIdentities(list: RosterIdentity[], rows: RoleRows | null
   return out ?? list;
 }
 
-/** Subscribe to roster identity only (never presence/counters). */
-export function useTeamRosterIdentity(): RosterIdentity[] {
-  const sig = useInboxStore((s) => memberListSig(teamMembersOf(s)));
+/** Subscribe to roster identity only (never presence/counters): the active
+ *  team's, or a named team's when `team` is given (teamMembersFor). */
+export function useTeamRosterIdentity(team?: string | null): RosterIdentity[] {
+  const read = (s: any) => (team === undefined ? teamMembersOf(s) : teamMembersFor(s, team));
+  const sig = useInboxStore((s) => memberListSig(read(s)));
   const rolesSig = useInboxStore((s) => roleRowsSig(s as never));
   const prefs = useIdentityPrefs();
   return useMemo(() => {
     const st = useInboxStore.getState();
-    return withRoleIdentities(rosterIdentity(teamMembersOf(st)), roleRowsOf(st as never), prefs);
-  }, [sig, rolesSig, prefs]); // eslint-disable-line react-hooks/exhaustive-deps -- the sigs stand in for the churny arrays
+    return withRoleIdentities(rosterIdentity(read(st)), roleRowsOf(st as never), prefs);
+  }, [sig, rolesSig, prefs, team]); // eslint-disable-line react-hooks/exhaustive-deps -- the sigs stand in for the churny arrays
 }
 
 /** The viewer projected to the same identity fields. `s.currentUser` is the

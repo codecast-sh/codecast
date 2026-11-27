@@ -8,6 +8,11 @@ import { replaceGlobals } from "../../../test-helpers/globals";
 // of that decision's workspace, not only the window's active one, and must not
 // need (or cause) a switch of the window's workspace (ct-102633).
 mock.module("next/link", () => ({ default: ({ children, href, ...rest }: any) => <a href={typeof href === "string" ? href : "#"} {...rest}>{children}</a> }));
+// The open panel feeds the decision's team roster; that feeder needs a Convex
+// client, so it is stubbed (the same stub as passDecision.mount.test.tsx) and
+// the roster is seeded below as the feeder would leave it.
+const realFeeder = { ...(await import("../../../hooks/useSyncTeamMembers")) };
+mock.module("../../../hooks/useSyncTeamMembers", () => ({ ...realFeeder, useSyncTeamMembers: () => ({ error: undefined }) }));
 import { useInboxStore } from "../../../store/inboxStore";
 import { PassDecision } from "../PassDecision";
 import { closeDomWindow } from "../../../test-helpers/domGlobals";

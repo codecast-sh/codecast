@@ -7,6 +7,9 @@ import { replaceGlobals } from "../../../test-helpers/globals";
 // picking a teammate opens a note step, and Escalate names whom it goes to and
 // will not send without a note. The card then shows the note to its new owner.
 mock.module("next/link", () => ({ default: ({ children, href, ...rest }: any) => <a href={typeof href === "string" ? href : "#"} {...rest}>{children}</a> }));
+// The open panel feeds the decision's team roster; that feeder needs a Convex client.
+const realFeeder = { ...(await import("../../../hooks/useSyncTeamMembers")) };
+mock.module("../../../hooks/useSyncTeamMembers", () => ({ ...realFeeder, useSyncTeamMembers: () => ({ error: undefined }) }));
 import { useInboxStore } from "../../../store/inboxStore";
 import { PassDecision } from "../PassDecision";
 import { HandoffNote } from "../DecisionParties";

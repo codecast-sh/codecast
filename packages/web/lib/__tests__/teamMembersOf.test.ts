@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { teamMembersOf } from "../activeTeam";
+import { teamMembersFor, teamMembersOf, withTeamRoster } from "../activeTeam";
 
 const state = (team: string | undefined, teamMembers: any[]) => ({ clientState: { ui: { active_team_id: team } }, teamMembers });
 
@@ -35,5 +35,19 @@ describe("teamMembersOf", () => {
   test("missing roster or state reads no one", () => {
     expect(teamMembersOf(undefined)).toEqual([]);
     expect(teamMembersOf({ clientState: { ui: { active_team_id: "T1" } } })).toEqual([]);
+  });
+});
+
+describe("withTeamRoster", () => {
+  test("a push replaces only its own team's rows, keeping the other team's", () => {
+    const held = { teams: [{ _id: "T1" }, { _id: "T2" }], teamMembers: [{ _id: "a", roster_team: "T1" }, { _id: "b", roster_team: "T2" }] };
+    const next = withTeamRoster(held, [{ _id: "c" }], "T2");
+    expect(next).toEqual([{ _id: "a", roster_team: "T1" }, { _id: "c", roster_team: "T2" }]);
+    expect(teamMembersFor({ teamMembers: next }, "T1").map((m) => m._id)).toEqual(["a"]);
+  });
+
+  test("drops the rows of a team the viewer has left", () => {
+    const held = { teams: [{ _id: "T2" }], teamMembers: [{ _id: "a", roster_team: "T1" }] };
+    expect(withTeamRoster(held, [{ _id: "c" }], "T2")).toEqual([{ _id: "c", roster_team: "T2" }]);
   });
 });

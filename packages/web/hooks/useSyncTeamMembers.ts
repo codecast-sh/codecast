@@ -1,8 +1,8 @@
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useMemo } from "react";
-import { isConvexId } from "../store/inboxStore";
-import { stampRoster } from "../lib/activeTeam";
+import { withTeamRoster } from "../lib/activeTeam";
+import { isConvexId, useInboxStore } from "../store/inboxStore";
 import { useSyncCollection } from "./useSyncCollection";
 
 /** The team roster (teams.getTeamMembers) into `teamMembers`. A feeder only:
@@ -12,10 +12,13 @@ import { useSyncCollection } from "./useSyncCollection";
  *  minute, and every surface reading a plain useQuery stayed broken for hours.
  *  One hook for the web header and the phone's sync bridge. Each row is
  *  stamped with the team it answers for, so teamMembersOf (lib/activeTeam)
- *  can refuse a roster held over from another team. */
+ *  can refuse a roster held over from another team, and teamMembersFor
+ *  can read a named team's people beside the active one's. */
 export function useSyncTeamMembers(teamId: Id<"teams"> | string | undefined | null): { error: Error | undefined } {
   const team = teamId ? String(teamId) : "";
-  const opts = useMemo(() => ({ select: (rows: unknown) => stampRoster(rows, team) }), [team]);
+  // Laid over the other teams' held rows rather than replacing them: the
+  // header feeds the active team while a decision's Pass feeds its own.
+  const opts = useMemo(() => ({ select: (rows: unknown) => withTeamRoster(useInboxStore.getState(), rows, team) }), [team]);
   const { error } = useSyncCollection(
     "teamMembers",
     api.teams.getTeamMembers,
