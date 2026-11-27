@@ -51,6 +51,20 @@ export const vimTheme = Prec.highest(
       caretColor: "var(--sol-cyan)",
       background: "transparent",
     },
+    // The command line's completions (complete.ts): one row above the line,
+    // the chosen one lit.
+    ".cm-vim-wild": {
+      display: "flex",
+      gap: "12px",
+      overflow: "hidden",
+      whiteSpace: "pre",
+      paddingBottom: "2px",
+      marginBottom: "2px",
+      color: "var(--sol-text-muted)",
+      borderBottom: `1px solid ${mix("--sol-border", 40)}`,
+    },
+    ".cm-vim-wild > span": { flexShrink: "0" },
+    ".cm-vim-wild > .cm-vim-wild-on": { color: "var(--sol-bg)", background: "var(--sol-cyan)", borderRadius: "2px", padding: "0 3px", margin: "0 -3px" },
     // `set list` and `set colorcolumn`.
     ".cm-vimListTab": {
       backgroundImage: `linear-gradient(to right, transparent calc(100% - 1px), ${mix("--sol-text-dim", 35)} 0)`,
