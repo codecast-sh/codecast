@@ -19,6 +19,8 @@ import { hoverFocus } from "../../../shortcuts/focusSource";
 import { modernDialog, modernScrim } from "../../ui/modernLook";
 import { useGroupAnchor } from "./groupAnchor";
 import { usePickerAria } from "./pickerAria";
+import { SESSION_FILE_LABEL } from "../../../lib/code/agent/sessionFiles";
+import { useSessionFiles } from "../../../hooks/useSessionFiles";
 import { parseQuickOpenQuery, queryAt, targetAt, quickOpenIndex, rankFiles } from "../../../lib/code/workspace/quickOpen";
 
 export interface QuickOpenProps {
@@ -63,13 +65,23 @@ function Marked({ text, indexes, offset = 0 }: { text: string; indexes: readonly
   return <>{out}</>;
 }
 
-export const QuickOpen = memo(function QuickOpen({ vaultId, root, activePath, initialQuery = "", recent, onOpen, onOpenLocal, onGotoLine, onSymbols, onClose }: QuickOpenProps) {
+export const QuickOpen = memo(function QuickOpen({ vaultId, root, activePath, initialQuery = "", recent: openedRecently, onOpen, onOpenLocal, onGotoLine, onSymbols, onClose }: QuickOpenProps) {
   // The index is the same array while the vault names the same files, so a
   // save or a watcher event re-renders nothing here.
   const targets = useVaultStore((s) => quickOpenIndex(s.files));
   const dirty = useCodeStore((s) => s.dirty);
   const conflicts = useCodeStore((s) => s.conflicts);
   const [query, setQuery] = useState(initialQuery);
+  // Files the linked session touched: listed first while the query is empty,
+  // lifted like recent files once one is typed.
+  const sessionFiles = useSessionFiles(vaultId).files;
+  const sessionKind = useMemo(() => new Map(sessionFiles.map((f) => [f.path, f.kind])), [sessionFiles]);
+  // The session's files lead an empty list; typed, the workspace's own recent
+  // files come first and the session's still lift above the rest.
+  const recent = useMemo(
+    () => (query ? [...openedRecently, ...sessionKind.keys()] : [...sessionKind.keys(), ...openedRecently]),
+    [query, openedRecently, sessionKind],
+  );
   const [selected, setSelected] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -162,7 +174,8 @@ export const QuickOpen = memo(function QuickOpen({ vaultId, root, activePath, in
           ) : (
             results.map((r, i) => {
               const t = r.target;
-              const isRecent = !parsed.text && recentSet.has(t.path);
+              const kind = sessionKind.get(t.path);
+              const isRecent = !parsed.text && !kind && recentSet.has(t.path);
               const Icon = isRecent ? Clock : isVaultMarkdownPath(t.path) ? FileText : File;
               return (
                 <button
@@ -186,6 +199,7 @@ export const QuickOpen = memo(function QuickOpen({ vaultId, root, activePath, in
                   )}
                   <span className="ml-auto flex shrink-0 items-center gap-2">
                     {at && i === selected && <span className="text-meta tabular-nums text-sol-cyan">:{at}</span>}
+                    {kind && <span className={`text-mark uppercase tracking-wide ${SESSION_FILE_LABEL[kind].color}`}>{SESSION_FILE_LABEL[kind].label}</span>}
                     <FileStateMark conflict={conflicts[bufferKey(vaultId, t.path)]} dirty={!!dirty[bufferKey(vaultId, t.path)]} />
                   </span>
                 </button>
