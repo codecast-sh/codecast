@@ -47,7 +47,7 @@ export function DecisionDiscussion({ decisionId, compact = false, className, ope
   const [openOwn, setOpenOwn] = useState(false);
   const open = openProp ?? openOwn;
   const setOpen = (o: boolean) => { setOpenOwn(o); onOpenChange?.(o); };
-  // "Discuss with …" opens the box so that the next comment also asks the session.
+  // Set when the box is open to ask the session: the next comment also asks it.
   const [asking, setAsking] = useState(askFirst);
 
   const unread = useDecisionThreadUnread(decisionId);
@@ -84,7 +84,16 @@ export function DecisionDiscussion({ decisionId, compact = false, className, ope
     const store = useInboxStore.getState();
     if (!askFirst && sessionId && store.currentSessionId !== sessionId) store.requestNavigate(sessionId);
   };
-  const discuss = onDiscuss ?? (() => { setAsking(true); setOpen(true); });
+  // "Discuss with …" opens the conversation it names: away from that session, one press selects it, where the
+  // person talks to the agent in its own composer. On the session already, or on a surface built around talking
+  // to it (askFirst), the box opens here and the next comment asks it.
+  const discuss = onDiscuss ?? (() => {
+    const store = useInboxStore.getState();
+    if (!askFirst && sessionId && store.currentSessionId !== sessionId) { store.requestNavigate(sessionId); return; }
+    setAsking(true); setOpen(true);
+  });
+  // With no session to open the label would promise a conversation that cannot happen.
+  const canDiscuss = !!onDiscuss || !!sessionId;
 
   const shown = open || comments.length > 0;
   const Thread = (LoadedThread ?? LazyThread) as ThreadComponent;
@@ -92,7 +101,7 @@ export function DecisionDiscussion({ decisionId, compact = false, className, ope
     if (bare) return null;
     return (
       <div className={cn("flex flex-wrap items-center gap-2", className)} data-decision-discussion onClick={(e) => e.stopPropagation()}>
-        <AskButton name={name} title={owner ? ownerReason(owner.via) : undefined} onClick={discuss} />
+        {canDiscuss && <AskButton name={name} title={owner ? ownerReason(owner.via) : undefined} onClick={discuss} />}
         <button type="button" onClick={() => setOpen(true)} className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12.5px] text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text transition-colors" data-discuss-button>
           <MessageSquare className="h-3.5 w-3.5" />Comment
         </button>
@@ -107,7 +116,7 @@ export function DecisionDiscussion({ decisionId, compact = false, className, ope
           thread={thread}
           conversationId={sessionId}
           variant="global"
-          header={noAsk ? undefined : (
+          header={noAsk || !canDiscuss ? undefined : (
             <div className="mb-1 flex flex-wrap items-center gap-2">
               <AskButton name={name} title={owner ? ownerReason(owner.via) : undefined} onClick={discuss} />
             </div>

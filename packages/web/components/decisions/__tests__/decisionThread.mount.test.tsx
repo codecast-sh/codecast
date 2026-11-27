@@ -16,6 +16,7 @@ mock.module("../../../hooks/useSyncWorkflows", () => ({ ...realWorkflows, useSyn
 mock.module("../../../hooks/useJumpToDecisionAsk", () => ({ useJumpToDecisionAsk: () => async () => true, locateDecisionAsk: async () => null }));
 
 import { useInboxStore } from "../../../store/inboxStore";
+import { declareViewNav } from "../../../store/viewNav";
 import { DecisionCompactCard } from "../DecisionCompactCard";
 import { closeDomWindow } from "../../../test-helpers/domGlobals";
 
@@ -124,10 +125,12 @@ test("opening the thread reads it", async () => {
   await unmount();
 });
 
-test("discussing from a card away from the session selects that session, so its reply is followed in the inbox", async () => {
+// Away from the session the press opens it (discussPress.mount.test.tsx); on it, the box asks it in place.
+test("discussing on the asking session opens the box, and the comment asks it without moving the view", async () => {
   const navigated: any[] = [];
+  declareViewNav("gesture");
+  useInboxStore.setState({ currentSessionId: "c1" } as any);
   useInboxStore.setState({
-    currentSessionId: "other",
     askDecisionSession: async (...args: any[]) => { sent.push(["ask", ...args]); return { ok: true }; },
     requestNavigate: (id: string) => { navigated.push(id); },
   } as any);
@@ -139,6 +142,6 @@ test("discussing from a card away from the session selects that session, so its 
   await act(async () => { box.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
   await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
   expect(sent.map((s) => s[0])).toEqual(["comment", "ask"]);
-  expect(navigated).toEqual(["c1"]);
+  expect(navigated).toEqual([]);
   await unmount();
 });
