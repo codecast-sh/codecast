@@ -6,7 +6,8 @@
 // (features.ts), so a buffer that was off screen when the theme flipped, or
 // whose parser was still loading, catches up the moment it is shown.
 
-import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
+import { jumpTo } from "./jump";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { bufferFields, bufferKey, codeBuffers, currentState, decodeFileText, fileFormatField, updateBuffer, type CodeBuffer, type FileFormat } from "./buffers";
 import {
@@ -191,11 +192,7 @@ export function revealTarget(view: EditorView, target: CursorTarget): void {
   const doc = view.state.doc;
   const line = doc.line(Math.min(target.line, doc.lines));
   const col = target.column ? target.column - 1 : (/^\s*/.exec(line.text)?.[0].length ?? 0);
-  const pos = line.from + Math.min(col, line.length);
-  view.dispatch({
-    selection: EditorSelection.cursor(pos),
-    effects: EditorView.scrollIntoView(pos, { y: "center" }),
-  });
+  jumpTo(view, line.from + Math.min(col, line.length));
   if (target.endLine) flashLines(view, line.number, target.endLine);
 }
 
