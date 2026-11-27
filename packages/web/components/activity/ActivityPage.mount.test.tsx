@@ -232,6 +232,26 @@ describe("Activity in Modern", () => {
     } finally { await unmount(); }
   }, 30_000);
 
+  // ct-102281: in an open row the text that describes the session opens it,
+  // the way the title does on the line; the small Open button is not the only way in.
+  test("in an open row, the summary and the Asked prompts open the session", async () => {
+    for (const target of ["summary", "asked"] as const) {
+      const { el, unmount } = await mount("modern");
+      try {
+        const row = el.querySelector(`[data-activity-days] [data-activity-row='${S.samOld}']`)!;
+        await click(row.querySelector("button[aria-expanded]"));
+        const detail = row.querySelector("[data-activity-detail]")!;
+        expect(detail).toBeTruthy();
+        const text = target === "summary" ? "Boosted exact title matches" : "Make search results better for short queries";
+        const node = [...detail.querySelectorAll("p")].find((p) => p.textContent?.includes(text));
+        expect(node).toBeTruthy();
+        where.url = "";
+        await click(node);
+        expect({ target, url: where.url }).toEqual({ target, url: `/conversation/${S.samOld}` });
+      } finally { await unmount(); }
+    }
+  }, 30_000);
+
   test("Needs someone: pinned with its actions, and a filter in the address", async () => {
     const restarts: string[] = [];
     const { el, unmount } = await mount("modern");
