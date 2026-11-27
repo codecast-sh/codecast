@@ -38,7 +38,13 @@ function unwrap(value: unknown, seen?: Set<object>): unknown {
 // One wrapper per object for the whole action: app code compares what it
 // reads by identity (find, then filter it out), so reading the same object
 // twice must give the same wrapper (shared queue reorder).
+// A Map, Set or Date is a value, never a record: its methods need the object
+// itself as their receiver ("Set operation called on non-Set object" on a
+// wrapper), and nothing inside it is a field write the watcher reports.
+const opaque = (v: object) => v instanceof Map || v instanceof Set || v instanceof Date;
+
 function plain(target: object, cache: WeakMap<object, object>): object {
+  if (opaque(target)) return target;
   const known = cache.get(target);
   if (known) return known;
   // Not watched, only kept clean: a wrapper assigned anywhere below is unwrapped.
@@ -88,7 +94,7 @@ export function watchFieldWrites(draft: any, collections: ReadonlySet<string>, o
     const proxy = new Proxy(target, {
       get(t, p, r) {
         const v = Reflect.get(t, p, r);
-        if (typeof p !== "string" || v === null || typeof v !== "object" || Array.isArray(t)) return v;
+        if (typeof p !== "string" || v === null || typeof v !== "object" || Array.isArray(t) || opaque(v)) return v;
         // Shard (a shard key at the top), then bucket (any key below it), then records.
         if ((sharded && isShardKey(p)) || depth === 1) return collection(storeKey, v, depth + 1);
         return record(storeKey, p, v);
@@ -103,7 +109,7 @@ export function watchFieldWrites(draft: any, collections: ReadonlySet<string>, o
   const top = new Proxy(draft, {
     get(t, p, r) {
       const v = Reflect.get(t, p, r);
-      if (typeof p !== "string" || v === null || typeof v !== "object") return v;
+      if (typeof p !== "string" || v === null || typeof v !== "object" || opaque(v)) return v;
       return collections.has(p) ? collection(p, v) : plain(v, cache);
     },
     set(t, p, v) { return Reflect.set(t, p, unwrap(v)); },
