@@ -744,7 +744,16 @@ export function LabelChipsRow({
           // the pill still paints and still takes clicks. flex-shrink-0 is what
           // holds its width while the shell (flex-1 min-w-0) gives way first —
           // squeezing the panel hides every chip but never this pill.
-          className="flex-shrink-0 px-1.5 py-0.5 rounded-full text-meta tabular-nums transition-colors border border-sol-border/50 bg-sol-bg/70 text-sol-text-dim modern:text-sol-text-muted hover:text-sol-text hover:border-sol-border modern:h-6 modern:rounded-control modern:px-2 modern:py-0 modern:border-sol-border modern:bg-sol-card modern:hover:bg-sol-bg-alt"
+          // The pill reads pressed while its list is open, so every press
+          // answers on the button itself (ct-102688: a burst of presses with
+          // a look that never changed read as the app not hearing them).
+          aria-haspopup="dialog"
+          aria-expanded={popoverOpen}
+          className={`flex-shrink-0 px-1.5 py-0.5 rounded-full text-meta tabular-nums transition-colors border modern:h-6 modern:rounded-control modern:px-2 modern:py-0 ${
+            popoverOpen
+              ? "border-sol-border bg-sol-bg-alt text-sol-text modern:border-sol-text-muted modern:bg-sol-bg-alt"
+              : "border-sol-border/50 bg-sol-bg/70 text-sol-text-dim modern:text-sol-text-muted hover:text-sol-text hover:border-sol-border modern:border-sol-border modern:bg-sol-card modern:hover:bg-sol-bg-alt"
+          }`}
         >
           +{hiddenCount + zeroHiddenCount + popoverOnlyCount}
         </button>
