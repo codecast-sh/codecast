@@ -102,3 +102,22 @@ test("the card shows the note to its new owner, escalated or passed", async () =
   expect(none.container.innerHTML).toBe("");
   none.unmount();
 });
+
+// ct-102410: a wrong pick is corrected with one more pick, never Back then a
+// second pick. After choosing Sam the other names stay one click away, the
+// note typed so far survives the switch, and the pass goes to the second pick.
+test("Pass: a wrong pick is corrected with one click, keeping the note", async () => {
+  const { container, unmount } = await mount(<Harness />);
+  await click(buttonNamed(container, "Pass to"));
+  await click([...container.querySelectorAll("button")].find((b) => b.textContent?.endsWith("Sam")));
+  const note = container.querySelector("textarea");
+  expect(note).not.toBeNull();
+  await type(note!, "You know the parser");
+  const other = [...container.querySelectorAll("button, [role=option]")].find((b) => b !== buttonNamed(container, "Pass to") && b.textContent?.trim().endsWith("Morgan"));
+  expect(other, "after a pick, the other targets are still one click away (no Back)").toBeDefined();
+  await click(other);
+  expect(container.querySelector("textarea")?.value).toBe("You know the parser");
+  await click(buttonNamed(container.querySelector("[data-decision-handoff-form=note]") ?? container, "Pass"));
+  expect(passed).toEqual([["d1", { kind: "user", id: "u3" }, "You know the parser"]]);
+  unmount();
+});
