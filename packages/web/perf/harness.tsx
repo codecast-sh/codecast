@@ -17,7 +17,7 @@ import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = "priorities-load" | "priorities-chip" | "priorities-groupby" | "priorities-compact" | "priorities-heartbeat" | "priorities-heartbeat-linked" | "priorities-stream" | "priorities-clock" | "priorities-push" | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -215,25 +215,42 @@ while (!useInboxStore.getState().draftsHydrated) await new Promise((r) => setTim
 let convexAsked: { subscribe: string[]; query: string[]; mutation: string[]; action: string[] } = { subscribe: [], query: [], mutation: [], action: [] };
 const openQueries = new Map<string, number>();
 const nameOf = (q: any) => { try { return getFunctionName(q); } catch { return String(q); } };
+// A workload may answer some queries by function name (the /priorities
+// workloads answer priorities.list and priorities.history); every other query
+// stays unanswered. pushAnswer changes an answer and wakes its listeners, the
+// way a server push reaches useQuery.
+const convexAnswers = new Map<string, unknown>();
+const answerListeners = new Map<string, Set<() => void>>();
+function pushAnswer(name: string, value: unknown) {
+  convexAnswers.set(name, value);
+  for (const l of answerListeners.get(name) ?? []) l();
+}
+// The harness never settles auth, so feeders gated on useServerAuthSettled hold
+// at skip; a workload that measures its page's own feeders (/priorities) sets
+// this before mounting, and the server confirms the caller on the next tick.
+let confirmAuth = false;
 const convex = {
-  clearAuth() {}, setAuth() {},
+  clearAuth() {},
+  setAuth(_fetch: unknown, onChange?: (ok: boolean) => void) { if (confirmAuth) queueMicrotask(() => onChange?.(true)); },
   watchQuery(q: any, args?: unknown) {
     const name = nameOf(q);
     const key = `${name} ${JSON.stringify(args ?? {})}`;
     return {
-      onUpdate: () => {
+      onUpdate: (cb?: () => void) => {
         const n = openQueries.get(key) ?? 0;
         if (n === 0) convexAsked.subscribe.push(name);
         openQueries.set(key, n + 1);
+        if (cb) { if (!answerListeners.has(name)) answerListeners.set(name, new Set()); answerListeners.get(name)!.add(cb); }
         let open = true;
         return () => {
           if (!open) return;
           open = false;
+          if (cb) answerListeners.get(name)?.delete(cb);
           const left = (openQueries.get(key) ?? 1) - 1;
           if (left > 0) openQueries.set(key, left); else openQueries.delete(key);
         };
       },
-      localQueryResult: () => undefined, localQueryLogs: () => undefined, journal: () => undefined,
+      localQueryResult: () => convexAnswers.get(name), localQueryLogs: () => undefined, journal: () => undefined,
     };
   },
   query: (q: any) => { convexAsked.query.push(nameOf(q)); return new Promise(() => {}); },
@@ -243,7 +260,11 @@ const convex = {
   subscribeToConnectionState: () => () => {},
   prewarmQuery() {},
 } as any;
-const useAuth = () => ({ isLoading: false, isAuthenticated: true, fetchAccessToken: async () => "perf" });
+// One token callback for the process, as a real auth provider hands back: a
+// new one each render makes ConvexProviderWithAuth set auth again, and once a
+// workload confirms the caller that loops.
+const fetchAccessToken = async () => "perf";
+const useAuth = () => ({ isLoading: false, isAuthenticated: true, fetchAccessToken });
 
 // --- Synthetic cache --------------------------------------------------------
 
@@ -484,10 +505,16 @@ const cards = () => host.querySelectorAll("[data-session-id]").length;
 // longest and crossed one: they freeze those clocks, so a run counts only what
 // its action caused. Shorter timers (settling, the feeder's) still run.
 const COARSE_CLOCK_MS = 5_000;
+// What each frozen clock would have run, by its interval: a workload fires one
+// by hand to measure what a tick costs (priorities-clock).
+const frozenTicks: { ms: number; fn: () => void }[] = [];
 function freezeCoarseClocks(): void {
   const real = globalThis.setInterval;
-  const frozen = ((fn: (...args: any[]) => void, ms?: number, ...rest: any[]) =>
-    (ms ?? 0) >= COARSE_CLOCK_MS ? (0 as unknown as ReturnType<typeof setInterval>) : real(fn, ms, ...rest)) as typeof setInterval;
+  const frozen = ((fn: (...args: any[]) => void, ms?: number, ...rest: any[]) => {
+    if ((ms ?? 0) < COARSE_CLOCK_MS) return real(fn, ms, ...rest);
+    frozenTicks.push({ ms: ms ?? 0, fn: () => fn(...rest) });
+    return 0 as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
   globalThis.setInterval = frozen;
   w.setInterval = frozen;
 }
@@ -748,7 +775,198 @@ async function setupPalette(mode: "open" | "type" | "idle"): Promise<Bench> {
     : { run: () => measure(open), reset: async () => { await close(); await churn(); } };
 }
 
+// /priorities on a busy account: 150 priorities in four workspaces (the
+// viewer's own and three teams, each team with the viewer and four
+// teammates), four milestones each, two of them linked to a session (300
+// linked sessions in the store beside 2,000 unrelated ones), ten days of
+// typing. The real page (PrioritiesPage) mounts with its own feeders: the
+// server confirms the caller, and priorities.list and priorities.history
+// answer with these rows, so a push reaches the store through the feeder
+// (useSyncPriorities) as in production. The coarse clocks are frozen so a run
+// counts only what its action caused; priorities-clock fires them by hand.
+const PRI_TEAMS = ["team_pa", "team_pb", "team_pc"];
+const PRI_MATES = ["user_mate1", "user_mate2", "user_mate3", "user_mate4"];
+const PRI_LINKED = 300;
+const PRI_UNRELATED = 2000;
+const PRI_SPACES = [`user:${ME}`, ...PRI_TEAMS.map((t) => `team:${t}`)];
+// The chip turned off and on (the second team: its section is mid-page).
+const PRI_CHIP = `team:${PRI_TEAMS[1]}`;
+// Who owns each priority, by workspace: 30 of the viewer's in their own; in
+// each team 10 of the viewer's and 10 of each of the first three teammates'.
+function priorityOwners(): { workspace: string; user_id: string }[] {
+  const out: { workspace: string; user_id: string }[] = [];
+  for (let i = 0; i < 30; i++) out.push({ workspace: PRI_SPACES[0], user_id: ME });
+  for (const [t, team] of PRI_TEAMS.entries()) for (const user of [ME, ...PRI_MATES.slice(t, t + 3)]) for (let i = 0; i < 10; i++) out.push({ workspace: `team:${team}`, user_id: user });
+  return out;
+}
+
+function priorityWorld(realNow: number) {
+  const HOUR = 3_600_000;
+  const linkedId = (i: number) => convId(i);
+  const unrelated = (i: number) => convId(PRI_LINKED + i);
+  // Linked sessions: recent (stamped against the real clock the page reads), a
+  // few working, most finished, every 25th asking the viewer.
+  const all = sessionRows(PRI_LINKED + PRI_UNRELATED);
+  const sessions = Object.values(all).map((r: any, i) => {
+    if (i >= PRI_LINKED) return r;
+    const at = realNow - (i % 48) * HOUR;
+    return { ...r, user_id: i % 4 ? ME : PRI_MATES[i % 3], updated_at: at, started_at: at - 2 * HOUR, last_heartbeat: at, last_turn_at: at, ...(i % 25 === 0 ? { status: "completed", is_idle: true, agent_status: "idle", thread_state_status: "blocked", thread_state_at: at } : {}) };
+  });
+  const perGroup = new Map<string, number>();
+  let nextLinked = 0;
+  const rows = priorityOwners().map(({ workspace, user_id }, i) => {
+    const group = `${workspace}/${user_id}`;
+    const pos = (perGroup.get(group) ?? 0) + 1;
+    perGroup.set(group, pos);
+    const mine = user_id === ME;
+    // The last of each group's ten is done, the ninth set aside.
+    const status = pos % 10 === 0 ? "done" : pos % 10 === 9 ? "set_aside" : "active";
+    const active = status === "active";
+    const id = `pr7${String(i).padStart(29, "0")}`;
+    const steps = [
+      { key: "s1", title: `Milestone one of priority ${i}: wire the sync path`, tier: "critical", tier_set_by: "pass", refs: [], done: false },
+      { key: "s2", title: `Milestone two of priority ${i}: ship the review flow`, tier: "critical", tier_set_by: "pass", refs: i % 5 === 0 ? [{ kind: "pr", id: `codecast-sh/codecast#${4000 + i}` }] : [], done: false },
+      { key: "s3", title: `Milestone three of priority ${i}: measure it`, tier: "critical", tier_set_by: "pass", refs: [], done: i % 3 === 0, ...(i % 3 === 0 ? { done_at: realNow - 2 * 24 * HOUR } : {}) },
+      { key: "p1", title: `Polish for priority ${i}`, tier: "polish", tier_set_by: "pass", refs: [], done: false },
+    ];
+    const linked = (n: number) => {
+      const k = nextLinked++ % PRI_LINKED;
+      const r = sessions[k] as any;
+      return { short_id: linkedId(k).slice(0, 7), conversation_id: linkedId(k), title: r.title, state: k % 25 === 0 ? "needs_you" : "dormant", mine: r.user_id === ME, started_by_viewer: r.user_id === ME, workflow: false, why: ["mapped"], last_active_at: r.updated_at - n };
+    };
+    const links = steps.map((st) => ({ key: st.key, sessions: st.key === "s1" || st.key === "s2" ? [linked(0)] : [], sessions_more: 0, plan: null, part_of: [], looks_done: false, correction_pending: false }));
+    // Full links on each owner's first eight (the list's read budget), the
+    // sessions mapped to it alone on the rest (priorityRead listFor).
+    const full = active && pos <= 8;
+    return {
+      _id: id, short_id: `pri-${i + 1}`, title: `Priority ${i + 1}: ${["cut eval spend", "one ship flow", "priorities for Union", "smooth inbox"][i % 4]}`,
+      summary: "Where it stands now, in a line.", status, status_set_by: "pass",
+      rank: active ? pos : null, person_pos: null, ai_rank: mine && active ? pos : null, rank_source: mine ? "ai" : null,
+      serves: null, steps, counts: { critical_done: steps.filter((s) => s.tier === "critical" && s.done).length, critical_total: 3 },
+      workspace, user_id, owner: mine ? "Perf" : `Mate ${user_id.slice(-1)}`, owner_image: null, mine,
+      first_seen_at: realNow - (5 + (i % 20)) * 24 * HOUR, last_active_at: realNow - (i % 30) * HOUR, done_at: active ? null : realNow - 3 * 24 * HOUR,
+      session_count: 2, session_count_more: false, sessions: [], correction_pending: false,
+      ...(full ? { links, plan: null } : { mapped_links: links }),
+    };
+  });
+  return { sessions, rows, unrelated };
+}
+
+async function setupPriorities(mode: Workload): Promise<Bench> {
+  const stage = (what: string) => { if (process.env.PERF_DEBUG) console.log("stage", what, Math.round(performance.now())); };
+  freezeCoarseClocks();
+  confirmAuth = true;
+  const { default: PrioritiesPage } = await import("../components/priorities/PrioritiesPage");
+  const { lastDays, LIST_DAYS } = await import("../lib/priorityList");
+  stage("imported");
+  const realNow = Date.now();
+  const world = priorityWorld(realNow);
+  const st = useInboxStore.getState() as any;
+  st._setDispatch?.(async () => undefined);
+  useInboxStore.setState({ sessions: {}, conversations: {}, pendingMessages: {}, drafts: {}, priorities: {}, currentUser: { _id: ME, name: "Perf" }, clientStateInitialized: true } as any);
+  useInboxStore.getState().syncTable("teams" as any, PRI_TEAMS.map((t, i) => ({ _id: t, name: `Team ${"ABC"[i]}`, icon: "rocket", color: ["blue", "green", "violet"][i], features: { priorities: true } })) as any);
+  useInboxStore.getState().syncTable("sessions", world.sessions as any);
+  useInboxStore.getState().syncTable("priorities", world.rows as any);
+  useInboxStore.getState().updateClientUI({ priorities_view: { hidden: [], group_by: "workspace_person", compact: false } } as any);
+  // What the server answers: the same rows, and ten days of typing (a lane per active priority).
+  const days = lastDays(LIST_DAYS, realNow);
+  const list = (rows: unknown[]) => ({ priorities: rows, own_truncated: false, teammates_truncated: false, next_pass_at: null, behind_by_ms: null });
+  convexAnswers.set("priorities:list", list(world.rows));
+  convexAnswers.set("priorities:history", {
+    days,
+    lanes: world.rows.filter((r) => r.status === "active").map((r, i) => ({ key: r.short_id, short_id: r.short_id, title: r.title, status: r.status, counts: days.map((_, d) => (i + d) % 4), total: 15 })),
+    sessions: {}, unassigned_today: [],
+  });
+  stage("seeded");
+  mount();
+  const drawn = () => host.querySelectorAll("li[data-priority]").length;
+  const expected = world.rows.filter((r) => r.status === "active").length;
+  const show = async () => {
+    await render(<PrioritiesPage />);
+    stage("rendered");
+    await until(() => drawn() === expected && !!host.querySelector(`[data-section="${PRI_SPACES[0]}"]`), "every active priority to draw");
+    await settle();
+  };
+  const hide = async () => { await act(async () => { root.render(null); }); await settle(); };
+  // The first mount loads the page's lazy pieces; every run after is a warm app.
+  await show();
+  const nodes = () => host.querySelectorAll("*").length;
+  const withNodes = (r: Report) => { r.counts.priorities = drawn(); r.counts.domNodes = nodes(); return r; };
+  const click = async (sel: string) => { await act(async () => { host.querySelector<HTMLElement>(sel)!.click(); }); };
+  const setView = async (patch: Record<string, unknown>) => {
+    await act(async () => { useInboxStore.getState().updateClientUI({ priorities_view: { ...useInboxStore.getState().clientState.ui?.priorities_view, ...patch } } as any); });
+  };
+  let n = 0;
+  // A store row moved the way a feed's delta moves it.
+  const beat = async (id: string, fields: (row: any) => Record<string, unknown>) => {
+    n++;
+    const row = useInboxStore.getState().sessions[id] as any;
+    await act(async () => { useInboxStore.getState().syncTable("sessions", [{ ...row, ...fields(row) }] as any, { isDelta: true } as any); });
+  };
+  // A linked session drawn on the page whose mark a heartbeat leaves alone.
+  const linked = convId(1);
+  switch (mode) {
+    case "priorities-load":
+      await hide();
+      return { run: async () => withNodes(await measure(show)), reset: hide };
+    case "priorities-chip":
+      // One press turns the second team's chip off; reset turns it back on.
+      return {
+        run: async () => withNodes(await measure(async () => { await click(`[data-workspace-chip="${PRI_CHIP}"]`); await until(() => !host.querySelector(`[data-section="${PRI_CHIP}"]`), "the section to go"); await settle(); })),
+        reset: async () => { await click(`[data-workspace-chip="${PRI_CHIP}"]`); await until(() => !!host.querySelector(`[data-section="${PRI_CHIP}"]`), "the section to return"); await settle(); },
+      };
+    case "priorities-groupby":
+      // Group by person, then workspace (the toolbar's setter: one write of the pref); reset puts it back.
+      return {
+        run: async () => withNodes(await measure(async () => { await setView({ group_by: "person_workspace" }); await until(() => !!host.querySelector("[data-person-heading]"), "the person headings"); await settle(); })),
+        reset: async () => { await setView({ group_by: "workspace_person" }); await until(() => !host.querySelector("[data-person-heading]"), "the workspace headings"); await settle(); },
+      };
+    case "priorities-compact":
+      return {
+        run: async () => withNodes(await measure(async () => { await click("[data-compact-toggle]"); await until(() => !host.querySelector("li[data-milestone]"), "the milestones to fold"); await settle(); })),
+        reset: async () => { await click("[data-compact-toggle]"); await until(() => !!host.querySelector("li[data-milestone]"), "the milestones to return"); await settle(); },
+      };
+    case "priorities-heartbeat":
+      return { run: () => measure(async () => { await beat(world.unrelated(7), () => ({ last_heartbeat: realNow + n * 1000 })); await settle(); }), reset: () => settle() };
+    case "priorities-heartbeat-linked":
+      return { run: () => measure(async () => { await beat(linked, () => ({ last_heartbeat: realNow + n * 1000 })); await settle(); }), reset: () => settle() };
+    case "priorities-stream":
+      // A message streaming into a linked session: its count and stamp move, its mark does not.
+      return { run: () => measure(async () => { await beat(linked, (r) => ({ message_count: (r.message_count ?? 0) + 1, updated_at: realNow + n * 1000 })); await settle(); }), reset: () => settle() };
+    case "priorities-clock":
+      // The page's 30 s clock (and any other coarse clock it holds) ticks once.
+      return {
+        run: () => measure(async () => { await act(async () => { for (const t of frozenTicks) if (t.ms === 30_000) t.fn(); }); await settle(); }),
+        reset: () => settle(),
+      };
+    case "priorities-push": {
+      // priorities.list pushes a snapshot in which one row's title changed.
+      const target = world.rows[40];
+      return {
+        run: () => measure(async () => {
+          n++;
+          const title = `Renamed by the server ${n}`;
+          await act(async () => { pushAnswer("priorities:list", list(world.rows.map((r) => (r === target ? { ...r, title } : r)))); });
+          await until(() => host.querySelector(`li[data-priority="${target.short_id}"] [data-priority-title]`)?.textContent === title, "the new title");
+          await settle();
+        }),
+        reset: () => settle(),
+      };
+    }
+  }
+  throw new Error(`perf harness: no /priorities workload ${mode}`);
+}
+
 const setups: Record<Workload, () => Promise<Bench>> = {
+  "priorities-load": () => setupPriorities("priorities-load"),
+  "priorities-chip": () => setupPriorities("priorities-chip"),
+  "priorities-groupby": () => setupPriorities("priorities-groupby"),
+  "priorities-compact": () => setupPriorities("priorities-compact"),
+  "priorities-heartbeat": () => setupPriorities("priorities-heartbeat"),
+  "priorities-heartbeat-linked": () => setupPriorities("priorities-heartbeat-linked"),
+  "priorities-stream": () => setupPriorities("priorities-stream"),
+  "priorities-clock": () => setupPriorities("priorities-clock"),
+  "priorities-push": () => setupPriorities("priorities-push"),
   "palette-open": () => setupPalette("open"),
   "palette-type": () => setupPalette("type"),
   "palette-idle": () => setupPalette("idle"),
