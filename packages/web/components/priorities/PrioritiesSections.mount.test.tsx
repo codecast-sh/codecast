@@ -170,6 +170,9 @@ test("the Group by field offers Person then workspace only with more than one wo
     expect(c.querySelector("[data-group-by-picker]")!.textContent).toBe("Workspace, then person");
     const options = await open();
     expect(options.map((o) => o.getAttribute("data-group-by-option"))).toEqual(["workspace_person", "person_workspace", "workspace"]);
+    // Not modal: no scroll lock or pointer block on the body, each of which restyles the whole page (~180ms on a busy account) when it comes and goes.
+    expect(document.body.hasAttribute("data-scroll-locked")).toBe(false);
+    expect(document.body.style.pointerEvents).toBe("");
     await press(options[2]);
     expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ group_by: "workspace" });
     expect(c.querySelector("[data-group-by-picker]")!.textContent).toBe("Workspace");
