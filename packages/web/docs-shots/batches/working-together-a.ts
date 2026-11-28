@@ -14,8 +14,8 @@ export const WORKING_TOGETHER_A: Shot[] = [
   /* ── Decisions ─────────────────────────────────────────────────────────── */
   {
     name: "app/decisions",
-    // The full card on the asking session's pane, as the queue opens it from an inbox card.
-    route: `/decisions?s=${D.retries._id}`,
+    // The full card on the asking session's pane.
+    route: conv(D.retries._id),
     viewport: { width: 1280, height: 820 },
     steps: [{ sleep: 800 }],
     crop: { selector: "[data-session-decision]", pad: 0 },
@@ -38,16 +38,6 @@ export const WORKING_TOGETHER_A: Shot[] = [
     crop: { selector: "[data-list-view]", pad: 0 },
     frame: "element",
     out: "public/documentation/decisions/decisions-page.webp",
-  },
-  {
-    name: "decisions/one-at-a-time",
-    // The step view, entered at the Webhook retries question (as an inbox card opens it).
-    route: `/decisions?s=${D.retries._id}`,
-    viewport: { width: 1280, height: 820 },
-    ready: "[data-session-decision]",
-    steps: [{ sleep: 800 }],
-    frame: "window",
-    out: "public/documentation/decisions/one-at-a-time.webp",
   },
   {
     name: "decisions/answered",

@@ -1,4 +1,5 @@
 import { ShortId } from "./ShortId";
+import { makeCollectionSig } from "../store/wakeSig";
 import { AVATAR_KEYS } from "@codecast/shared/contracts/orgAvatars";
 import { characterNameFor } from "@codecast/shared/contracts/sessionCharacter";
 import { AVATAR_LABELS } from "../lib/orgAvatars";
@@ -1545,6 +1546,15 @@ const EMPTY_BUCKETS: Record<string, BucketItem> = {};
 const EMPTY_BUCKET_ASSIGNMENTS: Record<string, BucketAssignmentItem> = {};
 const EMPTY_VAULT_FILES: Record<string, { dir?: boolean; mtime: number }> = {};
 
+const MEMBER_PRESENCE = new Set(["viewing_conversation_id", "viewing_since", "daemon_last_seen", "presence_input_at", "last_seen", "last_active_at"]);
+// By content: each roster push decodes fresh arrays (focus_project_ids: []),
+// so a by-reference signature flipped on every presence move.
+const teamIdentitySig = makeCollectionSig<Record<string, any>>((m) => {
+  let sig = "";
+  for (const k in m) if (!MEMBER_PRESENCE.has(k)) sig += k + ":" + JSON.stringify(m[k]) + ";";
+  return sig;
+});
+
 const MARKDOWN_RE = /\.(md|markdown)$/i;
 
 // Memoized: in the main window it mounts only while open (DashboardLayout's
@@ -1602,7 +1612,13 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // first, the same review the card menu shows (killReviewOf).
   const [killReview, setKillReview] = useState<{ ids: string[]; ledger: SwitchLedger } | null>(null);
   const { user: currentUser } = useCurrentUser();
-  const teamMembers = useInboxStore((s) => teamMembersOf(s).length > 0 ? teamMembersOf(s) : undefined);
+  // Who the teammates are, not where they are: presence moves several times a
+  // minute and re-rendered every row of an open palette.
+  const teamMembersSig = useInboxStore((s) => teamIdentitySig(teamMembersOf(s) as any));
+  const teamMembers = useMemo(() => {
+    const members = teamMembersOf(useInboxStore.getState());
+    return members.length > 0 ? members : undefined;
+  }, [teamMembersSig]); // eslint-disable-line react-hooks/exhaustive-deps
   const openDm = useOpenDm();
 
   const open = standalone || paletteOpen;
@@ -1803,7 +1819,9 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   }, [recentPool, rankQuery, standingOf, favorites, pick]);
   // The machine most recents run on goes unsaid; a row names its machine only
   // when it runs somewhere else (a cloud host, the other laptop).
-  const machineRoster = useInboxStore((s) => (open ? s.machineRoster : EMPTY_ROSTER)) as Device[];
+  // Read at open: the roster's liveness ticks would re-render every row, and
+  // a machine's name does not change while the palette is up.
+  const machineRoster = useMemo(() => (open ? useInboxStore.getState().machineRoster : EMPTY_ROSTER), [open]) as Device[];
   const hostedFirst = useOnlyHostedAgent();
   const deviceOfRecent = useMemo(() => {
     if (machineRoster.length < 2) return () => undefined;
