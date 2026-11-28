@@ -9358,6 +9358,14 @@ function rekeyId(draft: any, oldId: string, newId: string) {
     draft.conversations[newId] = { ...draft.conversations[oldId], _id: newId };
     delete draft.conversations[oldId];
   }
+  // A visit recorded on the stub (opening a new session) follows it, or the
+  // recents list keeps a dead "New session" row and never shows the real one.
+  if (draft.recentVisits?.some((v: RecentVisit) => v.kind === "session" && v.key === oldId)) {
+    const seen = new Set<string>();
+    draft.recentVisits = (draft.recentVisits as RecentVisit[])
+      .map((v) => (v.kind === "session" && v.key === oldId ? { ...v, key: newId } : v))
+      .filter((v) => !seen.has(v.key) && !!seen.add(v.key));
+  }
   if (draft.currentSessionId === oldId) {
     // Same logical conversation under its server-assigned id — not a jump.
     declareViewNav("rekey");
