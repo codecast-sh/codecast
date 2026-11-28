@@ -32,6 +32,33 @@ test("a tap on a day (focus, as a touch screen gives it) opens its card; a day i
   }
 }, 60_000);
 
+test("the shared day card reads its bar's count live and closes when the bar leaves the page", async () => {
+  const { act } = React as any;
+  const { DayCardHost, DayStrip } = await import("./parts");
+  let set: (next: { counts: number[]; shown: boolean }) => void = () => {};
+  function Strip() {
+    const [st, setSt] = React.useState({ counts: [0, 0, 0, 0, 0, 0, 0, 0, 0, 4], shown: true });
+    set = setSt;
+    return st.shown ? <DayStrip counts={st.counts} days={days} todayIndex={9} peak={9} /> : null;
+  }
+  const page = await mount(<DayCardHost><Strip /></DayCardHost>);
+  try {
+    const bar = () => page.container.querySelectorAll("[data-day]")[9] as HTMLElement;
+    await act(async () => { bar().focus(); });
+    await page.waitFor(() => !!document.querySelector("[data-day-card]"), 2000);
+    expect(document.querySelector("[data-day-card]")!.textContent).toContain("4 messages");
+    // Typing lands while the card is up: it says so.
+    await act(async () => { set({ counts: [0, 0, 0, 0, 0, 0, 0, 0, 0, 9], shown: true }); });
+    console.log("CARD", document.querySelector("[data-day-card]")?.textContent, page.container.querySelectorAll("[data-day]")[9].getAttribute("data-count"));
+    await page.waitFor(() => !!document.querySelector("[data-day-card]")?.textContent?.includes("9 messages"), 2000);
+    // The bar goes (midnight, a hidden workspace): the card goes with it.
+    await act(async () => { set({ counts: [0, 0, 0, 0, 0, 0, 0, 0, 0, 9], shown: false }); });
+    await page.waitFor(() => !document.querySelector("[data-day-card]"), 2000);
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
 test("until the typing arrives, each strip is its empty baseline and no day opens a card", async () => {
   const { act } = React as any;
   const page = await mount(view({ history: undefined }));

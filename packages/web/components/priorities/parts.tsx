@@ -4,7 +4,7 @@
 // as the sidebar files it) opens the session to answer, and New session (the
 // New session button's pen, filled primary) opens the composer seeded with
 // the milestone's brief.
-import { createContext, memo, useContext, useId, useMemo, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from "react";
+import { createContext, memo, useContext, useId, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from "react";
 import Link from "next/link";
 import { Rocket, SquarePen } from "lucide-react";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
@@ -14,6 +14,7 @@ import { Mark } from "../Mark";
 import { Button } from "../ui/button";
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover";
 import { useHoverCard } from "../../hooks/useHoverCard";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { HoverCardClose } from "../../lib/hoverCardsOff";
 import { lookup } from "../../lib/liveEntities";
 import { milestoneStartHref } from "../../lib/priorities";
@@ -101,21 +102,33 @@ const DayCardsContext = createContext<DayCards | null>(null);
  */
 export function DayCardHost({ children }: { children: ReactNode }) {
   const h = useHoverCard();
-  const [day, setDay] = useState<{ el: HTMLElement; date: string; count: number } | null>(null);
-  const { openSoon, closeSoon } = h;
+  // The hovered day's column; its date and count are read off it at render, so a count that moves while the card is up shows.
+  const [day, setDay] = useState<HTMLElement | null>(null);
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const { openSoon, closeSoon, closeNow } = h;
   const cards = useMemo<DayCards>(() => ({
-    enter: (e) => {
-      const el = e.currentTarget;
-      setDay({ el, date: el.dataset.cardDate ?? "", count: Number(el.dataset.cardCount ?? 0) });
-      openSoon();
-    },
+    enter: (e) => { setDay(e.currentTarget); openSoon(); },
     leave: closeSoon,
   }), [openSoon, closeSoon]);
-  const anchor = useMemo(() => ({ current: day?.el ?? null }), [day?.el]);
+  const anchor = useMemo(() => ({ current: day }), [day]);
+  // While the card is up: a new count redraws it, and a bar that leaves the page (midnight, a hidden workspace, a row folded away) closes it rather than leaving it in the corner.
+  useWatchEffect(() => {
+    if (!day || !h.open) return;
+    const watch = new MutationObserver((records) => {
+      if (!day.isConnected) { closeNow(); setDay(null); }
+      else if (records.some((r) => r.type === "attributes")) redraw();
+    });
+    watch.observe(day, { attributes: true, attributeFilter: ["data-card-date", "data-card-count"] });
+    watch.observe(day.ownerDocument.body, { childList: true, subtree: true });
+    return () => watch.disconnect();
+  }, [day, h.open, closeNow]);
+  // A bar that left while the card was on its way never opens it.
+  const shown = day?.isConnected ? day : null;
+  const count = Number(shown?.dataset.cardCount ?? 0);
   return (
     <DayCardsContext.Provider value={cards}>
       {children}
-      {day && (
+      {shown && (
         <Popover open={h.open} onOpenChange={h.setOpen}>
           <PopoverAnchor virtualRef={anchor as RefObject<HTMLElement>} />
           <PopoverContent
@@ -132,8 +145,8 @@ export function DayCardHost({ children }: { children: ReactNode }) {
             <span aria-hidden className="absolute inset-x-0 bottom-full h-2" />
             <HoverCardClose.Provider value={h.closeNow}>
               <div data-day-card className="flex items-baseline gap-3 whitespace-nowrap px-2.5 py-1.5 text-ui">
-                <span className="font-semibold text-sol-text">{day.date}</span>
-                <span className="tabular-nums text-sol-text-muted">{day.count} {day.count === 1 ? "message" : "messages"}</span>
+                <span className="font-semibold text-sol-text">{shown.dataset.cardDate}</span>
+                <span className="tabular-nums text-sol-text-muted">{count} {count === 1 ? "message" : "messages"}</span>
               </div>
             </HoverCardClose.Provider>
           </PopoverContent>
