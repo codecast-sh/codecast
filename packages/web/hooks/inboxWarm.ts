@@ -8,6 +8,8 @@ import { windowOrgTree } from "../store/orgSlice";
 import { shareTokenArg } from "../lib/shareTokenScope";
 import { isHostedAgentType } from "@codecast/shared/contracts";
 import { buildDecisionQueue } from "./useDecisionQueue";
+import { addressedRefsOf, addressedRefsSig, type AddressedRef } from "../lib/addressedRefs";
+import { entityTypeInStore, findEntityInStore } from "../lib/liveEntities";
 
 // Background warming of inbox conversations so opening one is instant.
 //
@@ -323,6 +325,9 @@ export function warmOrder(st: ReturnType<typeof useInboxStore.getState>): { id: 
     order.push(entry);
   };
   for (const item of decisionQueueOf(st)) add(item.conversationId, st.sessions[item.conversationId], !st.sessions[item.conversationId]);
+  // Sessions someone pointed the viewer at (a chat line to them, a
+  // notification): the next click is likely one of these.
+  for (const id of addressedSessionIds(st)) add(id, st.sessions[id], !st.sessions[id]);
   for (const s of renderedOrder(st)) add(String(s._id), s);
   // Membership without the focus rule: the open conversation is warm anyway,
   // and asking per focused id gave placement a new memo slot on every switch,
@@ -343,6 +348,51 @@ export function warmOrder(st: ReturnType<typeof useInboxStore.getState>): { id: 
     for (const row of (rows ?? []).slice(0, WARM_FEED_ROWS)) if (row?._id) add(String(row._id), st.sessions[row._id] ?? row);
   }
   return order;
+}
+
+/** The Convex ids of the sessions addressed to the viewer (lib/addressedRefs),
+ *  newest first. A short id the store cannot place is resolved once on the
+ *  server (resolveShortSessionRef), and joins on the pass after it lands. */
+export function addressedSessionIds(st: ReturnType<typeof useInboxStore.getState>): string[] {
+  const ids: string[] = [];
+  for (const ref of addressedRefsOf(st)) {
+    const id = sessionIdOfRef(st, ref);
+    if (id) ids.push(id);
+  }
+  return ids;
+}
+
+const shortSessionIds = new Map<string, string | null>();
+let pendingShortRefs: string[] = [];
+
+function sessionIdOfRef(st: ReturnType<typeof useInboxStore.getState>, ref: AddressedRef): string | null {
+  if (isConvexId(ref.id)) {
+    const type = ref.type ?? entityTypeInStore(st, ref.id);
+    return type === "session" ? ref.id : null;
+  }
+  if (ref.type !== "session") return null;
+  const held = findEntityInStore(st, "session", ref.id)?._id;
+  if (held) return String(held);
+  const resolved = shortSessionIds.get(ref.id);
+  if (resolved === undefined) pendingShortRefs.push(ref.id);
+  return resolved ?? null;
+}
+
+function resolveShortSessionRefs(convex: ConvexClient) {
+  const refs = [...new Set(pendingShortRefs)];
+  pendingShortRefs = [];
+  for (const short of refs) {
+    if (shortSessionIds.has(short)) continue;
+    shortSessionIds.set(short, null);
+    convex.query(api.conversations.webGet, { short_id: short })
+      .then((row: any) => {
+        if (!row?._id) return;
+        shortSessionIds.set(short, String(row._id));
+        // Nothing else in the store moves when the answer lands.
+        warmVisibleSessions(convex);
+      })
+      .catch(() => { shortSessionIds.delete(short); });
+  }
 }
 
 // The decision queue the inbox panel draws (useDecisionQueue), rebuilt only
@@ -413,6 +463,7 @@ function publishProtectedIds(st: ReturnType<typeof useInboxStore.getState>, rows
 export function warmVisibleSessions(convex: ConvexClient): void {
   const st = useInboxStore.getState();
   const rows = warmRowsFromState(st);
+  resolveShortSessionRefs(convex);
   publishProtectedIds(st, rows);
   const plan = planWarm(rows);
   lastPass = { at: Date.now(), planned: plan.length, kinds: plan.map((a) => a.kind) };
@@ -440,7 +491,7 @@ const warmPaginationSig = makeCollectionSig<{ hasMoreAbove?: boolean } | undefin
 // An ask opening or closing changes which conversations the queue holds.
 const warmDecisionsSig = makeCollectionSig<{ status?: string; conversation_id?: string }>((d) => (d.status === "pending" ? String(d.conversation_id) : null));
 
-type WarmInputs = Pick<ReturnType<typeof useInboxStore.getState>, "sessions" | "messages" | "pagination" | "sessionDecisions" | "favorites" | "feedConversations" | "liveInboxIds" | "teamInboxIds" | "orgTree">;
+type WarmInputs = Pick<ReturnType<typeof useInboxStore.getState>, "sessions" | "messages" | "pagination" | "sessionDecisions" | "favorites" | "feedConversations" | "liveInboxIds" | "teamInboxIds" | "orgTree" | "notifications" | "chatMessages" | "chatChannels" | "currentUser">;
 const feedIdsSig = (feeds: Record<string, any[]> | undefined) =>
   Object.values(feeds ?? {}).map((rows) => (rows ?? []).slice(0, WARM_FEED_ROWS).map((r) => r?._id).join(",")).join("|");
 const warmInputsChanged = (a: WarmInputs, b: WarmInputs) =>
@@ -450,6 +501,8 @@ const warmInputsChanged = (a: WarmInputs, b: WarmInputs) =>
   || (a.sessionDecisions !== b.sessionDecisions && warmDecisionsSig(a.sessionDecisions) !== warmDecisionsSig(b.sessionDecisions))
   || a.favorites !== b.favorites
   || (a.feedConversations !== b.feedConversations && feedIdsSig(a.feedConversations) !== feedIdsSig(b.feedConversations))
+  || ((a.notifications !== b.notifications || a.chatMessages !== b.chatMessages || a.chatChannels !== b.chatChannels)
+    && addressedRefsSig(addressedRefsOf(a)) !== addressedRefsSig(addressedRefsOf(b)))
   || a.liveInboxIds !== b.liveInboxIds || a.teamInboxIds !== b.teamInboxIds || a.orgTree !== b.orgTree;
 
 /**

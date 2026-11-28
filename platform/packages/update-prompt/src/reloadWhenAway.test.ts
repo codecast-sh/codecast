@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { createReloadWhenAway, IDLE_RELOAD_MS } from "./reloadWhenAway";
+import { BUSY_RECHECK_MS, createReloadWhenAway, IDLE_RELOAD_MS } from "./reloadWhenAway";
 
 // Regression for "the palette popup blinks": the service worker's autoUpdate
 // flow reloaded every open window the instant a deployed worker activated,
@@ -26,8 +26,9 @@ function fakeIdle() {
   const timers: { fn: () => void; at: number }[] = [];
   let t = 0;
   return {
-    opts: (busy: () => boolean = () => false) => ({
+    opts: (busy: () => boolean = () => false, idle = true) => ({
       busy,
+      idle,
       now: () => t,
       after: (fn: () => void, ms: number) => timers.push({ fn, at: t + ms }),
       input: {
@@ -127,7 +128,7 @@ describe("createReloadWhenAway", () => {
     expect(reloads).toBe(1);
   });
 
-  it("a busy window waits out the idle reload, and still reloads on a hide", () => {
+  it("a busy window waits out the idle reload until the call ends", () => {
     const doc = fakeDoc(false);
     const idle = fakeIdle();
     let reloads = 0;
@@ -137,14 +138,57 @@ describe("createReloadWhenAway", () => {
     idle.advance(IDLE_RELOAD_MS * 3);
     expect(reloads).toBe(0);
     inCall = false;
-    idle.advance(IDLE_RELOAD_MS);
+    idle.advance(BUSY_RECHECK_MS);
     expect(reloads).toBe(1);
+  });
 
-    const other = fakeDoc(false);
-    let hides = 0;
-    createReloadWhenAway(() => hides++, other, fakeIdle().opts(() => true))();
-    other.setHidden(true);
-    expect(hides).toBe(1);
+  // Regression for "the desktop app reloaded during my call": a hidden window
+  // on a call reloaded at once, which drops the call.
+  it("a hidden window on a call waits for the call to end", () => {
+    const doc = fakeDoc(true);
+    const idle = fakeIdle();
+    let reloads = 0;
+    let inCall = true;
+    createReloadWhenAway(() => reloads++, doc, idle.opts(() => inCall))();
+    doc.setHidden(true);
+    idle.advance(BUSY_RECHECK_MS * 10);
+    expect(reloads).toBe(0);
+
+    inCall = false;
+    idle.advance(BUSY_RECHECK_MS);
+    expect(reloads).toBe(1);
+    expect(doc.listenerCount()).toBe(0);
+  });
+
+  // Regression for "my desktop app keeps refreshing": with deploys every few
+  // minutes, the idle leg reloaded windows the person was reading.
+  it("with idle off, a visible window never reloads on its own, only on a hide", () => {
+    const doc = fakeDoc(false);
+    const idle = fakeIdle();
+    let reloads = 0;
+    createReloadWhenAway(() => reloads++, doc, idle.opts(() => false, false))();
+
+    idle.advance(IDLE_RELOAD_MS * 100);
+    expect(reloads).toBe(0);
+    expect(idle.listenerCount()).toBe(0);
+    doc.setHidden(false);
+    expect(reloads).toBe(0);
+    doc.setHidden(true);
+    expect(reloads).toBe(1);
+  });
+
+  it("with idle off, a hide during a call reloads once the call ends", () => {
+    const doc = fakeDoc(false);
+    const idle = fakeIdle();
+    let reloads = 0;
+    let inCall = true;
+    createReloadWhenAway(() => reloads++, doc, idle.opts(() => inCall, false))();
+    doc.setHidden(true);
+    idle.advance(BUSY_RECHECK_MS * 4);
+    expect(reloads).toBe(0);
+    inCall = false;
+    idle.advance(BUSY_RECHECK_MS);
+    expect(reloads).toBe(1);
   });
 
   it("reloads once when a hide and the idle window both come due", () => {
