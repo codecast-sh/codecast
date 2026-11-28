@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "./proc.js";
-import { pruneHostMoments, runExtractor, shadowDir, tickMoments, type MomentClaim } from "./momentsHost.js";
+import { extractorLastWords, pruneHostMoments, runExtractor, shadowDir, tickMoments, type MomentClaim } from "./momentsHost.js";
 import { readPublishSet } from "./momentsCommand.js";
 
 let root: string;
@@ -18,6 +18,7 @@ const EXTRACTOR = `// Conversations for the comms judge.
 // timeout: 20s
 const input = JSON.parse(await Bun.stdin.text());
 if (input.subject === "boom") { console.error("no such thread"); process.exit(3); }
+if (input.subject === "throws") { const e = new Error("connect ECONNREFUSED 127.0.0.1:5432"); (e as any).code = "ECONNREFUSED"; throw e; }
 console.log(JSON.stringify({
   refs: [{ label: "thread", id: input.subject }],
   blocks: [{ type: "message", direction: "in", channel: "sms", at: input.at, sender: "Dana", body: "Tuesday?" }],
@@ -108,6 +109,37 @@ describe("running an extractor", () => {
     const r = await runExtractor(claim("boom"));
     expect(r.error).toBe("the extractor exited 3: no such thread");
   }, 60_000);
+
+  test("an uncaught throw names its error, not bun's version footer", async () => {
+    const r = await runExtractor(claim("throws"));
+    expect(r.error).toBe('the extractor exited 1: error: connect ECONNREFUSED 127.0.0.1:5432 code: "ECONNREFUSED"');
+  }, 60_000);
+});
+
+describe("an extractor's last words", () => {
+  test("keeps the error and its fields, drops the source excerpt, frames, blanks and footer", () => {
+    const stderr = [
+      '1 | const e = new Error("db unreachable");',
+      "                  ^",
+      "error: db unreachable",
+      ' code: "ECONNRESET"',
+      "",
+      "      at /tmp/a.ts:1:15",
+      "",
+      "Bun v1.4.4 (macOS arm64)",
+      "",
+    ].join("\n");
+    expect(extractorLastWords(stderr)).toBe('error: db unreachable code: "ECONNRESET"');
+  });
+
+  test("drops the workflow annotation bun adds under GitHub Actions", () => {
+    const stderr = 'error: db unreachable\n code: "ECONNRESET"\n::error file=a.ts,line=1,col=15,title=error: db unreachable::%0A      at /tmp/a.ts:1:15\n';
+    expect(extractorLastWords(stderr)).toBe('error: db unreachable code: "ECONNRESET"');
+  });
+
+  test("plain stderr keeps its last lines", () => {
+    expect(extractorLastWords("[config] warming up\nno such thread\n")).toBe("[config] warming up no such thread");
+  });
 });
 
 describe("one daemon pass", () => {

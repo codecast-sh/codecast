@@ -16,6 +16,7 @@ export type VaultConnection =
   | "cached"        // painting from IDB, daemon unreachable
   | "no-daemon";    // discovery failed and no cache exists
 
+export type VaultLeftTab = "files" | "session" | "search";
 export type VaultRightPanelTab = "backlinks" | "outgoing" | "outline" | "tags" | "bookmarks";
 
 export interface VaultBody {
@@ -175,8 +176,8 @@ export interface VaultState {
   openQuickSwitch: (seed?: string) => void;
   /** Left pane tab and the search pane's query, lifted here so a saved-search
    *  bookmark can switch to Search and type its query in for you. */
-  leftPaneTab: "files" | "search";
-  setLeftPaneTab: (tab: "files" | "search") => void;
+  leftPaneTab: VaultLeftTab;
+  setLeftPaneTab: (tab: VaultLeftTab) => void;
   searchQuery: string;
   setSearchQuery: (query: string) => void;
   /** Show the Search tab, with `query` in the box when given. Bumps
