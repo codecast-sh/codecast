@@ -68,8 +68,8 @@ test("a section per workspace, the active one first, then by name; chips hide a 
     expect(chips(page.container)).toEqual(["Degrade Co:true", "Aardvark:false", "Personal:true"]);
     expect(page.container.querySelector(`[data-workspace-chip="${AARD}"]`)!.className).toContain("border-dashed");
     expect(order(page.container)).toEqual(["pri-1", "pri-2", "pri-5", "pri-6", "pri-4"]);
-    // Kept as a list of the workspaces turned off, in the ui prefs that follow the viewer to every device.
-    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ hidden: [AARD] });
+    // Kept as a list of the workspaces turned off, in the ui prefs that follow the viewer to every device, beside the filters and sort.
+    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ hidden: [AARD], filters: { people: [], statuses: [], milestones: [], critical: false, plan: false }, sort: "rank" });
     await press(page.container.querySelector(`[data-workspace-chip="${AARD}"]`)!);
     expect(order(page.container)).toContain("pri-3");
   } finally {
@@ -95,7 +95,7 @@ test("a page holding one workspace has no chips and no section heading", async (
   }
 }, 60_000);
 
-test("the header count counts the active priorities in the sections shown", async () => {
+test("the header count counts the active priorities, and what a hidden workspace leaves of them", async () => {
   answers["priorities:history"] = HISTORY;
   answers["priorities:list"] = listOf(ROWS);
   const page = await mount(
@@ -106,7 +106,7 @@ test("the header count counts the active priorities in the sections shown", asyn
     await page.waitFor(() => !!page.container.querySelector('li[data-priority="pri-7"]'));
     expect(count()).toBe("7");
     await press(page.container.querySelector(`[data-workspace-chip="${AARD}"]`)!);
-    expect(count()).toBe("5");
+    expect(count()).toBe("5 of 7");
   } finally {
     await page.unmount();
     answers["priorities:list"] = listOf([]);

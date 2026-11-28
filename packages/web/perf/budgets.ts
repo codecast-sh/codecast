@@ -263,8 +263,11 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
       priorities: 80, domNodes: 8400,
       // The 80 rows still shown keep every prop (was 80 renders: the link
-      // lookups changed whenever the set of shown sessions did).
-      rendered: { PrioritiesView: 1, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      // lookups changed whenever the set of shown sessions did). The list
+      // renders for the pref write and again for the address (the hidden
+      // workspaces ride /priorities?ws=…; react-router lands its replace in a
+      // transition of its own; in the app's tabs both are store writes).
+      rendered: { PrioritiesView: 2, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
     });
   }
 });

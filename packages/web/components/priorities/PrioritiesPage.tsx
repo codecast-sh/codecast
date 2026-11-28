@@ -16,7 +16,7 @@ import { api as _api } from "@codecast/convex/convex/_generated/api";
 import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { useActiveWorkspaceKey } from "../../hooks/useWorkspaceCollection";
-import { usePriorities, usePriorityListMeta, usePrioritiesView, usePriorityWrites, useRunPriorities } from "../../hooks/usePriorities";
+import { PriorityFiltersProvider, usePriorities, usePriorityFiltersState, usePriorityListMeta, usePrioritiesView, usePriorityWrites, useRunPriorities } from "../../hooks/usePriorities";
 import { useSyncPriorities } from "../../hooks/usePriorityFeeds";
 import { useNowWhen } from "../../hooks/useCoarseNow";
 import { useMountEffect } from "../../hooks/useMountEffect";
@@ -31,7 +31,9 @@ import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
 import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
-import { buildSections, pageControls, rankDraggable, visibleCount, type Sections } from "../../lib/prioritySections";
+import { buildSections, pageControls, rankDraggable, visibleCount } from "../../lib/prioritySections";
+import { facetCounts, hasFilters, pageRows, type KindsOf } from "../../lib/priorityFilters";
+import type { MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
 import { PrioritiesToolbar } from "./PrioritiesToolbar";
 import { PrioritySections, type BlockOf } from "./PrioritySections";
 import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
@@ -56,7 +58,6 @@ export default function PrioritiesPage() {
     settled ? { days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() } : "skip",
     { remember: true },
   ).data as PriorityHistory | undefined;
-  const [view] = usePrioritiesView();
   const meta = usePriorityListMeta();
   const pass = useRunPriorities(rows.length);
   const behind = behindLabel(meta.behind_by_ms);
@@ -70,8 +71,9 @@ export default function PrioritiesPage() {
       <span className="ml-auto"><LegendButton lead="Priorities" /></span>
     </header>
   );
-  // The count beside the title is everyone's active priorities in the sections shown.
-  const listed = useMemo(() => visibleCount(rows, view.hidden), [rows, view.hidden]);
+  // The count beside the title: everyone's active priorities, until the list says what its filters leave ("n of m").
+  const [counted, setCounted] = useState<string | null>(null);
+  const listed = useMemo(() => visibleCount(rows, []), [rows]);
 
   let body: ReactNode;
   if (rows.length === 0 && feed.error) {
@@ -88,12 +90,12 @@ export default function PrioritiesPage() {
   } else if (!rows.some((r) => r.status !== "merged")) {
     body = <NoPrioritiesYetNow meta={meta} pass={pass} />;
   } else {
-    body = <PrioritiesView rows={rows} history={history} layout={layout} />;
+    body = <PrioritiesView rows={rows} history={history} layout={layout} onCount={setCounted} />;
   }
 
   return (
     <PageFrame
-      header={<PrioritiesHeader legacy={legacy} count={rows.length ? listed : null} status={behindChip} layout={layout} />}
+      header={<PrioritiesHeader legacy={legacy} count={rows.length ? counted ?? listed : null} status={behindChip} layout={layout} />}
       legacyColumn={LIST_COLUMN}
       column="w-full pb-16 [container-type:inline-size]"
     >
@@ -208,30 +210,46 @@ export function NoPrioritiesYet({ nextPass, running, onRun }: { nextPass: string
 }
 
 /** Memoized: the page re-renders for its header (the pass timing) with the list's props unchanged. */
-export const PrioritiesView = memo(function PrioritiesView({ rows, history, layout }: {
+export const PrioritiesView = memo(function PrioritiesView({ rows, history, layout, onCount }: {
   rows: PriorityRow[];
   history: PriorityHistory | undefined;
   layout: ListLayout;
+  /** The header's count: null while nothing narrows the list (the page counts it), else "n of m". */
+  onCount?: (count: string | null) => void;
 }) {
   const [view, setView] = usePrioritiesView();
+  // Every priority on the page, hidden or filtered out or not: their models share one scale and give every facet's counts.
+  const all = useMemo(() => pageRows(rows), [rows]);
+  const pageWorkspaces = useMemo(() => [...new Set(all.map((r) => r.workspace))].sort(), [all]);
+  const filtering = usePriorityFiltersState(pageWorkspaces);
+  const { filters, sort, hidden } = filtering;
   const activeWorkspace = useActiveWorkspaceKey();
   const teams = useInboxStore((s) => s.teams);
   const workspaceNames = useMemo(() => Object.fromEntries((teams ?? []).map((t: any) => [`team:${t._id}`, String(t.name ?? "Team")])), [teams]);
-  const opts = useMemo(() => ({ activeWorkspace, hidden: view.hidden, workspaceNames }), [activeWorkspace, view.hidden, workspaceNames]);
-  const controls = useMemo(() => pageControls(rows, opts), [rows, opts]);
-  const sections = useMemo(() => buildSections(rows, { ...opts, groupBy: view.groupBy }), [rows, opts, view.groupBy]);
-  // Every row the sections draw, open or folded: their models share one scale.
-  const shown = useMemo(() => sectionRows(sections), [sections]);
+  const opts = useMemo(() => ({ activeWorkspace, hidden, workspaceNames }), [activeWorkspace, hidden, workspaceNames]);
   // Re-rendered by the clock only when the local day turns: the days and the live marks' floor.
   const now = useNowWhen(localDayKey, 30_000);
   const today = localDayKey(now);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- lastDays reads only now's local day
   const days = useMemo(() => lastDays(LIST_DAYS, now), [today]);
   const todayIndex = days.indexOf(today);
-  const ids = useMemo(() => linkedSessionIds(shown), [shown]);
+  const ids = useMemo(() => linkedSessionIds(all), [all]);
   const live = usePriorityLiveStates(ids, now, "sidebar", useSidebarFocusId());
-  const models = useRowModels(shown, history, live, days);
+  const models = useRowModels(all, history, live, days);
   const peak = useMemo(() => Math.max(1, ...models.flatMap((m) => m.counts)), [models]);
+  // Each row's open milestones by live state (the inbox's verdict laid over the server's): the milestone facet and Needs you first.
+  const kindsOf = useMemo<KindsOf>(() => {
+    const byId = new Map(models.map((m) => [m.row.short_id, openKinds(m)]));
+    return (r) => byId.get(r.short_id) ?? NO_KINDS;
+  }, [models]);
+  // Sections read the kinds only when a milestone filter or Needs you first asks, so a live mark moving re-lays nothing else.
+  const sectionKinds = filters.milestones.length || sort === "needs_you" ? kindsOf : undefined;
+  const counts = useMemo(() => facetCounts(rows, filters, hidden, kindsOf), [rows, filters, hidden, kindsOf]);
+  const narrowed = hasFilters(filters) || pageWorkspaces.some((w) => hidden.includes(w));
+  const controls = useMemo(() => pageControls(rows, { ...opts, workspaceCounts: narrowed ? counts.workspaces : undefined }), [rows, opts, narrowed, counts.workspaces]);
+  const sections = useMemo(() => buildSections(rows, { ...opts, groupBy: view.groupBy, filters, sort, kindsOf: sectionKinds }), [rows, opts, view.groupBy, filters, sort, sectionKinds]);
+  const countLabel = narrowed ? `${counts.listed} of ${counts.total}` : null;
+  useLayoutEffect(() => { onCount?.(countLabel); }, [onCount, countLabel]);
   const writes = usePriorityWrites();
   // A drag of the viewer's rank on a desktop list: which row (in which workspace), and where it would land.
   const [drag, setDrag] = useState<{ id: string; workspace: string; over: string | null; after: boolean } | null>(null);
@@ -257,7 +275,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
 
   const byId = new Map(models.map((m) => [m.row.short_id, m]));
   const dragOf = (r: PriorityRow): RankDrag | undefined => {
-    if (layout !== "wide" || !rankDraggable(sections.groupBy, r)) return undefined;
+    if (layout !== "wide" || !rankDraggable(sections.groupBy, r, { sort, filters })) return undefined;
     if (!drag) return parts.idle;
     if (drag.id === r.short_id) return parts.dragging;
     // A drop lands only among the viewer's priorities in the dragged one's workspace.
@@ -282,20 +300,24 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
     );
   };
   return (
-    <div data-priorities data-layout={layout} data-group-by={sections.groupBy} data-compact={view.compact || undefined} className="[container-type:inline-size]">
-      <PrioritiesToolbar controls={controls} view={view} groupBy={sections.groupBy} onChange={setView} layout={layout} />
-      {/* One day card for every row's strip. */}
-      <DayCardHost>
-        <PrioritySections sections={sections} block={block} layout={layout} headings={controls.showSectionHeadings} people={controls.showGroupBy} />
-      </DayCardHost>
-      <MessagesByWorkspace days={days} todayIndex={todayIndex} history={history} />
-    </div>
+    <PriorityFiltersProvider value={filtering}>
+      <div data-priorities data-layout={layout} data-group-by={sections.groupBy} data-compact={view.compact || undefined} className="[container-type:inline-size]">
+        <PrioritiesToolbar controls={controls} view={view} groupBy={sections.groupBy} onChange={setView} filtering={filtering} layout={layout} />
+        {/* One day card for every row's strip. */}
+        <DayCardHost>
+          <PrioritySections sections={sections} block={block} layout={layout} headings={controls.showSectionHeadings} people={controls.showGroupBy} />
+        </DayCardHost>
+        <MessagesByWorkspace days={days} todayIndex={todayIndex} history={history} />
+      </div>
+    </PriorityFiltersProvider>
   );
 });
 
-/** Every priority the sections draw, active and folded. */
-function sectionRows(sections: Sections): PriorityRow[] {
-  if (sections.groupBy === "workspace") return sections.sections.flatMap((s) => [...s.active.map((x) => x.row), ...s.past]);
-  if (sections.groupBy === "person_workspace") return sections.sections.flatMap((p) => p.workspaces.flatMap((w) => [...w.active, ...w.past]));
-  return sections.sections.flatMap((s) => s.people.flatMap((p) => [...p.active, ...p.past]));
+const NO_KINDS: ReadonlyMap<MilestoneStateKind, number> = new Map();
+
+/** A priority's open milestones (not done; dropped ones have no model) counted by live state. */
+function openKinds(m: PriorityModel): ReadonlyMap<MilestoneStateKind, number> {
+  const out = new Map<MilestoneStateKind, number>();
+  for (const x of m.milestones) if (!x.done) out.set(x.state.kind, (out.get(x.state.kind) ?? 0) + 1);
+  return out.size ? out : NO_KINDS;
 }
