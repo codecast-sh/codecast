@@ -138,6 +138,9 @@ export function changedPaths(base: string, committed = false, cwd = ROOT): strin
   return [...new Set(lines.map((line) => line.trim()).filter(Boolean))].sort();
 }
 
+/** The base as the first line names it: a sha shortened, a ref ("origin/main") whole. */
+export const baseWords = (base: string) => (/^[0-9a-f]{10,40}$/i.test(base) ? base.slice(0, 9) : base);
+
 /** ci.yml's code_paths outputs for these paths. */
 export function scopeFlags(changed: string[]): Record<string, boolean> {
   return { ...classifyChangedPaths(changed).flags, run_test_injection: injectionScope(changed), run_test_computer: computerScope(changed) };
@@ -714,7 +717,7 @@ async function main(): Promise<never> {
   const logDir = list ? join(tmpdir(), "ci-local") : mkdtempSync(join(tmpdir(), "ci-local-"));
   const plans = planJobs(changed, { base, full, temp: logDir, noTypecheck });
   const narrowed = plans.flatMap((plan) => plan.narrowed);
-  console.log(`${changed.length} paths changed since ${base.slice(0, 9)}${scope.forcedBy.length ? `; every job runs, unclassified: ${scope.forcedBy.slice(0, 5).join(", ")}` : ""}`);
+  console.log(`${changed.length} paths changed since ${baseWords(base)}${scope.forcedBy.length ? `; every job runs, unclassified: ${scope.forcedBy.slice(0, 5).join(", ")}` : ""}`);
   for (const n of narrowed) console.log(`narrowed: ${n.suite} runs ${n.selected} of the ${n.total} test files the change reaches (hub files' deeper importers wait for --full)`);
 
   if (list) {

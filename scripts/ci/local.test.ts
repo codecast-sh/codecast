@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   asJobLog,
+  baseWords,
   CAST_CHECK_REPLACES,
   changedPaths,
   DEFAULT_DROPS,
@@ -399,5 +400,12 @@ describe("the paths a change changed", () => {
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
+  });
+
+  // Polish round 8: "7 paths changed since origin/ma".
+  test("the first line shortens a sha base, never a ref", () => {
+    expect(baseWords("origin/main")).toBe("origin/main");
+    expect(baseWords("main")).toBe("main");
+    expect(baseWords("a3723b34add1af27b3b50c0de")).toBe("a3723b34a");
   });
 });

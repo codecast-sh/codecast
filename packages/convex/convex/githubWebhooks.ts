@@ -103,8 +103,10 @@ const HANDLED_EVENT_TYPES = new Set([
 // check did not stand in the way.
 const PASSING_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
 
+// A check that failed. One that said nothing (CI_SILENT_CONCLUSIONS: a run a
+// newer push cancelled, say) failed nothing, on a pull request as on main.
 function isFailingCheck(entry: { status: string; conclusion?: string }): boolean {
-  return entry.status === "completed" && !!entry.conclusion && !PASSING_CONCLUSIONS.has(entry.conclusion);
+  return entry.status === "completed" && !!entry.conclusion && !PASSING_CONCLUSIONS.has(entry.conclusion) && !CI_SILENT_CONCLUSIONS.has(entry.conclusion);
 }
 
 // A run on a default branch that was cancelled (a newer push superseded it),
