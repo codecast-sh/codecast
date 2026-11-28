@@ -106,7 +106,7 @@ import { ChatPrefetchFeeder } from "../hooks/useChatPrefetch";
 import { useSyncLineDecisionsEverywhere } from "../hooks/useSyncSessionDecisions";
 import { useSyncOpenDecisionDetails } from "../hooks/useSyncDecisionDetail";
 import { useSyncDocs } from "../hooks/useSyncDocs";
-import { isInboxRoute, isInboxSessionView, pageOwnsRailHighlight, railPointerOnNavigate, sessionFocusKind } from "../lib/inboxRouting";
+import { isInboxRoute, isInboxSessionView, railPointerOnNavigate, sessionFocusKind } from "../lib/inboxRouting";
 import { useOpenSession } from "../hooks/useOpenSession";
 import { useIsModernFocused } from "../hooks/useVisualStyle";
 import { RecentSwitcherHost } from "./RecentSwitcher";
@@ -558,7 +558,9 @@ const SessionCardBucketFeeder = memo(function SessionCardBucketFeeder({ ids }: {
 /** The store's feeders and write wiring for one window. An embedded pane
  *  (PANE_EMBED) skips the window-only effects: call rings, chat toasts and
  *  mods belong to the full app's window. */
-export function DashboardSyncEffects({ windowEffects = !PANE_EMBED }: { windowEffects?: boolean } = {}) {
+// Memo: it takes no props from the layout, so a layout render (every
+// navigation) does not re-run every feeder below it.
+export const DashboardSyncEffects = memo(function DashboardSyncEffects({ windowEffects = !PANE_EMBED }: { windowEffects?: boolean } = {}) {
   // Cross-window replication: elect a sync host, follow one, or run solo.
   // Everything below the feeder gate still runs in every window — toasts,
   // calls and badges READ the store, which replication keeps fed.
@@ -584,7 +586,7 @@ export function DashboardSyncEffects({ windowEffects = !PANE_EMBED }: { windowEf
     {isSyncHost ? <HostFeeders /> : null}
     {isSyncHost ? <ChatPrefetchFeeder /> : null}
   </>;
-}
+});
 
 /** Settles this window's daemon commands (restart, move, switch, hibernate)
  *  wherever they were asked from. The collection is per-window, so every
@@ -884,7 +886,6 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
       store.clearSidePanelSession();
     }
     if (selectSessionRailUserClosed(store)) return;
-    if (pageOwnsRailHighlight(pathname)) return;
     const isNowConvPage = pathname?.includes("/conversation/");
     // Arriving at a conversation page (from notification, link, etc.) — open side panel
     if (isNowConvPage && !isOnInboxPage) {
