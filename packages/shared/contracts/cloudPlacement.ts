@@ -149,6 +149,16 @@ export function isReservedDevice(d: { reserved_for?: string | null }): boolean {
   return !!d.reserved_for?.trim();
 }
 
+/**
+ * Is this machine kept for CI (a reservation whose purpose starts "ci:", as a CI pool host's does)? A CI machine
+ * holds no one's credentials: no laptop pushes it the Claude login or provider keys, and the account pool seals
+ * nothing to it, so its daemon draws no account. Its runs get per-job secrets instead. Also the opt-out for a
+ * personal machine that should carry none of these.
+ */
+export function isCiReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
+  return /^ci:/i.test(d?.reserved_for?.trim() ?? "");
+}
+
 /** The cleaned purpose a person typed for a reservation, or null to clear it. */
 export function cleanReservationPurpose(raw: string | null | undefined): string | null {
   const purpose = (raw ?? "").replace(/\s+/g, " ").trim().slice(0, 60);

@@ -1,12 +1,12 @@
 "use client";
 // The flows app (doc "Signals to shipped: one pipeline"; line-journeys.md LJ4,
-// LJ5; flows.md FL0): one app over every flow, its left nav the pipeline. For
-// you (what waits on the viewer, read and answered there) heads it with its
-// count; then Signals (every source and where it goes), Problems, Flows (the
-// live flows' map) and Shipped on a rail, each one number and one state, each
-// the way into its view (PipelineNav). Every view sits under one stage
-// (pipeline.ts), so the nav marks where a person is whatever address they came
-// by. The workspace switch heads the app; the project filter shows only on
+// LJ5; flows.md FL0): one app over every flow. Its sections (Pipelines, Volume,
+// Signals, Problems, Runs and Shipped, each one count) nest under the app
+// sidebar's Flows row, which this page feeds (lib/line/flowsNav.ts); where the
+// sidebar is hidden they are a tab row at the top of the page, and the stages'
+// sublines are a strip under a Flows page's title. Every view sits under one
+// stage (pipeline.ts), so the sections mark where a person is whatever address
+// they came by. The workspace switch heads the app; the project filter shows only on
 // Problems, the one view a project narrows. Pages switch on G then D / S / P /
 // F / H: the shell binds no digit, because an open decision answers on bare
 // digits.
@@ -36,7 +36,8 @@ import { lineSelectionSearch, lineViewHome, readLineSelection, type LineSelectio
 import { pipelineFigures, pipelineHome, pipelineStageForGoKey, pipelineStageOf, type PipelineStage } from "../../../lib/line/pipeline";
 import { useFlowMap } from "../../../hooks/useFlowMap";
 import { useLiveFlow } from "../../../hooks/useLiveFlow";
-import { PipelineNav } from "./PipelineNav";
+import { FlowsStrip, FlowsTabRow } from "./FlowsSections";
+import { flowsSections, flowsStrip, useFlowsNav } from "../../../lib/line/flowsNav";
 import { NO_PROJECT, type RollupRow } from "../../../lib/lineFlow";
 import { usePopover } from "./usePopover";
 import { useLineSpaceKeys, type LineSpaceState } from "../../../hooks/useLineSpace";
@@ -303,6 +304,18 @@ export function LineWorkspace({ projectId: pinned = null, embedded, Frame, space
   const landing = !settings && !flow && !embedded && selection.landing;
   const stage = settings || landing ? null : pipelineStageOf(selection);
   const figures = useMemo(() => pipelineFigures(flowMap, forYou), [flowMap, forYou]);
+  // Each section's own address: its stage's home under /flows, keeping the workspace's project and graph, so a section
+  // opened from a pipeline's page or settings leaves for it (openStage's rule).
+  const stageHref = useCallback((st: PipelineStage) => {
+    const keep = new URLSearchParams();
+    for (const k of ["project", "graph"]) { const x = search?.get(k); if (x) keep.set(k, x); }
+    return `/flows${lineSelectionSearch(keep, pipelineHome(st, hasLive))}`;
+  }, [search, hasLive]);
+  const sections = useMemo(() => flowsSections(figures, stage, landing || pipeline !== null, stageHref), [figures, stage, landing, pipeline, stageHref]);
+  const strip = useMemo(() => <FlowsStrip figures={flowsStrip(figures, stageHref)} />, [figures, stageHref]);
+  // The sidebar nests the sections under its Flows row while this page is open; a project's embedded tab feeds nothing.
+  useWatchEffect(() => { if (!embedded) useFlowsNav.setState({ sections }); }, [embedded, sections]);
+  useWatchEffect(() => () => { if (!embedded) useFlowsNav.setState({ sections: null }); }, [embedded]);
   // Signals reads the flow map and Shipped what the store holds: neither waits on the line's feeds to answer.
   const ownFeeds = selection.view === "foryou" || selection.view === "signals" || selection.view === "shipped";
   // Every problem's ct-N link inside /line opens its problem page here, a shared component's included (taskHrefContext).
@@ -336,13 +349,12 @@ export function LineWorkspace({ projectId: pinned = null, embedded, Frame, space
           </div>
         </header>
         <div className="lw-app-body">
-          {/* Until the feeds have answered, the counts are the cache's: shown dim, so a number about to move never reads as settled. */}
-          <PipelineNav figures={figures} at={stage} open={openStage} settling={!(ws.ready && ws.complete)} pipelines={landing || pipeline !== null} />
           <div className="lw-body" data-drawer-open={slideOpen && model && !settings ? "" : undefined}>
             <main className="lw-stage" ref={stageRef}>
+              {!embedded && <FlowsTabRow sections={sections} />}
               {/* The team's pipelines (the landing page) and one pipeline read the workspace alone, never the line's model. */}
-              {pipeline !== null ? <RepoPipelineStage workspace={space?.key ?? null} repository={pipeline} pickSpace={space?.pick} />
-              : landing ? <PipelinesStage workspace={space?.key ?? null} />
+              {pipeline !== null ? <RepoPipelineStage workspace={space?.key ?? null} repository={pipeline} pickSpace={space?.pick} strip={strip} />
+              : landing ? <PipelinesStage workspace={space?.key ?? null} strip={strip} />
               : settings && model && !unresolved ? (
                 <LineSettingsStage projectId={projectId} line={drawnLine} lines={picks} projects={ws.projects} rollups={ws.allRollups} processOf={ws.process.project} href={settingsAt} />
               ) : !model || unresolved || (!ws.complete && !ownFeeds) ? <Skeleton /> : (

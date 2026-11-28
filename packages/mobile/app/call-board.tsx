@@ -1,6 +1,6 @@
 // The call's board on the phone (pl-1145), opened from the call screen's
 // Board button: themes as a column (the default; the zoomable canvas one
-// toggle away), with the banners that bring Scribe in. Got, or made if the
+// toggle away). Got, or made if the
 // call has none, through callStage.openCallBoard: looking at it pins nothing,
 // so nobody else's stage moves.
 import { useState } from 'react';
@@ -9,15 +9,11 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { api } from '@codecast/convex/convex/_generated/api';
-import { useInboxStore, useMyUserId } from '@codecast/web/store/inboxStore';
+import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
-import { useMountEffect } from '@codecast/web/hooks/useMountEffect';
 import { useWatchEffect } from '@codecast/web/hooks/useWatchEffect';
 import { useLiveArtifact } from '@codecast/web/components/live/useLiveArtifact';
-import { huddleWorkspace, huddleWorkspaceName, SCRIBE_INVITE_WORDS, useBoardBanner } from '@codecast/web/lib/calls/huddleSettings';
 import { useScribe, type ScribeLive } from '@codecast/web/components/calls/useScribe';
-import { autoScribeLedger } from '@codecast/web/components/consequential/ledgers';
-import { ledgerLines } from '@codecast/web/components/consequential/roleOnline';
 import { Text } from '@/components/Themed';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { ArtifactView } from '@/components/artifacts/ArtifactView';
@@ -55,11 +51,6 @@ export default function CallBoardScreen() {
     };
   }, [roomKey, callId]);
 
-  const ws = huddleWorkspace(roomKey, live, useMyUserId());
-  const workspace = ws?.key ?? null;
-  const workspaceName = useInboxStore((s: any) => huddleWorkspaceName(ws, s.teams));
-  const banner = roomKey && live ? <BoardBanner callKey={live.transcript_id} workspace={workspace} workspaceName={workspaceName} scribe={scribe} /> : null;
-
   return (
     <RNView style={[styles.root, { paddingTop: insets.top }]}>
       <RNView style={styles.header}>
@@ -87,22 +78,21 @@ export default function CallBoardScreen() {
         </RNView>
       ) : canvas ? (
         <RNView style={[styles.fill, { paddingBottom: insets.bottom }]}>
-          {banner}
           <ArtifactView doc={{ _id: docId, title: 'Call board', doc_type: 'board' }} />
         </RNView>
       ) : (
-        <ColumnBody docId={docId} banner={banner} bottom={insets.bottom} />
+        <ColumnBody docId={docId} bottom={insets.bottom} />
       )}
     </RNView>
   );
 }
 
 /** The column, with the board's live feeder mounted (ArtifactView mounts its own). */
-function ColumnBody({ docId, banner, bottom }: { docId: string; banner: React.ReactNode; bottom: number }) {
+function ColumnBody({ docId, bottom }: { docId: string; bottom: number }) {
   useLiveArtifact(docId);
   return (
     <RNView style={[styles.fill, { paddingBottom: bottom }]}>
-      <BoardColumn docId={docId} header={banner} />
+      <BoardColumn docId={docId} />
     </RNView>
   );
 }
@@ -131,77 +121,6 @@ function ScribeChip({ scribe }: { scribe: Scribe }) {
   );
 }
 
-// ── The banners ───────────────────────────────────────────────────────────
-
-/** Web's rule and inputs (lib/calls/huddleSettings useBoardBanner), drawn natively. */
-function BoardBanner({ callKey, workspace, workspaceName, scribe }: { callKey: string; workspace: string | null; workspaceName: string; scribe: Scribe }) {
-  const Theme = useTheme();
-  const banner = useBoardBanner(callKey, workspace, scribe);
-  if (banner.state === 'invite') {
-    return (
-      <RNView style={styles.banner} accessibilityRole="summary">
-        <Text style={styles.bannerText}>{SCRIBE_INVITE_WORDS}</Text>
-        <RNView style={styles.bannerActions}>
-          <Pressable onPress={banner.invite} style={({ pressed }) => [styles.primary, pressed && styles.pressed]} accessibilityRole="button">
-            {/* Web's call-bar Add glyph: inviting Scribe is adding an agent to the call. */}
-            <Ionicons name="person-add-outline" size={15} color={Theme.bg} />
-            <Text style={styles.primaryText}>Invite Scribe</Text>
-          </Pressable>
-          <Pressable onPress={banner.dismiss} style={({ pressed }) => [styles.close, pressed && styles.pressed]} accessibilityRole="button" accessibilityLabel="Dismiss for this call">
-            <Ionicons name="close" size={18} color={Theme.textMuted} />
-          </Pressable>
-        </RNView>
-      </RNView>
-    );
-  }
-  if (banner.state === 'next' && workspace) return <NextTimeBanner workspaceName={workspaceName} banner={banner} />;
-  return null;
-}
-
-function NextTimeBanner({ workspaceName, banner }: { workspaceName: string; banner: ReturnType<typeof useBoardBanner> }) {
-  const Theme = useTheme();
-  const [boardView, setBoardView] = useState(true);
-  const [autoScribe, setAutoScribe] = useState(true);
-  useMountEffect(banner.shown);
-  const save = () => banner.save({ boardView, autoScribe });
-  const onSave = () => {
-    // Turning "Invite Scribe" on starts an agent in every huddle: the same review web shows.
-    if (!banner.needsReview(autoScribe)) return save();
-    const l = autoScribeLedger({ workspace: workspaceName });
-    appAlert(l.subject ? `${l.name}: ${l.subject}` : l.name, ledgerLines(l).join('\n'), [
-      { text: l.keep ?? 'Not now', style: 'cancel' },
-      { text: l.confirm, onPress: save },
-    ]);
-  };
-  return (
-    <RNView style={styles.banner} accessibilityRole="summary">
-      <Text style={styles.bannerText}>
-        Next time in <Text style={styles.workspace}>{workspaceName}</Text>:
-      </Text>
-      <Check label="Open huddles on the board" on={boardView} onPress={() => setBoardView((v) => !v)} />
-      <Check label="Invite Scribe" on={autoScribe} onPress={() => setAutoScribe((v) => !v)} />
-      <RNView style={styles.bannerActions}>
-        <Pressable onPress={onSave} style={({ pressed }) => [styles.primary, pressed && styles.pressed]} accessibilityRole="button">
-          <Text style={styles.primaryText}>Save</Text>
-        </Pressable>
-        <Pressable onPress={banner.close} style={({ pressed }) => [styles.close, pressed && styles.pressed]} accessibilityRole="button" accessibilityLabel="Close">
-          <Ionicons name="close" size={18} color={Theme.textMuted} />
-        </Pressable>
-      </RNView>
-    </RNView>
-  );
-}
-
-function Check({ label, on, onPress }: { label: string; on: boolean; onPress: () => void }) {
-  const Theme = useTheme();
-  return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.check, pressed && styles.pressed]} accessibilityRole="checkbox" accessibilityState={{ checked: on }}>
-      <Ionicons name={on ? 'checkbox' : 'square-outline'} size={20} color={on ? Theme.violet : Theme.textMuted} />
-      <Text style={styles.checkText}>{label}</Text>
-    </Pressable>
-  );
-}
-
 const styles = themedStyles((Theme) => StyleSheet.create({
   root: { flex: 1, backgroundColor: Theme.bg },
   fill: { flex: 1 },
@@ -224,23 +143,5 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   chipText: { fontSize: 12, color: Theme.violet },
   cold: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: Spacing.lg },
   error: { fontSize: 14, color: Theme.textMuted, textAlign: 'center' },
-  banner: {
-    gap: 8,
-    margin: Spacing.md,
-    marginBottom: 0,
-    padding: Spacing.md,
-    borderRadius: 12,
-    backgroundColor: Theme.bgAlt,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: Theme.violet,
-  },
-  bannerText: { fontSize: 14, color: Theme.text },
-  workspace: { fontWeight: '600' },
-  bannerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  primary: { minHeight: 44, paddingHorizontal: 16, borderRadius: 10, flexDirection: 'row', alignItems: 'center', gap: 6, justifyContent: 'center', backgroundColor: Theme.violet },
-  primaryText: { fontSize: 14, fontWeight: '600', color: Theme.bg },
-  close: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  check: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44 },
-  checkText: { fontSize: 14, color: Theme.text },
   pressed: { opacity: 0.6 },
 }));
