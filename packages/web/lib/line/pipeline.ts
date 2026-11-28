@@ -11,7 +11,7 @@ import { lineViewHome, type LineSelection, type LineSelectionPatch } from "./lin
 export const PIPELINE_STAGES = ["signals", "problems", "flows", "decisions", "shipped", "volume"] as const;
 export type PipelineStage = (typeof PIPELINE_STAGES)[number];
 
-export const PIPELINE_LABELS: Record<PipelineStage, string> = { signals: "Signals", problems: "Problems", flows: "Flows", decisions: "Decisions", shipped: "Shipped", volume: "Volume" };
+export const PIPELINE_LABELS: Record<PipelineStage, string> = { signals: "Signals", problems: "Problems", flows: "Runs", decisions: "Decisions", shipped: "Shipped", volume: "Volume" };
 
 /** The stages the nav's rail joins, in the order work moves through them; Decisions sits above them, since a decision
  *  can wait at any of them. */
@@ -51,7 +51,8 @@ export function pipelineHome(stage: PipelineStage, live = true): LineSelectionPa
 
 export type StageTone = "ok" | "live" | "ask" | "warn" | "bad" | "calm";
 /** One stage in the nav: its number with its unit, and its state in a few words, toned. */
-export type StageFigure = { n: number | null; unit: string; state: Array<{ words: string; tone: StageTone }> };
+/** `bad`: what of the stage is wrong (runs stalled, deploys regressed), when any is: the one count the sidebar shows, in red. */
+export type StageFigure = { n: number | null; unit: string; state: Array<{ words: string; tone: StageTone }>; bad?: number };
 
 /** The nav's five figures. `forYou` is the For you view's own count, so the number and the list agree. A stage the
  *  map has not answered for reads null. */
@@ -77,10 +78,10 @@ export function pipelineFigures(map: FlowMap | null, forYou: number): Record<Pip
   return {
     signals: { n: map ? src.length : null, unit: src.length === 1 ? "feed" : "feeds", state: map && src.length ? (signalState.length ? signalState : [{ words: "all flowing", tone: "ok" }]) : [] },
     problems: { n: h ? h.problemsOpen : null, unit: "open", state: h ? [{ words: `${h.problemsScored.toLocaleString()} scored`, tone: "ok" }] : [] },
-    flows: { n: map ? (live?.running ?? 0) + (map.off.running ?? 0) : null, unit: "running", state: flowState },
+    flows: { n: map ? (live?.running ?? 0) + (map.off.running ?? 0) : null, unit: "running", state: flowState, ...(stalled ? { bad: stalled } : {}) },
     decisions: { n: forYou, unit: "for you", state: h ? [{ words: `${h.decisionsForTeam.toLocaleString()} for the team`, tone: h.decisionsForTeam ? "ask" : "calm" }] : [] },
     volume: volumeFigure(map),
-    shipped: { n: h ? h.watching : null, unit: "watching", state: h ? [h.regressed ? { words: `${h.regressed.toLocaleString()} regressed`, tone: "bad" } : { words: "none regressed", tone: "ok" }] : [] },
+    shipped: { n: h ? h.watching : null, unit: "watching", state: h ? [h.regressed ? { words: `${h.regressed.toLocaleString()} regressed`, tone: "bad" } : { words: "none regressed", tone: "ok" }] : [], ...(h?.regressed ? { bad: h.regressed } : {}) },
   };
 }
 

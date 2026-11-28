@@ -45,6 +45,8 @@ import { DocDates } from "./DocDates";
 import { FileDiffList } from "./FileDiffView";
 import { PullRequestFiles } from "./pr/PullRequestFiles";
 import { RevealButton, RevealOpenLink, type RevealTarget } from "./ObjectReveal";
+import { CopyLinkButton } from "./CopyLinkButton";
+import { sharePageUrl } from "../lib/utils";
 import { ProposalBody, ProposalMeta } from "./org/ProposalCard";
 import { useOrgHover } from "./org/proposalContexts";
 import { useProposalChanges } from "./org/proposalHooks";
@@ -669,6 +671,7 @@ export function ObjectCardFrame({
       {flat && (
         <>
           <div className="absolute right-1.5 top-1.5 z-[1] flex items-center gap-0.5 rounded bg-sol-card/80 opacity-0 backdrop-blur-sm transition-opacity focus-within:opacity-100 group-hover/card:opacity-100">
+            {resolved && !expanded && <CopyLinkButton url={sharePageUrl(href)} className={`rounded p-0.5 text-sol-text-dim ${accent.hoverText}`} />}
             {resolved && !expanded && <RevealButton target={reveal} className={`text-sol-text-dim ${accent.hoverText}`} />}
             {!expanded && !hideOpen && <RevealOpenLink href={href} label={openLabel} onOpen={openObject} variant="compact" />}
             <ChevronDown
@@ -697,6 +700,7 @@ export function ObjectCardFrame({
           </div>
           <div className="ml-auto mt-[1px] flex flex-shrink-0 items-center gap-1.5">
             {header.timeAgo && !compact && <span className="text-meta text-sol-text-dim">{header.timeAgo}</span>}
+            {resolved && !expanded && <CopyLinkButton url={sharePageUrl(href)} className={`rounded p-0.5 ${revealChrome}`} />}
             {resolved && !expanded && <RevealButton target={reveal} className={revealChrome} />}
             {resolved && !expanded && !hideOpen && <RevealOpenLink href={href} label={openLabel} onOpen={openObject} variant="compact" />}
             <ChevronDown
@@ -740,6 +744,7 @@ export function ObjectCardFrame({
               <div className="mt-2.5 flex items-center justify-between border-t border-[color-mix(in_srgb,var(--sol-border)_55%,transparent)] pt-1.5">
                 <span className="font-mono text-meta text-sol-text-dim">{footerId}</span>
                 <span className="flex items-center gap-3">
+                  <CopyLinkButton url={sharePageUrl(href)} className={`inline-flex items-center gap-1 text-meta text-sol-text-muted ${accent.hoverText} hover:underline`}>Copy link</CopyLinkButton>
                   <RevealButton target={reveal} withLabel className={`text-meta text-sol-text-muted ${accent.hoverText} hover:underline`} />
                   {!hideOpen && <RevealOpenLink href={href} label={openLabel} onOpen={openObject} variant="compact" />}
                 </span>
