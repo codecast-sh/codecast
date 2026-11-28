@@ -19,6 +19,7 @@ import { useActiveWorkspaceKey } from "../../hooks/useWorkspaceCollection";
 import { usePriorities, usePriorityListMeta, usePrioritiesView, usePriorityWrites, useRunPriorities, useSyncPriorities } from "../../hooks/usePriorities";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useMountEffect } from "../../hooks/useMountEffect";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { Button } from "../ui/button";
 import { SwitchReview, type SwitchLedger } from "../consequential/ConsequentialSwitch";
 import { EmptyState } from "../ui/empty-state";
@@ -43,7 +44,7 @@ import { useSidebarFocusId } from "../../hooks/useSidebarFocusId";
 const api = _api as any;
 
 export default function PrioritiesPage() {
-  const feed = useSyncPriorities();
+  const [feed, setFeed] = useState<FeedState>(FEED_PENDING);
   const rows = usePriorities();
   // Typing per day, every workspace's in one answer, is computed on read from
   // typed messages (no table to mirror): an enrichment read beside the store,
@@ -100,8 +101,27 @@ export default function PrioritiesPage() {
       <div className={cn(LIST_COLUMN, "px-4 [@container(min-width:640px)]:px-6")}>
         <div ref={measure}>{body}</div>
       </div>
+      <PrioritiesFeed onState={setFeed} />
     </PageFrame>
   );
+}
+
+/** What the page reads of its feeder: whether the first answer landed, and a failure to say with a retry. */
+type FeedState = { ready: boolean; error?: Error; retry: () => void };
+const FEED_PENDING: FeedState = { ready: false, retry: () => {} };
+
+/**
+ * The list's feeder (useSyncPriorities), apart from the page: each answer is
+ * this component's query state, so a push re-renders only it (it draws
+ * nothing) and reaches the rows through the store, where usePriorities wakes
+ * only on what a row paints. It tells the page when it is ready or failing.
+ */
+function PrioritiesFeed({ onState }: { onState: (s: FeedState) => void }) {
+  const { ready, error, retry } = useSyncPriorities();
+  // Keyed on the error's message: a failing query can hand back a new Error object on every read.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useWatchEffect(() => onState({ ready, error, retry }), [onState, ready, error?.message, retry]);
+  return null;
 }
 
 
