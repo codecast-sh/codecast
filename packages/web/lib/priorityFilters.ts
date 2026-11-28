@@ -160,6 +160,24 @@ export function peopleOf(rows: readonly PriorityRow[]): FilterPerson[] {
   return [...byId.values()].sort((a, b) => Number(b.mine) - Number(a.mine) || a.name.localeCompare(b.name) || a.user_id.localeCompare(b.user_id));
 }
 
+/**
+ * What the filters hide: the rows of the listed statuses (active ones, or a
+ * status filter's) that some other facet or a hidden workspace keeps off the
+ * page, and how many of them have an open milestone that needs the viewer.
+ */
+export function hiddenByFilters(rows: readonly PriorityRow[], f: PriorityFilters, hidden: readonly string[], kindsOf: KindsOf = noKinds): { count: number; needsYou: number } {
+  const tests = facetTests(rows, f, hidden, kindsOf);
+  const listedStatus = tests.find(([k]) => k === "status")![1];
+  let count = 0;
+  let needsYou = 0;
+  for (const r of pageRows(rows)) {
+    if (!listedStatus(r) || tests.every(([, t]) => t(r))) continue;
+    count++;
+    if ((kindsOf(r).get("needs_you") ?? 0) > 0) needsYou++;
+  }
+  return { count, needsYou };
+}
+
 // ── Sorts ────────────────────────────────────────────────────────────────
 
 const byRankThenTitle = (a: PriorityRow, b: PriorityRow) =>

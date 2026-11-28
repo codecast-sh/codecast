@@ -9,13 +9,13 @@
 // The filters ride the address (hooks/usePriorities usePriorityFiltersState);
 // Group by and Compact ride clientState.ui.priorities_view.
 import { memo, useCallback, useRef, useState, type ReactNode } from "react";
-import { ArrowUpDown, Check, ChevronDown, Filter, Layers, Rows3, Search, SquarePen, User, X } from "lucide-react";
+import { ArrowUpDown, Check, ChevronDown, EyeOff, Filter, Layers, Rows3, Search, SquarePen, User, X } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { workspaceMarkOf } from "../../store/priorityOrder";
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from "../../lib/prioritySections";
 import {
   MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, hasFilters,
-  type FacetCounts, type FilterPerson, type MilestoneFacet, type PrioritySort,
+  type FacetCounts, type FilterPerson, type MilestoneFacet, type PriorityFilters, type PrioritySort,
 } from "../../lib/priorityFilters";
 import { CLEAR_ALL_FILTERS, type PrioritiesViewPrefs, type PriorityFiltersPatch, type PriorityFiltersState, type usePrioritiesView } from "../../hooks/usePriorities";
 import { COARSE_TALL, TOUCH_AREA, type ListLayout } from "../../lib/priorityList";
@@ -61,7 +61,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const { filters, hidden, set } = filtering;
   const toggleHidden = (key: string) => set({ hidden: hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key] });
   const narrowed = hasFilters({ ...filters, q: filtering.text }) || controls.workspaces.some((w) => hidden.includes(w.key));
-  const pills = pillsOf(filtering, people);
+  const pills = pillsOf(filters, people);
   const chips = controls.showChips && controls.workspaces.map((w) => <WorkspaceChip key={w.key} name={w.name} workspace={w.key} on={!hidden.includes(w.key)} onToggle={() => toggleHidden(w.key)} />);
   const pillEls = pills.map((p) => <FilterPill key={p.key} pill={p} onRemove={() => set(p.remove)} />);
   const clear = narrowed && (
@@ -113,7 +113,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
 /** A filter that is on, as a removable pill. */
 type Pill = { key: string; label: string; remove: PriorityFiltersPatch };
 
-function pillsOf({ filters }: PriorityFiltersState, people: readonly FilterPerson[]): Pill[] {
+function pillsOf(filters: PriorityFilters, people: readonly FilterPerson[]): Pill[] {
   const out: Pill[] = [];
   for (const uid of filters.people) out.push({ key: `person:${uid}`, label: people.find((p) => p.user_id === uid)?.name ?? uid, remove: { people: filters.people.filter((x) => x !== uid) } });
   for (const s of filters.statuses) out.push({ key: `status:${s}`, label: STATUS_LABEL[s], remove: { statuses: filters.statuses.filter((x) => x !== s) } });
@@ -131,28 +131,90 @@ function WorkspaceChip({ workspace, name, on, onToggle }: { workspace: string; n
       aria-pressed={on}
       title={on ? `Hide ${name}` : `Show ${name}`}
       onClick={onToggle}
+      // Turned off, it narrows the page, so it reads as off without colour: a dashed edge, no fill, an eye struck out and its name struck through.
       className={cn(
         "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-meta font-medium transition-colors",
         TOUCH_AREA,
         on
           ? "border-sol-border bg-sol-bg-alt text-sol-text hover:bg-sol-bg-highlight"
-          : "border-dashed border-sol-border text-sol-text-dim hover:text-sol-text-muted",
+          : "border-dashed border-sol-text-dim text-sol-text-muted line-through hover:text-sol-text",
       )}
     >
-      <WorkspaceMark workspace={workspace} className={cn("size-3.5 shrink-0", !on && "opacity-50")} />
+      {on ? <WorkspaceMark workspace={workspace} className="size-3.5 shrink-0" /> : <EyeOff aria-hidden className="size-3.5 shrink-0" />}
       {name}
     </button>
   );
 }
 
+/** A filter that is on: square-cornered and filled in the text colour, unlike any round chip, with its × always drawn. */
 function FilterPill({ pill, onRemove }: { pill: Pill; onRemove: () => void }) {
   return (
-    <span data-filter-pill={pill.key} className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-sol-cyan/40 bg-sol-cyan/10 pl-2.5 pr-1 text-meta font-medium text-sol-text">
+    <span data-filter-pill={pill.key} className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] border border-sol-text bg-sol-text pl-2 pr-0.5 text-meta font-semibold text-sol-bg">
       {pill.label}
-      <button type="button" aria-label={`Remove ${pill.label}`} onClick={onRemove} className={cn("flex size-5 items-center justify-center rounded-full text-sol-text-muted hover:bg-sol-text/[0.08] hover:text-sol-text", TOUCH_AREA)}>
-        <X className="size-3" aria-hidden />
+      <button type="button" aria-label={`Remove ${pill.label}`} onClick={onRemove} className={cn("flex size-6 items-center justify-center rounded text-sol-bg hover:bg-sol-bg/20", TOUCH_AREA)}>
+        <X className="size-3.5" strokeWidth={2.5} aria-hidden />
       </button>
     </span>
+  );
+}
+
+/**
+ * The line at the top of a narrowed list: how many of how many show, what
+ * narrows them (the filters by name, the search text, the workspaces turned
+ * off), and Clear. The header's "n of m" says the count too; this says why.
+ */
+export function FilterSummary({ listed, total, filters, hiddenNames, people, onClear }: {
+  listed: number;
+  total: number;
+  filters: PriorityFilters;
+  /** The workspaces turned off, by name. */
+  hiddenNames: readonly string[];
+  people: readonly FilterPerson[];
+  onClear: () => void;
+}) {
+  const what = [
+    ...pillsOf(filters, people).map((p) => p.label),
+    ...(filters.q.trim() ? [`‘${filters.q.trim()}’`] : []),
+    ...hiddenNames.map((n) => `${n} hidden`),
+  ];
+  return (
+    <div data-filter-summary role="status" className="mb-1 mt-2 flex min-w-0 items-center gap-2 rounded-control border border-sol-text/30 bg-sol-bg-alt px-2.5 py-1.5 text-meta text-sol-text">
+      <Filter className="size-3.5 shrink-0" aria-hidden />
+      <span className="shrink-0 font-semibold tabular-nums">{listed} of {total}</span>
+      <span aria-hidden className="text-sol-text-dim">·</span>
+      <span data-filter-summary-what className="min-w-0 truncate text-sol-text-muted">{what.join(", ")}</span>
+      <button type="button" data-filter-summary-clear onClick={onClear} className={cn("ml-auto shrink-0 rounded px-1 font-semibold underline underline-offset-2 hover:bg-sol-text/[0.06]", TOUCH_AREA)}>
+        Clear
+      </button>
+    </div>
+  );
+}
+
+/** "121 more hidden by filters · 3 need you": what the filters keep off the page, the ones that need the viewer first among it. */
+export function HiddenByFiltersText({ count, needsYou, more = true }: { count: number; needsYou: number; more?: boolean }) {
+  return (
+    <span data-hidden-by-filters className="inline-flex flex-wrap items-center gap-x-1.5">
+      <span>{count} {more ? "more " : ""}hidden by filters</span>
+      {needsYou > 0 && (
+        <span data-hidden-need-you className="inline-flex items-center gap-1 font-semibold text-sol-text">
+          <span aria-hidden className="text-sol-text-dim">·</span>
+          <SessionStatusMark status="needs_you" size={12} />
+          {needsYou} {needsYou === 1 ? "needs" : "need"} you
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** The list's foot while filters hide some priorities: what they hide, and one press that shows them. */
+export function HiddenByFilters({ count, needsYou, onShow }: { count: number; needsYou: number; onShow: () => void }) {
+  return (
+    <div data-hidden-foot className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-sol-border/60 pt-3 text-meta text-sol-text-muted">
+      <HiddenByFiltersText count={count} needsYou={needsYou} />
+      <button type="button" data-show-hidden onClick={onShow} className={cn("rounded px-1 font-semibold text-sol-text underline underline-offset-2 hover:bg-sol-text/[0.06]", TOUCH_AREA)}>
+        Show them
+      </button>
+    </div>
   );
 }
 

@@ -308,3 +308,65 @@ test("phone: chips and pills share one sideways scroller, Clear all pinned after
     await p.unmount();
   }
 }, 60_000);
+
+test("while anything narrows the page, a line at the top says how many of how many show, what narrows them, and Clear", async () => {
+  const p = await page();
+  const c = p.container;
+  try {
+    expect(c.querySelector("[data-filter-summary]")).toBeNull();
+    await openMenu(c, "[data-filter-menu]");
+    await press(option("person:user-sam")!);
+    await press(c.querySelector(`[data-workspace-chip="${AARD}"]`)!);
+    await typeInto(c.querySelector("[data-priorities-search]") as HTMLInputElement, "engine");
+    const line = c.querySelector("[data-filter-summary]")!;
+    expect(line.textContent).toBe("1 of 4·Sam Teammate, ‘engine’, Aardvark hidden" + "Clear");
+    await press(line.querySelector("[data-filter-summary-clear]")!);
+    expect(c.querySelector("[data-filter-summary]")).toBeNull();
+    expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
+test("the foot says what the filters hide and how many of those need you; one press shows them, in the empty state too", async () => {
+  const unseed = seedNeedsYou("ask1");
+  const p = await page("/priorities?person=user-sam");
+  const c = p.container;
+  try {
+    // pri-1 (asking the viewer), pri-2 and pri-3 are hidden by the person filter.
+    expect(c.querySelector("[data-hidden-foot] [data-hidden-by-filters]")!.textContent).toBe("3 more hidden by filters·1 needs you");
+    await press(c.querySelector("[data-show-hidden]")!);
+    expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
+    expect(c.querySelector("[data-hidden-foot]")).toBeNull();
+  } finally {
+    await p.unmount();
+  }
+  const empty = await page("/priorities?q=kubernetes");
+  try {
+    expect(empty.container.querySelector("[data-hidden-by-filters]")!.textContent).toBe("4 hidden by filters·1 needs you");
+    expect(empty.container.querySelector("[data-hidden-foot]")).toBeNull();
+  } finally {
+    await empty.unmount();
+    unseed();
+  }
+}, 60_000);
+
+test("a filter that is on never looks like a chip that is merely there: filled, square-cornered, with its ×; a chip turned off is struck through", async () => {
+  const p = await page(`/priorities?person=user-sam&ws=${encodeURIComponent(TEAM)}`);
+  const c = p.container;
+  try {
+    const pill = c.querySelector('[data-filter-pill="person:user-sam"]')!;
+    const chipOn = c.querySelector(`[data-workspace-chip="${TEAM}"]`)!;
+    const chipOff = c.querySelector(`[data-workspace-chip="${AARD}"]`)!;
+    expect(pill.className).toContain("bg-sol-text");
+    expect(pill.className).toContain("rounded-[5px]");
+    expect(pill.querySelector('button[aria-label="Remove Sam Teammate"] svg')).not.toBeNull();
+    expect(chipOn.className).toContain("rounded-full");
+    expect(chipOn.className).not.toContain("bg-sol-text ");
+    expect(chipOff.className).toContain("border-dashed");
+    expect(chipOff.className).toContain("line-through");
+    expect(chipOff.getAttribute("aria-pressed")).toBe("false");
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
