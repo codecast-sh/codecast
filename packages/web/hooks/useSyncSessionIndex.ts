@@ -13,6 +13,8 @@ import { useWatchEffect } from "./useWatchEffect";
 import { whenInputQuiet } from "../lib/inputQuiet";
 
 const META_KEY = "sessionIndex";
+/** Set when a walk that re-read every row (for `team_id`) has finished, so a row the server no longer lists cannot start another. */
+const REWALK_META_KEY = "sessionIndex:team_id";
 /** How far before the newest held row a head read starts, for clocks that disagree. */
 const SKEW_MS = 60_000;
 /** A palette opened sooner than this after the last head read reads nothing. */
@@ -31,6 +33,15 @@ function heldRange(): { newest: number | null; oldest: number | null } {
     if (oldest == null || row.updated_at < oldest) oldest = row.updated_at;
   }
   return { newest, oldest };
+}
+
+/** A row cached before the server sent `team_id` (null for personal): the
+ *  walk reads the whole range again once, so every row learns its workspace. */
+function heldRowsLackWorkspace(): boolean {
+  for (const row of Object.values(useInboxStore.getState().sessionIndex as Record<string, IndexRow>)) {
+    if (!("team_id" in row)) return true;
+  }
+  return false;
 }
 
 export function useSyncSessionIndex() {
@@ -74,16 +85,21 @@ export function useSyncSessionIndex() {
     // The rest of history, one page at a time, while nobody is typing.
     // It starts below the oldest row held and follows the server's cursor, which
     // moves even when a page held only workers.
+    // Rows held from before a field was added walk again from the newest page.
+    // Decided at the first page, once the deferred cache has hydrated.
+    let rewalk: boolean | null = null;
     let cursor: number | null = null;
     const walk = async () => {
-      if (stopped || useInboxStore.getState().syncMeta[META_KEY]?.backfilledAt) return;
-      cursor ??= heldRange().oldest;
+      rewalk ??= !useInboxStore.getState().syncMeta[REWALK_META_KEY]?.backfilledAt && heldRowsLackWorkspace();
+      if (stopped || (!rewalk && useInboxStore.getState().syncMeta[META_KEY]?.backfilledAt)) return;
+      if (!rewalk) cursor ??= heldRange().oldest;
       try {
         const res = await read(cursor == null ? {} : { before: cursor });
         if (stopped) return;
         cursor = res.next;
         if (res.next == null) {
           useInboxStore.getState().recordSyncMeta(META_KEY, { backfilledAt: Date.now() });
+          useInboxStore.getState().recordSyncMeta(REWALK_META_KEY, { backfilledAt: Date.now() });
           return;
         }
         setTimeout(() => { if (!stopped) cancelWait = whenInputQuiet(walk, 10_000); }, WALK_GAP_MS);
