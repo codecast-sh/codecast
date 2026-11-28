@@ -1,0 +1,391 @@
+// Where a CI run's steps execute. The rule both executors hold (from Union's runner, ct-102083): a commit's code
+// may see its own run's secrets, never the host, another run, or anything left for the next run.
+//
+// SlotExecutor (Linux CI hosts, run as root): each step is a transient systemd unit inside the run's slice, run as
+// the slot's user `<slot_user><n>` (no sudo, home wiped at every run start), in the slot's network namespace (its
+// own loopback, the internet through NAT, of the host only the CI Postgres; IPv6 off), with its own /tmp, IPC and
+// /dev/shm, the file system read-only outside its home, other users' processes hidden, and an environment file
+// only root reads. Every read of a file a run wrote happens as the slot user: a regular file only, size-capped,
+// with a timeout. The host layout (users, namespaces, cluster, mirror, pinned git) is provisioned by the pool
+// (ct-103162) to the names in ciConfig.ts's DEFAULT_HOST_LAYOUT.
+//
+// LocalExecutor (`--unsandboxed`): steps run as the person running cast, in a fresh temp HOME with a runner's
+// environment and nothing of theirs. No walls: for trying a repo's ci.toml on a laptop and for the macOS lane until
+// the pool's macOS slot exists.
+
+import { spawn, spawnSync } from "node:child_process";
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { randomBytes } from "node:crypto";
+import type { CiConfig } from "@codecast/shared/contracts/ciConfig";
+import type { JobOs } from "@codecast/shared/contracts/ciWorkflow";
+
+export type Sh = { code: number; out: string; err: string };
+
+export function sh(cmd: string, args: string[], opts: { input?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; cwd?: string } = {}): Sh {
+  const r = spawnSync(cmd, args, { encoding: "utf-8", input: opts.input, cwd: opts.cwd, timeout: opts.timeoutMs ?? 120_000, maxBuffer: 64 * 1024 * 1024, env: opts.env ?? process.env });
+  return { code: r.status ?? 1, out: (r.stdout ?? "").trim(), err: ((r.stderr ?? "") + (r.error ? r.error.message : "")).trim() };
+}
+
+export type StepSpec = {
+  /** Unique within the run: names the step's unit and its env file. */
+  key: string;
+  script: string;
+  shell: "bash" | "sh";
+  cwd: string;
+  env: Record<string, string>;
+  deadline: number;
+  onLine: (line: string) => void;
+};
+export type StepOutcome = { code: number; timedOut: boolean };
+
+export interface Executor {
+  readonly os: JobOs;
+  readonly sandboxed: boolean;
+  readonly slot: number;
+  /** The run user's home; checkouts and scratch live under it. */
+  readonly home: string;
+  readonly user: string;
+  /** Root-owned tool directory (<opt>/git, <opt>/bun/<v>, <opt>/node/<major>), or null when the host's own tools serve. */
+  readonly opt: string | null;
+  /** The PATH every step starts from. */
+  basePath(): string;
+  /** git as the run user, reading no config of its own. */
+  git(args: string[], cwd: string, timeoutMs?: number): Sh;
+  mkdirs(dirs: string[]): void;
+  /** A file a step wrote: a regular file only, at most maxBytes, null when absent or anything else. */
+  readRunFile(file: string, maxBytes?: number): string | null;
+  /** The regular files directly in a directory a step wrote, matching a glob. */
+  listRunFiles(dir: string, pattern: string): string[];
+  runStep(s: StepSpec): Promise<StepOutcome>;
+  /** The bin directory of a pinned bun (installed once per version), or null to use the host's. */
+  bunBin(version: string): string;
+  nodeBin(major: string): string;
+  /** A Postgres database of its own for one job runner, as a URL only the run's environment holds. */
+  postgres?(port: number, db: string): string;
+  /** End every process the run left, drop its Postgres role, remove its work tree. */
+  cleanup(workDir: string): void;
+}
+
+/** git as root or as a run user reads only this, and no system config: a run cannot plant hooks or aliases for the next. */
+const gitEnv = (config: CiConfig) => ({ GIT_CONFIG_GLOBAL: config.host.gitconfig, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" });
+
+/** A value for a systemd EnvironmentFile line: double-quoted, with `\` and `"` escaped (systemd expands nothing). */
+const envLine = (k: string, v: string) => `${k}="${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`;
+
+function pump(stream: NodeJS.ReadableStream, onLine: (l: string) => void) {
+  let buf = "";
+  stream.on("data", (d: Buffer) => {
+    buf += d.toString("utf-8");
+    const parts = buf.split("\n");
+    buf = parts.pop() ?? "";
+    for (const p of parts) onLine(p);
+  });
+  stream.on("end", () => buf && onLine(buf));
+}
+
+const RUN_ROLE = /^[a-z_]+\d+_[0-9a-f]{12}_[0-9a-z]+$/;
+
+export class SlotExecutor implements Executor {
+  readonly os = "linux" as const;
+  readonly sandboxed = true;
+  readonly user: string;
+  readonly home: string;
+  readonly opt: string;
+  private stepSeq = 0;
+  private pgRole: { role: string; password: string } | null = null;
+  constructor(readonly config: CiConfig, readonly slot: number, readonly runId: string, readonly slice: string, private onSecret: (name: string, value: string) => void) {
+    this.user = `${config.host.slot_user}${slot}`;
+    this.home = `/home/${this.user}`;
+    this.opt = config.host.opt;
+  }
+  private get netns() { return this.user; }
+  private get state() { return path.join(this.config.host.state, this.runId); }
+
+  basePath() {
+    return `${this.opt}/git/bin:/usr/local/bin:/usr/bin:/bin`;
+  }
+
+  /** A command as the slot's user, outside any step (the checkout, reading what a step wrote). */
+  private asSlot(args: string[], opts: { cwd?: string; timeoutMs?: number } = {}): Sh {
+    const env = ["env", "-i", `HOME=${this.home}`, `PATH=${this.basePath()}`, ...Object.entries(gitEnv(this.config)).map(([k, v]) => `${k}=${v}`)];
+    return sh("runuser", ["-u", this.user, "--", ...env, ...(opts.cwd ? ["sh", "-c", 'cd "$0" && exec "$@"', opts.cwd] : []), ...args], { timeoutMs: opts.timeoutMs });
+  }
+
+  git(args: string[], cwd: string, timeoutMs?: number) {
+    return this.asSlot(["git", "-c", "core.hooksPath=/dev/null", ...args], { cwd, timeoutMs });
+  }
+
+  mkdirs(dirs: string[]) {
+    this.asSlot(["mkdir", "-p", ...dirs]);
+  }
+
+  readRunFile(file: string, maxBytes = 8 * 1024 * 1024): string | null {
+    const r = spawnSync("runuser", ["-u", this.user, "--", "sh", "-c", '[ -f "$1" ] && [ ! -L "$1" ] && exec head -c "$2" -- "$1"', "_", file, String(maxBytes)], { encoding: "utf-8", timeout: 30_000, maxBuffer: maxBytes + 1024 });
+    return r.status === 0 ? (r.stdout ?? "") : null;
+  }
+
+  listRunFiles(dir: string, pattern: string): string[] {
+    const r = this.asSlot(["find", dir, "-maxdepth", "1", "-type", "f", "-name", pattern, "-printf", "%f\\n"], { timeoutMs: 30_000 });
+    return r.code === 0 ? r.out.split("\n").filter((f) => f && !f.includes("/")) : [];
+  }
+
+  /** Every process of the slot's user, ended by pid (the slot's user runs nothing between runs). */
+  private endProcesses() {
+    for (const p of sh("pgrep", ["-u", this.user]).out.split("\n").filter((x) => /^\d+$/.test(x))) {
+      try { process.kill(Number(p), "SIGKILL"); } catch {}
+    }
+  }
+
+  /**
+   * The slot's walls, checked before a run: its namespace, the host rules that let it reach only Postgres, the rule
+   * that keeps its user off the host's own network, and IPv6 off on both ends. A missing one makes the run infra.
+   */
+  wallsMissing(): string | null {
+    const s = this.slot;
+    const iface = `ownci-h${s}`;
+    const peer = `ownci-p${s}`;
+    if (sh("ip", ["netns", "exec", this.netns, "true"]).code !== 0) return `no network namespace ${this.netns}`;
+    const rules: Array<[string, string[]]> = [
+      ["iptables", ["-C", "INPUT", "-i", iface, "-j", `OWNCI-IN-${s}`]],
+      ["iptables", ["-C", "FORWARD", "-i", iface, "-j", `OWNCI-FWD-${s}`]],
+      ["ip6tables", ["-C", "INPUT", "-i", iface, "-j", "REJECT"]],
+      ["ip6tables", ["-C", "FORWARD", "-i", iface, "-j", "REJECT"]],
+      ["iptables", ["-C", "OUTPUT", "-m", "owner", "--uid-owner", this.user, "-j", "REJECT"]],
+      ["ip6tables", ["-C", "OUTPUT", "-m", "owner", "--uid-owner", this.user, "-j", "REJECT"]],
+    ];
+    if (Object.keys(this.config.services).length) {
+      rules.push(["iptables", ["-C", "OUTPUT", "-m", "owner", "--uid-owner", this.config.host.pg_admin, "-j", "OWNCI-PG-OUT"]]);
+      rules.push(["ip6tables", ["-C", "OUTPUT", "-m", "owner", "--uid-owner", this.config.host.pg_admin, "-j", "OWNCI-PG-OUT"]]);
+    }
+    for (const [tool, rule] of rules) if (sh(tool, rule).code !== 0) return `${tool} rule missing: ${rule.join(" ")}`;
+    if (sh("cat", [`/proc/sys/net/ipv6/conf/${iface}/disable_ipv6`]).out !== "1") return `IPv6 is on for ${iface}`;
+    if (sh("ip", ["netns", "exec", this.netns, "cat", `/proc/sys/net/ipv6/conf/${peer}/disable_ipv6`]).out !== "1") return `IPv6 is on for ${peer}`;
+    if (!existsSync(path.join(this.opt, "git", "bin", "git"))) return `no pinned git at ${this.opt}/git`;
+    return null;
+  }
+
+  /** The slot user's home, emptied and made anew (700, owned by the user). */
+  freshHome() {
+    this.endProcesses();
+    rmSync(this.home, { recursive: true, force: true });
+    mkdirSync(this.home, { mode: 0o700 });
+    sh("chown", [`${this.user}:${this.user}`, this.home]);
+  }
+
+  private psqlAdmin(sql: string, db = "postgres", port = 5440) {
+    return sh("runuser", ["-u", this.config.host.pg_admin, "--", "psql", "-h", this.config.host.pg_socket, "-p", String(port), "-d", db, "-v", "ON_ERROR_STOP=1", "-Atq", "-f", "-"], { input: sql, timeoutMs: 90_000 });
+  }
+
+  /** A run's role and everything it holds: its sessions, its databases, what it owns elsewhere, then the role. */
+  dropRole(role: string, port: number) {
+    if (!RUN_ROLE.test(role)) throw new Error(`not a run role: ${role}`);
+    this.psqlAdmin(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '${role}'`, "postgres", port);
+    const owned = this.psqlAdmin(`SELECT d.datname FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE r.rolname = '${role}'`, "postgres", port);
+    for (const db of owned.code === 0 ? owned.out.split("\n").filter(Boolean) : []) this.psqlAdmin(`DROP DATABASE IF EXISTS "${db.replace(/"/g, '""')}" WITH (FORCE)`, "postgres", port);
+    for (const db of ["postgres", "template1"]) this.psqlAdmin(`DO $$ BEGIN IF EXISTS (SELECT FROM pg_roles WHERE rolname = '${role}') THEN EXECUTE 'DROP OWNED BY ${role}'; END IF; END $$`, db, port);
+    const dropped = this.psqlAdmin(`DROP ROLE IF EXISTS ${role}`, "postgres", port);
+    if (dropped.code !== 0) throw new Error(`could not drop the run role ${role}: ${dropped.err}`);
+  }
+
+  /**
+   * A fresh login role for this run in its slot's group (which pg_hba admits only from the slot's namespace):
+   * CREATEDB, no superuser, GitHub's 97 connections, a password made now that exists only in this run. The group is
+   * reset first, and a group that keeps a setting makes the run infra.
+   */
+  private runRole(port: number): { role: string; password: string } {
+    if (this.pgRole) return this.pgRole;
+    const group = `${this.config.host.pg_group}${this.slot}`;
+    this.psqlAdmin(`ALTER ROLE ${group} RESET ALL`, "postgres", port);
+    const kept = this.psqlAdmin(`SELECT count(*) FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole WHERE r.rolname = '${group}'`, "postgres", port);
+    if (kept.code !== 0 || kept.out.trim() !== "0") throw new Error(`the slot group ${group} keeps settings after RESET ALL (${kept.out || kept.err})`);
+    const role = `${group}_${this.runId.replace("-", "_")}`;
+    this.dropRole(role, port);
+    const password = randomBytes(24).toString("hex");
+    this.onSecret("CASTCI_PG_PASSWORD", password);
+    const made = this.psqlAdmin(`CREATE ROLE ${role} LOGIN CREATEDB NOSUPERUSER NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 97 IN ROLE ${group} PASSWORD '${password}'`, "postgres", port);
+    if (made.code !== 0) throw new Error(`could not make the run role ${role}: ${made.err.split(password).join("***")}`);
+    this.pgRole = { role, password };
+    return this.pgRole;
+  }
+
+  postgres(port: number, db: string): string {
+    if (!/^[a-z0-9_]+$/.test(db)) throw new Error(`not a database name: ${db}`);
+    const { role, password } = this.runRole(port);
+    const made = this.psqlAdmin(`CREATE DATABASE "${db}" OWNER ${role}`, "postgres", port);
+    if (made.code !== 0 && !/already exists/.test(made.err)) throw new Error(`could not make database ${db}: ${made.err}`);
+    // 127.0.0.1:<port> inside the slot's namespace is forwarded to the CI cluster.
+    return `postgresql://${role}:${password}@127.0.0.1:${port}/${db}?sslmode=disable`;
+  }
+
+  bunBin(version: string): string {
+    return installedTool(path.join(this.opt, "bun"), version, /^[0-9]+\.[0-9]+\.[0-9]+$/, "bun", (tmp) =>
+      sh("bash", ["-c", 'curl -fsSL https://bun.sh/install | BUN_INSTALL="$1" bash -s "bun-v$2" >/dev/null 2>&1', "_", tmp, version], { timeoutMs: 5 * 60_000 }));
+  }
+
+  nodeBin(major: string): string {
+    const bin = path.join(this.opt, "node", major, "bin");
+    if (!existsSync(path.join(bin, "node"))) throw new Error(`the host has no node ${major} at ${bin}: the CI pool's image provisions it`);
+    return bin;
+  }
+
+  runStep(s: StepSpec): Promise<StepOutcome> {
+    const n = ++this.stepSeq;
+    const unit = `ownci-step-${this.runId}-${n}`;
+    const envFile = path.join(this.state, `${s.key}-${n}.env`);
+    mkdirSync(path.dirname(envFile), { recursive: true, mode: 0o700 });
+    writeFileSync(envFile, `${Object.entries({ ...s.env, ...gitEnv(this.config) }).map(([k, v]) => envLine(k, v)).join("\n")}\n`, { mode: 0o600 });
+    const left = Math.max(5, Math.ceil((s.deadline - Date.now()) / 1000));
+    const h = this.config.host;
+    const args = [
+      "--wait", "--pipe", "--collect", "--quiet", `--unit=${unit}`, `--slice=${this.slice}`,
+      `--uid=${this.user}`, `--gid=${this.user}`,
+      "-p", `NetworkNamespacePath=/run/netns/${this.netns}`,
+      "-p", `BindReadOnlyPaths=${h.resolv}:/run/systemd/resolve/stub-resolv.conf`,
+      "-p", "PrivateTmp=yes", "-p", "PrivateIPC=yes", "-p", "TemporaryFileSystem=/dev/shm:mode=1777", "-p", "TemporaryFileSystem=/run/lock:mode=1777",
+      "-p", "ProtectHome=tmpfs", "-p", `BindPaths=${this.home}`,
+      "-p", "ProtectSystem=strict", "-p", `ReadWritePaths=${this.home}`,
+      "-p", "ProtectProc=invisible", "-p", "NoNewPrivileges=yes",
+      "-p", "InaccessiblePaths=-/run/postgresql", "-p", `InaccessiblePaths=-${h.pg_socket}`, "-p", `InaccessiblePaths=-${path.dirname(h.env_file)}`, "-p", `InaccessiblePaths=-${h.state}`,
+      "-p", "InaccessiblePaths=-/run/dbus", "-p", "InaccessiblePaths=-/run/snapd.socket", "-p", "InaccessiblePaths=-/run/snapd-snap.socket",
+      "-p", "InaccessiblePaths=-/run/systemd/journal",
+      "-p", `EnvironmentFile=${envFile}`, "-p", `WorkingDirectory=${s.cwd}`,
+      "-p", `RuntimeMaxSec=${left + 60}`,
+      ...(s.shell === "bash" ? ["/bin/bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", s.script] : ["/bin/sh", "-e", "-c", s.script]),
+    ];
+    return new Promise((resolve) => {
+      const child = spawn("systemd-run", args, { stdio: ["ignore", "pipe", "pipe"] });
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        sh("systemctl", ["stop", `${unit}.service`]);
+      }, left * 1000);
+      pump(child.stdout!, s.onLine);
+      pump(child.stderr!, s.onLine);
+      const done = (code: number) => {
+        clearTimeout(timer);
+        rmSync(envFile, { force: true });
+        resolve({ code: timedOut ? 124 : code, timedOut });
+      };
+      child.on("close", (code) => done(code ?? 1));
+      child.on("error", (err) => { s.onLine(`##[error]${err.message}`); done(127); });
+    });
+  }
+
+  cleanup(workDir: string) {
+    this.endProcesses();
+    rmSync(workDir, { recursive: true, force: true });
+    const pg = Object.values(this.config.services)[0];
+    if (this.pgRole && pg) this.dropRole(this.pgRole.role, pg.port);
+    rmSync(this.state, { recursive: true, force: true });
+  }
+}
+
+/** A tool pinned by version under `root/<version>/bin`, installed once (root-owned, readable) and shared by runs. */
+function installedTool(root: string, version: string, valid: RegExp, binName: string, install: (tmp: string) => Sh): string {
+  if (!valid.test(version)) throw new Error(`not a ${binName} version: ${version.slice(0, 40)}`);
+  const dir = path.join(root, version);
+  const bin = path.join(dir, "bin");
+  const linkBunx = (b: string) => binName === "bun" && sh("ln", ["-sfn", "bun", path.join(b, "bunx")]);
+  if (existsSync(path.join(bin, binName))) {
+    if (binName === "bun" && !existsSync(path.join(bin, "bunx"))) linkBunx(bin);
+    return bin;
+  }
+  const tmp = `${dir}.tmp-${process.pid}`;
+  rmSync(tmp, { recursive: true, force: true });
+  mkdirSync(root, { recursive: true });
+  const r = install(tmp);
+  if (r.code !== 0 || !existsSync(path.join(tmp, "bin", binName))) throw new Error(`could not install ${binName} ${version}: ${r.err.slice(-300)}`);
+  linkBunx(path.join(tmp, "bin"));
+  sh("chmod", ["-R", "a+rX", tmp]);
+  try { renameSync(tmp, dir); } catch { rmSync(tmp, { recursive: true, force: true }); }
+  return bin;
+}
+
+/** A runner's environment on the person's own machine: a temp HOME, no walls. */
+export class LocalExecutor implements Executor {
+  readonly sandboxed = false;
+  readonly slot = 0;
+  readonly user = os.userInfo().username;
+  readonly home: string;
+  readonly opt = null;
+  readonly os: JobOs;
+  constructor(readonly config: CiConfig, root?: string) {
+    this.home = root ?? mkdtempSync(path.join(os.tmpdir(), "castci-home-"));
+    this.os = process.platform === "darwin" ? "darwin" : "linux";
+  }
+  basePath() {
+    return ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
+  }
+  git(args: string[], cwd: string, timeoutMs?: number) {
+    return sh("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd, timeoutMs, env: { HOME: this.home, PATH: this.basePath(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" } });
+  }
+  mkdirs(dirs: string[]) {
+    for (const d of dirs) mkdirSync(d, { recursive: true });
+  }
+  readRunFile(file: string, maxBytes = 8 * 1024 * 1024): string | null {
+    try {
+      const st = statSync(file, { throwIfNoEntry: false } as any);
+      if (!st || !st.isFile()) return null;
+      return readFileSync(file).subarray(0, maxBytes).toString("utf-8");
+    } catch {
+      return null;
+    }
+  }
+  listRunFiles(dir: string, pattern: string): string[] {
+    const re = new RegExp(`^${pattern.replace(/[.+^${}()|\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`);
+    try {
+      return readdirSync(dir).filter((f) => re.test(f) && statSync(path.join(dir, f)).isFile());
+    } catch {
+      return [];
+    }
+  }
+  bunBin(version: string): string {
+    if (version === Bun.version) return path.dirname(process.execPath.endsWith("/bun") ? process.execPath : sh("which", ["bun"]).out || "/usr/local/bin/bun");
+    return installedTool(path.join(os.homedir(), ".cache", "castci", "bun"), version, /^[0-9]+\.[0-9]+\.[0-9]+$/, "bun", (tmp) =>
+      sh("bash", ["-c", 'curl -fsSL https://bun.sh/install | BUN_INSTALL="$1" bash -s "bun-v$2" >/dev/null 2>&1', "_", tmp, version], { timeoutMs: 5 * 60_000 }));
+  }
+  nodeBin(major: string): string {
+    const node = sh("node", ["--version"]).out.replace(/^v/, "");
+    if (node.split(".")[0] !== major) throw new Error(`this machine has node ${node || "(none)"}, the job pins ${major}`);
+    return path.dirname(sh("which", ["node"]).out);
+  }
+  runStep(s: StepSpec): Promise<StepOutcome> {
+    const left = Math.max(5, Math.ceil((s.deadline - Date.now()) / 1000));
+    return new Promise((resolve) => {
+      const argv = s.shell === "bash" ? ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", s.script] : ["-e", "-c", s.script];
+      const child = spawn(s.shell === "bash" ? "/bin/bash" : "/bin/sh", argv, { cwd: s.cwd, env: s.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        try { process.kill(-child.pid!, "SIGKILL"); } catch {}
+      }, left * 1000);
+      pump(child.stdout!, s.onLine);
+      pump(child.stderr!, s.onLine);
+      child.on("close", (code) => { clearTimeout(timer); resolve({ code: timedOut ? 124 : (code ?? 1), timedOut }); });
+      child.on("error", (err) => { clearTimeout(timer); s.onLine(`##[error]${err.message}`); resolve({ code: 127, timedOut: false }); });
+    });
+  }
+  cleanup(workDir: string) {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+/** A step's log, each line stamped and workflow commands shown the way a GitHub job log shows them. */
+export class JobLog {
+  private out: ReturnType<typeof createWriteStream>;
+  constructor(readonly file: string, private masker: (t: string) => string) {
+    mkdirSync(path.dirname(file), { recursive: true });
+    this.out = createWriteStream(file, { flags: "a" });
+  }
+  line(text: string) {
+    for (const l of this.masker(text).split(/\r?\n/)) {
+      const m = /^::(group|endgroup|error|warning|notice|debug)(?: [^:]*)?::(.*)$/.exec(l);
+      this.out.write(`${new Date().toISOString()} ${m ? `##[${m[1]}]${m[2]}` : l}\n`);
+    }
+  }
+  close(): Promise<void> {
+    return new Promise((resolve) => this.out.end(resolve));
+  }
+}

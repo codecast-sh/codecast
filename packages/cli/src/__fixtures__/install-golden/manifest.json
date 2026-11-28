@@ -38,7 +38,7 @@
   "forks": {
     "config": {
       "forks_enabled": true,
-      "forks_version": "8"
+      "forks_version": "9"
     },
     "stdout": "* Forks & Sessions — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,
@@ -134,7 +134,7 @@
   "vault": {
     "config": {
       "vault_enabled": true,
-      "vault_version": "1"
+      "vault_version": "2"
     },
     "stdout": "* Vault — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,
@@ -161,7 +161,7 @@
   "check": {
     "config": {
       "check_enabled": true,
-      "check_version": "1"
+      "check_version": "2"
     },
     "stdout": "* Typecheck — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,
@@ -170,7 +170,7 @@
   "decide": {
     "config": {
       "decide_enabled": true,
-      "decide_version": "5"
+      "decide_version": "6"
     },
     "stdout": "* Decision queue — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,
@@ -197,7 +197,7 @@
       ".claude/agents/implementer.md": "952adc7a9e5ec50d",
       ".claude/agents/reviewer.md": "ed6462a9e2f2f8d9",
       ".claude/settings.json": "d3b7568f317c3f0f",
-      ".claude/skills/codecast-orchestrate/SKILL.md": "3f6b8f63be04d5ce",
+      ".claude/skills/codecast-orchestrate/SKILL.md": "00a925dce8e0f5f9",
       ".codecast/orchestration/scripts/agent-complete.sh": "02834fb294e9cb68",
       ".codecast/orchestration/scripts/reground.sh": "0032a90b8d285b09"
     }
