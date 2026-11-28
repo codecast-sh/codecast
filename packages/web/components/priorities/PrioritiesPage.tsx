@@ -11,7 +11,7 @@
 // row. The list's own width picks the layout: the desktop rows down to a
 // Daylight-sized list, the phone layout below it.
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, Loader2, Play, Target } from "lucide-react";
+import { AlertTriangle, Loader2, Play, SearchX, Target } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
@@ -31,7 +31,7 @@ import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
 import { buildSections, pageControls, rankDraggable, visibleCount, type Sections } from "../../lib/prioritySections";
-import { PrioritiesToolbar } from "./PrioritiesToolbar";
+import { PrioritiesToolbar, applyFilters, emptyFilters, filtersOn, type MockFilters } from "./PrioritiesToolbar";
 import { OwnerFace, PrioritySections, type BlockOf } from "./PrioritySections";
 import { COARSE_TALL, LIST_DAYS, buildModels, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
@@ -190,9 +190,13 @@ export function PrioritiesView({ rows, history, now, layout }: {
   const activeWorkspace = useActiveWorkspaceKey();
   const teams = useInboxStore((s) => s.teams);
   const workspaceNames = useMemo(() => Object.fromEntries((teams ?? []).map((t: any) => [`team:${t._id}`, String(t.name ?? "Team")])), [teams]);
-  const opts = useMemo(() => ({ activeWorkspace, hidden: view.hidden, workspaceNames }), [activeWorkspace, view.hidden, workspaceNames]);
+  // MOCK: filters live in local state; the chips toggle a local copy of hidden (no pref write).
+  const [filters, setFilters] = useState<MockFilters>(() => emptyFilters(view.hidden));
+  const filtered = useMemo(() => applyFilters(rows, filters), [rows, filters]);
+  const opts = useMemo(() => ({ activeWorkspace, hidden: filters.hidden, workspaceNames }), [activeWorkspace, filters.hidden, workspaceNames]);
   const controls = useMemo(() => pageControls(rows, opts), [rows, opts]);
-  const sections = useMemo(() => buildSections(rows, { ...opts, groupBy: view.groupBy }), [rows, opts, view.groupBy]);
+  const sections = useMemo(() => buildSections(filtered, { ...opts, groupBy: view.groupBy }), [filtered, opts, view.groupBy]);
+  const noneMatch = filtersOn(filters) && !filtered.some((r) => !filters.hidden.includes(r.workspace));
   // Every row the sections draw, open or folded: their models share one scale.
   const shown = useMemo(() => sectionRows(sections), [sections]);
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
@@ -248,8 +252,10 @@ export function PrioritiesView({ rows, history, now, layout }: {
   };
   return (
     <div data-priorities data-layout={layout} data-group-by={sections.groupBy} data-compact={view.compact || undefined} className="[container-type:inline-size]">
-      <PrioritiesToolbar controls={controls} view={view} groupBy={sections.groupBy} onChange={setView} layout={layout} />
-      <PrioritySections sections={sections} block={block} layout={layout} headings={controls.showSectionHeadings} people={controls.showGroupBy} />
+      <PrioritiesToolbar controls={controls} view={view} groupBy={sections.groupBy} onChange={setView} layout={layout} rows={rows} filters={filters} setFilters={setFilters} />
+      {noneMatch ? (
+        <EmptyState icon={SearchX} title="No priorities match" action={{ label: "Clear filters", onClick: () => setFilters(emptyFilters(filters.hidden)) }} />
+      ) : <PrioritySections sections={sections} block={block} layout={layout} headings={controls.showSectionHeadings} people={controls.showGroupBy} />}
       <MessagesByWorkspace days={days} todayIndex={todayIndex} />
     </div>
   );
