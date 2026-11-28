@@ -84,9 +84,16 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       onDragOver={drag?.accepts ? (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; drag.hover(row, lowerHalf(e)); } : undefined}
       onDrop={drag?.accepts ? (e) => { e.preventDefault(); drag.drop(row, lowerHalf(e)); } : undefined}
       // The rule between rows is the top border of a row that follows another (PrioritySections draws one flat list).
-      className={cn("relative border-sol-border/50 [[data-priority]+&]:border-t", compact ? "py-1" : "pb-2 pt-3", drag?.dragging && "opacity-40")}
+      // A row off screen skips its style, layout and paint (content-visibility), sized by its last drawn height, else a
+      // typical row's; its containment clips paint at the row's edge, so a touch area or focus ring past the edge keeps 12px.
+      className={cn(
+        "relative border-sol-border/50 [[data-priority]+&]:border-t [content-visibility:auto] [overflow-clip-margin:12px]",
+        compact ? "py-1 [contain-intrinsic-size:auto_36px]" : cn("pb-2 pt-3", wide ? "[contain-intrinsic-size:auto_136px]" : "[contain-intrinsic-size:auto_160px]"),
+        drag?.dragging && "opacity-40",
+      )}
     >
-      {drag?.over && <span aria-hidden data-drop-at={drag.over} className={cn("pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded-full bg-sol-blue", drag.over === "before" ? "-top-px" : "-bottom-px")} />}
+      {/* Inside the row's box: its containment clips anything drawn past its edge, and the next row paints over it. */}
+      {drag?.over && <span aria-hidden data-drop-at={drag.over} className={cn("pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded-full bg-sol-blue", drag.over === "before" ? "top-0" : "bottom-0")} />}
       <div data-priority-head className={cn("grid items-center gap-x-2", face
         ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)_auto]")
         : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)_auto]"))}>
