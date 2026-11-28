@@ -10,6 +10,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useTabActive } from "../../hooks/usePagePresence";
 import { useComposeLink } from "../../hooks/useComposeLink";
 import { urlSessionId } from "../../lib/pathLabel";
+import { blankFate, isDroppedBlankEntry, poppedSessionTarget, sessionHistoryWrite } from "../../lib/sessionHistoryEntry";
 import { ConversationUnavailable } from "../../components/ConversationUnavailable";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { DashboardLayout } from "../../components/DashboardLayout";
@@ -479,6 +480,9 @@ export function QueuePageClient() {
     // before hydration there is no telling a stub from a short id yet).
     const store = useInboxStore.getState();
     if (Object.keys(store.sessions).length === 0 && !clientStateInitialized) return;
+    // Back, Forward or a reload onto a blank new session the sweep has since dropped.
+    const dropped = isDroppedBlankEntry(paramSessionId, window.history.state, !!store.sessions[paramSessionId], blankFate(paramSessionId, store));
+    if (dropped) { router.replace("/inbox"); return; }
     if (!isConvexId(paramSessionId) && !store.sessions[paramSessionId]) {
       // A stub that has since rekeyed (its first send created it) is followed
       // to its real id: the resolver would answer Not Found for the stub.
@@ -734,26 +738,15 @@ export function QueuePageClient() {
     // session it shows too, as opening its link does, or a reload or a tab
     // switch lands on the session behind it.
     const targetId = heldTargetId ?? viewingDismissedId ?? useInboxStore.getState().getCurrentSession()?._id;
-    // A local stub (a blank new session not yet created on the server) never
-    // reaches the address bar: a reload hands the URL to the conversation
-    // route, whose resolver has never heard of it and answers Not Found, and
-    // the stub sweep may have dropped the row by then anyway. The URL keeps
-    // the previous session until the stub rekeys to its real id, and this
-    // effect re-runs on that id change.
-    if (!targetId || !isConvexId(targetId)) return;
-    const targetPath = `/conversation/${targetId}`;
-    if (window.location.pathname !== targetPath) {
-      // Switching from one session to another (URL already shows a DIFFERENT
-      // session, in either spelling — /conversation/<id> or /inbox?s=<id>) is a
-      // real navigation — push so browser back/forward cycles through viewed
-      // sessions. Anything else only canonicalizes the URL: the first resolution
-      // from the bare inbox (replace avoids a dead bare-inbox entry that would
-      // just auto-select again on back), or respelling /inbox?s=<id> of the SAME
-      // session (pushing would stack a duplicate entry per select).
-      const shownId = urlSessionId(window.location.pathname, window.location.search);
-      const switchingSessions = !!shownId && shownId !== targetId;
-      window.history[switchingSessions ? "pushState" : "replaceState"](withInboxView({ inboxId: targetId }), "", targetPath);
-    }
+    // A non-Convex id the store does not hold is a link still resolving (a short id, a UUID), not a
+    // blank. Push, replace or step back, and a blank's spelling: lib/sessionHistoryEntry.
+    const store = useInboxStore.getState();
+    if (!targetId || (!isConvexId(targetId) && !store.sessions[targetId])) return;
+    const { pathname, search } = window.location;
+    const shownId = urlSessionId(pathname, search);
+    const write = sessionHistoryWrite(targetId, shownId, pathname + search, shownId ? blankFate(shownId, store) : null, window.history.state);
+    if (write?.mode === "back") window.history.back();
+    else if (write) window.history[write.mode === "push" ? "pushState" : "replaceState"](withInboxView(write.state), "", write.path);
   }, [currentSession?._id, viewingDismissedId, isActiveTab, heldTargetId]);
 
   // Handle browser back/forward
@@ -764,9 +757,15 @@ export function QueuePageClient() {
       || url.searchParams.get("s")
       || url.pathname.match(/^\/conversation\/([a-z0-9]{32})$/)?.[1];
     if (!id) return;
-    if (sessions[id]) {
-      isPopstateRef.current = true;
-      navigateToSession(id);
+    const store = useInboxStore.getState();
+    const target = poppedSessionTarget(id, e.state, store);
+    if (target === "home") {
+      router.replace("/inbox");
+      setShowMySessions(true);
+    } else if (target) {
+      // Kept for the URL sync only when it will run (a session change) and the entry's URL is right.
+      isPopstateRef.current = target === id && id !== store.currentSessionId;
+      navigateToSession(target);
       if (showMySessions) setShowMySessions(false);
     }
   });
