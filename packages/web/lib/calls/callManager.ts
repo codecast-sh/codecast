@@ -1,4 +1,4 @@
-import { isMediaDenial, mediaFailureReason, participantTiles, type ParticipantTile } from "./callMedia";
+import { isMediaDenial, isOwnScreen, mediaFailureReason, participantTiles, type ParticipantTile } from "./callMedia";
 import { teamMembersOf } from "../activeTeam";
 export { mediaFailureReason, listDevices, grantDeviceNames, type ParticipantTile } from "./callMedia";
 export { getMicLevel, subscribeMicLevel } from "./localMicLevel";
@@ -140,6 +140,8 @@ function ensureAudioHost(): HTMLElement {
 }
 
 let tilesSnapshot: ParticipantTile[] = [];
+// The pressed Stop whose LiveKit unpublish has not finished (`stopScreenShare`).
+let shareStopping: Promise<void> | null = null;
 const tileSubscribers = new Set<() => void>();
 
 export function subscribeCallTiles(cb: () => void): () => void {
@@ -163,7 +165,10 @@ if (process.env.NODE_ENV !== "production" && typeof window !== "undefined") {
 let tilesOverride: ParticipantTile[] | null = null;
 
 function rebuildTiles() {
-  const next: ParticipantTile[] = room ? participantTiles(room) : [];
+  let next: ParticipantTile[] = room ? participantTiles(room) : [];
+  // A pressed Stop owns the stage before LiveKit has unpublished: no rebuild
+  // in that gap may bring your own screen tile back (`stopScreenShare`).
+  if (shareStopping) next = next.filter((t) => !isOwnScreen(t));
   tilesSnapshot = tilesOverride ?? next;
   for (const cb of tileSubscribers) cb();
 }
@@ -1081,6 +1086,10 @@ export async function setScreenShare(on: boolean, sourceId?: string): Promise<vo
       return;
     }
   }
+  if (!on) return stopScreenShare();
+  // A share started while a Stop is still tearing down waits for it, so the
+  // late unpublish never takes down the new share.
+  if (shareStopping) await shareStopping;
   setCall({ sharing: on });
   if (room) {
     try {
@@ -1110,6 +1119,48 @@ export async function setScreenShare(on: boolean, sourceId?: string): Promise<vo
     rebuildTiles();
   }
   pushFlags();
+}
+
+// STOP PAINTS FIRST, THEN LIVEKIT TEARS DOWN (ct-103152). LiveKit's
+// setScreenShareEnabled(false) runs everything up to its negotiate()
+// synchronously: the capture track stop, the sender removal and the
+// LocalTrackUnpublished emit with its tile rebuild and call-state write. Run
+// from the click, all of it landed in the click handler with the stage's
+// re-render, and the share read as live for most of a second (a 747 ms frame,
+// 620 ms in BODY.onclick). So the press only says the share ended (state,
+// tile, flags) and the unpublish runs in a task after the next frame.
+function afterNextPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    const later = () => setTimeout(resolve, 0);
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(later);
+    else later();
+  });
+}
+
+function stopScreenShare(): Promise<void> {
+  if (shareStopping) return shareStopping;
+  setCall({ sharing: false });
+  const r = room;
+  if (!r) {
+    pushFlags();
+    return Promise.resolve();
+  }
+  const stopping = (async () => {
+    try {
+      await afterNextPaint();
+      // A leave or a newer room in the meantime already tore the share down.
+      if (room !== r) return;
+      // Ended stays ended: a refused unpublish is no error banner.
+      await r.localParticipant.setScreenShareEnabled(false, { audio: false }).catch(() => {});
+    } finally {
+      shareStopping = null;
+      if (room === r) rebuildTiles();
+    }
+  })();
+  shareStopping = stopping;
+  rebuildTiles();
+  pushFlags();
+  return stopping;
 }
 
 // Flag changes ride the next heartbeat anyway; this pushes them immediately
