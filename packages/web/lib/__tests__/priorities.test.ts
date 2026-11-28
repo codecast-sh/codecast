@@ -311,4 +311,12 @@ describe("prioritySig", () => {
     expect(changed([link()], { plan: plan("pl-3", "Priority plan, renamed") as any })).toBe(true);
     expect(changed([link()])).toBe(false);
   });
+
+  test("wakes when a milestone's ref swaps kind or id at the same count", () => {
+    const withRefs = (refs: PriorityStep["refs"]) => prioritySig({ ...base, steps: [step("s1", "critical", false, refs)] });
+    const one = withRefs([{ kind: "task", id: "ct-1" }]);
+    expect(withRefs([{ kind: "pr", id: "ct-1" }])).not.toBe(one);
+    expect(withRefs([{ kind: "task", id: "ct-2" }])).not.toBe(one);
+    expect(withRefs([{ kind: "task", id: "ct-1" }])).toBe(one);
+  });
 });
