@@ -1,6 +1,6 @@
 // How DiffView reaches @pierre/diffs without putting it in the app's first
 // load, and how a page finds a line inside a drawn diff.
-import { useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { DiffLineAnchor } from "../../lib/patchParser";
 import type { PierreDiff as PierreDiffComponent } from "./PierreDiff";
 
@@ -19,8 +19,38 @@ type PierreModule = typeof import("./PierreDiff");
 let pierre: PierreModule | null = null;
 const settled = new Set<string>();
 const started = new Set<string>();
-const listeners = new Set<() => void>();
 const keyFor = (name: string, language?: string) => language ?? name;
+
+// Each mounted diff holds a ticket. A diff whose language was already loaded
+// when it first rendered draws Pierre from the start; the rest wait in
+// `waiting` and are admitted a few per task once their language settles.
+// Admitting them all at once re-rendered every diff on the page with Pierre in
+// one synchronous commit, a 649 ms frame just after a conversation opened
+// (ct-102926). Between tasks the browser handles input and paints.
+type Ticket = { key: string; ready: boolean; notify: (() => void) | null };
+const waiting: Ticket[] = [];
+const ADMIT_PER_TASK = 3;
+let pumpScheduled = false;
+
+const admissible = (t: Ticket) => t.notify !== null && settled.has(t.key);
+
+function pump() {
+  if (pumpScheduled || !waiting.some(admissible)) return;
+  pumpScheduled = true;
+  setTimeout(() => {
+    pumpScheduled = false;
+    let admitted = 0;
+    for (let i = 0; i < waiting.length && admitted < ADMIT_PER_TASK; ) {
+      const t = waiting[i];
+      if (!admissible(t)) { i++; continue; }
+      waiting.splice(i, 1);
+      t.ready = true;
+      t.notify!();
+      admitted++;
+    }
+    pump();
+  }, 0);
+}
 
 function load(name: string, language?: string) {
   const key = keyFor(name, language);
@@ -34,22 +64,29 @@ function load(name: string, language?: string) {
     .catch(() => {})
     .then(() => {
       settled.add(key);
-      for (const listener of listeners) listener();
+      pump();
     });
 }
 
 export type DiffRenderer = { PierreDiff: typeof PierreDiffComponent; lang: string };
 
 export function useDiffRenderer(name: string, language?: string): DiffRenderer | null {
-  const ready = useSyncExternalStore(
-    (onChange) => {
-      listeners.add(onChange);
-      load(name, language);
-      return () => listeners.delete(onChange);
-    },
-    () => settled.has(keyFor(name, language)),
-    () => false,
-  );
+  const key = keyFor(name, language);
+  const ticket = useMemo<Ticket>(() => ({ key, ready: settled.has(key), notify: null }), [key]);
+  const subscribe = useCallback((onChange: () => void) => {
+    ticket.notify = onChange;
+    if (!ticket.ready) waiting.push(ticket);
+    load(name, language);
+    pump();
+    return () => {
+      ticket.notify = null;
+      const i = waiting.indexOf(ticket);
+      if (i >= 0) waiting.splice(i, 1);
+    };
+    // name and language only matter through `key`, which `ticket` carries.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ticket]);
+  const ready = useSyncExternalStore(subscribe, () => ticket.ready, () => false);
   return ready && pierre ? { PierreDiff: pierre.PierreDiff, lang: pierre.diffLanguage(name, language) } : null;
 }
 
