@@ -16,7 +16,8 @@ import {
   AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, compareMachineChips, featuredModelsFor, fromConvexAgentType, isHostedAgentType, launchRailOptions, toConvexAgentType,
   type AgentClientId, type DeviceModelInventory,
 } from '@codecast/shared/contracts';
-import { defaultMachineId, intendedMachineId, listedMachines, savedDefaultProject } from '@codecast/web/lib/machinePicker';
+import { defaultMachineId, intendedMachineId, listedMachines, projectCheckoutOn, repoName, savedDefaultProject } from '@codecast/web/lib/machinePicker';
+import { isCloudHost, machineLacksProject, routeProjectPick } from '@codecast/web/lib/sessionMachines';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
 import { OptionSheet } from '@/components/OptionSheet';
 import { appAlert, showActionSheet } from '@/lib/popups';
@@ -31,7 +32,7 @@ import { checkoutMatches, displayPath, expandHome, newFolderPath } from '@/lib/f
 import { MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT } from '@/components/session/MessageComposer';
 import { useComposerField, nativeComposerText } from '@/lib/composerField';
 import { GestureHandlerRootView } from '@/lib/gestureHandler';
-import { useScopedRecentProjects } from '@codecast/web/hooks/useScopedRecentProjects';
+import { useNewSessionProjects } from '@codecast/web/hooks/useNewSessionProjects';
 import { labelHexColor } from '@/lib/labelColors';
 import { type Device, deviceDisplayName } from '@/components/DevicesSection';
 import { AgentGlyph } from '@/components/AgentLogo';
@@ -222,9 +223,10 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // Images the opening came with (shared to the app) start attached; the
   // sheet remounts on every opening, so this runs once for each.
   useEffect(() => { if (sharedImages.length) images.attachImages(sharedImages); }, []);
-  // Machine picker. `deviceId` holds an EXPLICIT pick only: left null, routing
-  // picks the machine (deviceRouting) and the folder list stays the union across
-  // online devices — the behaviour before this row existed.
+  // Machine picker. `deviceId` holds an EXPLICIT pick (or the machine a
+  // project pick moved to): left null, routing picks the machine
+  // (deviceRouting). The folder list is the person's across every machine
+  // either way.
   const [deviceId, setDeviceId] = useState<string | null>(null);
   // Store-fed (StoreSyncBridge mounts useSyncDevices), so the row paints at open.
   const rawDevices = useInboxStore((s) => s.machineRoster) as MachineDevice[];
@@ -236,8 +238,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // the folder being typed so a machine holding that checkout wins — the same
   // rung routing uses. The ladder is deterministic (stable tie-breaks), so no
   // feedback loop is needed to pin the highlight against heartbeats.
-  // The folder list for the picked machine (or the union with no pick), from
-  // the store: the same ladder web's ProjectSwitcher uses.
+  // The person's project list across every machine, from the store: the same
+  // list web's ProjectSwitcher draws.
   // The person's saved defaults and last hand pick (account-wide, Settings >
   // New sessions) decide before any heuristic; one that cannot serve falls through.
   const ui = {
@@ -247,17 +249,30 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   };
   const savedProject = savedDefaultProject({ default_project: ui.defaultProject }, rawDevices);
   // The machine intent names, judged against the folder the person chose or
-  // saved (not the recents list, which is itself scoped to this machine).
+  // saved.
   const intendedDeviceId = deviceId ? null : intendedMachineId(rawDevices, {
     projectPath: (pathPick ?? savedProject ?? "").trim() || null,
     defaultDevice: ui.defaultDevice,
     lastPicked: ui.lastPicked,
   });
   const scopedDeviceId = deviceId ?? intendedDeviceId;
-  const pickedDevice = useMemo(() => (scopedDeviceId ? devices.find((d) => d.device_id === scopedDeviceId) ?? null : null), [devices, scopedDeviceId]);
-  const recentProjects = useScopedRecentProjects({ scopedDeviceId, routedDevice: pickedDevice, active: visible });
+  const recentProjects = useNewSessionProjects({ machines: rawDevices, active: visible });
   const startPath = useStartFolderPath(start);
-  const projectPath = pathPick ?? startPath ?? savedProject ?? recentProjects[0]?.path ?? "";
+  // With nothing chosen, the top project the machine intent names can serve
+  // where it is, so the defaulted folder never sits on a machine without it.
+  const fittingProject = useMemo(
+    () => recentProjects.find((p) => !p.suggested && !routeProjectPick(rawDevices, p, { selectedDeviceId: scopedDeviceId }).moved) ?? recentProjects[0],
+    [recentProjects, rawDevices, scopedDeviceId],
+  );
+  const projectPath = pathPick ?? startPath ?? savedProject ?? fittingProject?.path ?? "";
+  // The chosen folder as a project, with its other machines' checkouts.
+  const currentProject = useMemo(() => {
+    const path = projectPath.trim();
+    if (!path) return null;
+    const name = repoName(path).toLowerCase();
+    const row = recentProjects.find((p) => repoName(p.path).toLowerCase() === name);
+    return { path, checkouts: row ? [row.path, ...(row.checkouts ?? [])] : undefined };
+  }, [projectPath, recentProjects]);
   const defaultDeviceId = intendedDeviceId ?? defaultMachineId(rawDevices, {
     ownerDeviceId: null,
     projectPath: projectPath.trim() || null,
@@ -473,8 +488,15 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
       .map((p) => ({ path: p.path, label: folderName(p.path), dim: p.suggested }));
     return current ? [{ path: current, label: folderName(current) }, ...rest] : rest;
   }, [recentProjects, machineRoots, query, folderQuery, projectPath]);
+  // A row of the person's list runs where it can: the selected machine when it
+  // serves it, else the machine row moves to one holding it (routeProjectPick),
+  // so the stamp at send is the machine the row shows. A typed path is the
+  // selected machine's own.
   const pickFolder = (path: string) => {
-    setProjectPath(path);
+    const listed = recentProjects.find((p) => p.path === path);
+    const route = listed ? routeProjectPick(rawDevices, listed, { selectedDeviceId }) : null;
+    if (route?.moved) setDeviceId(route.deviceId);
+    setProjectPath(route?.path ?? path);
     setFolderQuery("");
     setFolderSearching(false);
     setSubmitError(null);
@@ -720,19 +742,20 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
           options={devices.map((d) => ({
             key: d.device_id,
             label: deviceDisplayName(d),
-            hint: d.online ? undefined : "Offline",
+            hint: machineLacksProject(d, currentProject) ? `No ${folderName(currentProject!.path)}` : d.online ? undefined : "Offline",
             dim: !d.online,
             leading: <RNView style={[modalStyles.machineDot, { backgroundColor: d.online ? Theme.green : Theme.textMuted0 }]} />,
           }))}
           selectedKey={selectedDeviceId ?? null}
           onSelect={(id) => {
-            // Scoping the folder list to another machine can drop the current
-            // path (it may have no such checkout), so clear it and let the
-            // field fall back to the new list's top folder.
             setDeviceId(id === defaultDeviceId ? null : id);
             // "Last used" for the next new session, on every device.
             useInboxStore.getState().updateClientUI({ last_picked_device_id: id });
-            setProjectPath(null);
+            // Same project, that machine's checkout of it. A machine without
+            // one is marked in this sheet; a cloud host clones the path given.
+            const picked = devices.find((d) => d.device_id === id);
+            const own = picked && currentProject && !isCloudHost(picked) ? projectCheckoutOn(picked, currentProject) : null;
+            if (own && own !== projectPath) setProjectPath(own);
             setSubmitError(null);
           }}
         />

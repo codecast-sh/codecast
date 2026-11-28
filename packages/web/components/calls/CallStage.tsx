@@ -91,6 +91,7 @@ import { useScribe, type ScribeLive } from "./useScribe";
 import { BoardBanner, BoardStage } from "./HuddleBoard";
 import { huddleWorkspace, huddleWorkspaceName } from "../../lib/calls/huddleSettings";
 import { useBoardViewDefault } from "../../hooks/useBoardViewDefault";
+import { CallAudioNotice } from "./CallAudioNotice";
 
 /** How long a speaker holds the floor before a follower's app moves to them. */
 const STAGE_FOLLOW_SETTLE_MS = 1500;
@@ -433,9 +434,11 @@ export function CallStage({
         // The window is see-through and frameless, so the stage's own surface
         // is the only surface there is: a rounded card, clipped so the video
         // inside it does not square off the corners, and edged so the eye
-        // can tell where the window stops.
+        // can tell where the window stops. The theme's hairline is near the
+        // surface's own shade, so over a dark app behind it the edge vanished;
+        // a text-tinted edge stays visible over any backdrop in either theme.
         chromeless
-          ? " overflow-hidden rounded-xl border border-sol-border"
+          ? " overflow-hidden rounded-xl border border-sol-text/25"
           : ""
       }`}
     >
@@ -638,6 +641,7 @@ export function CallStage({
             reconnecting
           </span>
         )}
+        {!call.reconnecting && <CallAudioNotice roster={roster} />}
         <StageHostProvider value={stageHost}>
         <StagePinContext.Provider value={pinActions}>
         <div key={view} className={`flex min-h-0 min-w-0 flex-1 animate-in fade-in duration-200 max-sm:flex-col transition-opacity ${call.reconnecting ? "opacity-50" : ""}`}>
