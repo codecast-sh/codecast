@@ -173,6 +173,9 @@ export const ChatMessage = memo(function ChatMessage({
   const [editing, setEditing] = useState(false);
   const [handing, setHanding] = useState(false);
   const [draft, setDraft] = useState(message.content);
+  // Escape closes the edit box but keeps what was typed: the next Edit opens on
+  // it. Only Cancel and Save let it go.
+  const [draftKept, setDraftKept] = useState(false);
 
   // The SESSION user-message pipeline (USER_MD_REMARK: entity pills + tight
   // newlines via remark-breaks + pasted tags shown literally), not the document
@@ -279,6 +282,7 @@ export const ChatMessage = memo(function ChatMessage({
   const saveEdit = () => {
     const next = draft.trim();
     setEditing(false);
+    setDraftKept(false);
     if (next && next !== message.content) onEdit?.(message.id, next);
   };
 
@@ -447,7 +451,7 @@ export const ChatMessage = memo(function ChatMessage({
                 if (e.key === "Escape") {
                   e.preventDefault();
                   setEditing(false);
-                  setDraft(message.content);
+                  setDraftKept(draft !== message.content);
                 }
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
@@ -464,6 +468,7 @@ export const ChatMessage = memo(function ChatMessage({
                 className="ch-edit-cancel"
                 onClick={() => {
                   setEditing(false);
+                  setDraftKept(false);
                   setDraft(message.content);
                 }}
               >
@@ -738,7 +743,7 @@ export const ChatMessage = memo(function ChatMessage({
                   role="menuitem"
                   onClick={() => {
                     setMenuOpen(false);
-                    setDraft(message.content);
+                    if (!draftKept) setDraft(message.content);
                     setEditing(true);
                   }}
                 >
