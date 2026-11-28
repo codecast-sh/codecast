@@ -84,9 +84,16 @@ export function withLiveRanks(rows: readonly PriorityRow[]): PriorityRow[] {
     if (!r.mine) return r;
     const rank = positions.get(String(r._id)) ?? null;
     const rank_source = rankSourceOf(r);
-    return rank === r.rank && rank_source === r.rank_source ? r : { ...r, rank, rank_source };
+    if (rank === r.rank && rank_source === r.rank_source) return r;
+    // The same object for the same row and rank, so a list keyed on row identity (the page's memoized rows) keeps it.
+    const was = reranked.get(r);
+    if (was && was.rank === rank && was.rank_source === rank_source) return was;
+    const next = { ...r, rank, rank_source };
+    reranked.set(r, next);
+    return next;
   });
 }
+const reranked = new WeakMap<PriorityRow, PriorityRow>();
 
 /** Where the person moves a priority: a position (1 = first), or one up or down. */
 export type PriorityMove = number | "up" | "down";
