@@ -93,6 +93,60 @@ export function cleanKeepsSystemRow(content: string | undefined, subtype: string
   return true;
 }
 
+/** What a fork chip row says about the line it sits on (BranchSelector's origin chip). */
+export type MainLine = {
+  /** The prompt that sent this line its own way after the fork point. */
+  preview?: string;
+  /** Set in a clean thread: the rows it draws after the fork point, null while later pages are unloaded. Absent: count every message. */
+  drawnSize?: number | null;
+};
+
+/**
+ * The origin line after each fork point as a clean thread shows it. The raw
+ * line keeps working after a fork (triggers, colleagues' messages, tool
+ * turns) that a clean thread draws nothing of, so its raw size and its next
+ * raw prompt would describe rows the person cannot see. Here the line is
+ * named by the person's next message and sized by the rows that draw.
+ */
+export function cleanMainLines({ timeline, anchors, rows, userKindOf, complete }: {
+  timeline: TimelineItem[];
+  anchors: Iterable<string>;
+  rows: Map<string, CleanRow>;
+  userKindOf: (msgId: string) => UserMessageKind | undefined;
+  /** Whether the timeline runs to the line's end (no later page unloaded). */
+  complete: boolean;
+}): Record<string, MainLine> {
+  const wanted = new Set(anchors);
+  const out: Record<string, MainLine> = {};
+  timeline.forEach((item, i) => {
+    if (item.type !== "message") return;
+    const anchor = (item.data as Message).message_uuid;
+    if (!anchor || !wanted.has(anchor)) return;
+    let preview: string | undefined;
+    let drawn = 0;
+    for (const later of timeline.slice(i + 1)) {
+      if (later.type !== "message") continue;
+      const msg = later.data as Message;
+      if (msg.role === "assistant") { if (rows.has(msg._id)) drawn++; continue; }
+      if (msg.role === "system") { if (cleanKeepsSystemRow(msg.content, msg.subtype)) drawn++; continue; }
+      const kind = userKindOf(msg._id) ?? { kind: "normal" as const };
+      if (!FOLD_KEPT_USER_KINDS.has(kind.kind)) continue;
+      drawn++;
+      preview ??= personWords(kind, msg);
+    }
+    out[anchor] = { preview, drawnSize: complete ? drawn : null };
+  });
+  return out;
+}
+
+function personWords(kind: UserMessageKind, msg: Message): string | undefined {
+  const text = kind.kind === "direct_user" ? kind.body
+    : kind.kind === "decision_answer" ? kind.decision.answer
+    : kind.kind === "normal" ? stripSystemTags(msg.content ?? "")
+    : "";
+  return text.trim().split("\n")[0] || undefined;
+}
+
 /** Whether a standing agent's thread reads as a clean chat: its seat's switch (anchors.clean_chat). */
 export function cleanChatOf(anchors: Record<string, { conversation_id?: string | null; clean_chat?: boolean }> | undefined, conversationId: string | undefined): boolean {
   if (!anchors || !conversationId) return false;
