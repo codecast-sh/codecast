@@ -19,7 +19,6 @@ import { useActiveWorkspaceKey } from "../../hooks/useWorkspaceCollection";
 import { usePriorities, usePriorityListMeta, usePrioritiesView, usePriorityWrites, useRunPriorities, useSyncPriorities } from "../../hooks/usePriorities";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useMountEffect } from "../../hooks/useMountEffect";
-import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { Button } from "../ui/button";
 import { SwitchReview, type SwitchLedger } from "../consequential/ConsequentialSwitch";
 import { EmptyState } from "../ui/empty-state";
@@ -118,9 +117,10 @@ const FEED_PENDING: FeedState = { ready: false, retry: () => {} };
  */
 function PrioritiesFeed({ onState }: { onState: (s: FeedState) => void }) {
   const { ready, error, retry } = useSyncPriorities();
-  // Keyed on the error's message: a failing query can hand back a new Error object on every read.
+  // Reported before paint, so an empty or failing list never flashes the skeleton. Keyed on the error's
+  // message: a failing query can hand back a new Error object on every read.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useWatchEffect(() => onState({ ready, error, retry }), [onState, ready, error?.message, retry]);
+  useLayoutEffect(() => onState({ ready, error, retry }), [onState, ready, error?.message, retry]);
   return null;
 }
 
