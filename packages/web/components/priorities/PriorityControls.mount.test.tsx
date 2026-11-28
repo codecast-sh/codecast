@@ -180,6 +180,11 @@ test("a drag of the rank number drops the priority where it is let go, and rides
     expect(block("pri-3").getAttribute("data-dragging")).toBe("true");
     await act(async () => { block("pri-1").dispatchEvent(dragEvent("dragover")); });
     expect(block("pri-1").querySelector("[data-drop-at]")?.getAttribute("data-drop-at")).toBe("before");
+    // A row skips its paint off screen (content-visibility), which clips at its edge: the line is drawn inside the row's box.
+    expect(block("pri-1").className).toContain("[content-visibility:auto]");
+    const line = block("pri-1").querySelector("[data-drop-at]")!.className.split(/\s+/);
+    expect(line).toContain("top-0");
+    expect(line.some((c) => /^-(top|bottom)-/.test(c))).toBe(false);
     await act(async () => { block("pri-1").dispatchEvent(dragEvent("drop")); });
     expect(ranks().slice(0, 3)).toEqual(["pri-3#1", "pri-1#2", "pri-2#3"]);
     expect(await dispatched("movePriority")).toEqual([["pri-3", 1]]);
