@@ -711,8 +711,9 @@ export function CallStage({
           className="grid transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none"
           style={{ gridTemplateRows: threadOpen ? "0fr" : "1fr" }}
         >
-          <div className="min-h-0 overflow-hidden">
-            <CaptionsLane live={transcribing ? live! : null} />
+          {/* Folded, the lane takes no focus: Enter on it would toggle the rail shut. */}
+          <div className="min-h-0 overflow-hidden" inert={threadOpen}>
+            <CaptionsLane live={transcribing ? live! : null} onOpen={toggleThread} />
           </div>
         </div>
         {call.error && <CallErrorNotice error={call.error} fix={call.errorFix} />}
@@ -980,10 +981,16 @@ const ThreadRail = memo(function ThreadRail({
 // so the bar under it never moves.
 const CAPTION_LINES = 3;
 const CAPTION_MAX_AGE_MS = 45_000;
+// The words are what a person reaches for when they want more of the
+// conversation, so a click on the lane opens the thread rail, the full
+// transcript, like the header's thread button. The lane is folded away while
+// the rail is open, so the click only ever opens it.
 function CaptionsLane({
   live,
+  onOpen,
 }: {
   live: { tail: Array<{ speaker_name: string; text: string; at: number }> } | null;
+  onOpen: () => void;
 }) {
   const scribe = useSyncExternalStore(subscribeScribe, getScribeStatus, getScribeStatus);
   const now = useCoarseNow(5000);
@@ -996,7 +1003,17 @@ function CaptionsLane({
   const shown = lines.slice(-CAPTION_LINES);
   return (
     <div
-      className="pointer-events-none border-b border-sol-text/[0.06] px-5 py-2"
+      role="button"
+      tabIndex={0}
+      title="Open the transcript"
+      onClick={onOpen}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
+      className="cursor-pointer border-b border-sol-text/[0.06] px-5 py-2 transition-colors hover:bg-sol-text/[0.03] focus-visible:bg-sol-text/[0.03] focus-visible:outline-none"
       style={{ minHeight: `calc(${CAPTION_LINES} * 13px * 1.375 + ${CAPTION_LINES - 1} * 4px + 16px)` }}
     >
       {shown.length === 0 ? (
