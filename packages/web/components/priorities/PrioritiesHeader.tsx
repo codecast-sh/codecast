@@ -15,7 +15,7 @@ import type { ListLayout } from "../../lib/priorityList";
 /** The header bar's first row held to the list's column (PrioritiesPage LIST_COLUMN). */
 const HEAD_IN_COLUMN = "[&>div:first-child]:mx-auto [&>div:first-child]:w-full [&>div:first-child]:max-w-[1280px]";
 
-export function PrioritiesHeader({ legacy, count, status, layout }: { legacy: ReactNode; count: number | null; status?: ReactNode; layout: ListLayout }) {
+export function PrioritiesHeader({ legacy, count, status, layout }: { legacy: ReactNode; /** A number, or "n of m" while filters narrow the list. */ count: number | string | null; status?: ReactNode; layout: ListLayout }) {
   return (
     <PageHeader
       legacy={legacy}

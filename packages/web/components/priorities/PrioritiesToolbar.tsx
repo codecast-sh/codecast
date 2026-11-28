@@ -9,7 +9,7 @@ import { Check, ChevronDown, Layers, Rows3, User } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { workspaceMarkOf } from "../../store/priorityOrder";
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from "../../lib/prioritySections";
-import type { PrioritiesViewPrefs, usePrioritiesView } from "../../hooks/usePriorities";
+import type { PrioritiesViewPrefs, PriorityFiltersState, usePrioritiesView } from "../../hooks/usePriorities";
 import { TOUCH_AREA, type ListLayout } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { sameEdges, scrollEdges, type ScrollEdges } from "../../lib/scrollEdges";
@@ -26,9 +26,11 @@ export function WorkspaceMark({ workspace, className }: { workspace: string; cla
   return <TeamIcon icon={mark.icon} color={mark.color} className={className} />;
 }
 
-export function PrioritiesToolbar({ controls, view, groupBy, onChange, layout }: {
+export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, layout }: {
   controls: PageControls;
   view: PrioritiesViewPrefs;
+  /** The filters (hooks/usePriorities usePriorityFiltersState): the chips are the workspace facet. */
+  filtering: PriorityFiltersState;
   /** The grouping the page draws (lib/prioritySections effectiveGroupBy). */
   groupBy: GroupBy;
   onChange: ReturnType<typeof usePrioritiesView>[1];
@@ -52,7 +54,8 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, layout }:
     observer.current.observe(el);
     for (const chip of el.children) observer.current.observe(chip);
   }, [measureChips]);
-  const toggle = (key: string) => onChange({ hidden: view.hidden.includes(key) ? view.hidden.filter((k) => k !== key) : [...view.hidden, key] });
+  const { hidden } = filtering;
+  const toggle = (key: string) => filtering.set({ hidden: hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key] });
   return (
     <div data-priorities-toolbar className="flex min-w-0 items-center gap-2 pb-1 pt-3">
       {controls.showChips && (
@@ -67,7 +70,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, layout }:
           className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto [scrollbar-width:none] [@media(pointer:coarse)]:py-2 [&::-webkit-scrollbar]:hidden"
         >
           {controls.workspaces.map((w) => {
-            const on = !view.hidden.includes(w.key);
+            const on = !hidden.includes(w.key);
             return (
               <button
                 key={w.key}
