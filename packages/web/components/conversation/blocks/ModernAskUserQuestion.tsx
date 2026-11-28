@@ -87,16 +87,26 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
       send({ 0: [sel] }, JSON.stringify({ __cc_poll: true, keys: [sel.key], display: sel.label }));
     }
   };
+  // A field's words as that question's answer: beside the picks on a
+  // multi-select question, in place of the pick on a single-select one.
+  const withText = (prev: PollSelections, qi: number, text: string): PollSelections => {
+    const sel = { key: String(questions[qi].options.length + 1), label: text, text };
+    return { ...prev, [qi]: questions[qi].multiSelect ? [...(prev[qi] ?? []).filter((s) => s.text === undefined), sel] : [sel] };
+  };
   const typed = (qi: number) => {
     const text = texts[qi]?.trim();
     if (!text) return;
-    const sel = { key: String(questions[qi].options.length + 1), label: text, text };
     setTexts((prev) => ({ ...prev, [qi]: "" }));
-    if (questions[qi].multiSelect) setSelections((prev) => ({ ...prev, [qi]: [...(prev[qi] ?? []).filter((s) => s.text === undefined), sel] }));
-    else if (needsSubmit) setSelections((prev) => ({ ...prev, [qi]: [sel] }));
-    else send({ 0: [sel] });
+    if (needsSubmit) setSelections((prev) => withText(prev, qi, text));
+    else send(withText({}, 0, text));
   };
-  const answered = questions.filter((_, qi) => (selections[qi]?.length ?? 0) > 0).length;
+  // What Submit sends: the picks, with words still sitting in a field (typed
+  // but never added) taken as that question's answer rather than dropped.
+  const final = questions.reduce((acc, _, qi) => {
+    const text = texts[qi]?.trim();
+    return text ? withText(acc, qi, text) : acc;
+  }, selections);
+  const answered = questions.filter((_, qi) => (final[qi]?.length ?? 0) > 0).length;
   const allAnswered = answered === questions.length;
 
   return (
@@ -166,8 +176,8 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
       })}
       {needsSubmit && interactive && (
         <div className="-mt-0.5 mb-2 flex justify-end">
-          <Button type="button" size="md" variant="primary" disabled={!allAnswered} onClick={() => send(selections)}>
-            {multiQuestion ? `Submit answers ${answered}/${questions.length}` : `Submit ${selections[0]?.length ?? 0} selected`}
+          <Button type="button" size="md" variant="primary" disabled={!allAnswered} onClick={() => send(final)}>
+            {multiQuestion ? `Submit answers ${answered}/${questions.length}` : `Submit ${final[0]?.length ?? 0} selected`}
           </Button>
         </div>
       )}
