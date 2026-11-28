@@ -47,11 +47,11 @@ describe("output", () => {
     const detail = formatPriorityDetail({
       ...row({ summary: "Grader faults are the last blocker.", serves: "in-5", session_count: 50, session_count_more: true }),
       steps: [
-        { key: "s1", title: "Judge window", tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: "ct-12" }], done: true, sessions: [{ short_id: "jx7abc1", title: "", step_key: "s1", updated_at: NOW }] },
+        { key: "s1", title: "Judge window", tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: "ct-12" }], done: true, sessions: [{ short_id: "jx7abc1", title: "", step_key: "s1" }] },
         { key: "s2", title: "Grader faults under 10%", tier: "critical", tier_set_by: "person", refs: [{ kind: "pr", id: "acme/web#4" }], done: false, sessions: [] },
         { key: "s3", title: "Docs", title_set_by: "person", tier: "polish", tier_set_by: "pass", refs: [], done: false, sessions: [] },
       ],
-      other_sessions: [{ short_id: "jx7zzz9", title: "", step_key: null, updated_at: NOW }],
+      other_sessions: [{ short_id: "jx7zzz9", title: "", step_key: null }],
       corrections: [{ _id: "c1", step_key: "s2", text: "The grader shipped already", status: "pending", created_at: NOW }],
       shipped_sessions: [],
     }, NOW);

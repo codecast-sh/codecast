@@ -110,7 +110,6 @@ export type PrioritySession = {
   short_id: string;
   title: string;
   step_key: string | null;
-  updated_at: number;
   /** The person moved it here: the pass never moves it. */
   set_by_person?: boolean;
 };
