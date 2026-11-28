@@ -61,9 +61,25 @@ await test("switch", "a warm conversation switch fetches no history and opens th
       // Two writes that change no key: each wakes every subscriber for nothing.
       storeWrites: 2,
       // The pane swaps its subtrees; nothing else on the page moves. Six rows
-      // of overscan each side (ConversationView) set how many it mounts.
-      domMutations: 21,
+      // of overscan each side (ConversationView) set how many it mounts. (The
+      // harness is Chrome, with field-sizing, so the composer's Safari height
+      // fallback writes nothing.)
+      domMutations: 19,
     });
+  }
+});
+
+// ct-102832: opening a conversation froze the page for 265 ms, 97 to 163 ms
+// of it forced layout inside the one React scheduler task that swapped the
+// transcript in. A layout read made while React commits (a layout effect, a
+// ref, a passive effect) runs in that task right after the DOM changed, so it
+// lays out the whole new transcript before the frame can paint. Reads from a
+// frame callback, timer or observer run outside it and are not counted here,
+// so this count does not follow wall time.
+await test("switch", "a warm conversation switch reads no layout while React commits it", async () => {
+  await setup("switch");
+  for (const r of await twice()) {
+    expect({ commitLayoutReads: r.counts.commitLayoutReads, sites: r.detail.commitLayoutReads }).toEqual({ commitLayoutReads: 0, sites: [] });
   }
 });
 

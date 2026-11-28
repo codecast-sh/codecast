@@ -32,6 +32,24 @@ const w = dom.window as any;
 const ROW = 50;
 const VIEWPORT = 800;
 let layoutReads: string[] = [];
+// The reads made synchronously inside React's commit: layout effects, ref
+// callbacks and passive effects. In a browser those run in the scheduler's
+// task (MessagePort.onmessage) right after React wrote the DOM, so each one
+// forces the page to lay out inside that task. Reads from a frame callback,
+// a timer or an observer land outside it.
+let commitLayoutReads: string[] = [];
+const COMMIT_FRAME = /\b(commitRoot|commitRootImpl|commitLayoutEffects|commitHookEffectListMount|commitAttachRef|flushPassiveEffects)\b/;
+const inReactCommit = () => {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = Infinity;
+  const stack = new Error().stack!;
+  Error.stackTraceLimit = limit;
+  return COMMIT_FRAME.test(stack);
+};
+const recordRead = (site: string) => {
+  layoutReads.push(site);
+  if (inReactCommit()) commitLayoutReads.push(site);
+};
 // Named by the first app frame, or the diff viewer's own (it measures outside the app).
 const readSite = (name: string) => `${name} ${new Error().stack!.split("\n").find((l) => (l.includes("/packages/web/") && !l.includes("/perf/") && !l.includes("/node_modules/")) || l.includes("/@pierre/diffs/"))?.trim().replace(/^at /, "").replace(/\/\S*\/node_modules\//, "") ?? "?"}`;
 const offsets = new WeakMap<Element, number>();
@@ -41,7 +59,7 @@ const isViewport = (el: Element) => el.hasAttribute("data-sv-feed") || el.hasAtt
 const heightOf = (el: Element) => ((el as HTMLElement).style?.height === "0px" ? 0 : isViewport(el) ? VIEWPORT : ROW);
 // A virtualized feed is as tall as its spacer says.
 const scrollHeightOf = (el: Element) => el.hasAttribute("data-sv-feed") ? Math.max(VIEWPORT, Number.parseFloat(el.querySelector<HTMLElement>('div[style*="position: relative"][style*="height"]')?.style.height || "0")) : heightOf(el);
-const geometry = (name: string, value: (el: HTMLElement) => number) => ({ get(this: HTMLElement) { layoutReads.push(readSite(name)); return value(this); }, configurable: true });
+const geometry = (name: string, value: (el: HTMLElement) => number) => ({ get(this: HTMLElement) { recordRead(readSite(name)); return value(this); }, configurable: true });
 Object.defineProperties(w.HTMLElement.prototype, {
   offsetHeight: geometry("offsetHeight", heightOf),
   offsetWidth: geometry("offsetWidth", () => 700),
@@ -52,7 +70,9 @@ Object.defineProperties(w.HTMLElement.prototype, {
   offsetTop: geometry("offsetTop", () => 0),
   offsetParent: { get: () => w.document.body, configurable: true },
   scrollTop: {
-    get(this: Element) { return offsets.get(this) ?? 0; },
+    // Counted only inside a commit (commitLayoutReads): scrolled offsets are
+    // read on every scroll event, and those totals predate this count.
+    get(this: Element) { if (inReactCommit()) commitLayoutReads.push(readSite("scrollTop")); return offsets.get(this) ?? 0; },
     set(this: HTMLElement, v: number) {
       const next = Math.max(0, Math.min(v, Math.max(0, scrollHeightOf(this) - heightOf(this))));
       if (next === (offsets.get(this) ?? 0)) return;
@@ -63,7 +83,7 @@ Object.defineProperties(w.HTMLElement.prototype, {
   },
 });
 w.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-  layoutReads.push(readSite("getBoundingClientRect"));
+  recordRead(readSite("getBoundingClientRect"));
   const h = heightOf(this);
   return { x: 0, y: 0, top: 0, left: 0, right: 700, bottom: h, width: 700, height: h, toJSON() {} };
 };
@@ -71,7 +91,7 @@ w.HTMLElement.prototype.scrollTo = function (this: HTMLElement, x: any, y?: numb
 w.HTMLElement.prototype.scrollIntoView = () => {};
 w.HTMLCanvasElement.prototype.getContext = () => ({ font: "", measureText: (t: string) => ({ width: t.length * 7 }) });
 const realComputedStyle = w.getComputedStyle.bind(w);
-const getComputedStyle = (el: Element, pseudo?: string) => { layoutReads.push(readSite("getComputedStyle")); return realComputedStyle(el, pseudo); };
+const getComputedStyle = (el: Element, pseudo?: string) => { recordRead(readSite("getComputedStyle")); return realComputedStyle(el, pseudo); };
 w.getComputedStyle = getComputedStyle;
 // Shadow roots made during a measured action are watched from the moment they
 // exist, so a viewer that draws (or redraws) inside one is counted.
@@ -122,6 +142,20 @@ class SizeObserver {
 }
 w.ResizeObserver = SizeObserver;
 w.IntersectionObserver = NoopObserver;
+// CSS.escape as the spec defines it (CSSOM serialize an identifier).
+function cssEscape(value: string): string {
+  const s = String(value);
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 0) out += "\uFFFD";
+    else if ((c >= 0x1 && c <= 0x1f) || c === 0x7f || (i === 0 && c >= 0x30 && c <= 0x39) || (i === 1 && c >= 0x30 && c <= 0x39 && s.charCodeAt(0) === 0x2d)) out += `\\${c.toString(16)} `;
+    else if (i === 0 && c === 0x2d && s.length === 1) out += "\\-";
+    else if (c >= 0x80 || c === 0x2d || c === 0x5f || (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a)) out += s[i];
+    else out += `\\${s[i]}`;
+  }
+  return out;
+}
 w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
 
 for (const [key, value] of Object.entries({
@@ -136,6 +170,9 @@ for (const [key, value] of Object.entries({
   cancelAnimationFrame: (id: any) => clearTimeout(id),
   requestIdleCallback: (cb: any) => setTimeout(() => cb({ didTimeout: false, timeRemaining: () => 50 }), 0),
   cancelIdleCallback: (id: any) => clearTimeout(id),
+  // Chrome's, where the report came from: the composer sizes itself with
+  // field-sizing, so its Safari fallback (a measure per keystroke) stays off.
+  CSS: { supports: (prop: string, value?: string) => prop === "field-sizing" && value === "content", escape: cssEscape },
   IS_REACT_ACT_ENVIRONMENT: true,
 })) Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
 (URL as any).createObjectURL ??= () => "blob:perf";
@@ -381,6 +418,7 @@ async function measure(action: () => Promise<void>): Promise<Report> {
   commitMs = [];
   rendered = new Map();
   layoutReads = [];
+  commitLayoutReads = [];
   convexAsked = { subscribe: [], query: [], mutation: [], action: [] };
   let storeWrites = 0;
   const storeKeys = new Set<string>();
@@ -403,13 +441,14 @@ async function measure(action: () => Promise<void>): Promise<Report> {
   mo.disconnect();
   unsub();
   const reads = layoutReads;
+  const inCommit = commitLayoutReads;
   return {
     counts: {
-      commits, storeWrites, domMutations: mutations, layoutReads: reads.length,
+      commits, storeWrites, domMutations: mutations, layoutReads: reads.length, commitLayoutReads: inCommit.length,
       convexSubscribes: convexAsked.subscribe.length, convexQueries: convexAsked.query.length,
       convexMutations: convexAsked.mutation.length, convexActions: convexAsked.action.length,
     },
-    detail: { renderMs: [renderMs.toFixed(2)], commitMs: commitMs.map((ms) => ms.toFixed(1)), layoutReads: [...new Set(reads)], layoutReadKinds: tally(reads.map((r) => r.split(" ")[0])), storeKeys: [...storeKeys], rendered: [...rendered].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), ...convexAsked },
+    detail: { renderMs: [renderMs.toFixed(2)], commitMs: commitMs.map((ms) => ms.toFixed(1)), layoutReads: [...new Set(reads)], layoutReadKinds: tally(reads.map((r) => r.split(" ")[0])), commitLayoutReads: tally(inCommit), storeKeys: [...storeKeys], rendered: [...rendered].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), ...convexAsked },
   };
 }
 
