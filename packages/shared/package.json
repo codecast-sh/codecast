@@ -104,6 +104,13 @@
     "./contracts/deploys": "./contracts/deploys.ts",
     "./contracts/deployTargets": "./contracts/deployTargets.ts",
     "./contracts/ciVerdict": "./contracts/ciVerdict.ts",
+    "./contracts/ciWorkflow": "./contracts/ciWorkflow.ts",
+    "./contracts/ciConfig": "./contracts/ciConfig.ts",
+    "./contracts/ciPlan": "./contracts/ciPlan.ts",
+<<<<<<< packages/shared/package.json
+=======
+    "./contracts/ciQueue": "./contracts/ciQueue.ts",
+>>>>>>> .codecast/worktrees/session-60i0mo/packages/shared/package.json
     "./contracts/deployReach": "./contracts/deployReach.ts",
     "./contracts/ciFailures": "./contracts/ciFailures.ts",
     "./contracts/stationOutcome": "./contracts/stationOutcome.ts",
