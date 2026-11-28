@@ -21,7 +21,10 @@ import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SENDS_CAP, LOOSE_SESSI
  * messages, HISTORY_CONVERSATION_CAP sessions): the viewer's own takes at most
  * half when there are teammates' lanes, all of it when not; the teammates
  * split the rest. When a person's share runs out, every visible lane of theirs
- * (and the viewer's unassigned) says `truncated`.
+ * (and the viewer's unassigned) says `truncated`. Each priority lane names its
+ * workspace and the unassigned lane is split by workspace too, so one answer
+ * over every workspace serves a per-workspace view (the web's "Where your
+ * messages went") without a read per workspace.
  */
 export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: number; workspace?: string; tz_offset_minutes?: number }): Promise<PriorityHistory> {
   const days = Math.min(MAX_HISTORY_DAYS, Math.max(1, Math.floor(args.days ?? 15)));
@@ -86,6 +89,7 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
   const half = byOwner.size ? 2 : 1;
   /** Today's unassigned sessions, by conversation; typed newest first, so the first send seen is the session's last. */
   const loose = new Map<string, PriorityLooseSession>();
+  const unassignedBy: Record<string, number[]> = {};
   const mine = await typedBy(viewer, { sends: HISTORY_SENDS_CAP / half, convs: HISTORY_CONVERSATION_CAP / half });
   for (const { send, day, conv } of mine.typed) {
     if (conv.priority_id) {
@@ -97,6 +101,7 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
     if (!r.held.has(key) || (args.workspace && key !== args.workspace)) continue;
     if (!(await featureOn(key))) continue;
     laneFor("unassigned", null, null).counts[day]++;
+    (unassignedBy[key] ??= new Array(days).fill(0))[day]++;
     if (day !== days - 1) continue;
     const cid = String(conv._id);
     const had = loose.get(cid);
@@ -139,12 +144,14 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
       short_id: p?.short_id ?? null,
       title: p?.title ?? "Unassigned",
       status: p?.status ?? null,
+      ...(p ? { workspace: p.workspace } : {}),
       counts,
       total: counts.reduce((a, b) => a + b, 0),
       ...(owner !== null ? { owner } : {}),
       ...(truncated ? { truncated: true } : {}),
     })),
     sessions,
+    unassigned_by_workspace: unassignedBy,
     unassigned_today: [...loose.values()].sort((a, b) => b.last_active_at - a.last_active_at).slice(0, LOOSE_SESSIONS),
   };
 }

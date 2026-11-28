@@ -1,6 +1,7 @@
-// "Where your messages went" mounted in jsdom with fixed answers per workspace:
-// one row per workspace with messages, busiest first, its total by the name,
-// each day a stack of 1–3, 4+ and no priority, and a segment's hover card.
+// "Where your messages went" mounted in jsdom with the page's one history
+// answer over every workspace: one row per workspace with messages, busiest
+// first, its total by the name, each day a stack of 1–3, 4+ and no priority,
+// and a segment's hover card. It asks the server for nothing itself.
 // Run: cd packages/web && bun test --isolate components/priorities/MessagesByWorkspace.mount.test.tsx
 import { afterAll, expect, mock, test } from "bun:test";
 import type { PriorityHistory, PriorityHistoryLane } from "@codecast/shared/contracts/priorities";
@@ -16,34 +17,28 @@ const SILENT = fixtureId("silentteam");
 const DARK = fixtureId("darkteam");
 const DAYS = ["2026-11-24", "2026-11-25", "2026-11-26"];
 
-const lane = (short_id: string | null, counts: number[], owner?: string): PriorityHistoryLane => ({
-  key: short_id ?? "unassigned", short_id, title: short_id ?? "Unassigned", status: short_id ? "active" : null, counts, total: counts.reduce((a, b) => a + b, 0), ...(owner ? { owner } : {}),
+const lane = (short_id: string, workspace: string, counts: number[], owner?: string): PriorityHistoryLane => ({
+  key: short_id, short_id, title: short_id, status: "active", workspace, counts, total: counts.reduce((a, b) => a + b, 0), ...(owner ? { owner } : {}),
 });
-const HISTORY: Record<string, PriorityHistory> = {
-  [`team:${BUSY}`]: { days: DAYS, lanes: [lane("pri-1", [2, 0, 6]), lane("pri-5", [0, 0, 2]), lane(null, [0, 0, 2]), lane("pri-9", [9, 9, 9], "Sam")] },
-  [`team:${QUIET}`]: { days: DAYS, lanes: [lane(null, [1, 0, 0])] },
-  [`team:${SILENT}`]: { days: DAYS, lanes: [] },
-  // Priorities off there: its typing is never read.
-  [`team:${DARK}`]: { days: DAYS, lanes: [lane(null, [50, 50, 50])] },
+const unassigned = (counts: number[]): PriorityHistoryLane => ({ key: "unassigned", short_id: null, title: "Unassigned", status: null, counts, total: counts.reduce((a, b) => a + b, 0) });
+/** One answer over every workspace, as the page holds it: each priority lane names its workspace, the unassigned lane is split by workspace. */
+const HISTORY: PriorityHistory = {
+  days: DAYS,
+  lanes: [lane("pri-1", `team:${BUSY}`, [2, 0, 6]), lane("pri-5", `team:${BUSY}`, [0, 0, 2]), lane("pri-9", `team:${BUSY}`, [9, 9, 9], "Sam"), unassigned([1, 0, 2])],
+  // Dark Co has Priorities off: its typing is never drawn.
+  unassigned_by_workspace: { [`team:${BUSY}`]: [0, 0, 2], [`team:${QUIET}`]: [1, 0, 0], [`team:${DARK}`]: [50, 50, 50] },
 };
-/** What each render asked the server for, by function and workspace. */
+/** What a render asked the server for: nothing, the page holds the answer. */
 const asked: string[] = [];
 
 const { getFunctionName } = await import("convex/server");
 const convexReact = { ...(await import("convex/react")) };
 afterAll(() => mock.module("convex/react", () => convexReact));
+const record = (q: unknown) => { asked.push(getFunctionName(q as any)); return undefined; };
 mock.module("convex/react", () => ({
   ...convexReact,
-  useQueries: (queries: Record<string, { query: unknown; args: { workspace: string } }>) =>
-    Object.fromEntries(Object.entries(queries).map(([key, q]) => {
-      const name = getFunctionName(q.query as any);
-      asked.push(`${name}${q.args?.workspace ? ` ${q.args.workspace}` : ""}`);
-      // The ranks come from the store (seeded below), not this answer.
-      if (name !== "priorities:history") return [key, undefined];
-      // The personal workspace's reads fail: it draws as no messages.
-      if (q.args.workspace.startsWith("user:")) return [key, new Error(`Could not find public function for '${name}'`)];
-      return [key, HISTORY[q.args.workspace]];
-    })),
+  useQuery: record,
+  useQueries: (queries: Record<string, { query: unknown }>) => Object.fromEntries(Object.entries(queries).map(([key, q]) => [key, record(q.query)])),
 }));
 
 const React = await import("react");
@@ -65,15 +60,12 @@ function seed(teams: { _id: string; name: string; features?: Record<string, bool
 
 test("one row per workspace with messages, busiest first, each day stacked 1–3 / 4+ / none, teammates' typing left out", async () => {
   seed([{ _id: QUIET, name: "Quiet Co", features: ON }, { _id: BUSY, name: "Busy Co", features: ON }, { _id: SILENT, name: "Silent Co", features: ON }, { _id: DARK, name: "Dark Co" }]);
-  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} />);
+  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={HISTORY} />);
   try {
     const rows = [...page.container.querySelectorAll("[data-workspace]")];
     expect(rows.map((r) => r.getAttribute("data-workspace"))).toEqual([`team:${BUSY}`, `team:${QUIET}`]);
-    // One history read per workspace with Priorities on (the personal one borrows it from the viewer's teams, as the
-    // server does), none for Dark Co, and no list read: the ranks are the store's.
-    expect([...new Set(asked.filter((a) => a.startsWith("priorities:")))].sort()).toEqual([
-      `priorities:history team:${BUSY}`, `priorities:history team:${QUIET}`, `priorities:history team:${SILENT}`, `priorities:history user:${VIEWER}`,
-    ].sort());
+    // No read of its own: the history is the page's, the ranks the store's.
+    expect(asked.filter((a) => a.startsWith("priorities:"))).toEqual([]);
     // Ranks come from the store; the sync host feeds them (DashboardLayout HostFeeders, useSyncPriorityRanks).
     expect(rows.map((r) => r.querySelector("[data-workspace-total]")!.textContent)).toEqual(["12", "1"]);
     const busyDays = [...rows[0].querySelectorAll("[data-day]")];
@@ -92,7 +84,7 @@ test("one row per workspace with messages, busiest first, each day stacked 1–3
 
 test("hovering a segment shows its tier, workspace, date and shares", async () => {
   seed([{ _id: QUIET, name: "Quiet Co", features: ON }, { _id: BUSY, name: "Busy Co", features: ON }]);
-  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} />);
+  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={HISTORY} />);
   try {
     const top = page.container.querySelector(`[data-workspace="team:${BUSY}"]`)!.querySelectorAll("[data-day]")[2].querySelector('[data-tier="top"]')!;
     await act(async () => { top.parentElement!.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true })); });
@@ -112,7 +104,7 @@ test("hovering a segment shows its tier, workspace, date and shares", async () =
 
 test("a tap on a segment (focus, as a touch screen gives it) opens the same card; the segment is no Tab stop", async () => {
   seed([{ _id: QUIET, name: "Quiet Co", features: ON }, { _id: BUSY, name: "Busy Co", features: ON }]);
-  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} />);
+  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={HISTORY} />);
   try {
     const rest = page.container.querySelector(`[data-workspace="team:${BUSY}"]`)!.querySelectorAll("[data-day]")[2].querySelector('[data-tier="rest"]') as HTMLElement;
     expect(rest.getAttribute("tabindex")).toBe("-1");
@@ -124,9 +116,19 @@ test("a tap on a segment (focus, as a touch screen gives it) opens the same card
   }
 }, 30_000);
 
+test("renders nothing until the page's history answers", async () => {
+  seed([{ _id: BUSY, name: "Busy Co", features: ON }]);
+  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={undefined} />);
+  try {
+    expect(page.container.innerHTML).toBe("");
+  } finally {
+    await page.unmount();
+  }
+}, 30_000);
+
 test("renders nothing when no workspace has messages, or none has Priorities on", async () => {
   seed([{ _id: SILENT, name: "Silent Co", features: ON }, { _id: DARK, name: "Dark Co" }]);
-  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} />);
+  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={HISTORY} />);
   try {
     expect(page.container.innerHTML).toBe("");
   } finally {

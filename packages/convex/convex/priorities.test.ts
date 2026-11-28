@@ -424,6 +424,26 @@ describe("reads", () => {
     expect([await unassigned(`team:${acme}`), await unassigned(`user:${ada}`)]).toEqual([0, 1]);
   });
 
+  test("one history over every workspace splits as each workspace's own answer does: lanes name their workspace, unassigned is split by workspace", async () => {
+    const { t, as, ada, acme, c2 } = await world();
+    const check = async () => {
+      const all = await as(ada).query(pri.history, { days: 15 });
+      for (const workspace of [`team:${acme}`, `user:${ada}`]) {
+        const one = await as(ada).query(pri.history, { days: 15, workspace });
+        const own = (lanes: any[]) => lanes.filter((l) => l.short_id && l.owner === undefined).map((l) => [l.short_id, l.counts]);
+        expect(own(all.lanes.filter((l: any) => l.workspace === workspace))).toEqual(own(one.lanes));
+        expect(all.unassigned_by_workspace[workspace] ?? null).toEqual(one.lanes.find((l: any) => l.key === "unassigned")?.counts ?? null);
+      }
+      return all;
+    };
+    const all = await check();
+    expect(all.lanes.find((l: any) => l.short_id === "pri-1").workspace).toBe(`team:${acme}`);
+    expect(Object.keys(all.unassigned_by_workspace)).toEqual([`team:${acme}`]);
+    // Locked private, the unassigned session counts in the personal workspace.
+    await t.run(async (ctx) => ctx.db.patch(c2, { is_private: true, team_visibility: "private" }));
+    expect(Object.keys((await check()).unassigned_by_workspace)).toEqual([`user:${ada}`]);
+  });
+
   test("a workflow's run log counts in its team's workspace but is never listed to a teammate", () => {
     const conv = { user_id: "u1", team_id: "t1", is_private: false, team_visibility: "full", started_at: NOW } as any;
     const log = { ...conv, is_workflow_primary: true, workflow_run_id: "w1" };
