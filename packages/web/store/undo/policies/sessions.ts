@@ -101,6 +101,29 @@ function spellUnclose(cells: CellChange[], ctx?: UndoCtx): CellChange[] {
 const CLOSE: Partial<UndoSpec> = { ...HIDE, spell: spellUnclose };
 const KILL_NOTE = "(agent stays stopped on undo)";
 
+// The rows a close set aside rather than stopped (store closeInDraft): stashed
+// by the close itself, read off the state after it.
+const setAsideBy = (ctx: UndoCtx, ids: string[]) =>
+  ids.filter((id) => {
+    const after = ctx.after?.sessions?.[id] ?? ctx.after?.conversations?.[id];
+    const before = ctx.before?.sessions?.[id] ?? ctx.before?.conversations?.[id];
+    return !!after?.inbox_stashed_at && !before?.inbox_stashed_at;
+  });
+
+// A close's receipt: "Closed" when it stopped the agents, and it names a
+// set-aside as one, since its agent goes on running under Stashed.
+function closeLabel(ctx: UndoCtx, ids: string[]): string {
+  const aside = setAsideBy(ctx, ids).length;
+  if (ids.length === 1) {
+    const title = sessionTitle(ctx.before, ids[0]!);
+    return aside ? `Stashed ${title} (its agent is still running)` : `Closed ${title}`;
+  }
+  const closed = `Closed ${counted(ids.length, "session")}`;
+  if (aside === 0) return closed;
+  if (aside === ids.length) return `Stashed ${counted(ids.length, "session")} (their agents are still running)`;
+  return `${closed} (${aside} stashed, still running)`;
+}
+
 // patchConversation's gesture callers (the /sessions page) write the triage
 // stamps directly; name the gesture the fields describe.
 function patchVerb(ctx: UndoCtx): string {
@@ -211,17 +234,11 @@ export const SESSIONS_UNDO_POLICY: UndoPolicy = {
   },
   // A close sets a running session aside and hides the rest; it stamps no
   // retirement marker (no inbox_killed_at), so its undo is a plain un-hide.
-  // Nothing was canceled, so the label needs no note.
-  closeSession: onSession("Closed", CLOSE),
-  closeSessions: {
-    spec: {
-      label: (ctx) => {
-        const ids = (ctx.args[0] ?? []) as string[];
-        return ids.length === 1 ? `Closed ${sessionTitle(ctx.before, ids[0]!)}` : `Closed ${counted(ids.length, "session")}`;
-      },
-      ...CLOSE,
-    },
-  },
+  // Nothing was canceled, so a plain close needs no note. A set-aside does:
+  // the receipt is the only thing at the press that says the row went to
+  // Stashed and its agent is still running (ct-103220).
+  closeSession: { spec: { label: (ctx) => closeLabel(ctx, [ctx.args[0] as string]), ...CLOSE } },
+  closeSessions: { spec: { label: (ctx) => closeLabel(ctx, (ctx.args[0] ?? []) as string[]), ...CLOSE } },
   // assignSessionToBucket and switchProject are classified in work.ts, beside
   // the bucketAssignments writer and the other conversation inverses.
   reopenDecision: {

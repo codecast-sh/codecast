@@ -258,7 +258,7 @@ describe("closeSessions", () => {
 
   test("one undo entry, labeled Closed, puts every row back", async () => {
     await animatedCloseSessions([IDLE, BUSY]);
-    expect(getUndoHistory().items.map((i) => i.label)).toEqual(["Closed 2 sessions"]);
+    expect(getUndoHistory().items.map((i) => i.label)).toEqual(["Closed 2 sessions (1 stashed, still running)"]);
     expect(performUndo()).toBe(true);
     expect(get(IDLE).inbox_dismissed_at ?? null).toBeNull();
     expect(get(BUSY).inbox_stashed_at ?? null).toBeNull();
