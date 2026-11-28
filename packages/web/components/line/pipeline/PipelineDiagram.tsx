@@ -7,7 +7,7 @@
 // story in a drawer. The list page's card draws the same tracks, small
 // (PipelineStrip). The model is lib/line/pipelineModel.ts and
 // lib/line/pipelineView.ts; this only draws.
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ShareControl } from "../../ShareControl";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
@@ -36,7 +36,8 @@ const LANE_WORDS: Record<LaneName, { title: string; does: string }> = {
 const AVATAR = ["orange", "blue", "violet", "green", "magenta", "cyan", "yellow"] as const;
 const avatarOf = (key: string) => AVATAR[[...key].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % AVATAR.length];
 
-export const PipelineDiagram = memo(function PipelineDiagram({ model, pipeline, teamId, compact = false }: { model: PipelineModel; pipeline: Pipeline; teamId: string | null; compact?: boolean }) {
+/** `strip`: the Flows figures, drawn under the page's title. */
+export const PipelineDiagram = memo(function PipelineDiagram({ model, pipeline, teamId, compact = false, strip = null }: { model: PipelineModel; pipeline: Pipeline; teamId: string | null; compact?: boolean; strip?: ReactNode }) {
   const [open, setOpen] = useState<Open>(null);
   const where = useEditWhere(compact ? null : pipeline);
   const now = useCoarseNow(60_000);
@@ -77,6 +78,7 @@ export const PipelineDiagram = memo(function PipelineDiagram({ model, pipeline, 
           <ShareControl label="pipeline" path={pipelineHref(model.repository)} />
         </span>
       </header>
+      {strip}
       <div className="pv-stats">
         {tiles.map((t) => {
           const inner = <><span className="pv-stat-v">{t.value}{t.small ? <small>{t.small}</small> : null}</span><span className="pv-stat-l">{t.label}</span></>;

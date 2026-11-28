@@ -25,6 +25,8 @@ const at = (search: string) => pipelineStageOf(readLineSelection(new URLSearchPa
 describe("the pipeline nav", () => {
   test("Decisions heads it; the rail holds the stages work moves through", () => {
     expect(PIPELINE_LABELS.decisions).toBe("Decisions");
+    // The running flows are Runs, so Flows never nests inside Flows.
+    expect(PIPELINE_LABELS.flows).toBe("Runs");
     expect(PIPELINE_RAIL).toEqual(["signals", "problems", "flows", "shipped"]);
   });
 

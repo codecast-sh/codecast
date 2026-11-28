@@ -80,7 +80,7 @@ export function DecisionList({ title, page, state, rows, tabs = ["mine", "team",
       case "owner": return value === "none" ? "Unassigned" : owners.get(value)?.label ?? (value.startsWith("role:") ? "A role" : "Someone");
       case "area": return areaName(value);
       case "kind": return DECISION_KIND_LABEL[value as keyof typeof DECISION_KIND_LABEL] ?? value;
-      case "source": return value === SESSION_SOURCE ? "Sessions" : value === FLOW_SOURCE ? "Every flow" : value;
+      case "source": return value === SESSION_SOURCE ? "Sessions" : value === FLOW_SOURCE ? "Flows" : value;
       case "category": return categoryLabel(value);
     }
   }, [owners, areaName]);

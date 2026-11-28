@@ -13,7 +13,7 @@
 
 import { NewSessionButton } from "../inbox/NewSessionButton";
 import { Fragment, type ComponentProps, type ReactNode } from "react";
-import { NavSection, RailHeading } from "./navPrimitives";
+import { NavSection, RailHeading, type SectionRowSpec } from "./navPrimitives";
 import type { NavSectionList } from "./SidebarNav";
 import { RailIcon } from "./RailIcon";
 import { NewMark, RailButtonRow } from "./modernRailParts";
@@ -45,6 +45,7 @@ export function ModernNavView({
   daily = false,
   onMore,
   workspaceHeader,
+  flowsSections,
 }: {
   isNarrow: boolean;
   /** The Work window draws the Work group alone. */
@@ -74,6 +75,8 @@ export function ModernNavView({
   onMore?: () => void;
   /** The workspace switcher, the header of everything under it. */
   workspaceHeader?: ReactNode;
+  /** The Flows sections, nested under the Flows row while a Flows page is open (flowsRows.tsx). */
+  flowsSections?: SectionRowSpec[];
 }) {
   const activeRow = activeId ? navRow(activeId) : null;
   // More is lit while the page you are on lives behind it.
@@ -93,8 +96,9 @@ export function ModernNavView({
         onMobileClose={onMobileClose}
         popped={row.group === "work" ? "work" : undefined}
         badge={on === "offer" ? <NewMark /> : row.id === "org" ? orgBadge : row.id === "ops" ? opsBadge : undefined}
-        // Tasks drills into its saved views; Docs lists its own.
-        items={list && !list.onDrill ? list.items : undefined}
+        // Tasks drills into its saved views; Docs lists its own; inside Flows its sections open under it, as Chat's rooms do.
+        items={row.id === "flows" ? flowsSections : list && !list.onDrill ? list.items : undefined}
+        alwaysOpen={row.id === "flows" || undefined}
         expanded={list?.expanded}
         onToggle={list?.onToggle}
         onDrill={list?.onDrill}

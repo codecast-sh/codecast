@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { PALETTE_ORG, PALETTE_TAIL_MORE, PALETTE_TAIL_SEARCH, paletteActions, palettePageValue, paletteActionForKey, paletteDigitIndex, paletteItemScore, paletteObjectPath, paletteValue, type PaletteTargetType } from "../paletteActions";
+import { PALETTE_ORG, PALETTE_TAIL_MORE, PALETTE_TAIL_SEARCH, paletteActions, palettePageValue, paletteActionForKey, paletteDigitIndex, paletteItemScore, paletteNamedValue, paletteObjectPath, paletteValue, type PaletteTargetType } from "../paletteActions";
 import { resolvePaletteTarget } from "../paletteTarget";
 import { palettePages } from "../navPages";
 import { paletteSearchValue } from "../paletteRowValues";
@@ -228,6 +228,26 @@ describe("palette item ranking", () => {
     const old = paletteItemScore(paletteSearchValue({ conversationId: "c2", title: "Zen mode UI polish", matches: [] }), q);
     expect(fresh).toBe(old);
     expect(paletteItemScore("__recent__ the zen mode toggle|||r1", q)).toBe(paletteItemScore("__recent__ Zen mode header|||r2", q));
+  });
+
+  test("an object named exactly by the query ranks above every session, # and @ aside", () => {
+    const channel = `${paletteNamedValue("__chat__", "core")}|||ch1`;
+    const session = "__recent__ One-way call audio bug|||c1";
+    const titled = "__recent__ core|||c2";
+    for (const q of ["core", "#core", "Core"]) {
+      expect(paletteItemScore(channel, q)).toBeGreaterThan(paletteItemScore(session, q));
+      expect(paletteItemScore(channel, q)).toBeGreaterThan(paletteItemScore(titled, q));
+    }
+    // A doc named exactly beats a project or goal whose name only starts with the query.
+    const doc = `${paletteNamedValue("__entity__", "Pricing", "note")}|||d1`;
+    const project = `${paletteNamedValue(PALETTE_ORG, "Pricing page rework")}|||p1`;
+    expect(paletteItemScore(doc, "pricing")).toBeGreaterThan(paletteItemScore(project, "pricing"));
+    // A role answers to its handle in full.
+    const role = `${paletteNamedValue(PALETTE_ORG, ["Engineering lead", "@eng"], "rl-3")}|||r1`;
+    expect(paletteItemScore(role, "@eng")).toBeGreaterThan(paletteItemScore(`${paletteNamedValue(PALETTE_ORG, "Engineering")}|||p2`, "@eng"));
+    // The keywords after the name are not the name, and a named command still leads.
+    expect(paletteItemScore(doc, "pricing note")).toBeLessThan(paletteItemScore(channel, "core"));
+    expect(paletteItemScore(paletteValue("Core settings", "prefs"), "core")).toBeGreaterThan(paletteItemScore(channel, "core"));
   });
 
   test("a row that creates from the typed query loses to a real match", () => {
