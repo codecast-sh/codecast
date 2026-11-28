@@ -233,8 +233,12 @@ test("sorts: each orders within its group, drag only under rank, rank numbers un
     const before = new Map(["pri-1", "pri-2", "pri-3", "pri-5"].map((id) => [id, block(c, id)]));
     await openMenu(c, "[data-sort-picker]");
     expect([...document.querySelectorAll("[data-sort-option]")].map((o) => o.textContent)).toEqual(["Rank", "Recent activity", "Needs you first", "Most open critical", "Newest"]);
+    expect(c.querySelector("[data-sort-picker] [data-off-default]")).toBeNull();
     await press(document.querySelector('[data-sort-option="recent"]')!);
     expect(c.querySelector("[data-sort-picker]")!.textContent).toBe("Sort: Recent activity");
+    // Off its default the field is filled, with a dot shown only where it folds to an icon (under 760px).
+    expect(c.querySelector("[data-sort-picker]")!.className).toContain("bg-sol-text/[0.08]");
+    expect(c.querySelector("[data-sort-picker] [data-off-default]")!.className).toContain("hidden [@container(max-width:759px)]:block");
     expect(params()).toEqual({ sort: "recent" });
     expect(order(c)).toEqual(["pri-2", "pri-1", "pri-5", "pri-3"]);
     expect(c.querySelector("[data-rank-handle]")).toBeNull();
@@ -245,6 +249,8 @@ test("sorts: each orders within its group, drag only under rank, rank numbers un
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
     expect(c.querySelector('[data-rank-handle="pri-1"]')).not.toBeNull();
     expect(params()).toEqual({});
+    expect(c.querySelector("[data-sort-picker] [data-off-default]")).toBeNull();
+    expect(c.querySelector("[data-sort-picker]")!.className).not.toContain("bg-sol-text/[0.08]");
   } finally {
     await p.unmount();
   }
@@ -304,6 +310,18 @@ test("phone: chips and pills share one sideways scroller, Clear all pinned after
     expect(scroller.nextElementSibling!.hasAttribute("data-clear-filters")).toBe(true);
     for (const sel of ["[data-sort-picker]", "[data-group-by-picker]", "[data-compact-toggle]"]) expect(c.querySelector(sel)!.textContent).toBe("");
     expect(c.querySelector("[data-filter-menu]")!.textContent).toBe("1");
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
+test("phone: a Sort off its default is filled and carries a dot; the default Group by carries none", async () => {
+  const p = await page("/priorities?sort=recent", { layout: "phone" });
+  const c = p.container;
+  try {
+    expect(c.querySelector("[data-sort-picker]")!.className).toContain("bg-sol-text/[0.08]");
+    expect(c.querySelector("[data-sort-picker] [data-off-default]")!.className).not.toContain("hidden");
+    expect(c.querySelector("[data-group-by-picker] [data-off-default]")).toBeNull();
   } finally {
     await p.unmount();
   }

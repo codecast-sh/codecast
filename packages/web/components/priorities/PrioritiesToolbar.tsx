@@ -5,16 +5,17 @@
 // turned off; they are the workspace facet), a pill per filter that is on,
 // and Clear all. Wide lists wrap row two; the phone scrolls chips and pills
 // sideways under an edge fade, Clear all pinned after them, and draws Sort,
-// Group by and Compact as their icons, as a wide list under 760px does.
+// Group by and Compact as their icons, as a wide list under 760px does; a
+// Sort or Group by off its default is filled, with a dot while it is an icon.
 // The filters ride the address (hooks/usePriorities usePriorityFiltersState);
 // Group by and Compact ride clientState.ui.priorities_view.
 import { memo, useCallback, useRef, useState, type ReactNode } from "react";
 import { ArrowUpDown, Check, ChevronDown, EyeOff, Filter, Layers, Rows3, Search, SquarePen, User, X } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { workspaceMarkOf } from "../../store/priorityOrder";
-import { GROUP_BY_LABEL, type GroupBy, type PageControls } from "../../lib/prioritySections";
+import { DEFAULT_GROUP_BY, GROUP_BY_LABEL, type GroupBy, type PageControls } from "../../lib/prioritySections";
 import {
-  MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, hasFilters,
+  DEFAULT_SORT, MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, hasFilters,
   type FacetCounts, type FilterPerson, type MilestoneFacet, type PriorityFilters, type PrioritySort,
 } from "../../lib/priorityFilters";
 import { CLEAR_ALL_FILTERS, type PrioritiesViewPrefs, type PriorityFiltersPatch, type PriorityFiltersState, type usePrioritiesView } from "../../hooks/usePriorities";
@@ -311,6 +312,14 @@ const fieldButton = (phone: boolean) => cn(
   phone ? "relative size-11 justify-center modern:size-11" : cn("h-7 px-1.5", TOUCH_AREA),
 );
 
+/** A field off its default (Sort, Group by), filled as Compact is when on. */
+const OFF_DEFAULT = "bg-sol-text/[0.08] text-sol-text modern:bg-sol-text/[0.08]";
+
+/** The field's dot where it is an icon alone (the phone, a wide list under 760px): its label says it otherwise. */
+function OffDefaultDot({ phone }: { phone: boolean }) {
+  return <span data-off-default aria-hidden className={cn("absolute right-0.5 top-0.5 size-1.5 rounded-full bg-sol-cyan ring-1 ring-sol-bg", !phone && "hidden [@container(max-width:759px)]:block")} />;
+}
+
 const OPTION = "gap-2 text-xs [@media(pointer:coarse)]:min-h-11";
 const SECTION_LABEL = "text-mark uppercase tracking-wide text-sol-text-dim";
 
@@ -420,10 +429,11 @@ function SortPicker({ value, onChange, phone }: { value: PrioritySort; onChange:
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
-        <button type="button" data-sort-picker aria-label={`Sorted by ${SORT_LABEL[value].toLowerCase()}`} className={fieldButton(phone)}>
+        <button type="button" data-sort-picker aria-label={`Sorted by ${SORT_LABEL[value].toLowerCase()}`} className={cn(fieldButton(phone), value !== DEFAULT_SORT && OFF_DEFAULT)}>
           <ArrowUpDown className="size-3.5 shrink-0" aria-hidden />
           {!phone && <span className={FOLD}>Sort: {SORT_LABEL[value]}</span>}
           <ChevronDown className="size-2.5 shrink-0 opacity-60" aria-hidden />
+          {value !== DEFAULT_SORT && <OffDefaultDot phone={phone} />}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-48">
@@ -445,10 +455,11 @@ function GroupByPicker({ value, options, onChange, phone }: { value: GroupBy; op
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
-        <button type="button" data-group-by-picker aria-label={`Grouped by ${GROUP_BY_LABEL[value].toLowerCase()}`} className={fieldButton(phone)}>
+        <button type="button" data-group-by-picker aria-label={`Grouped by ${GROUP_BY_LABEL[value].toLowerCase()}`} className={cn(fieldButton(phone), value !== DEFAULT_GROUP_BY && OFF_DEFAULT)}>
           <Layers className="size-3.5 shrink-0" aria-hidden />
           {!phone && <span className={FOLD}>{GROUP_BY_LABEL[value]}</span>}
           <ChevronDown className="size-2.5 shrink-0 opacity-60" aria-hidden />
+          {value !== DEFAULT_GROUP_BY && <OffDefaultDot phone={phone} />}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-48">
