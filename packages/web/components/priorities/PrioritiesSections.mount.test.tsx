@@ -289,8 +289,15 @@ test("on a phone, Group by is a 44px square in every style; the first section si
   }
 }, 60_000);
 
-test("the chips' edge fades follow the scroll: none while every chip fits", async () => {
-  const page = await mount(view({ rows: ROWS }));
+test("on the phone the chips scroll, their edge fades following the scroll: none while every chip fits; a wide list wraps them", async () => {
+  const wide = await mount(view({ rows: ROWS }));
+  try {
+    expect(wide.container.querySelector("[data-workspace-chips]")).toBeNull();
+    expect(wide.container.querySelector("[data-filter-row]")!.className).toContain("flex-wrap");
+  } finally {
+    await wide.unmount();
+  }
+  const page = await mount(view({ rows: ROWS, layout: "phone" }));
   try {
     const chips = page.container.querySelector("[data-workspace-chips]") as HTMLElement;
     // jsdom lays nothing out: the row reads as fitting, so neither edge fades.

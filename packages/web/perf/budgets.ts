@@ -244,13 +244,15 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       // One flat list (was 11,481: a section, a group and a list per group).
       // "Where your messages went" draws each workspace's own lanes and its
       // share of unassigned typing (was every lane in every workspace, 11,454).
-      domNodes: 11506,
+      // The search box, Filter and Sort add 20 (was 11,506).
+      domNodes: 11526,
       // Radix roots mounted: the 66 day parts of "Where your messages went"
-      // and the toolbar's two (Group by is one). Every strip shares one day card (parts
+      // and the toolbar's four (Filter, Sort and Group by are three; was two
+      // before Filter and Sort). Every strip shares one day card (parts
       // DayCardHost) and each ⋯, its Correct… and the strip's tap card mount
       // theirs when first used (was 1,758 Poppers: 1,120 day cards, 241
       // menus, 240 Correct… popovers, 116 strip cards).
-      radix: { Popper: 68, HoverCard: 66, DropdownMenu: 1 },
+      radix: { Popper: 70, HoverCard: 66, DropdownMenu: 3 },
     });
   }
 });
@@ -261,7 +263,8 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
     expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
       // The pref write (clientState.ui.priorities_view).
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
-      priorities: 80, domNodes: 8400,
+      // Clear all joins the toolbar while a workspace is hidden (was 8,400 before the filter bar).
+      priorities: 80, domNodes: 8421,
       // The 80 rows still shown keep every prop (was 80 renders: the link
       // lookups changed whenever the set of shown sessions did). The list
       // renders for the pref write and again for the address (the hidden
@@ -277,7 +280,7 @@ await test("priorities-groupby", "switching Group by to person moves every prior
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
-      priorities: 112, domNodes: 11537,
+      priorities: 112, domNodes: 11557,
       // The sections are one flat keyed list (PrioritySections), so each
       // block keeps its identity and only moves; only headings mount (was
       // 112 PriorityBlock, 299 MilestoneRow and 112 DayStrip mounts).
@@ -292,7 +295,7 @@ await test("priorities-compact", "Compact folds every priority's milestones in o
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "domMutations", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
       storeWrites: 1, keys: ["clientState"], domMutations: 340,
-      priorities: 112, domNodes: 5507,
+      priorities: 112, domNodes: 5527,
       // Every block's shape changes; its strip is memoized and keeps (was 112).
       rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 0, DayStrip: 0 },
     });

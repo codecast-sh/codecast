@@ -100,6 +100,9 @@ export type PriorityFiltersState = {
   set: (patch: PriorityFiltersPatch) => void;
 };
 
+/** Every facet cleared and every workspace shown; the sort stays. */
+export const CLEAR_ALL_FILTERS: PriorityFiltersPatch = { ...DEFAULT_FILTERS, hidden: [] };
+
 const NO_FILTERS: PriorityFiltersState = { filters: DEFAULT_FILTERS, text: "", sort: DEFAULT_SORT, hidden: NO_HIDDEN, set: () => {} };
 const PriorityFiltersContext = createContext<PriorityFiltersState | null>(null);
 /** Provided by the list (components/priorities/PrioritiesPage PrioritiesView) to everything under it. */

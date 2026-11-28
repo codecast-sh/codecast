@@ -11,6 +11,7 @@ import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { pastBadge, priorityHref, rankProvenance, type PriorityRow } from "../../lib/priorities";
 import type { ListLayout, MilestoneModel, PriorityModel } from "../../lib/priorityList";
+import type { MilestoneFacet } from "../../lib/priorityFilters";
 import { TOUCH_AREA, milestonesByState } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { useMountEffect } from "../../hooks/useMountEffect";
@@ -54,7 +55,7 @@ const LABEL = "text-mark font-semibold uppercase tracking-wide tabular-nums text
  * (PrioritiesView keeps each row's model, the days, the lookups and the drag
  * parts), so a render of the page re-renders only the rows that changed.
  */
-export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, todayIndex, peak, typingPending, drag, compact, face }: {
+export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, todayIndex, peak, typingPending, drag, compact, face, dim }: {
   model: PriorityModel;
   layout: ListLayout;
   days: readonly string[];
@@ -69,6 +70,8 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
   compact?: boolean;
   /** The owner's face after the rank (Workspace grouping), in the column the milestones' state marks use. */
   face?: boolean;
+  /** A milestone-state filter is on: milestones in none of these states are dimmed, still listed. */
+  dim?: readonly MilestoneFacet[];
 }) {
   const { row } = model;
   const wide = layout === "wide";
@@ -118,7 +121,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       </div>
       {!compact && (
         <div className={wide ? "ml-[28px] mt-1" : "ml-[24px] mt-1"}>
-          <Milestones model={model} layout={layout} />
+          <Milestones model={model} layout={layout} dim={dim} />
         </div>
       )}
     </li>
@@ -265,11 +268,12 @@ type Section = { kind: string; label: string; count: string; open: boolean; togg
  * holds it. On the priority's page (`expand`): no sections, every milestone
  * in one list by state (lib/priorityList milestonesByState), each open.
  */
-export function Milestones({ model, layout, expand, focus }: {
+export function Milestones({ model, layout, expand, focus, dim }: {
   model: PriorityModel;
   layout: ListLayout;
   expand?: boolean;
   focus?: string | null;
+  dim?: readonly MilestoneFacet[];
 }) {
   // A milestone that reads Needs you, whatever its tier and whether done, sits with the open ones, never folded.
   // DONE n counts its fold; POLISH x/y counts every polish milestone; a head with an empty fold is hidden (lib/priorityList).
@@ -279,7 +283,7 @@ export function Milestones({ model, layout, expand, focus }: {
   const [doneOpen, setDoneOpen] = useState(() => done.some((m) => m.key === focus));
   const [polishOpen, setPolishOpen] = useState(() => polish.some((m) => m.key === focus));
   if (expand) return <ul data-milestone-list>{milestonesByState(model.milestones).map((m) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen page />)}</ul>;
-  const line = (m: MilestoneModel) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen={m.key === focus} />;
+  const line = (m: MilestoneModel) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen={m.key === focus} dimmed={!!dim && !(dim as readonly string[]).includes(m.state.kind)} />;
   const sections: Section[] = [];
   if (done.length) sections.push({ kind: "done", label: "Done", count: `${done.length}`, open: doneOpen, toggle: () => setDoneOpen((o) => !o), rows: done });
   const polishFolded = polish.filter((m) => !unfolded(m));
@@ -304,11 +308,13 @@ export function Milestones({ model, layout, expand, focus }: {
   );
 }
 
-function MilestoneRow({ model, m, layout, defaultOpen = false, page = false }: {
+function MilestoneRow({ model, m, layout, defaultOpen = false, page = false, dimmed = false }: {
   model: PriorityModel;
   m: MilestoneModel;
   layout: ListLayout;
   defaultOpen?: boolean;
+  /** Outside the milestone-state filter: drawn faint. */
+  dimmed?: boolean;
   /** On the priority's own page: room above it, a polish one says so beside its title, and its sessions are not folded. */
   page?: boolean;
 }) {
@@ -322,7 +328,7 @@ function MilestoneRow({ model, m, layout, defaultOpen = false, page = false }: {
   // Whether the row was open before a double-click's first click: the rename starts with the row exactly as it was.
   const openBeforeClick = useRef(open);
   return (
-    <li data-milestone={m.key} data-state={m.state.kind} data-tier={m.tier} className={page ? "mt-3 first:mt-0" : undefined}>
+    <li data-milestone={m.key} data-state={m.state.kind} data-tier={m.tier} data-dimmed={dimmed || undefined} className={cn(page && "mt-3 first:mt-0", dimmed && "opacity-45")}>
       <div
         role="button"
         tabIndex={0}
