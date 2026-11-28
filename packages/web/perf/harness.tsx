@@ -146,8 +146,10 @@ console.error = (...args: unknown[]) => { if (String(args[0]).includes("not wrap
 
 // Which components rendered in each commit, through the hook React DevTools
 // attaches by (read by react-dom when it loads): a fiber that did work in a
-// commit carries the PerformedWork flag (1).
+// commit carries the PerformedWork flag (1). A fiber with no alternate that
+// was not in the last commit's tree mounted in this one.
 let rendered = new Map<string, number>();
+let mounted = new Map<string, number>();
 let lastCurrent = new WeakSet<object>();
 const typeName = (t: any) => typeof t === "string" ? null : t?.displayName || t?.name || t?.type?.displayName || t?.type?.name || null;
 // A lazy component's elementType is the lazy wrapper, which has no name; its
@@ -165,6 +167,7 @@ const fiberName = (f: any) => typeName(f.elementType) ?? typeName(f.type);
       const f = stack.pop();
       seen.add(f);
       if (f.alternate && f.flags & 1 && !lastCurrent.has(f)) { const name = fiberName(f); if (name) rendered.set(name, (rendered.get(name) ?? 0) + 1); }
+      else if (!f.alternate && !lastCurrent.has(f)) { const name = fiberName(f); if (name) mounted.set(name, (mounted.get(name) ?? 0) + 1); }
       if (f.child) stack.push(f.child);
       if (f.sibling) stack.push(f.sibling);
     }
@@ -405,6 +408,7 @@ async function measure(action: () => Promise<void>): Promise<Report> {
   renderMs = 0;
   commitMs = [];
   rendered = new Map();
+  mounted = new Map();
   layoutReads = [];
   convexAsked = { subscribe: [], query: [], mutation: [], action: [] };
   let storeWrites = 0;
@@ -434,7 +438,7 @@ async function measure(action: () => Promise<void>): Promise<Report> {
       convexSubscribes: convexAsked.subscribe.length, convexQueries: convexAsked.query.length,
       convexMutations: convexAsked.mutation.length, convexActions: convexAsked.action.length,
     },
-    detail: { renderMs: [renderMs.toFixed(2)], commitMs: commitMs.map((ms) => ms.toFixed(1)), layoutReads: [...new Set(reads)], layoutReadKinds: tally(reads.map((r) => r.split(" ")[0])), storeKeys: [...storeKeys], rendered: [...rendered].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), ...convexAsked },
+    detail: { renderMs: [renderMs.toFixed(2)], commitMs: commitMs.map((ms) => ms.toFixed(1)), layoutReads: [...new Set(reads)], layoutReadKinds: tally(reads.map((r) => r.split(" ")[0])), storeKeys: [...storeKeys], rendered: [...rendered].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), mounted: [...mounted].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), ...convexAsked },
   };
 }
 

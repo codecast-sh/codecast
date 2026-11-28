@@ -120,6 +120,9 @@ test("Group by: Workspace interleaves by rank with each owner's face; Person the
     expect(c.querySelector("[data-priorities]")!.getAttribute("data-group-by")).toBe("workspace_person");
     expect(block(c, "pri-1").querySelector("[data-rank-handle]")).not.toBeNull();
     expect(block(c, "pri-5").querySelector("[data-rank-handle]")).toBeNull();
+    // Each grouping moves the same row elements: no block mounts afresh.
+    const before = ["pri-1", "pri-5", "pri-7"].map((id) => block(c, id));
+    const kept = () => ["pri-1", "pri-5", "pri-7"].map((id, i) => block(c, id) === before[i]);
 
     setView({ group_by: "workspace" });
     await act(async () => {});
@@ -131,6 +134,7 @@ test("Group by: Workspace interleaves by rank with each owner's face; Person the
     expect(c.querySelector("[data-rank-handle]")).toBeNull();
     // Its fold starts at the title edge, past the face column.
     expect(c.querySelector("[data-past-toggle]")!.parentElement!.className).toContain("pl-[60px]");
+    expect(kept()).toEqual([true, true, true]);
 
     setView({ group_by: "person_workspace" });
     await act(async () => {});
@@ -138,8 +142,9 @@ test("Group by: Workspace interleaves by rank with each owner's face; Person the
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-3", "pri-4", "pri-5", "pri-6", "pri-7"]);
     expect(block(c, "pri-1").querySelector("[data-rank-handle]")).not.toBeNull();
     // Sam's set-aside priority is the last row of his group in the active workspace, folded.
-    const fold = c.querySelector(`[data-priority-group="user-sam/${TEAM}"] [data-past-toggle]`)!;
+    const fold = c.querySelector(`[data-priority-group="person:user-sam/ws:${TEAM}"] [data-past-toggle]`)!;
     expect(fold.textContent).toBe("Done and set aside 1");
+    expect(kept()).toEqual([true, true, true]);
   } finally {
     await page.unmount();
   }
@@ -263,9 +268,11 @@ test("on a phone, Group by is a 44px square in every style; the first section si
     expect(picker.className.split(/\s+/)).toEqual(expect.arrayContaining(["size-11", "modern:size-11"]));
     expect(picker.className).not.toMatch(/(^|\s)modern:h-6(\s|$)/);
     // Sections space themselves from each other, never from the toolbar before the first.
-    const first = page.container.querySelector("section[data-section]")!;
-    expect(first.className.split(/\s+/)).toEqual(expect.arrayContaining(["mt-6", "first-of-type:mt-0"]));
-    expect(first.previousElementSibling?.hasAttribute("data-priorities-toolbar")).toBe(true);
+    const [first, second] = [...page.container.querySelectorAll("[data-section-heading]")];
+    expect(first.className.split(/\s+/)).not.toContain("mt-6");
+    expect(second.className.split(/\s+/)).toContain("mt-6");
+    expect(first.parentElement!.previousElementSibling?.hasAttribute("data-priorities-toolbar")).toBe(true);
+    expect(first.previousElementSibling).toBeNull();
   } finally {
     await page.unmount();
   }

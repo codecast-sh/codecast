@@ -6,9 +6,9 @@ import { describe, expect, it } from 'bun:test';
 import { buildModels, lastDays, milestonesByState, sessionRowMark, sessionRowStatus } from '@codecast/web/lib/priorityList';
 import { milestoneStartHref, type PriorityWrites } from '@codecast/web/lib/priorities';
 import { parseComposeLink } from '@codecast/web/lib/composeLink';
-import { buildSections, pageControls } from '@codecast/web/lib/prioritySections';
+import { buildSections, itemRows, pageControls, sectionItems } from '@codecast/web/lib/prioritySections';
 import {
-  age, connectedOf, dayBar, dayLabel, groupBySheet, itemRows, milestoneMark, sectionItems, toggleHidden, workflowRef, milestoneMenu, milestoneSections, moveToItems, priorityMenu, sectionRuns, sessionLabel, sessionMenu, sessionTargets, startCompose,
+  age, connectedOf, dayBar, dayLabel, groupBySheet, milestoneMark, toggleHidden, workflowRef, milestoneMenu, milestoneSections, moveToItems, priorityMenu, sectionRuns, sessionLabel, sessionMenu, sessionTargets, startCompose,
 } from './prioritiesList';
 import { linkedCreateArgs, openCompose, useCompose } from './compose';
 
@@ -376,7 +376,7 @@ describe('the list across workspaces', () => {
     return sectionItems(buildSections(list, { ...o, groupBy }), { headings: controls.showSectionHeadings, people: controls.showGroupBy });
   };
   const said = (items: ReturnType<typeof sectionItems>) => items.map((i) =>
-    i.kind === 'heading' ? `${i.top ? '#' : '-'} ${i.name}${i.count != null ? ` ${i.count}` : ''}` : i.kind === 'fold' ? `fold ${i.rows.length}` : `${i.row.short_id}${i.face ? ' @' : ''}`);
+    i.kind === 'heading' ? `${i.level === 'section' ? '#' : '-'} ${i.name}${i.count != null ? ` ${i.count}` : ''}` : i.kind === 'past' ? `fold ${i.rows.length}` : `${i.row.short_id}${i.face ? ' @' : ''}`);
 
   it('by default: the active workspace first, each person labelled inside it, the fold last in its group', () => {
     expect(said(layout('workspace_person'))).toEqual([
@@ -411,8 +411,8 @@ describe('the list across workspaces', () => {
   });
 
   it("a teammate's ranks read 1..n as the server numbered them", () => {
-    const items = layout('workspace_person', { hidden: ['team:union'] }).filter((i) => i.kind === 'priority' && !i.row.mine);
-    expect(items.map((i) => (i.kind === 'priority' ? i.row.rank : null))).toEqual([1, 2]);
+    const items = layout('workspace_person', { hidden: ['team:union'] }).filter((i) => i.kind === 'row' && !i.row.mine);
+    expect(items.map((i) => (i.kind === 'row' ? i.row.rank : null))).toEqual([1, 2]);
   });
 
   it('every row the list draws, folded ones included, gets a model', () => {

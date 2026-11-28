@@ -83,7 +83,8 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       data-dragging={drag?.dragging || undefined}
       onDragOver={drag?.accepts ? (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; drag.hover(row, lowerHalf(e)); } : undefined}
       onDrop={drag?.accepts ? (e) => { e.preventDefault(); drag.drop(row, lowerHalf(e)); } : undefined}
-      className={cn("relative border-b border-sol-border/50 last:border-b-0", compact ? "py-1" : "pb-2 pt-3", drag?.dragging && "opacity-40")}
+      // The rule between rows is the top border of a row that follows another (PrioritySections draws one flat list).
+      className={cn("relative border-sol-border/50 [[data-priority]+&]:border-t", compact ? "py-1" : "pb-2 pt-3", drag?.dragging && "opacity-40")}
     >
       {drag?.over && <span aria-hidden data-drop-at={drag.over} className={cn("pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded-full bg-sol-blue", drag.over === "before" ? "-top-px" : "-bottom-px")} />}
       <div data-priority-head className={cn("grid items-center gap-x-2", face
