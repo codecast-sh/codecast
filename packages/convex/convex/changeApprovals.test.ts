@@ -1,11 +1,12 @@
 // Codecast's `approval` status (ct-100350): the rule (decide), the status worked out from a mocked GitHub and posted,
 // the approvals a person's card and press make or revoke, and the merge as codecast's app. The automatic review of a pull
-// request no run is behind, and its hold, are changeApprovals.automatic.test.ts.
+// request no run is behind, and its hold, are changeApprovals.automatic.test.ts; a run's landing commit with no pull
+// request is changeApprovals.landing.test.ts.
 import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
 import { decide, evaluate, mechanismOf, mergeAsApp, settle, sweep, type ApprovalFacts } from "./changeApprovals";
-import { actionCtx, gh, github, HEAD, installation, LAND_PATCH, MB, prRow, REPO, useMockedGitHub } from "./changeApprovals.testkit";
+import { actionCtx, gh, github, HEAD, installation, prRow, REPO, useMockedGitHub } from "./changeApprovals.testkit";
 import { HOST_TOKEN_PERMISSIONS } from "./githubApp";
 import { changeJudgedFiles, claimPress, gateOf, noticeCaptainRevertMerged, settleCardApproval } from "./lib/changeApprovalRows";
 import { processPRSynchronizeEvent } from "./githubWebhooks";

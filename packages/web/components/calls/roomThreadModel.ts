@@ -244,3 +244,72 @@ function previewOf(turns: Turn[], single: boolean): string {
   }
   return clip(out, PASSAGE_PREVIEW_CHARS);
 }
+
+/** Which huddle a thread shows: its record's id and start, the viewer's join
+ *  time when there is no record yet, and its end once it ended. */
+export type ThreadAnchor = { callId?: string; anchorAt?: number; sinceAt?: number; endedAt?: number };
+
+/** The rows that belong to one huddle. A line belongs to the huddle the
+ *  server stamped it with (callChat.insertRoomRow). One with no stamp yet
+ *  (still sending, or typed before the huddle's record started) is this
+ *  huddle's when it came after the record started, or after the viewer
+ *  joined when there is no record. A room outlives its huddles and its key
+ *  names who opened it, not who was on each call, so another huddle's lines
+ *  never show here. With nothing to anchor on, typed lines cannot be set
+ *  apart and stay; an event row is always one huddle's log. */
+export function callThreadRows<R extends ThreadRow & { pending?: boolean }>(rows: R[], a: ThreadAnchor): R[] {
+  const since = a.anchorAt ?? a.sinceAt;
+  return rows.filter((r) => ofCallThread(r, a) || (!r.event && since === undefined && !a.callId));
+}
+
+/** The row was written in this huddle (callThreadRows has the rule). */
+export function ofCallThread(r: ThreadRow & { pending?: boolean }, a: ThreadAnchor): boolean {
+  const since = a.anchorAt ?? a.sinceAt;
+  return r.transcript_id
+    ? r.transcript_id === a.callId
+    : !!r.pending || (since !== undefined && r.at >= since && (a.endedAt === undefined || r.at <= a.endedAt));
+}
+
+/** An event row as one plain line, for a surface that draws text only (the
+ *  phone). `actor` is who did it as the reader should see them ("You",
+ *  "Ana"). Null for a kind this build does not know: nothing beats
+ *  something untrue. */
+export function roomEventText(row: EventRow, actor: string): string | null {
+  const agent = row.agent ? (row.agent.name ?? row.agent.title) : "an agent";
+  switch (row.event) {
+    case "agent_joined":
+      return `${actor} added ${agent}`;
+    case "agent_left":
+      return `${agent} left the room`;
+    case "transcribe_on":
+      return `${actor} switched transcription on`;
+    case "transcribe_off":
+      return `${actor} switched transcription off`;
+    case "record_on":
+      return `${actor} started recording`;
+    case "record_off":
+      return row.event_reason === "failed" ? "The recording stopped by itself" : `${actor} stopped recording`;
+    case "record_lost":
+      return "The recording was lost";
+    case "record_deleted":
+      return `${actor} deleted a recording`;
+    case "frame_shared":
+      return `${actor} shared a frame`;
+    case "video_shared":
+      return `${actor} shared the video by link`;
+    case "video_unshared":
+      return `${actor} stopped sharing the video`;
+    case "link_on":
+      return `${actor} opened the call's public link`;
+    case "link_off":
+      return `${actor} closed the call's public link`;
+    case "guest_admitted":
+      return `${actor} let ${row.event_guest_name ?? "a guest"} in`;
+    case "guest_removed":
+      return `${actor} removed ${row.event_guest_name ?? "a guest"}`;
+    case "stage_pinned":
+      return `${row.agent ? agent : actor} put ${row.text || "something"} on the stage`;
+    default:
+      return null;
+  }
+}
