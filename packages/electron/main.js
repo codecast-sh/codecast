@@ -3730,6 +3730,15 @@ shellIpc.on("compose-submit", (_e, data) => {
   }
 });
 
+// The OS emoji picker (macOS Character Viewer, Windows emoji panel). It types
+// into whatever field has focus, so the page focuses its own field first;
+// false tells the page to show the keyboard shortcut instead.
+shellIpc.handle("app:showEmojiPanel", () => {
+  if (!app.isEmojiPanelSupported()) return false;
+  app.showEmojiPanel();
+  return true;
+});
+
 // Settings IPC
 shellIpc.handle("toggle-environment", (_event, path) => { requestEnvironmentSwitch(path); return true; });
 shellIpc.handle("get-shortcuts", () => loadSettings());
