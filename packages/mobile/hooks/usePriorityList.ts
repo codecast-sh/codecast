@@ -1,7 +1,7 @@
-// The phone Priorities list's data (app/priorities.tsx) and the inbox's
-// Priorities view feeder: priorities.list over every workspace the viewer
-// holds (one subscription: same query, same args), read across every
-// workspace, each rank read live from its place; the active workspace's pass
+// The phone Priorities list's data (app/priorities.tsx): priorities.list over
+// every workspace the viewer holds, live while the screen is open (web's
+// hooks/usePriorityFeeds, which the inbox's polled feeder shares), read across
+// every workspace, each rank read live from its place; the active workspace's pass
 // timing from its own small query (priorities.timing); and the viewer's view
 // of the list (hidden workspaces, Group by, Compact) from
 // clientState.ui.priorities_view, so it follows them to every device. Web's
@@ -10,22 +10,15 @@
 import { useCallback, useMemo } from 'react';
 import { api as _api } from '@codecast/convex/convex/_generated/api';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
-import { useSyncCollection } from '@codecast/web/hooks/useSyncCollection';
+import type { useSyncCollection } from '@codecast/web/hooks/useSyncCollection';
+import { useSyncPriorities } from '@codecast/web/hooks/usePriorityFeeds';
 import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { useActiveWorkspaceKey, useWorkspacesCollection } from '@codecast/web/hooks/useWorkspaceCollection';
-import { listMeta, listRows, prioritySig, withLiveRanks, type PriorityListMeta } from '@codecast/web/lib/priorities';
+import { listMeta, prioritySig, withLiveRanks, type PriorityListMeta } from '@codecast/web/lib/priorities';
 import { DEFAULT_GROUP_BY, type GroupBy } from '@codecast/web/lib/prioritySections';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 
 const api = _api as any;
-
-/** The list's args, the same object for every caller: every workspace, one subscription. */
-const EVERY_WORKSPACE = {};
-
-/** Feeder: the priorities the viewer can read in every workspace they hold, a snapshot of all of them. */
-export function useSyncPriorities(on = true) {
-  return useSyncCollection('priorities', api.priorities.list, on ? EVERY_WORKSPACE : 'skip', { select: listRows });
-}
 
 /** Every workspace the viewer holds: each of their teams, and their own. */
 function useHeldWorkspaceKeys(): string[] {
