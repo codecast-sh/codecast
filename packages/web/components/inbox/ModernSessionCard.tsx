@@ -395,7 +395,7 @@ export function ModernSessionCardView({
           <img src={thumbSrc!} alt="" loading="lazy" draggable={false} onError={() => setThumbBroken(true)} className="h-full w-full object-cover" />
         </button>
       )}
-      {thumbZoom && thumbSrc && <ImageLightbox src={thumbSrc} onClose={() => setThumbZoom(false)} />}
+      {thumbZoom && thumbSrc && <ImageLightbox src={thumbSrc} onClose={() => setThumbZoom(false)} onOpenConversation={() => onSelect(session)} />}
       {!isForeignSession && (
         isSetAside || onRestore ? (
           <ModernCardToolbar

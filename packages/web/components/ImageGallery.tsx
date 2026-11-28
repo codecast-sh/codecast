@@ -61,7 +61,9 @@ export function useGalleryMessageId() {
 
 // Minimal standalone viewer for one image outside any provider (inbox row
 // thumbnails): same dark overlay as the gallery, click or Esc to close.
-export function ImageLightbox({ src, onClose }: { src: string; onClose: () => void }) {
+// onOpenConversation, when the image belongs to a conversation the viewer can
+// open (a row thumbnail), adds the way there: it closes and opens it.
+export function ImageLightbox({ src, onClose, onOpenConversation }: { src: string; onClose: () => void; onOpenConversation?: () => void }) {
   const zoom = usePanZoom(src);
   useEventListener("keydown", useCallback((e: KeyboardEvent) => {
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); }
@@ -77,15 +79,27 @@ export function ImageLightbox({ src, onClose }: { src: string; onClose: () => vo
       style={{ backgroundColor: "rgba(0,0,0,0.92)" }}
       onClick={e => { e.stopPropagation(); onClose(); }}
     >
-      <button
-        onClick={e => { e.stopPropagation(); onClose(); }}
-        className="absolute top-4 right-4 text-white/50 hover:text-white p-2 transition-colors z-10"
-        title="Close (Esc)"
-      >
-        <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-        </svg>
-      </button>
+      <div className="absolute top-4 right-4 z-10 flex items-center gap-1" onClick={e => e.stopPropagation()}>
+        {onOpenConversation && (
+          <button
+            onClick={() => { onClose(); onOpenConversation(); }}
+            className={ACTION_CLASS}
+            title="Open conversation"
+            aria-label="Open conversation"
+          >
+            <LocateFixed className="w-4 h-4" strokeWidth={2} />
+          </button>
+        )}
+        <button
+          onClick={onClose}
+          className={`${ACTION_CLASS} text-white/50`}
+          title="Close (Esc)"
+        >
+          <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
       <img
         src={src}
         alt="Image preview"

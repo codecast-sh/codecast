@@ -755,7 +755,7 @@ export function SessionCardView({
       </div>
       </div>
       {thumbZoom && thumbSrc && (
-        <ImageLightbox src={thumbSrc} onClose={() => setThumbZoom(false)} />
+        <ImageLightbox src={thumbSrc} onClose={() => setThumbZoom(false)} onOpenConversation={() => onSelect(session)} />
       )}
       </div>
       {!isForeignSession && (onClose || onDefer || onPin) && (
