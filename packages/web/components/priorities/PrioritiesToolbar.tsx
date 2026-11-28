@@ -121,9 +121,8 @@ const fadeMask = ({ left, right }: ScrollEdges) =>
 
 /** Group by, drawn as the inbox's group-by picker draws its field (components/InboxViewPicker). */
 function GroupByPicker({ value, options, onChange, phone }: { value: GroupBy; options: GroupBy[]; onChange: (g: GroupBy) => void; phone: boolean }) {
-  // Not modal: a modal menu's scroll lock and body pointer block each restyle the whole page as they come and go (~180ms apiece on a busy list).
   return (
-    <DropdownMenu modal={false}>
+    <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
