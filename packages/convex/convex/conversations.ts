@@ -12915,7 +12915,10 @@ export const reconfigureSession = mutation({
     }
     const reconfAgent = args.agent_type || conv.agent_type || "claude_code";
     const launchCfg = AGENT_MODEL_CONFIG[modelAgentKey(reconfAgent)];
-    const launchModelOpt = args.model ? launchCfg?.models.find((m) => m.key === args.model) : undefined;
+    // findModelOption, like switchSessionAgent and dispatch: it also accepts the
+    // ids a device's model inventory reports (Antigravity's `agy models`), which
+    // the picker offers but the static list lacks (ct-103108).
+    const launchModelOpt = args.model ? findModelOption(reconfAgent, args.model) : undefined;
     if (args.model !== undefined) {
       if (!launchModelOpt) throw new Error(`Unknown model: ${args.model}`);
       patch.model = launchModelOpt.cliAlias
