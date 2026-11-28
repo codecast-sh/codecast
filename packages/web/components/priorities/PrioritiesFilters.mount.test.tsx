@@ -1,10 +1,15 @@
 // /priorities' filters and sorts (lib/priorityFilters, hooks/usePriorities
 // usePriorityFiltersState, components/priorities/PrioritiesToolbar), mounted
-// in jsdom over list fixtures in two workspaces with a teammate. Proves: the
-// address is the truth (a link opens its slice and writes no pref; a change
-// rewrites the address and the pref; a bare address opens the remembered view
-// and names it), the search text reaches the address only after a pause and
-// is never remembered, and the header count reads "n of m" while narrowed.
+// in jsdom over list fixtures in two workspaces with two teammates. Proves:
+// the Filter menu narrows by person, status, milestone state (from the live
+// models), open critical milestones, a plan and text, each option with its
+// faceted count; pills and Clear all; the two empty states; the address is
+// the truth (a link opens its slice and writes no pref, a change rewrites the
+// address and the pref, a bare address opens the remembered view and names
+// it); the search text reaches the address only after a pause and is never
+// remembered; the sorts, with drag only under rank and every rank number the
+// owner's; rows keep their elements across filter and sort changes; and the
+// header count reads "n of m" while narrowed.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritiesFilters.mount.test.tsx
 import { afterEach, expect, test } from "bun:test";
 import { installDom, installMissingBackend, seedViewer, TEAM_ID, VIEWER_ID } from "../../test-helpers/missingBackend";
@@ -18,7 +23,8 @@ await seedViewer();
 const React = await import("react");
 const { useLocation } = await import("react-router");
 const { useInboxStore } = await import("../../store/inboxStore");
-const { links, mount, order, row, step, view } = await import("../../test-helpers/prioritiesList");
+const { SEARCH_ADDRESS_MS } = await import("../../hooks/usePriorities");
+const { PL_1075, block, links, mount, order, row, seedNeedsYou, sess, step, view } = await import("../../test-helpers/prioritiesList");
 const { act } = React as any;
 
 const OTHER_TEAM = "team-aardvark";
@@ -28,14 +34,18 @@ useInboxStore.getState().syncTable("teams", [
 ] as any);
 const TEAM = `team:${TEAM_ID}`;
 const AARD = `team:${OTHER_TEAM}`;
-const mate = { mine: false, user_id: "user-sam", owner: "Sam Teammate", owner_image: null, person_pos: null, ai_rank: null, rank_source: null };
+const sam = { mine: false, user_id: "user-sam", owner: "Sam Teammate", owner_image: null, person_pos: null, ai_rank: null, rank_source: null };
+const kim = { ...sam, user_id: "user-kim", owner: "Kim Teammate" };
 
+// The viewer: two in Degrade Co (one asking them), one in Aardvark (worked on, with a plan), one done. Sam: one.
+// Kim: only a set-aside one, so nothing of hers is listed until a status filter asks for it.
 const ROWS = [
-  row(1, "Ship the redesign", 1, [step("s1", "Land it", "critical")], { links: [links("s1", [])], last_active_at: 10 }),
-  row(2, "Cut eval spend", 2, [step("s1", "Drop the broker job", "critical", true)], { links: [links("s1", [])], last_active_at: 30 }),
-  row(3, "Union launch", 1, [step("s1", "Pick a date", "critical")], { workspace: AARD, links: [links("s1", [])], last_active_at: 20 }),
-  row(5, "Sharded engine", 1, [step("s1", "Shadow mode", "critical")], { ...mate, mapped_links: [links("s1", [])], last_active_at: 40 }),
+  row(1, "Ship the redesign", 1, [step("s1", "Land it", "critical"), step("s2", "Write the notes", "critical")], { links: [links("s1", [sess("ask1", "Redesign review", "needs_you", 1)]), links("s2", [])], last_active_at: 10, first_seen_at: 1 }),
+  row(2, "Cut eval spend", 2, [step("s1", "Drop the broker job", "critical", true), step("p1", "Tidy", "polish")], { links: [links("s1", []), links("p1", [])], last_active_at: 30, first_seen_at: 4 }),
+  row(3, "Union launch", 1, [step("s1", "Pick a date", "critical")], { workspace: AARD, plan: PL_1075, links: [links("s1", [sess("work1", "Launch prep", "working", 0)])], last_active_at: 20, first_seen_at: 2 }),
+  row(5, "Sharded engine", 1, [step("s1", "Shadow mode", "critical"), step("s2", "Soak", "critical")], { ...sam, mapped_links: [links("s1", []), links("s2", [])], last_active_at: 40, first_seen_at: 3 }),
   row(8, "Old broker thing", null, [step("s1", "Done", "critical", true)], { status: "done", done_at: 5 }),
+  row(9, "Parked idea", null, [step("s1", "Think", "critical")], { ...kim, status: "set_aside" }),
 ];
 
 // What the router holds: the test's address bar.
@@ -45,12 +55,209 @@ function Probe() {
   location = l.pathname + l.search;
   return null;
 }
-const page = (path = "/priorities", rows = ROWS) => mount(<><Probe />{view({ rows })}</>, path);
+let counted: string | null = null;
+const page = (path = "/priorities", over: Record<string, unknown> = {}) => mount(<><Probe />{view({ rows: ROWS, onCount: (c: string | null) => { counted = c; }, ...over })}</>, path);
 const pref = () => useInboxStore.getState().clientState.ui?.priorities_view;
 const setPref = (v: Record<string, unknown> | undefined) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: v } } }));
-afterEach(() => setPref(undefined));
+afterEach(() => { setPref(undefined); counted = null; });
 const press = (el: Element) => act(async () => { (el as HTMLElement).click(); });
-const params = () => new URLSearchParams(location.split("?")[1] ?? "");
+const params = () => Object.fromEntries(new URLSearchParams(location.split("?")[1] ?? ""));
+const pills = (c: Element) => [...c.querySelectorAll("[data-filter-pill]")].map((p) => p.getAttribute("data-filter-pill"));
+const openMenu = (c: Element, sel: string) => act(async () => { c.querySelector(sel)!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+const option = (id: string) => document.querySelector(`[data-filter-option="${id}"]`) as HTMLElement | null;
+const countOf = (id: string) => option(id)?.querySelector("[data-filter-count]")?.textContent;
+const ranks = (c: Element) => Object.fromEntries([...c.querySelectorAll("li[data-priority]")].map((li) => [li.getAttribute("data-priority"), li.querySelector("[data-rank]")?.getAttribute("data-rank") ?? ""]));
+const typeInto = (el: HTMLInputElement, value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(el, value);
+  el.dispatchEvent(new window.Event("input", { bubbles: true }));
+});
+const pause = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+
+test("person: each option counts what it would list; a person with nothing listed is left out until picked", async () => {
+  const p = await page();
+  const c = p.container;
+  try {
+    await openMenu(c, "[data-filter-menu]");
+    expect([countOf(`person:${VIEWER_ID}`), countOf("person:user-sam"), option("person:user-kim")]).toEqual(["3", "1", null]);
+    expect([countOf(`ws:${TEAM}`), countOf(`ws:${AARD}`), countOf("status:active"), countOf("status:done"), countOf("status:set_aside")]).toEqual(["3", "1", "4", "1", "1"]);
+    await press(option("person:user-sam")!);
+    expect(order(c)).toEqual(["pri-5"]);
+    expect(pills(c)).toEqual(["person:user-sam"]);
+    expect(c.querySelector('[data-filter-pill="person:user-sam"]')!.textContent).toBe("Sam Teammate");
+    expect(params()).toEqual({ person: "user-sam" });
+    expect(pref()).toMatchObject({ filters: { people: ["user-sam"] }, sort: "rank", hidden: [] });
+    // Its own facet still counts everyone; the others count Sam's.
+    expect([countOf(`person:${VIEWER_ID}`), countOf("status:active"), countOf("status:done")]).toEqual(["3", "1", "0"]);
+    expect(counted).toBe("1 of 4");
+    // Kim appears once a status filter lists her row.
+    await press(option("status:set_aside")!);
+    expect(countOf("person:user-kim")).toBe("1");
+    // The pill takes its filter off.
+    await press(c.querySelector('[data-filter-pill="person:user-sam"] button')!);
+    expect(order(c)).toEqual(["pri-9"]);
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
+test("a status filter lists its rows in place of the fold; drag is not offered and the rank numbers stay the owner's", async () => {
+  const p = await page();
+  const c = p.container;
+  try {
+    expect(c.querySelector("[data-past-toggle]")).not.toBeNull();
+    expect(c.querySelector('[data-rank-handle="pri-1"]')).not.toBeNull();
+    await openMenu(c, "[data-filter-menu]");
+    await press(option("status:active")!);
+    await press(option("status:done")!);
+    expect(order(c)).toEqual(["pri-1", "pri-2", "pri-8", "pri-5", "pri-3"]);
+    expect(c.querySelector("[data-past-toggle]")).toBeNull();
+    expect(c.querySelector("[data-rank-handle]")).toBeNull();
+    expect(ranks(c)).toEqual({ "pri-1": "1", "pri-2": "2", "pri-8": "", "pri-5": "1", "pri-3": "1" });
+    expect(params()).toEqual({ status: "active,done" });
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
+test("milestone state comes from the live models; milestones outside it are dimmed", async () => {
+  const unseed = seedNeedsYou("ask1");
+  const p = await page();
+  const c = p.container;
+  try {
+    await openMenu(c, "[data-filter-menu]");
+    // Nobody on it: pri-1's notes, pri-2's polish and both of Sam's (a teammate's open milestone can be started too).
+    expect([countOf("ms:needs_you"), countOf("ms:working"), countOf("ms:start"), countOf("ms:dormant")]).toEqual(["1", "1", "3", "0"]);
+    await press(option("ms:needs_you")!);
+    expect(order(c)).toEqual(["pri-1"]);
+    expect([...block(c, "pri-1").querySelectorAll("li[data-milestone]")].map((m) => `${m.getAttribute("data-milestone")}:${m.hasAttribute("data-dimmed")}`)).toEqual(["s1:false", "s2:true"]);
+    await press(option("ms:working")!);
+    expect(order(c)).toEqual(["pri-1", "pri-3"]);
+    expect(pills(c)).toEqual(["ms:needs_you", "ms:working"]);
+  } finally {
+    await p.unmount();
+    unseed();
+  }
+}, 60_000);
+
+test("open critical milestones and a plan", async () => {
+  const p = await page();
+  const c = p.container;
+  try {
+    await openMenu(c, "[data-filter-menu]");
+    expect([countOf("critical"), countOf("plan")]).toEqual(["3", "1"]);
+    await press(option("critical")!);
+    expect(order(c)).toEqual(["pri-1", "pri-5", "pri-3"]);
+    await press(option("plan")!);
+    expect(order(c)).toEqual(["pri-3"]);
+    expect(params()).toEqual({ critical: "1", plan: "1" });
+    expect(pills(c)).toEqual(["critical", "plan"]);
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
+test("search: titles and milestone titles; the address follows after a pause, the pref never; Escape clears, then leaves", async () => {
+  setPref({ group_by: "workspace_person" });
+  const p = await page();
+  const c = p.container;
+  const box = c.querySelector("[data-priorities-search]") as HTMLInputElement;
+  try {
+    box.focus();
+    await typeInto(box, "broker");
+    // The active match is listed; the done one waits in the fold.
+    expect(order(c)).toEqual(["pri-2"]);
+    expect(c.querySelector("[data-past-toggle]")!.textContent).toContain("1");
+    expect(counted).toBe("1 of 4");
+    expect(c.querySelector("[data-clear-filters]")).not.toBeNull();
+    expect(params()).toEqual({});
+    await pause(SEARCH_ADDRESS_MS + 50);
+    expect(params()).toEqual({ q: "broker" });
+    expect(pref()).toEqual({ group_by: "workspace_person" });
+    await act(async () => { box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(box.value).toBe("");
+    expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
+    expect(document.activeElement).toBe(box);
+    await act(async () => { box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(document.activeElement).not.toBe(box);
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
+test("Clear all clears every facet, the text and the hidden workspaces, and keeps the sort", async () => {
+  const p = await page(`/priorities?person=user-sam&ws=${encodeURIComponent(TEAM)}&q=engine&sort=recent&critical=1`);
+  const c = p.container;
+  try {
+    expect(order(c)).toEqual(["pri-5"]);
+    expect((c.querySelector("[data-priorities-search]") as HTMLInputElement).value).toBe("engine");
+    await press(c.querySelector("[data-clear-filters]")!);
+    expect(params()).toEqual({ sort: "recent" });
+    expect((c.querySelector("[data-priorities-search]") as HTMLInputElement).value).toBe("");
+    // Recent activity within each group: Degrade Co (the viewer's, then Sam's), then Aardvark.
+    expect(order(c)).toEqual(["pri-2", "pri-1", "pri-5", "pri-3"]);
+    expect(c.querySelector("[data-clear-filters]")).toBeNull();
+    expect(pref()).toEqual({ filters: { people: [], statuses: [], milestones: [], critical: false, plan: false }, sort: "recent", hidden: [] });
+    expect(counted).toBeNull();
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
+test("empty states: nothing matches, and every workspace hidden, each with its way back", async () => {
+  const p = await page("/priorities?q=kubernetes");
+  try {
+    expect(p.container.textContent).toContain("No priorities match");
+    await press([...p.container.querySelectorAll("button")].find((b) => b.textContent === "Clear filters")!);
+    expect(order(p.container)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
+  } finally {
+    await p.unmount();
+  }
+  const hidden = await page("/priorities?ws=");
+  try {
+    expect(hidden.container.textContent).toContain("Every workspace is hidden");
+    expect(hidden.container.textContent).not.toContain("No priorities match");
+    await press([...hidden.container.querySelectorAll("button")].find((b) => b.textContent === "Show all")!);
+    expect(order(hidden.container)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
+    expect(params()).toEqual({});
+  } finally {
+    await hidden.unmount();
+  }
+}, 60_000);
+
+test("sorts: each orders within its group, drag only under rank, rank numbers unchanged, rows keep their elements", async () => {
+  const unseed = seedNeedsYou("ask1");
+  const p = await page();
+  const c = p.container;
+  try {
+    const rankBy = ranks(c);
+    const before = new Map(["pri-1", "pri-2", "pri-3", "pri-5"].map((id) => [id, block(c, id)]));
+    await openMenu(c, "[data-sort-picker]");
+    expect([...document.querySelectorAll("[data-sort-option]")].map((o) => o.textContent)).toEqual(["Rank", "Recent activity", "Needs you first", "Most open critical", "Newest"]);
+    await press(document.querySelector('[data-sort-option="recent"]')!);
+    expect(c.querySelector("[data-sort-picker]")!.textContent).toBe("Sort: Recent activity");
+    expect(params()).toEqual({ sort: "recent" });
+    expect(order(c)).toEqual(["pri-2", "pri-1", "pri-5", "pri-3"]);
+    expect(c.querySelector("[data-rank-handle]")).toBeNull();
+    expect(ranks(c)).toEqual(rankBy);
+    expect([...before].every(([id, el]) => block(c, id) === el)).toBe(true);
+    await openMenu(c, "[data-sort-picker]");
+    await press(document.querySelector('[data-sort-option="rank"]')!);
+    expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
+    expect(c.querySelector('[data-rank-handle="pri-1"]')).not.toBeNull();
+    expect(params()).toEqual({});
+  } finally {
+    await p.unmount();
+  }
+  for (const [sort, want] of [["newest", ["pri-2", "pri-1", "pri-5", "pri-3"]], ["needs_you", ["pri-1", "pri-2", "pri-5", "pri-3"]], ["critical", ["pri-1", "pri-2", "pri-5", "pri-3"]]] as const) {
+    const s = await page(`/priorities?sort=${sort}`);
+    try {
+      expect(order(s.container)).toEqual([...want]);
+    } finally {
+      await s.unmount();
+    }
+  }
+  unseed();
+}, 60_000);
 
 test("a link opens its slice and writes no pref", async () => {
   setPref({ group_by: "workspace_person" });
@@ -58,20 +265,20 @@ test("a link opens its slice and writes no pref", async () => {
   try {
     expect(order(p.container)).toEqual(["pri-5"]);
     expect(pref()).toEqual({ group_by: "workspace_person" });
+    expect(counted).toBe("1 of 4");
   } finally {
     await p.unmount();
   }
 }, 60_000);
 
-test("a change rewrites the address and the pref, never navigating; the link's other params ride along", async () => {
+test("a change rewrites the address and the pref; the link's other params ride along", async () => {
   const p = await page("/priorities?sort=recent");
   try {
-    expect(order(p.container)).toEqual(["pri-2", "pri-1", "pri-5", "pri-3"]);
     await press(p.container.querySelector(`[data-workspace-chip="${AARD}"]`)!);
-    expect(params().get("ws")).toBe(TEAM);
-    expect(params().get("sort")).toBe("recent");
+    expect(params()).toEqual({ ws: TEAM, sort: "recent" });
     expect(pref()).toMatchObject({ hidden: [AARD], sort: "recent" });
     expect(order(p.container)).toEqual(["pri-2", "pri-1", "pri-5"]);
+    expect(counted).toBe("3 of 4");
   } finally {
     await p.unmount();
   }
@@ -82,17 +289,21 @@ test("a bare address opens the remembered view and is rewritten to name it", asy
   const p = await page();
   try {
     expect(order(p.container)).toEqual(["pri-2", "pri-1"]);
-    expect(Object.fromEntries(params())).toEqual({ person: VIEWER_ID, ws: TEAM, sort: "recent" });
+    expect(params()).toEqual({ person: VIEWER_ID, ws: TEAM, sort: "recent" });
   } finally {
     await p.unmount();
   }
 }, 60_000);
 
-test("the header count reads n of m while narrowed", async () => {
-  const counts: (string | null)[] = [];
-  const p = await mount(<><Probe />{view({ rows: ROWS, onCount: (c: string | null) => counts.push(c) })}</>, "/priorities?person=user-sam");
+test("phone: chips and pills share one sideways scroller, Clear all pinned after it; Sort, Group by and Compact are icons", async () => {
+  const p = await page("/priorities?person=user-sam", { layout: "phone" });
+  const c = p.container;
   try {
-    expect(counts.at(-1)).toBe("1 of 4");
+    const scroller = c.querySelector("[data-workspace-chips]")!;
+    expect([...scroller.children].map((el) => el.getAttribute("data-workspace-chip") ?? el.getAttribute("data-filter-pill"))).toEqual([TEAM, AARD, "person:user-sam"]);
+    expect(scroller.nextElementSibling!.hasAttribute("data-clear-filters")).toBe(true);
+    for (const sel of ["[data-sort-picker]", "[data-group-by-picker]", "[data-compact-toggle]"]) expect(c.querySelector(sel)!.textContent).toBe("");
+    expect(c.querySelector("[data-filter-menu]")!.textContent).toBe("1");
   } finally {
     await p.unmount();
   }
