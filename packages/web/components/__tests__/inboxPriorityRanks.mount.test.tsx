@@ -39,6 +39,8 @@ afterAll(() => {
 // store are real.
 const { getFunctionName } = await import("convex/server");
 const asked: string[] = [];
+// One-shot reads (the host's polled priorities feeder) are recorded with the subscriptions.
+const client = { query: async (ref: unknown) => { try { asked.push(getFunctionName(ref as never)); } catch {} return null; }, mutation: async () => null };
 const convexReact = await import("convex/react");
 mock.module("convex/react", () => ({
   ...convexReact,
@@ -52,7 +54,7 @@ mock.module("convex/react", () => ({
   },
   useMutation: () => async () => undefined,
   useAction: () => async () => undefined,
-  useConvex: () => ({ query: async () => null, mutation: async () => null }),
+  useConvex: () => client,
 }));
 
 const navigation = await import("next/navigation");
@@ -304,7 +306,7 @@ test("the host's feeders feed the priorities the view sorts by, with no inbox pa
     }));
   };
   seed("priorities");
-  // The host window shows no inbox panel (another page, the panel closed): its feeders still subscribe.
+  // The host window shows no inbox panel (another page, the panel closed): its feeders still feed (the list polled, the ranks live).
   as("host");
   asked.length = 0;
   const hostEl = document.createElement("div");
