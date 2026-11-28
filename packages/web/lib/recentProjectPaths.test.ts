@@ -3,6 +3,8 @@ import {
   browseProjectOrder,
   frequentProjectChips,
   mergeRecentProjectPaths,
+  padWithMachineRoots,
+  projectRootOf,
   recentProjectPathsFromSessionKeys,
   recentProjectPathsFromSessions,
   recentProjectSessionKey,
@@ -93,5 +95,50 @@ describe("recentProjectSessionKey", () => {
     const after = recentProjectSessionKey({ user_id: "me", project_path: "/repo", updated_at: 179_999 });
     expect(after).toBe(before);
     expect(recentProjectPathsFromSessionKeys([after], "me")[0]?.path).toBe("/repo");
+  });
+});
+
+describe("folding sessions into projects", () => {
+  const roots = ["/Users/me/src/video-runs", "/Users/me/src/video", "/Users/me/src/union-mobile", "/Users/me/src/codecast"];
+
+  test("worktrees fold into their repository", () => {
+    expect(projectRootOf("/Users/me/src/union-mobile/.git/worktrees/union-mobile-ct91614")).toBe("/Users/me/src/union-mobile");
+    expect(projectRootOf("/Users/me/src/union-mobile/.git/cast-line/r1/packages/app")).toBe("/Users/me/src/union-mobile");
+    expect(projectRootOf("/Users/me/src/codecast/.codecast/worktrees/wt1")).toBe("/Users/me/src/codecast");
+  });
+
+  test("a plain subfolder counts toward the machine's project folder holding it", () => {
+    expect(projectRootOf("/Users/me/src/video-runs/gen-04", roots)).toBe("/Users/me/src/video-runs");
+    expect(projectRootOf("/Users/me/src/video/projects/x/w49-climate-3", roots)).toBe("/Users/me/src/video");
+    expect(projectRootOf("/Users/me/Desktop/scratch", roots)).toBe("/Users/me/Desktop/scratch");
+  });
+
+  test("loaded sessions tally into those projects", () => {
+    expect(recentProjectPathsFromSessions([
+      { user_id: "me", project_path: "/Users/me/src/video-runs/gen-04", updated_at: 10 },
+      { user_id: "me", project_path: "/Users/me/src/video-runs/gen-05", updated_at: 20 },
+      { user_id: "me", project_path: "/Users/me/src/codecast/packages/web", updated_at: 5 },
+      { user_id: "me", git_root: "/Users/me/src/codecast/.git/cast-line/r2", updated_at: 6 },
+    ], "me", roots)).toEqual([
+      { path: "/Users/me/src/video-runs", count: 2, lastActive: 20 },
+      { path: "/Users/me/src/codecast", count: 2, lastActive: 6 },
+    ]);
+  });
+});
+
+describe("padWithMachineRoots", () => {
+  test("adds every machine's unused project folders once by name, after the ranked list", () => {
+    const ranked = [{ path: "/Users/me/src/codecast", count: 4, lastActive: 9 }];
+    const out = padWithMachineRoots(ranked, [
+      { local_project_roots: ["/Users/me/src/codecast", "/Users/me/src/zeta", "/Users/me/src/alpha"] },
+      { local_project_roots: ["/home/ubuntu/work/codecast", "/home/ubuntu/work/alpha", "/home/ubuntu/work/beta"] },
+    ]);
+    expect(out.map((p) => p.path)).toEqual(["/Users/me/src/codecast", "/Users/me/src/alpha", "/home/ubuntu/work/beta", "/Users/me/src/zeta"]);
+    expect(out.slice(1).every((p) => p.suggested && p.count === 0)).toBe(true);
+  });
+
+  test("returns the list itself when there is nothing to add", () => {
+    const ranked = [{ path: "/Users/me/src/codecast", count: 4, lastActive: 9 }];
+    expect(padWithMachineRoots(ranked, [{ local_project_roots: ["/Users/me/src/codecast"] }])).toBe(ranked);
   });
 });

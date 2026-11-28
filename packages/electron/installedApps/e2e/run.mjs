@@ -88,7 +88,7 @@ const SLUG = PROD ? flag("--slug") : "e2eneedsyou";
 // Stand-in pages: one declaring no icon, one whose team turned installs off.
 const NOICON = "e2enoicon";
 const BLOCKED = "e2eblocked";
-const KEY = PROD ? flag("--k") : "e2ekey";
+const KEY = PROD ? flag("--k") || process.env.CODECAST_E2E_K || null : "e2ekey";
 if (PROD && !SLUG) {
   console.error("--prod needs --slug <slug> of a published page (and --k <key> for a gated one)");
   process.exit(2);
