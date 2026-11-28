@@ -26,6 +26,7 @@ import { NavCount, NeedsInputCount, RailHeading, SectionRow, type SectionRowSpec
 import { ChatDrillList, ChatNavRow } from "./ChatNav";
 import { SidebarDrillStack } from "./SidebarDrill";
 import { ModernNavView, RegistryNavSection } from "./ModernNav";
+import { useFlowsSectionRows } from "./flowsRows";
 import { MoreDrillList } from "./MoreNav";
 import { RailFoldHeading } from "./modernRailParts";
 import { ModSidebarSections } from "../mods/ModSidebarSections";
@@ -202,9 +203,11 @@ export function ModernSidebar({
   const sectionOpen = (key: string, fallback: boolean) => viewSectionOverride[key] ?? fallback;
   const toggleSection = (key: string, fallback: boolean) => setViewSectionOverride((o) => ({ ...o, [key]: !(o[key] ?? fallback) }));
   const row = { isNarrow, onMobileClose };
+  const flowsSectionRows = useFlowsSectionRows(onMobileClose);
 
   const nav = (
     <ModernNavView
+      flowsSections={flowsSectionRows}
       isNarrow={isNarrow}
       scope={scope}
       onMobileClose={onMobileClose}
