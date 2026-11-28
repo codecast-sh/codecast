@@ -77,6 +77,7 @@ import { useComposerSuggestion } from '@codecast/web/hooks/useComposerSuggestion
 import { SlashCommandPills } from '@/components/session/SlashCommandPills';
 import { AssignmentChip, AssignedToYouBanner } from '@/components/AssignmentChip';
 import { SessionPagesChip } from '@/components/session/SessionPagesChip';
+import { SessionTriggersChip } from '@/components/session/SessionTriggersChip';
 import { RoleFailoverBanner } from '@/components/org/RoleFailoverBanner';
 import { useSessionHuddle } from '@/components/calls/SessionHuddleButton';
 import { RenameSessionSheet } from '@/components/session/RenameSessionSheet';
@@ -4617,6 +4618,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                   </Pressable>
                 )}
                 <SessionPagesChip conversationId={isConvexId(conversation._id) ? String(conversation._id) : null} />
+                <SessionTriggersChip
+                  conversationId={String(conversation._id)}
+                  sessionId={conversation.session_id}
+                  agentTaskId={(conversation as { agent_task_id?: string }).agent_task_id}
+                />
                 {!hosted ? (
                   <ModelSwitcherChip
                     conversationId={conversation._id}

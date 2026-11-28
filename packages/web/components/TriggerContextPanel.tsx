@@ -30,7 +30,7 @@ import {
   taskGist,
   type TaskRow,
 } from "./triggerTasks";
-import { isRunOf, liveTriggersFor, pillsShown } from "./triggerStrip";
+import { isRunOf, liveTriggersFor, pillsShown, triggersOfConversation } from "./triggerStrip";
 import type { InboxSession } from "../store/inboxStore";
 import { TriggerRunRail, useTriggerRuns, type TriggerRun } from "./TriggerRunHistory";
 import { SchedFireBadge, SchedHealthDot } from "./TriggerRow";
@@ -109,20 +109,10 @@ export function TriggerContextPanel({
     isConvexId(conversationId) ? { conversation_id: conversationId } : "skip"
   );
 
-  const matched = useMemo(() => {
-    const own = (tasks ?? []).filter(
-      (t) =>
-        (agentTaskId && t._id === agentTaskId) ||
-        t.originating_conversation_id === conversationId ||
-        t.created_by_conversation_id === conversationId ||
-        t.target_conversation_id === conversationId ||
-        t.last_run_conversation_id === conversationId ||
-        (sessionId && t.last_run_session_uuid === sessionId)
-    );
-    const seen = new Set(own.map((t) => t._id));
-    const foreign = ((convTasks ?? []) as TaskRow[]).filter((t) => !seen.has(t._id));
-    return [...own, ...foreign];
-  }, [tasks, convTasks, conversationId, sessionId, agentTaskId]);
+  const matched = useMemo(
+    () => triggersOfConversation(tasks ?? [], (convTasks ?? []) as TaskRow[], conversationId, sessionId, agentTaskId),
+    [tasks, convTasks, conversationId, sessionId, agentTaskId],
+  );
 
   // Coarse countdown clock — the shared 30s clock the badges ride (one timer
   // total, however many subscribers).

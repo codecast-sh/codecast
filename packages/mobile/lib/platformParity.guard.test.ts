@@ -47,9 +47,19 @@ test('phone session screen shows the triggers that belong to the session', () =>
   expect(uses).toBe(true);
 });
 
-test('standalone /conversation/<id> page shows the trigger, plan and workflow strip', () => {
-  // The inbox pane feeds ConversationDiffLayout a subHeaderContent holding
-  // TriggerContextPanel; the standalone page passes none.
+test('standalone /conversation/<id> page sends every signed-in viewer to the inbox pane, where the trigger strip is', () => {
+  // The page renders a conversation in place only for a signed-out guest on a
+  // share link, and webListForConversation answers a guest with no triggers.
+  // Every signed-in path (owner, team, shared) redirects into the inbox, whose
+  // pane feeds ConversationDiffLayout a subHeaderContent holding
+  // TriggerContextPanel. A signed-in path that renders in place would lose it.
   const page = read(join(WEB, 'app/conversation/[id]/ConversationPageClient.tsx'));
-  expect(/subHeaderContent|TriggerContextPanel/.test(page)).toBe(true);
+  const main = page.slice(page.indexOf('export default function ConversationPage'));
+  const inPlace = [...main.matchAll(/return\s*\(?\s*<(\w+)/g)].map((m) => m[1]);
+  const allowed = new Set(['RedirectToInbox', 'RedeemThenRedirect', 'GuestConversationView', 'RedirectToLogin', 'UnavailableView', 'ConversationLoadingSkeleton']);
+  expect(inPlace.filter((c) => !allowed.has(c))).toEqual([]);
+  expect(main.indexOf('if (!treatAsAuthed)')).toBeLessThan(main.indexOf('<GuestConversationView'));
+  const queue = read(join(WEB, 'app/inbox/QueuePageClient.tsx'));
+  expect(queue).toContain('<TriggerContextPanel');
+  expect(queue).toContain('subHeaderContent={');
 });

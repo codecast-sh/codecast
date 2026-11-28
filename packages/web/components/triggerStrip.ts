@@ -5,6 +5,31 @@ import { ARMED_STATUSES, compareTriggerRoster, type TaskRow } from "./triggerTas
 // Pills the collapsed row shows before folding the rest into "+N".
 const MAX_PILLS = 4;
 
+// Every trigger that belongs to a conversation: the one it was spawned from,
+// the one it injects into, the one that created it, the one its summaries go
+// to, and the one its last run was. `foreign` is the per-conversation query's
+// rows (triggers armed under another account), added where the viewer's own
+// roster lacks them.
+export function triggersOfConversation(
+  own: TaskRow[],
+  foreign: TaskRow[],
+  conversationId: string,
+  sessionId?: string | null,
+  agentTaskId?: string | null,
+): TaskRow[] {
+  const mine = own.filter(
+    (t) =>
+      (!!agentTaskId && t._id === agentTaskId) ||
+      t.originating_conversation_id === conversationId ||
+      t.created_by_conversation_id === conversationId ||
+      t.target_conversation_id === conversationId ||
+      t.last_run_conversation_id === conversationId ||
+      (!!sessionId && t.last_run_session_uuid === sessionId),
+  );
+  const seen = new Set(mine.map((t) => t._id));
+  return [...mine, ...foreign.filter((t) => !seen.has(t._id))];
+}
+
 // What the strip shows: every ARMED trigger (plus a live loop), in roster
 // order. With nothing armed, fall back ONLY to a trigger this conversation is
 // a RUN of: that provenance explains why the session exists, forever. A

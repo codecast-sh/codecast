@@ -18,7 +18,7 @@ export function useMenuSignals(): { waiting: number; live: boolean } {
 }
 
 /** The app's places that are not tabs, as slide-out rows: the questions
- *  you own, calls, the week, priorities, plans, docs, triggers and the org. `onLeave`
+ *  you own, calls, the week, priorities, plans, docs, triggers, deploys and the org. `onLeave`
  *  closes the panel the rows sit in. */
 export function Places({ onLeave }: { onLeave: () => void }) {
   const Theme = useTheme();
@@ -43,6 +43,7 @@ export function Places({ onLeave }: { onLeave: () => void }) {
     { page: '/plans', name: 'Plans', icon: 'map', route: '/(tabs)/tasks?segment=plans' },
     { page: '/docs', name: 'Docs', icon: 'file-text', route: '/(tabs)/tasks?segment=docs' },
     { page: '/triggers', name: 'Triggers', icon: 'clock', route: '/(tabs)/tasks?segment=routines' },
+    { page: '/deploys', name: 'Deploys', icon: 'upload-cloud', route: '/deploys' },
     ...(orgOn === true ? [{ page: '/org', name: 'Org', icon: 'users' as const, route: '/org' }] : []),
   ];
 
