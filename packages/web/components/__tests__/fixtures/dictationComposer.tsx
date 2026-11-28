@@ -6,9 +6,15 @@ import { mock } from "bun:test";
 
 // The lines a recording's end says once (useDictation), as the toast shows them.
 export const toasts: string[] = [];
+/** The actions those toasts offered ({ label, onClick }), in the order shown. */
+export const toastActions: { label: string; onClick: () => unknown }[] = [];
 mock.module("sonner", () => {
   const noop = () => 1;
-  const say = (kind: string) => (line: string) => { toasts.push(`${kind}: ${line}`); return 1; };
+  const say = (kind: string) => (line: string, opts?: any) => {
+    toasts.push(`${kind}: ${line}`);
+    if (opts?.action && typeof opts.action.onClick === "function") toastActions.push({ label: String(opts.action.label), onClick: opts.action.onClick });
+    return 1;
+  };
   return { toast: Object.assign(say("info"), { error: say("error"), info: noop, success: noop, warning: noop, dismiss: () => {}, loading: noop, custom: noop, promise: (p: any) => p }), Toaster: () => null };
 });
 import { act, type ReactElement } from "react";
