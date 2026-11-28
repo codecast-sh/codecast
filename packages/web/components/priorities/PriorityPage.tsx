@@ -139,7 +139,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
       )}
 
       <section data-milestones className="mt-4">
-        <Milestones model={model} layout="wide" now={now} lookups={lookups} expand focus={focus} />
+        <Milestones model={model} layout="wide" lookups={lookups} expand focus={focus} />
       </section>
 
       {corrections.length > 0 && (

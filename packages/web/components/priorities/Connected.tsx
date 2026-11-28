@@ -21,6 +21,7 @@ import { ago, sessionRows, type MilestoneModel, type PriorityModel, type Session
 import { SESSION_STATUS, type SessionStatus } from "../../lib/sessionStatus";
 import { cn } from "../../lib/utils";
 import { branchesOf, type LinkLookups } from "../../hooks/usePriorityModels";
+import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { SessionMenu } from "./controls";
 import { DeployMark, UnknownTaskMark } from "./parts";
 
@@ -44,14 +45,15 @@ function useSessionLabel(s: Pick<SessionLine, "title">): string {
   return `${m[1]}: ${named || m[3] || "work"}`;
 }
 
-export function Connected({ model, m, now, lookups, flat }: {
+export function Connected({ model, m, lookups, flat }: {
   model: PriorityModel;
   m: MilestoneModel;
-  now: number;
   lookups: LinkLookups;
   /** The priority's own page: closed sessions listed after the live ones, not folded. */
   flat?: boolean;
 }) {
+  // Its own clock for the rows' "ago": only an open milestone reads the time, so the rows above it never take a tick.
+  const now = useCoarseNow(30_000);
   const [closedOpen, setClosedOpen] = useState(false);
   const { live, closed } = sessionRows(m.sessions);
   const plans: Array<{ plan: PriorityPlanRef; partOf?: boolean }> = [
