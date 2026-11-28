@@ -732,24 +732,26 @@ export function QueuePageClient() {
     // session it shows too, as opening its link does, or a reload or a tab
     // switch lands on the session behind it.
     const targetId = heldTargetId ?? viewingDismissedId ?? useInboxStore.getState().getCurrentSession()?._id;
-    // A local stub (a blank new session not yet created on the server) never
-    // reaches the address bar: a reload hands the URL to the conversation
-    // route, whose resolver has never heard of it and answers Not Found, and
-    // the stub sweep may have dropped the row by then anyway. The URL keeps
-    // the previous session until the stub rekeys to its real id, and this
-    // effect re-runs on that id change.
-    if (!targetId || !isConvexId(targetId)) return;
-    const targetPath = `/conversation/${targetId}`;
-    if (window.location.pathname !== targetPath) {
+    if (!targetId) return;
+    // A local stub (a blank new session not yet created on the server) is
+    // spelled /inbox?s=<stub>, never /conversation/<stub>: the conversation
+    // route's resolver has never heard of it and answers Not Found, while the
+    // inbox selects it from the store.
+    const stub = !isConvexId(targetId);
+    const targetPath = stub ? `/inbox?s=${targetId}` : `/conversation/${targetId}`;
+    if (window.location.pathname + (stub ? window.location.search : "") !== targetPath) {
       // Switching from one session to another (URL already shows a DIFFERENT
       // session, in either spelling — /conversation/<id> or /inbox?s=<id>) is a
       // real navigation — push so browser back/forward cycles through viewed
-      // sessions. Anything else only canonicalizes the URL: the first resolution
-      // from the bare inbox (replace avoids a dead bare-inbox entry that would
-      // just auto-select again on back), or respelling /inbox?s=<id> of the SAME
-      // session (pushing would stack a duplicate entry per select).
+      // sessions, a new one included. Anything else only canonicalizes the
+      // URL: the first resolution from the bare inbox (replace avoids a dead
+      // bare-inbox entry that would just auto-select again on back),
+      // respelling /inbox?s=<id> of the SAME session (pushing would stack a
+      // duplicate entry per select), or leaving a stub: it rekeyed to its
+      // server id, or was a blank abandoned unsent, and neither leaves a place
+      // to come back to.
       const shownId = urlSessionId(window.location.pathname, window.location.search);
-      const switchingSessions = !!shownId && shownId !== targetId;
+      const switchingSessions = !!shownId && shownId !== targetId && isConvexId(shownId);
       window.history[switchingSessions ? "pushState" : "replaceState"](withInboxView({ inboxId: targetId }), "", targetPath);
     }
   }, [currentSession?._id, viewingDismissedId, isActiveTab, heldTargetId]);
