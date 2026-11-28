@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import type { MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
 import type { PriorityRow } from "../priorities";
 import {
-  DEFAULT_FILTERS, facetCounts, filterParams, filterRows, hasFilters, namesFilters, openCritical, parseFilterParams, rememberedFilters, sortRows,
+  DEFAULT_FILTERS, facetCounts, filterParams, filterRows, hasFilters, namesFilters, openCritical, parseFilterParams, peopleOf, rememberedFilters, sortRows,
   storedFilters, storedSort, type KindsOf, type PriorityFilters,
 } from "../priorityFilters";
 
@@ -128,6 +128,11 @@ describe("faceted counts", () => {
     expect(c.people).toEqual({ [ME]: 1 });
     expect([c.listed, c.total]).toEqual([1, 1]);
   });
+});
+
+test("people: once each, the viewer first as You, then by name; merged rows' owners left out", () => {
+  const rows = [...ROWS, row({ short_id: "b1", user_id: "ann" }), row({ short_id: "m1", user_id: "ghost", status: "merged" })];
+  expect(peopleOf(rows).map((p) => `${p.user_id}:${p.name}`)).toEqual([`${ME}:You`, "ann:ann", "zoe:zoe"]);
 });
 
 describe("sorts", () => {

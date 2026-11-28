@@ -147,6 +147,19 @@ export function facetCounts(rows: readonly PriorityRow[], f: PriorityFilters, hi
   return out;
 }
 
+/** Someone with a priority on the page, as the Filter menu lists them. */
+export type FilterPerson = { user_id: string; name: string; image: string | null; mine: boolean };
+
+/** Everyone with a priority on the page, once each: the viewer first (as "You"), then by name. */
+export function peopleOf(rows: readonly PriorityRow[]): FilterPerson[] {
+  const byId = new Map<string, FilterPerson>();
+  for (const r of pageRows(rows)) {
+    const id = String(r.user_id);
+    if (!byId.has(id)) byId.set(id, { user_id: id, name: r.mine ? "You" : r.owner, image: r.owner_image ?? null, mine: r.mine });
+  }
+  return [...byId.values()].sort((a, b) => Number(b.mine) - Number(a.mine) || a.name.localeCompare(b.name) || a.user_id.localeCompare(b.user_id));
+}
+
 // ── Sorts ────────────────────────────────────────────────────────────────
 
 const byRankThenTitle = (a: PriorityRow, b: PriorityRow) =>
