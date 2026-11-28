@@ -8,6 +8,7 @@ import { wakeFieldsOf } from "./wakeCost";
 import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSessionClassifier";
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
 import { v } from "convex/values";
+import { clipText } from "./lib/wellFormed";
 import { enqueueStartSession, resolveOwnerDevice } from "./devices";
 import { fleetRowFields, outcomeOfDeclaration, subagentEnded } from "./subagentFleet";
 import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
@@ -5331,7 +5332,7 @@ export const readConversationLines = internalQuery({
     const { conv } = access;
     const fullContent = args.full_content === true;
     const cap = (text: string | undefined, max: number) =>
-      fullContent || !text || text.length <= max ? text : `${text.slice(0, max)}...`;
+      fullContent || !text || text.length <= max ? text : `${clipText(text, max)}...`;
 
     const messages = [];
     let consumed = 0;

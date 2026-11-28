@@ -38,7 +38,7 @@
   "forks": {
     "config": {
       "forks_enabled": true,
-      "forks_version": "8"
+      "forks_version": "9"
     },
     "stdout": "* Forks & Sessions — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,
@@ -161,7 +161,7 @@
   "check": {
     "config": {
       "check_enabled": true,
-      "check_version": "1"
+      "check_version": "2"
     },
     "stdout": "* Typecheck — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,
