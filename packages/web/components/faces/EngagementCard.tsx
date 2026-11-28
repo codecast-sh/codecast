@@ -86,8 +86,9 @@ function Line({
 /** What the roster says about who hears me, in the strip's few words: the
  *  line already names the person, so the verdict drops the name (the whole
  *  sentence is the tooltip). */
-const HEARING_SHORT: Record<"hears" | "away" | "busy", string> = {
+const HEARING_SHORT: Record<NonNullable<Extract<FaceCard, { kind: "live" }>["hearing"]>["state"], string> = {
   hears: "hears you",
+  unheard: "not listening, gets it later",
   away: "away, gets it later",
   busy: "busy, gets it later",
 };
@@ -259,10 +260,13 @@ export function EngagementCard({
               <span className="engagement-card-title">{shortName(card.title)}</span>
             </Line>
           )}
-          {card.private && (
-            <span className="engagement-card-private" title="Private huddle: only people rung in see it, join it and read its record">
+          {(card.private || card.locked) && (
+            <span
+              className="engagement-card-private"
+              title={card.private ? "Private: only the people in it see it and can join" : "Locked: teammates knock to join"}
+            >
               <Lock aria-hidden="true" />
-              private
+              {card.private ? "private" : "locked"}
             </span>
           )}
           <LiveControls card={card} actions={actions} accessory={accessory} />
