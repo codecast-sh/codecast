@@ -267,8 +267,10 @@ type Section = { kind: string; label: string; count: string; open: boolean; togg
  * its milestones; `focus` opens the one a link named, and the section that
  * holds it. On the priority's page (`expand`): no sections, every milestone
  * in one list by state (lib/priorityList milestonesByState), each open.
+ * Memoized: a block that re-renders for its head alone (its rank becoming a
+ * drag handle or not) leaves its milestones be.
  */
-export function Milestones({ model, layout, expand, focus, dim }: {
+export const Milestones = memo(function Milestones({ model, layout, expand, focus, dim }: {
   model: PriorityModel;
   layout: ListLayout;
   expand?: boolean;
@@ -306,7 +308,7 @@ export function Milestones({ model, layout, expand, focus, dim }: {
       )}
     </>
   );
-}
+});
 
 function MilestoneRow({ model, m, layout, defaultOpen = false, page = false, dimmed = false }: {
   model: PriorityModel;
