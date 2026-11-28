@@ -115,6 +115,9 @@ test("a run merged outside it says so, and the stations that failed before that 
   expect(out).not.toContain("✗");
   expect(out).toMatch(/✓ deploy__wait/);
   expect(formatRunDetail({ ...run, merge: { ...(run.merge as object), by: "ashot" } }, new Map(), 60_000)).toContain("Merged outside the run at fec4c95 by ashot.");
+  // A station that failed after the merge still failed.
+  const after = formatRunDetail({ ...run, node_statuses: [...run.node_statuses!, { node_id: "retest", status: "failed", outcome: "failure", started_at: 45_000, completed_at: 55_000 }] }, new Map(), 60_000);
+  expect(after).toMatch(/✗ retest\s+failed/);
   // A run that merged its own change keeps its failures.
   const own = formatRunDetail({ ...run, merge: { sha: "fec4c95767c1", at: 50_000 } }, new Map(), 60_000);
   expect(own).toMatch(/✗ merge\s+failed/);

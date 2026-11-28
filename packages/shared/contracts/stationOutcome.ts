@@ -26,7 +26,7 @@ export function outsideMergeLine(run: OutsideMergeRun | null | undefined): strin
 
 /** A station that failed before a person merged the run's change outside it (a refused merge, a rebase onto main, a
  *  retest): that merge made the failure moot, so a reader draws it as the merge, neither failed nor passed. */
-export function failedBeforeOutsideMerge(run: OutsideMergeRun | null | undefined, node: { status: string; started_at?: number | null }): boolean {
+export function failedBeforeOutsideMerge(run: OutsideMergeRun | null | undefined, node: { status: string; started_at?: number | null; completed_at?: number | null }): boolean {
   const at = run?.merge?.at;
-  return node.status === "failed" && !!outsideMergeLine(run) && (at == null || (node.started_at ?? 0) <= at);
+  return node.status === "failed" && !!outsideMergeLine(run) && (at == null || (node.completed_at ?? node.started_at ?? 0) <= at);
 }

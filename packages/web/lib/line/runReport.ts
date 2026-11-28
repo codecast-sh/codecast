@@ -675,7 +675,9 @@ export function landingStep(steps: ReadonlyArray<ReportStep>, label: string): Re
   const live = steps.find((s) => s.state === "live" || s.state === "waiting");
   if (live) return { ...base, state: live.state, result: live.state === "live" ? "Merging" : live.result, ...link(live) };
   const merge = by("merge");
-  if (merge?.state === "noted" && /^Merged (by hand|outside the run)/.test(merge.result)) return { ...base, state: "done", result: merge.result, ...(merge.note ? { note: merge.note } : {}), ...link(merge) };
+  // A merge someone made by hand or outside the run: the landing is done, whichever landing step carries the words.
+  const mergedBy = steps.find((s) => s.state === "noted" && /^Merged (by hand|outside the run)/.test(s.result));
+  if (mergedBy) return { ...base, state: "done", result: mergedBy.result, ...(mergedBy.note ? { note: mergedBy.note } : {}), ...link(mergedBy) };
   const noted = steps.find((s) => s.state === "noted");
   if (noted) return { ...base, state: "noted", result: NOT_LANDED.test(noted.result) ? noted.result : `Not merged: ${lowerFirst(noted.result)}`, ...(noted.note ? { note: noted.note } : {}), ...link(noted) };
   return { ...base, state: "done", result: "Merged", ...(by("watch") ? { note: lowerFirst(WATCH_WORDS) } : {}), ...link(merge ?? by("ship")) };
