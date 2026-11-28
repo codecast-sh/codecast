@@ -145,6 +145,14 @@ test("Group by: Workspace interleaves by rank with each owner's face; Person the
     const fold = c.querySelector(`[data-priority-group="person:user-sam/ws:${TEAM}"] [data-past-toggle]`)!;
     expect(fold.textContent).toBe("Done and set aside 1");
     expect(kept()).toEqual([true, true, true]);
+    // The list's items are its priorities: headings are headings (a person's, then a workspace's under it), the fold is neither.
+    const list = c.querySelector("[data-priority-list]")!;
+    const items = [...list.children].filter((el) => el.tagName === "LI" || el.getAttribute("role") === "listitem");
+    expect(items.map((el) => el.getAttribute("data-priority"))).toEqual(order(c).filter((id) => list.querySelector(`:scope > [data-priority="${id}"]`)));
+    expect(c.querySelector('[data-person-heading="user-sam"]')!.getAttribute("role")).toBe("heading");
+    expect(c.querySelector('[data-person-heading="user-sam"]')!.getAttribute("aria-level")).toBe("2");
+    expect(c.querySelector(`[data-workspace-label="${TEAM}"]`)!.getAttribute("aria-level")).toBe("3");
+    expect(list.querySelector("[data-past-priorities]")!.getAttribute("role")).toBe("presentation");
   } finally {
     await page.unmount();
   }
