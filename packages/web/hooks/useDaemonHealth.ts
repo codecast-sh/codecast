@@ -293,9 +293,11 @@ export function computeDaemonHealth(
     // order: both keep an old head for minutes. The daemon also reports how
     // long it has completed nothing; a success inside the stall window means
     // the queue is moving. A daemon that predates the field reports nothing
-    // and keeps the stall verdict.
+    // and keeps the stall verdict. A backlog of one op is the exception: its
+    // age is the queue's age, so a success elsewhere was some other op that
+    // came and went past it, and this one is stuck (ct-103129).
     const noProgress = user?.daemon_sync_no_progress_ms;
-    if (noProgress !== undefined && noProgress !== null && noProgress < SYNC_STALL_AFTER_MS) {
+    if (pending > 1 && noProgress !== undefined && noProgress !== null && noProgress < SYNC_STALL_AFTER_MS) {
       return { kind: "syncing", ...backlog, behindMs: oldest, noProgressMs: noProgress };
     }
     return { kind: "sync_stalled", ...backlog, stalledMs: oldest };
