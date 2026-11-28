@@ -13,10 +13,11 @@ import { selfMemberOf, selfMemberSig } from "../../lib/faces/selfMember";
 // Reads by member id and subscribes only while mounted: the row itself never
 // subscribes to session churn for the sake of a card nobody is looking at.
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, ChevronRight, X } from "lucide-react";
+import { ArrowRight, ChevronRight, UserRound, X } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useOpenSession } from "../../hooks/useOpenSession";
+import { useOpenChatPath } from "../../hooks/useOpenDm";
 import { useMissingSessionRow } from "../../hooks/useMissingSessionRow";
 import { cleanTitle } from "../../lib/conversationProcessor";
 import { PRESENCE_META, localTimeLine, memberDisplayName, presenceLine, teammateWhereabouts } from "../presence/memberPresence";
@@ -136,6 +137,17 @@ function FaceCardBody({
   const fetchedWhere = useMissingSessionRow(where && !whereInStore ? where : null);
   const whereTitle = storedWhereTitle ?? fetchedWhere?.title;
   const followingThem = useInboxStore((s) => s.followLeaderId === memberId);
+  // A human teammate's identity block opens the DM with them, the thing a
+  // reader came to the card to do (ct-102852); the profile moves to its own
+  // button. Your own card and an agent's keep the block as the profile door.
+  const openChat = useOpenChatPath();
+  const chatDoor = !isSelf && !member.is_bot;
+  const openDm = () => {
+    const channelId = useInboxStore.getState().openDmChannel([memberId]);
+    if (!channelId) return;
+    onClose();
+    openChat(`/chat/${channelId}`);
+  };
 
   // Centred on the face, then pushed in from a viewport edge if it would
   // clip; the notch stays on the face either way.
@@ -167,16 +179,32 @@ function FaceCardBody({
       <button type="button" className="face-card-close" aria-label="Close" title="Close" onClick={onClose}>
         <X className="h-3.5 w-3.5" />
       </button>
-      {/* The identity block is the door to the profile: one large target. */}
-      <Who door={!!onOpenProfile} onClick={() => onOpenProfile?.(member)}>
+      {chatDoor && onOpenProfile && (
+        <button
+          type="button"
+          className="face-card-close face-card-profile"
+          aria-label={`Open ${displayName}'s profile`}
+          title="Profile"
+          onClick={() => onOpenProfile(member)}
+        >
+          <UserRound className="h-3.5 w-3.5" />
+        </button>
+      )}
+      {/* The identity block is one large target: the chat with a teammate,
+          the profile on your own card or an agent's. */}
+      <Who
+        door={chatDoor || !!onOpenProfile}
+        title={chatDoor ? `Message ${displayName}` : undefined}
+        onClick={() => (chatDoor ? openDm() : onOpenProfile?.(member))}
+      >
         {/* No presence dot before the name: the face the pointer is on
             wears the badge, and the activity line under the name carries the
             presence in its colour. A dot here indented the name by one glyph
             while every line under it sat on the card's edge. */}
-        <span className="face-card-name">
+        <span className="face-card-name" data-two-corner={chatDoor && onOpenProfile ? "" : undefined}>
           <span className="truncate">{displayName}</span>
           {isSelf && <span className="face-card-you">you</span>}
-          {onOpenProfile && <ChevronRight className="face-card-chev" />}
+          {(chatDoor || onOpenProfile) && <ChevronRight className="face-card-chev" />}
         </span>
         {/* What they are DOING leads; the presence fact and their clock
             follow, smaller. With nothing to report the activity line is the
@@ -288,9 +316,9 @@ function FaceCardBody({
 }
 
 /** The identity block: a button when there is a profile to open, else words. */
-function Who({ door, onClick, children }: { door: boolean; onClick: () => void; children: ReactNode }) {
+function Who({ door, title, onClick, children }: { door: boolean; title?: string; onClick: () => void; children: ReactNode }) {
   return door ? (
-    <button type="button" className="face-card-who" data-door onClick={onClick}>
+    <button type="button" className="face-card-who" data-door title={title} onClick={onClick}>
       {children}
     </button>
   ) : (

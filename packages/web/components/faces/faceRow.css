@@ -1690,6 +1690,13 @@
 [data-member-card] .face-card-name {
   padding-right: 22px;
 }
+/* A teammate's profile, beside the close: the name block is their chat. */
+.face-card-close.face-card-profile {
+  right: 32px;
+}
+[data-member-card] .face-card-name[data-two-corner] {
+  padding-right: 46px;
+}
 
 /* The call's unread chat, on the card: the one hue among the ink pills,
    the thread's cyan, because it is news rather than a control. */

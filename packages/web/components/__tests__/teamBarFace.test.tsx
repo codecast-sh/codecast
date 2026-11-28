@@ -490,9 +490,10 @@ describe("the one card under a face", () => {
     // Talk and a huddle under the reply box: what you can do, on the card.
     expect(h.all("[data-member-card] .face-action-word").map((w) => w.textContent)).toEqual(["Talk", "Huddle"]);
     expect(card.querySelector(".fc-reply input")).not.toBeNull();
-    // The profile door.
-    await h.fire(card.querySelector("[data-door]")!, "click");
-    expect(nav.pushed).toEqual(["/org/@ann"]);
+    // The profile, on its own button, straight to the page /org/@ann would
+    // redirect to (ct-102852): one page load.
+    await h.fire(card.querySelector(".face-card-profile")!, "click");
+    expect(nav.pushed).toEqual(["/team/ann"]);
     expect(h.q("[data-member-card]")).toBeNull();
   });
 

@@ -18,7 +18,7 @@ import { CallCardAccessories } from "./calls/CallCardAccessories";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { peopleOf } from "@codecast/shared/team/memberKind";
-import { objectHref, personRefOf } from "../lib/entityLinks";
+import { objectHref, personProfileHref, personRefOf } from "../lib/entityLinks";
 import { FaceChatLayer } from "./faces/FaceChatLayer";
 import { useFaceChatActive } from "../lib/chat/faceChat";
 import { teamMembersOf } from "../lib/activeTeam";
@@ -178,7 +178,7 @@ export function TeamAvatarBar({ teamId: propTeamId }: TeamAvatarBarProps) {
         density="bar"
         viewerId={viewerId}
         callsEnabled={callsEnabled}
-        onOpenProfile={(m) => router.push(objectHref("person", personRefOf(m)))}
+        onOpenProfile={(m) => router.push(personProfileHref(m))}
       >
         {/* EXPAND rides the call's own card, beside the mic and End: it
             acts on the call, so it sits in the call. Pop out (below, at the

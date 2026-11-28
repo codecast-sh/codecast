@@ -266,6 +266,13 @@ export function personRefOf(person: { _id: string; github_username?: string | nu
   return person.github_username || String(person._id);
 }
 
+/** A person's activity profile, the page `/org/@<handle>` redirects to. A
+ *  button that means "open their profile" goes here directly, so the click
+ *  costs one page load, not a redirect and a second (ct-102852). */
+export function personProfileHref(person: { _id: string; github_username?: string | null }): string {
+  return `/team/${encodeURIComponent(personRefOf(person))}`;
+}
+
 /** The object an `/org/<ref>` segment names, or null for any other page
  *  under /org (`workspace`, a Convex id, which names no kind by itself). */
 export function orgObjectOfRef(segment: string): { kind: OrgObjectKind; ref: string } | null {

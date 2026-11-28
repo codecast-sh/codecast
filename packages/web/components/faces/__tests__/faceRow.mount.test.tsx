@@ -211,7 +211,9 @@ describe("a face opens one card", () => {
     const card = h.q("[data-member-card]");
     expect(card).not.toBeNull();
     expect(card!.querySelector(".face-card-name")?.textContent).toContain("Ann");
-    const door = h.q("[data-door]")!;
+    // A teammate's name block is their chat (ct-102852); the profile is the
+    // button beside the close.
+    const door = h.q(".face-card-profile")!;
     expect(door).not.toBeNull();
     await h.click(door);
     expect(opened.map((m) => String(m._id))).toEqual([ANN]);
