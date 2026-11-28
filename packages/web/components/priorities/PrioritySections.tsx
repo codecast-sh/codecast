@@ -45,9 +45,10 @@ export function OwnerFace({ row }: { row: Pick<PriorityRow, "owner" | "owner_ima
  * `top` is a section's own heading (a workspace, or a person grouped first);
  * otherwise it is a group's small-caps label inside one.
  */
-function Heading({ mark, name, count, top, gap, layout, ...data }: { mark: ReactNode; name: string; count?: number; top?: boolean; gap?: boolean; layout: ListLayout } & Record<`data-${string}`, string>) {
+function Heading({ mark, name, count, top, gap, level, layout, ...data }: { mark: ReactNode; name: string; count?: number; top?: boolean; gap?: boolean; level: number; layout: ListLayout } & Record<`data-${string}`, string>) {
+  // A heading among the rows, never one of them: the list counts priorities alone.
   return (
-    <div role="listitem" {...data} className={cn(RANK_COLUMN[layout], "items-center", top ? "border-b border-sol-border/60 pb-2 pt-1" : "pt-2", gap && "mt-6")}>
+    <div role="heading" aria-level={level} {...data} className={cn(RANK_COLUMN[layout], "items-center", top ? "border-b border-sol-border/60 pb-2 pt-1" : "pt-2", gap && "mt-6")}>
       <span className="flex justify-center">{mark}</span>
       <span className={cn("flex min-w-0 items-baseline gap-2", top ? "text-ui font-semibold text-sol-text" : LABEL)}>
         <span data-heading-name className="truncate">{name}</span>
@@ -61,7 +62,8 @@ function Heading({ mark, name, count, top, gap, layout, ...data }: { mark: React
 function PastFold({ rows, block, layout, face, group }: { rows: PriorityRow[]; block: BlockOf; layout: ListLayout; face?: boolean; group: string }) {
   const [open, setOpen] = useState(false);
   return (
-    <div role="listitem" data-past-priorities data-priority-group={group}>
+    // Not a priority: the list counts its rows, the fold's own list counts what it holds.
+    <div role="presentation" data-past-priorities data-priority-group={group}>
       <div className={cn(face ? FACE_TEXT_EDGE[layout] : TEXT_EDGE[layout], "py-1")}>
         <button
           type="button"
@@ -107,6 +109,8 @@ export function PrioritySections({ sections, block, layout, headings, people }: 
 }) {
   const items = useMemo(() => sectionItems(sections, { headings, people }), [sections, headings, people]);
   const face = sections.groupBy === "workspace";
+  // The page title is the h1; a group's label sits a level under its section's heading when one is drawn.
+  const nested = items.some((i) => i.kind === "heading" && i.level === "section");
   let firstSection = true;
   return (
     <div role="list" data-priority-list>
@@ -118,7 +122,7 @@ export function PrioritySections({ sections, block, layout, headings, people }: 
         const gap = top && !firstSection;
         if (top) firstSection = false;
         const mark = item.mark == null ? null : "workspace" in item.mark ? <WorkspaceMark workspace={item.mark.workspace} className={WORKSPACE_ICON} /> : <OwnerFace row={item.mark.face} />;
-        return <Heading key={item.key} {...headingData(item)} top={top} gap={gap} layout={layout} mark={mark} name={item.name} count={item.count} />;
+        return <Heading key={item.key} {...headingData(item)} top={top} gap={gap} level={top || !nested ? 2 : 3} layout={layout} mark={mark} name={item.name} count={item.count} />;
       })}
     </div>
   );
