@@ -37,6 +37,7 @@ import { AppPopOutButton } from "./desktop/AppPopOutButton";
 import { WorkbenchSection } from "./WorkbenchSection";
 import { PinnedRail } from "./sidebar/PinnedRail";
 import { RailHeading, SectionRow, NeedsInputCount } from "./sidebar/navPrimitives";
+import { useFlowsSectionRows } from "./sidebar/flowsRows";
 import { ChatNavRow, ChatDrillList } from "./sidebar/ChatNav";
 import { TeamSwitcher } from "./TeamSwitcher";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -366,6 +367,8 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
     onSelect: () => applyView(v),
   })), [applyView, deleteSavedView, updateSavedView, activeTeamId, pinned]);
   const taskViewItems = useMemo(() => viewItems(taskViews, activeTaskViewId), [viewItems, taskViews, activeTaskViewId]);
+  // Inside Flows its sections nest under the Flows row (flowsRows.tsx).
+  const flowsSectionRows = useFlowsSectionRows(onMobileClose);
   const docViewItems = useMemo(() => viewItems(docViews, activeDocViewId), [viewItems, docViews, activeDocViewId]);
   const activeDecisionViewId = isDecisions ? currentViewId(decisionPrefs) ?? activeViewId(decisionViews.map((v: any) => ({ id: v._id, prefs: v.prefs })), decisionPrefs) : undefined;
   const decisionViewItems = useMemo(() => (isDecisions ? viewItems(decisionViews, activeDecisionViewId) : []), [isDecisions, viewItems, decisionViews, activeDecisionViewId]);
@@ -624,6 +627,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
         {!isNarrow && pinnedRail}
         <SidebarNavView
           flowsOn={flowsOn}
+          flowsSections={flowsSectionRows}
           railMore={railMoreOffered ? { focused: railIsFocused, onToggle: () => useInboxStore.getState().updateClientUI({ rail_everything: railIsFocused }) } : undefined}
           isNarrow={isNarrow}
           scope={scope}

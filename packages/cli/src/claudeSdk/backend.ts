@@ -51,6 +51,12 @@ export interface ClaudeSdkBackendDeps {
    * Each as `["--model", "x"]`, empty when the transcript names none.
    */
   resumeModelEffort: (sessionId: string, cwd: string) => { model: string[]; effort: string[] };
+  /**
+   * Where a new host runs when the folder the session ran in is gone: the folder the tmux resume
+   * would place it in (resolveResumeCwdOrRefuse: a torn-down worktree maps to its checkout), else a
+   * refusal naming why. Claude cannot start in a missing folder, so launching there fails every retry.
+   */
+  resumeCwd: (conversationId: string, sessionId: string, cwd: string) => Promise<{ cwd: string } | { refused: string }>;
   /** Has the agent written a transcript for this session? A session nobody typed into has none, and starts fresh. */
   transcriptExists: (sessionId: string, cwd: string, agent: "claude" | "grok") => boolean;
   /** Does the session's transcript already hold this prompt, written since `since` (ms)? Guards a resend of a message already sent. */
@@ -363,8 +369,12 @@ export class ClaudeSdkBackend {
       cleanupDeadHost(binding.hostId, this.dir);
       const resume = this.deps.transcriptExists(binding.sessionId, binding.spec.cwd, binding.spec.agent ?? "claude");
       this.deps.log(`[claude-sdk] ${resume ? "resuming" : "starting"} ${binding.sessionId.slice(0, 8)} for ${conversationId.slice(0, 12)} in a new host`);
+      const placed = fs.existsSync(binding.spec.cwd) ? { cwd: binding.spec.cwd } : await this.deps.resumeCwd(conversationId, binding.sessionId, binding.spec.cwd);
+      if ("refused" in placed) throw new Error(`the Claude SDK session for ${conversationId} cannot resume: ${placed.refused}`);
+      if (placed.cwd !== binding.spec.cwd) this.deps.log(`[claude-sdk] ${binding.sessionId.slice(0, 8)} ran in ${binding.spec.cwd}, which is gone; resuming in ${placed.cwd}`);
+      // The transcript and its model and effort are found under the folder the session ran in.
       const base = { ...binding.spec, sessionId: binding.sessionId, resume };
-      const spec = resume ? this.withResumeModelEffort(base) : base;
+      const spec = { ...(resume ? this.withResumeModelEffort(base) : base), cwd: placed.cwd };
       const account = await this.deps.resumeAccount(conversationId, binding.account);
       this.bindings.set(conversationId, { ...binding, hostId: spec.sessionId, spec, account });
       this.save();

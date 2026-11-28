@@ -530,6 +530,7 @@ export function renderGalleryMessages(now: number): Row[] {
   user(formatUserMessage("Sarah Chen", "Sent from the dashboard by a teammate."));
   user(formatJointMessage([{ from: "Sarah Chen", body: "Ship it." }, { from: "Maya Ortiz", body: "After the e2e passes." }]));
   user(formatSessionMessage("jx7bm3n", "Parser cost on open is **under 2ms**; no action needed.", { name: "iOS perf" }));
+  user(formatSessionMessage("jx7bm3q", "A sender whose name is longer than the card truncates on one line.", { name: "Customer success agent design and rollout for the outreach line" }));
   user(formatSessionMessage("jx7bm3n", "Main is red from 9f8e7d, not your change.", { intent: "inform" }));
   user(formatSessionMessage("jx7bm3n", "Auth half merged in 1a2b3c. Nothing left for you.", { intent: "done" }));
   user(`<agent-message from="critic-K-L">\nSweep done: no blocking findings.\n</agent-message>`);
@@ -600,6 +601,8 @@ export function renderGalleryMessages(now: number): Row[] {
   asst("", { tool_calls: [{ id: `interactive-prompt-${GALLERY_ID_PREFIX}closed`, name: "AskUserQuestion", input: JSON.stringify({ questions: [{ question: "Do you want to proceed?", options: [{ label: "Yes" }, { label: "No" }] }] }) }] });
   user("", { tool_results: [{ tool_use_id: `interactive-prompt-${GALLERY_ID_PREFIX}closed`, content: "Closed in the terminal" }] });
   asst("", { tool_calls: [{ id: `interactive-prompt-${GALLERY_ID_PREFIX}timed`, name: "AskUserQuestion", input: JSON.stringify({ questions: [{ question: "Do you want to proceed?", options: [{ label: "Yes" }, { label: "No" }] }], deniesAt: Date.now() + 120_000 }) }] });
+  // Several questions, one multiSelect: picks collect and send together from Submit.
+  asst("Two things before I wire the retries.", { tool_calls: [{ id: `${GALLERY_ID_PREFIX}ask-multi`, name: "AskUserQuestion", input: JSON.stringify({ questions: [{ header: "Backoff", question: "How should retries back off?", multiSelect: false, options: [{ label: "Exponential (Recommended)", description: "1s, 2s, 4s, capped at 1 minute" }, { label: "Fixed", description: "Every 30s" }] }, { header: "Alerts", question: "Who hears about a dead letter?", multiSelect: true, options: [{ label: "The owning team" }, { label: "On-call" }, { label: "The customer" }] }] }) }] });
   user(formatDecisionAnswer({ id: "sd-311", question: "Ship the renderer behind a flag?", answer: "Ship now" }));
   // A `cast decide --run` answer: the Run label, the command's result after the tag.
   user(formatDecisionAnswer({ id: "sd-312", question: "Grant @ads up to $500 a month?", answer: RUN_OPTION, detail: runResultText({ argv: ["role", "authority", "@ads", "--grant", '[{"id":"ads-spend","kind":"spend","label":"Ads","limit":{"usd_per_month":500}}]'], state: "done", exit_code: 0, output: "✓ @ads may spend (Ads)" }) }));

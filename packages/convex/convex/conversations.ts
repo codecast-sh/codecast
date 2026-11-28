@@ -8,6 +8,7 @@ import { wakeFieldsOf } from "./wakeCost";
 import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSessionClassifier";
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
 import { v } from "convex/values";
+import { clipText } from "./lib/wellFormed";
 import { enqueueStartSession, resolveOwnerDevice } from "./devices";
 import { fleetRowFields, outcomeOfDeclaration, subagentEnded } from "./subagentFleet";
 import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
@@ -3797,6 +3798,8 @@ export async function performListRecentSessions(ctx: { db: QueryCtx["db"] }, use
         git_root: c.git_root,
         agent_type: c.agent_type,
         message_count: c.message_count,
+        // Own sessions span workspaces: the palette marks one from another.
+        team_id: c.team_id ?? null,
         // The command palette builds its list from two sources: favorites
         // carry whole store rows (so the marker arrives), while recents come
         // from THIS projection. Omitting it left inbox_killed_at permanently
@@ -5331,7 +5334,7 @@ export const readConversationLines = internalQuery({
     const { conv } = access;
     const fullContent = args.full_content === true;
     const cap = (text: string | undefined, max: number) =>
-      fullContent || !text || text.length <= max ? text : `${text.slice(0, max)}...`;
+      fullContent || !text || text.length <= max ? text : `${clipText(text, max)}...`;
 
     const messages = [];
     let consumed = 0;
