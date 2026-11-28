@@ -6,6 +6,7 @@
 // the milestone's brief.
 import type { ReactNode } from "react";
 import Link from "next/link";
+import { usePathname, useSearchParams } from "next/navigation";
 import { Rocket, SquarePen } from "lucide-react";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import type { MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
@@ -16,6 +17,7 @@ import { HoverCard } from "../ui/HoverCard";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { lookup } from "../../lib/liveEntities";
 import { milestoneStartHref } from "../../lib/priorities";
+import { composeLinkBase } from "../../lib/composeLink";
 import { dayDate } from "../../lib/priorityBreakdown";
 import { deployPillState } from "../../lib/deploys/deployPill";
 import { deployMarkId } from "../../lib/marks/work";
@@ -218,5 +220,7 @@ function StartMark({ row, m }: { row: Pick<PriorityRow, "short_id" | "plan">; m:
   const taskIds = m.tasks.length ? m.tasks : NO_TASKS;
   // Read again whenever one of those tasks changes (a title, a close).
   const s = useTrackedStore([(st) => taskIds.map((id) => { const t = lookup(st.tasks, id); return t ? stableRefId(t) : 0; }).join(",")]);
-  return <NewSessionMark href={milestoneStartHref(row, m, (id) => lookup(s.tasks, id))} />;
+  // Opens on the page it was pressed on when that page opens the composer itself (Priorities), never by way of the inbox.
+  const at = composeLinkBase(usePathname() ?? "", useSearchParams()?.toString() ?? "");
+  return <NewSessionMark href={milestoneStartHref(row, m, (id) => lookup(s.tasks, id), at)} />;
 }

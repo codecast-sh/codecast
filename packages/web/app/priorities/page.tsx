@@ -6,7 +6,11 @@
 import PrioritiesPage from "@/components/priorities/PrioritiesPage";
 import { TeamFeatureOff } from "@/components/TeamFeatureOff";
 import { useAnyWorkspaceFeature } from "@/lib/teamFeatures";
+import { useComposeLink } from "@/hooks/useComposeLink";
+import { useTabActive } from "@/hooks/usePagePresence";
 
 export default function Page() {
+  // A milestone's New session (`?compose=…`, lib/composeLink) opens its composer here, where it was pressed.
+  useComposeLink(useTabActive());
   return useAnyWorkspaceFeature("priorities") ? <PrioritiesPage /> : <TeamFeatureOff feature="priorities" />;
 }

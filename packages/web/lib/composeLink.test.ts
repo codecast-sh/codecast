@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { composeLinkHref, conversationLinkDraft, parseComposeLink, draftForTask, resolveLinkProject, stripComposeLink } from "./composeLink";
+import { composeLinkBase, composeLinkHref, conversationLinkDraft, parseComposeLink, draftForTask, resolveLinkProject, stripComposeLink } from "./composeLink";
 import { PREFILL_MAX_LENGTH } from "./composerPrefill";
 
 const parse = (qs: string) => parseComposeLink(new URLSearchParams(qs));
@@ -261,6 +261,22 @@ describe("composeLinkHref", () => {
     expect(parse("compose=x&priority=ct-5&step=s1&plan=pri-9")).toEqual({ draft: "x" });
     expect(parse("compose=x&priority=pri-5&step=a%20b")).toEqual({ draft: "x", priority: "pri-5" });
     expect(stripComposeLink("/inbox", "?compose=x&priority=pri-5&step=s1&plan=pl-9&s=keep")).toBe("/inbox?s=keep");
+  });
+});
+
+describe("composeLinkBase", () => {
+  test("a page that opens the composer itself keeps the link, with its own parameters; any other page sends it to the inbox", () => {
+    expect(composeLinkBase("/priorities")).toBe("/priorities");
+    expect(composeLinkBase("/priorities/pri-57", "?view=list")).toBe("/priorities/pri-57?view=list");
+    expect(composeLinkBase("/inbox", "s=abc")).toBe("/inbox?s=abc");
+    // A conversation reads `?compose=` as its own draft: never a new session's link there.
+    expect(composeLinkBase("/conversation/jx1", "x=1")).toBe("/inbox");
+    expect(composeLinkBase("/prioritiesx")).toBe("/inbox");
+    const href = composeLinkHref("A", { task: "ct-12", priority: "pri-57" }, composeLinkBase("/priorities", "view=list&compose=old&task=ct-1"));
+    expect(href.startsWith("/priorities?")).toBe(true);
+    const sp = new URLSearchParams(href.split("?")[1]);
+    expect(sp.get("view")).toBe("list");
+    expect(parse(href.split("?")[1])).toEqual({ draft: "A", task: "ct-12", priority: "pri-57" });
   });
 });
 

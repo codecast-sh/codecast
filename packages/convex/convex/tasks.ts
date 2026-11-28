@@ -3655,6 +3655,31 @@ export const webListByConversation = query({
   },
 });
 
+/** What a compose link needs of the task it names (web hooks/useComposeLink):
+ *  whether the viewer may bind it, and the folder it pins. null when the
+ *  viewer cannot see it. Never the task page's comments or sessions
+ *  (taskMining.webGetTaskDetail), which held the composer for seconds. */
+export const webComposeTask = query({
+  args: { short_id: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    const task = await ctx.db
+      .query("tasks")
+      .withIndex("by_short_id", (q) => q.eq("short_id", args.short_id))
+      .first();
+    if (!task || !(await canAccessTask(ctx, userId, task))) return null;
+    return {
+      _id: task._id,
+      short_id: task.short_id,
+      title: task.title,
+      status: task.status,
+      project_path: task.project_path,
+      project_id: task.project_id,
+    };
+  },
+});
+
 export const webGet = query({
   args: {
     short_id: v.optional(v.string()),

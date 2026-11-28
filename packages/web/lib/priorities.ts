@@ -356,15 +356,17 @@ export type StartTask = { title?: string; status?: string };
  * binds it to the plan (the milestone's own, else the priority's). The first
  * open task is attached as a compose link's task is. `task` reads the
  * viewer's store for a task: its title goes beside its id, and one known
- * to be finished is left out, so it is never the attached task either.
+ * to be finished is left out, so it is never the attached task either. `at`:
+ * the page the link opens on (composeLinkBase), the inbox by default.
  */
 export function milestoneStartHref(
   priority: Pick<PriorityRow, "short_id"> & { plan?: StartPlan },
   milestone: { step: Pick<PriorityStep, "key" | "title" | "refs">; plan?: StartPlan },
   task: (shortId: string) => StartTask | undefined,
+  at?: string,
 ): string {
   const { draft, task: first, start } = milestoneStart(priority, milestone, task);
-  return composeLinkHref(draft, { task: first, priority: start.priority, step: start.priority_step, plan: start.plan });
+  return composeLinkHref(draft, { task: first, priority: start.priority, step: start.priority_step, plan: start.plan }, at);
 }
 
 /**

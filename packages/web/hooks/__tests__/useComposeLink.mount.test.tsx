@@ -44,7 +44,7 @@ const setTaskAnswer = (v: any) => { taskAnswer = v; listeners.forEach((l) => l()
 const realTasks = { ...(await import("../useSyncTasks")) };
 mock.module("../useSyncTasks", () => ({
   ...realTasks,
-  useSyncTaskDetail: (id?: string) => {
+  useComposeTask: (id?: string) => {
     asked.push(id);
     const v = React.useSyncExternalStore((cb) => { listeners.add(cb); return () => listeners.delete(cb); }, () => taskAnswer);
     return id ? v : undefined;

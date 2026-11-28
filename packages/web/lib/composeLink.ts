@@ -230,16 +230,34 @@ export function resolveLinkProject(
   }) ? path : undefined;
 }
 
+/** The pages that mount useComposeLink (the inbox, Priorities and a
+ *  priority's own page). */
+const COMPOSE_LINK_HOSTS = ["/inbox", "/priorities"];
+
+/** Where a compose link pressed on `pathname?search` goes: the same page when
+ *  it opens the composer itself, so the person stays where they pressed,
+ *  else the inbox (a priority card hovered in a conversation, where
+ *  `?compose=` is that session's own draft). */
+export function composeLinkBase(pathname: string, search = ""): string {
+  const hosted = COMPOSE_LINK_HOSTS.some((h) => pathname === h || pathname.startsWith(`${h}/`));
+  if (!hosted) return "/inbox";
+  return search ? `${pathname}?${search.replace(/^\?/, "")}` : pathname;
+}
+
 /** The address that opens a new session's composer with `draft` typed, and
  *  what it starts in (a task, a priority's milestone, a plan): the link
- *  parseComposeLink reads. */
-export function composeLinkHref(draft: string, start: ComposeLinkStart = {}): string {
-  const sp = new URLSearchParams({ compose: draft });
+ *  parseComposeLink reads, on `at` (composeLinkBase), keeping that page's own
+ *  parameters. */
+export function composeLinkHref(draft: string, start: ComposeLinkStart = {}, at = "/inbox"): string {
+  const [path, query = ""] = at.split("?");
+  const sp = new URLSearchParams(query);
+  for (const k of COMPOSE_LINK_PARAMS) sp.delete(k);
+  sp.set("compose", draft);
   for (const k of ["task", "priority", "step", "plan"] as const) {
     const v = start[k];
     if (v) sp.set(k, v);
   }
-  return `/inbox?${sp.toString()}`;
+  return `${path}?${sp.toString()}`;
 }
 
 /** The address with the link's parameters taken out, so a reload or Back

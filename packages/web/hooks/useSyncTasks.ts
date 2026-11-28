@@ -342,6 +342,14 @@ export function useSyncTaskDetail(id?: string) {
   return data;
 }
 
+/** The task a compose link names, as the server answers this viewer:
+ *  undefined until it answers, null when the viewer cannot bind it, else
+ *  its id, title, status and pinned folder (tasks.webComposeTask). A light
+ *  read, never the task page's. */
+export function useComposeTask(shortId?: string) {
+  return useQueryNoThrow(api.tasks.webComposeTask, shortId ? { short_id: shortId } : "skip").data;
+}
+
 const NO_COMMENTS: any[] = [];
 
 /** A task's comment thread from the store, oldest first as the server sent
