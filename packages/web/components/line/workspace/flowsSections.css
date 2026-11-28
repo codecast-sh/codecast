@@ -1,0 +1,14 @@
+/* The Flows sections as a tab row (where the app's sidebar is hidden), and the figure strip under a Flows page's title. */
+.fs-tabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; margin: 0 0 12px; border-bottom: 1px solid var(--lw-rule); -webkit-overflow-scrolling: touch; }
+.fs-tabs::-webkit-scrollbar { display: none; }
+.fs-tab { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--lw-ink-2); font-size: var(--lw-fs-sm); text-decoration: none; white-space: nowrap; }
+.fs-tab:hover { color: var(--lw-ink); }
+.fs-tab[aria-current="page"] { color: var(--lw-ink); border-bottom-color: var(--lw-ink); font-weight: 600; }
+.fs-n { padding: 0 6px; border-radius: 9px; background: color-mix(in srgb, var(--lw-ink) 7%, transparent); color: var(--lw-ink-2); font-size: var(--fs-mark, 11px); font-variant-numeric: tabular-nums; font-weight: 500; }
+.fs-n[data-bad] { color: var(--lw-bad); background: color-mix(in srgb, var(--lw-bad) 12%, transparent); }
+
+.fs-strip { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 16px; font-size: 12.5px; color: var(--lw-ink-2); }
+.fs-fig { color: inherit; text-decoration: none; white-space: nowrap; }
+.fs-fig:hover { color: var(--lw-ink); text-decoration: underline; text-underline-offset: 2px; }
+.fs-fig b { font-weight: 600; color: var(--lw-ink); font-variant-numeric: tabular-nums; }
+.fs-fig [data-bad] { color: var(--lw-bad); }

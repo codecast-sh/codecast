@@ -64,7 +64,7 @@ test("private on the priority's team: it says so, and one press shares a summary
   expect(words.className).not.toContain("truncate");
   expect(words.className.split(" ")).toContain("whitespace-normal");
   await act(async () => { share.click(); });
-  expect(row()._visibility).toBe("summary");
+  expect(row()._audience).toBe("summary");
   // The personal workspace is active, so the line now says where the session goes.
   expect(notice()?.textContent).toBe("Shared with Codecast · on pri-9");
 });
