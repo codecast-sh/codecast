@@ -11,7 +11,7 @@ import { CHANNEL_HUDDLE_WARNING_SIZE } from "@codecast/shared/contracts";
 import { GuestPreview, canPickSpeaker } from "../../lib/calls/guestRoom";
 import { rememberCamera, rememberDeviceCheck, rememberMic } from "../../lib/calls/joinPrefs";
 import { switchDevice } from "../../lib/calls/callManager";
-import { canStartPrivate, closeHuddleStart, declineAnswer, runHuddleStart, type HuddleStartRequest } from "../../lib/calls/huddleStart";
+import { canStartPrivate, startsPrivate, closeHuddleStart, declineAnswer, runHuddleStart, type HuddleStartRequest } from "../../lib/calls/huddleStart";
 import { useInboxStore } from "../../store/inboxStore";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { usePreview } from "../../hooks/useGuestPreview";
@@ -30,8 +30,8 @@ const DEVICE_KIND = { mic: "audioinput", camera: "videoinput", speaker: "audioou
 const KIND_WORD = { mic: "Microphone", camera: "Camera", speaker: "Speaker" } as const;
 const KIND_ICON = { mic: Mic, camera: Video, speaker: Volume2 } as const;
 
-// Who may see and join the huddle. Team is the default every time: private is
-// a choice made for one huddle, never a remembered setting.
+// Who may see and join the huddle. The room decides where it starts (private
+// for a DM, team elsewhere: startsPrivate), never a remembered setting.
 const SHARING = [
   { key: "team", label: "Team", icon: Users, title: "Teammates see it and can join" },
   { key: "private", label: "Private", icon: Lock, title: "Only people you ring in see it, join it and read its record" },
@@ -39,13 +39,13 @@ const SHARING = [
 
 export default function HuddleStartDialog({ req }: { req: HuddleStartRequest }) {
   const preview = usePreview();
-  const [isPrivate, setPrivate] = useState(false);
+  const [isPrivate, setPrivate] = useState(() => startsPrivate(req));
   const [skipNext, setSkipNext] = useState(false);
   const answering = !!req.answer;
   const go = () => {
     preview?.dispose();
     if (skipNext) rememberDeviceCheck(false);
-    runHuddleStart(req, { private: isPrivate });
+    runHuddleStart(req, canStartPrivate(req) ? { private: isPrivate } : {});
   };
   return (
     <Dialog open onOpenChange={(open) => !open && closeHuddleStart()}>

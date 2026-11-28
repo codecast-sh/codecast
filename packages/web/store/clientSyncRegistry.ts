@@ -44,6 +44,11 @@ export type RegistrySyncOpts = {
   // row) the identity reuse compares by content — see the engine's SyncOpts.
   deepFields?: string[];
   preserveFields?: string[];
+  // A row a push carries lifts its own exclude tombstone, so a row removed
+  // locally (a room left, a call cleared) comes back once the server lists it
+  // again. Set it where the server's word on readability outranks a local
+  // removal; elsewhere a tombstone holds until the server stops sending the row.
+  incomingLiftsExcludes?: boolean;
 };
 
 export type ClientSyncRegistryEntry = {
@@ -808,6 +813,16 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true, altKey: "conversation_id" },
     indexes: "_id, conversation_id",
     feeds: ["sessionReads.listMine"],
+  },
+  // How loudly the viewer hears each session they set one for
+  // (sessionWatch.listMine): every message, needs input, or muted. Keyed
+  // `sn:<conversation id>` on the server row and the optimistic one alike, so
+  // a set paints at once and the echo lands on the same row. A snapshot: the
+  // query returns every setting, so a cleared one drops out.
+  sessionNotify: {
+    persistence: { kind: "collection", key: "sessionNotify" },
+    localFirst: true,
+    feeds: ["sessionWatch.listMine"],
   },
   // The server's own per-channel unread numbers (chat.listChannels' rail). A
   // small array, so a meta blob: it is the only honest count for a channel whose
@@ -1833,6 +1848,17 @@ export const CLIENT_SYNC_REGISTRY = {
     localFirst: true,
     sync: {},
   },
+  // Whether calling is configured (calls.getCallConfig): LiveKit behind the
+  // deployment and the teams that have calls on. Every call control is gated
+  // on it, so it is cached: a face card draws Join huddle on first paint
+  // instead of after the call chunk, auth and this query have all landed.
+  // Fed in every window by useCallSync, like callRooms.
+  callConfig: {
+    persistence: { kind: "meta", key: "callConfig" },
+    hydration: { phase: "deferred", merge: "fill" },
+    sync: { kind: "singleton" },
+    feeds: ["calls.getCallConfig"],
+  },
   // The flags a person flips from inside a huddle (calls.setRoomLocked,
   // calls.setRoomTranscribeOff, Record and Stop through
   // callRecordings.startRecording / stopRecording), one row per live room
@@ -1985,7 +2011,7 @@ export const CLIENT_SYNC_REGISTRY = {
   callList: {
     persistence: { kind: "collection", key: "callList" },
     hydration: { phase: "deferred" },
-    sync: { isDelta: true },
+    sync: { isDelta: true, incomingLiftsExcludes: true },
     feeds: ["transcripts.webListCalls"],
   },
   // The meeting bots the viewer sent (meetingBots.listMine, newest first): the
@@ -2493,6 +2519,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   // The viewer's read marks are the same in every window of theirs, and the
   // ack that clears a card must clear it everywhere at once.
   sessionReads: "shared",
+  sessionNotify: "shared",
   chatRail: "shared",
   threadInbox: "shared",
   threadUnread: "shared",
@@ -2615,6 +2642,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   // Fed in every window by useCallSync (calls are window effects, not host
   // feeders), like the liveRooms roster it is split from.
   callRooms: "local",
+  callConfig: "local",
   callStagePins: "local",
   // Fed by the host (HostFeeders), like notifications.
   browserTabs: "shared",
