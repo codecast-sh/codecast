@@ -12,7 +12,7 @@ import { formatAge } from "../decideCommand.js";
 import { ownRestartOf } from "@codecast/shared/contracts/runRestart";
 import { awaySendsOf, failedDeploysOf, stuckTargetsOf } from "@codecast/shared/contracts/deployStop";
 import { sessionEndWords } from "@codecast/shared/contracts/sessionEnd";
-import { isCarriedOutcome } from "@codecast/shared/contracts/stationOutcome";
+import { failedBeforeOutsideMerge, isCarriedOutcome, outsideMergeLine, type OutsideMergeRun } from "@codecast/shared/contracts/stationOutcome";
 import { runFlow } from "../taskShow.js";
 
 export interface RunNode {
@@ -128,6 +128,9 @@ export function formatRunDetail(run: RunListRow, labels: Map<string, string> = n
   ].filter(Boolean);
   lines.push(`  ${fmt.muted(facts.join(", "))}`);
   if (run.fail_reason) lines.push(`  ${c.red}failed:${c.reset} ${sessionEndWords(run.fail_reason)}`);
+  // Its pull request merged outside the run (deployCarries.recordOutsideMerge): the stations that failed before it are moot.
+  const outside = outsideMergeLine(run as OutsideMergeRun);
+  if (outside) lines.push(`  ${outside}.`);
   if (run.gate_decision_short_id) {
     lines.push(`  gate ${run.gate_decision_short_id} ${run.gate_decision_status ?? ""}${run.gate_answer ? `: ${run.gate_answer}` : ""}`.trimEnd());
   }
@@ -143,15 +146,17 @@ export function formatRunDetail(run: RunListRow, labels: Map<string, string> = n
   const width = Math.max(...nodes.map((n) => name(n).length));
   for (const n of nodes) {
     const took = n.started_at !== undefined ? duration((n.completed_at ?? now) - n.started_at) : null;
-    const bits = [
+    const moot = failedBeforeOutsideMerge(run as OutsideMergeRun, n);
+    const bits = (moot ? [`${outside![0].toLowerCase()}${outside!.slice(1)}`, took] : [
       n.status,
       took ? (n.completed_at ? took : `${took} so far`) : null,
       n.outcome ? (answers.get(n.node_id)?.get(n.outcome.toLowerCase()) ? `answered ${answers.get(n.node_id)!.get(n.outcome.toLowerCase())}` : isCarriedOutcome(n.outcome) ? "ended red, carried on" : `outcome ${n.outcome}`) : null,
       n.visits && n.visits > 1 ? `${n.visits} visits` : null,
       n.session_id ? `session ${n.session_id}` : null,
-    ].filter(Boolean);
-    // A station that ended red and the run went on past it (contracts/stationOutcome.ts) passed nothing.
-    const mark = isCarriedOutcome(n.outcome) ? "~" : STATUS_MARK[n.status] ?? " ";
+    ]).filter(Boolean);
+    // A station that ended red and the run went on past it (contracts/stationOutcome.ts) passed nothing; one that
+    // failed before a person merged the change outside the run is moot.
+    const mark = moot ? "-" : isCarriedOutcome(n.outcome) ? "~" : STATUS_MARK[n.status] ?? " ";
     const here = n.node_id === run.current_node_id && run.status !== "completed" ? " <" : "";
     lines.push(`  ${mark} ${name(n).padEnd(width)}  ${bits.join(", ")}${here}`);
     const waiting = n.status === "running" ? waitingWords(run.waiting_on_session, n.node_id) : null;

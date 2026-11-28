@@ -169,4 +169,28 @@ describe("WorkflowRunNodes", () => {
       unmount();
     }
   });
+
+  test("ct-103008: a station that failed before a person merged the change outside the run reads as that merge", async () => {
+    const merged = {
+      _id: "kw4abcdefabcdefabcdefabcdefabcde",
+      status: "completed",
+      current_node_id: "exit",
+      merge: { sha: "fec4c95767", outside: true, by: "ashot", at: now - 50_000 },
+      node_statuses: [
+        { node_id: "independent-verify", status: "failed", outcome: "failure", started_at: now - 60_000, completed_at: now - 59_000, result_preview: "merge is off for this flow; a person turns it on with cast role line --merge on" },
+        { node_id: "integrate-deploy", status: "completed", started_at: now - 10_000, completed_at: now - 9_000 },
+      ],
+    };
+    const { container, unmount } = await mount({ run: merged, workflow });
+    try {
+      const row = container.querySelector('[data-step="independent-verify"]')!;
+      expect(row.querySelector('[data-step-status="outside"]')).not.toBeNull();
+      expect(row.querySelector('[aria-label="merged outside the run"]')).not.toBeNull();
+      expect(row.querySelector('[aria-label="failed"]')).toBeNull();
+      expect(row.textContent).toContain("Merged outside the run at fec4c95 by ashot");
+      expect(row.textContent).not.toContain("turns it on");
+    } finally {
+      unmount();
+    }
+  });
 });

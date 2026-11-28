@@ -372,6 +372,12 @@ export function deployPrefixOf(graph: GraphShape): string | null {
 export const outsideMergeWords = (pr: { number: number }, sha: string, by?: string, deploys = true) =>
   `Merged by someone else: #${pr.number} merged as ${sha.slice(0, 7)}${by ? ` by ${by}` : ""}${deploys ? "; going live" : ""}.`;
 
+/** Who merged a pull request, as its merge's webhook event recorded the sender (githubWebhooks processPRClosedEvent). */
+async function mergedByOf(ctx: any, pr: Doc<"pull_requests">): Promise<string | undefined> {
+  const event: Doc<"external_events"> | null = await ctx.db.query("external_events").withIndex("by_dedupe_key", (q: any) => q.eq("dedupe_key", `pr_merged:${pr._id}`)).first();
+  return event?.actor_login ?? undefined;
+}
+
 /** The run a merged pull request's merge is recorded on: the newest run on it, when it ended before its own merge. */
 async function outsideMergeRun(ctx: any, pr: Doc<"pull_requests">, now: number): Promise<Doc<"workflow_runs"> | null> {
   if (pr.state !== "merged" || !pr.merge_commit_sha) return null;
@@ -390,9 +396,10 @@ async function outsideMergeRun(ctx: any, pr: Doc<"pull_requests">, now: number):
  * when deploys already carry the merge (else the deploy that does completes it, completeLiveRuns). A run still running
  * sees the merge itself (its Merge station reads a merged pull request), and a run that recorded a merge is left alone.
  */
-export async function recordOutsideMerge(ctx: any, pr: Doc<"pull_requests">, by: string | undefined, now = Date.now()): Promise<Id<"workflow_runs"> | null> {
+export async function recordOutsideMerge(ctx: any, pr: Doc<"pull_requests">, named: string | undefined, now = Date.now()): Promise<Id<"workflow_runs"> | null> {
   const run = await outsideMergeRun(ctx, pr, now);
   if (!run || !pr.merge_commit_sha) return null;
+  const by = named ?? (await mergedByOf(ctx, pr));
   const sha = pr.merge_commit_sha.toLowerCase();
   const merge = {
     sha, branch: pr.head_ref ?? "", into: pr.base_ref ?? "main", at: pr.merged_at ?? now,
@@ -499,7 +506,8 @@ export const recordOutsideMergeOnPr = internalMutation({
 /**
  * The runs whose pull request was merged outside them before recordOutsideMerge existed (ct-102786's #349), healed as
  * the webhook would have, and the runs that recorded such a merge, or stopped at Deploy (deployStopOf), but did not
- * complete at Live though deploys carry it. Idempotent: a run that completed at Live is never read again. A dry run by
+ * complete at Live though deploys carry it, and names who merged a run's recorded outside merge when the merge's event
+ * says and the record does not. Idempotent: a run that completed at Live is never healed again. A dry run by
  * default; one page of runs of `status` (failed, or completed: a Deploy stop whose runner lost the exit's stop),
  * newest first, and with `auto` each page schedules the next until runs older than the window.
  *   packages/convex/run.sh deployCarries:healOutsideMerges '{"dry": false, "auto": true}'
@@ -513,8 +521,18 @@ export const healOutsideMerges = internalMutation({
     const status = args.status ?? "failed";
     const res = await ctx.db.query("workflow_runs").withIndex("by_status", (q: any) => q.eq("status", status)).order("desc").paginate({ cursor: args.cursor ?? null, numItems: 200 });
     const healed: string[] = [];
+    const named: string[] = [];
     for (const run of res.page as Doc<"workflow_runs">[]) {
       if (!run.pr || run.updated_at < now - STOPPED_RUN_WINDOW_MS) continue;
+      // A merge recorded outside the run with nobody named (the heal before it read the merge's event): who merged it.
+      if (run.merge?.outside && !run.merge.by) {
+        const pr: Doc<"pull_requests"> | null = await ctx.db.query("pull_requests").withIndex("by_repository_number", (q: any) => q.eq("repository", run.pr!.repository).eq("number", run.pr!.number)).first();
+        const by = pr ? await mergedByOf(ctx, pr) : undefined;
+        if (by) {
+          if (!dry) await ctx.db.patch(run._id, { merge: { ...run.merge, by } });
+          named.push(String(run._id));
+        }
+      }
       // A merge recorded, or a Deploy stop, while its deploys could not be read as live: completed now if they carry it.
       if (mergedOutside(run) || deployStopOf(run)) {
         if (dry ? await runLiveAt(ctx, run, run.pr.repository, null, now) : await completeRunIfLive(ctx, run, run.pr.repository, null, now)) healed.push(String(run._id));
@@ -530,6 +548,6 @@ export const healOutsideMerges = internalMutation({
     const oldest = (res.page as Doc<"workflow_runs">[]).at(-1)?.created_at ?? 0;
     const next = res.isDone || oldest < now - 2 * STOPPED_RUN_WINDOW_MS ? null : res.continueCursor;
     if (next && args.auto) await ctx.scheduler.runAfter(0, internal.deployCarries.healOutsideMerges, { dry: args.dry, auto: true, cursor: next, status });
-    return { dry, read: res.page.length, healed, next };
+    return { dry, read: res.page.length, healed, named, next };
   },
 });

@@ -255,6 +255,30 @@ describe("a run whose pull request someone else merged reads that merge and goes
     expect(heard[0].content).toContain("It had ended before its merge, and its pull request was merged outside it by captain; deploys took the change live.");
   });
 
+  // ct-103008: ct-102786 and ct-102056 were healed by the backfill, which named nobody, though the merge's webhook
+  // event had recorded who merged it.
+  test("who merged it comes from the merge's webhook event when nobody passed it, and the backfill names a healed run", async () => {
+    const { t, ctx, mergedOnGitHub } = await world();
+    const event =(number: number, login: string) => t.external_events.push({ _id: `ev_${number}`, source: "github", kind: "pr_merged", actor_login: login, title: "Merged", dedupe_key: `pr_merged:pr_${number}`, created_at: NOW - 20_000 });
+    t.workflow_runs.push(endedBeforeMerge("run_n", 8, "task_b", "stopped"));
+    event(8, "captain");
+    expect(await mergedOnGitHub(8, 2)).toBe("run_n");
+    expect(run(t, "run_n").merge.by).toBe("captain");
+    // Healed before this read the event: completed at Live, its merge recorded with nobody named.
+    t.workflow_runs.push({ ...endedBeforeMerge("run_h", 9, "task_c", "stopped"), status: "completed", current_node_id: "exit", fail_reason: undefined, pr: { repository: REPO, number: 9 }, merge: { sha: sha(2), branch: "fix-9", into: "main", at: NOW - 20_000, outside: true } });
+    t.pull_requests.push({ _id: "pr_9", team_id: TEAM, github_pr_id: 9, repository: REPO, number: 9, title: "x", body: "", state: "merged", author_github_username: "ana", head_ref: "fix-9", base_ref: "main", linked_session_ids: [], merged_at: NOW - 20_000, merge_commit_sha: sha(2), created_at: NOW - 90_000, updated_at: NOW - 20_000 });
+    const pass = (dry: boolean) => (healOutsideMerges as any)._handler(ctx, { dry, status: "completed" });
+    // No event, nobody to name: the record keeps showing the commit only.
+    expect((await pass(false)).named).toEqual([]);
+    expect(run(t, "run_h").merge.by).toBeUndefined();
+    event(9, "ashot");
+    expect((await pass(true)).named).toEqual(["run_h"]);
+    expect(run(t, "run_h").merge.by).toBeUndefined();
+    expect((await pass(false)).named).toEqual(["run_h"]);
+    expect(run(t, "run_h")).toMatchObject({ status: "completed", merge: { sha: sha(2), outside: true, by: "ashot" } });
+    expect((await pass(false)).named).toEqual([]);
+  });
+
   test("a run handed to its role completes at Live at once when deploys already carry the merge", async () => {
     const { t, mark, drain, mergedOnGitHub } = await world();
     t.workflow_runs.push(endedBeforeMerge("run_h", 8, "task_c", "handed"));

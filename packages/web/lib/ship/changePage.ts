@@ -165,15 +165,15 @@ const onMainByRun = (run: ChangeRun, j: Journey) => !!landedSha(run) || ((j.now.
  * and the bar read from where the deploy records put the merge (`targets`), as a landed run's do. A stop the run itself
  * caused after landing (a Deploy stop, a landing step that passed) and a personal Ship keep their own reading.
  */
-export function landedOutside(j: Journey, run: ChangeRun, graph: ChangeGraph, ctx: { pr?: PrState; targets?: ReadonlyArray<TargetState>; reading?: boolean; newerMerged?: string | null } = {}): Journey {
+export function landedOutside(j: Journey, run: ChangeRun, ctx: { pr?: PrState; targets?: ReadonlyArray<TargetState>; reading?: boolean; newerMerged?: string | null } = {}): Journey {
   const n = j.now;
   // A later run on the same task merged this pull request (the PR station reuses an open PR): the change went on there,
   // and this run says so (changeHeadline), never that someone else merged it.
   if (ctx.newerMerged && !run.merge?.outside) return j;
   // The server's record says so (it healed the run; a merge handed to a role heals the same way), else GitHub's PR does:
   // for a merge handed to its role, once GitHub merged it; otherwise when the run's stop came before its landing. A
-  // healed run that reached Live reads as any live run.
-  const said = (!!run.merge?.outside && !(run.status === "completed" && /^live$/i.test(exitReached(run, graph) ?? ""))) || (handedTo(run) !== null && !!ctx.pr?.merged);
+  // healed run that went on to complete at Live still reads as merged outside it: its stations never merged it.
+  const said = !!run.merge?.outside || (handedTo(run) !== null && !!ctx.pr?.merged);
   if (j.personal || (!said && n.kind !== "stopped" && n.kind !== "failed" && n.kind !== "unlanded")) return j;
   const stop = n.kind === "stopped" || n.kind === "failed" ? n : null;
   if (!said && stop && (stop.fix === "deploy" || stop.landed)) return j;
@@ -208,7 +208,7 @@ export function landedOutside(j: Journey, run: ChangeRun, graph: ChangeGraph, ct
 /** A change run's journey as its page reads it: the run's own (journey.ts), read as landed when someone else merged the
  *  change while the run stopped short of it (landedOutside). The web's run page and the phone's read it here. */
 export function changeJourney(graph: ChangeGraph, run: ChangeRun, targets: ReadonlyArray<TargetState>, viewer: JourneyViewer | null, ctx: { pr?: PrState; reading?: boolean; newerMerged?: string | null } = {}): Journey {
-  return landedOutside(journeyOf(graph as any, run as any, targets, viewer), run, graph, { ...ctx, targets });
+  return landedOutside(journeyOf(graph as any, run as any, targets, viewer), run, { ...ctx, targets });
 }
 
 /** A later run on the same task that merged this run's pull request (the PR station reuses an open PR): the newest such
