@@ -148,6 +148,29 @@ test("the row's ⋯ says who placed it, and Move down, Move up and Move to # pai
   }
 }, 60_000);
 
+test("a ⋯ mounts its menu only when used: a tap opens it at once, a mouse arms it on hover, focus keeps the button focused", async () => {
+  const page = await mount(<Live />);
+  try {
+    // Drawn as a bare button until touched: no Radix trigger state on it.
+    expect(priorityMenu("pri-1").hasAttribute("aria-haspopup")).toBe(false);
+    // A tap (touch sends no hover first) opens the menu with that same press.
+    const tap = Object.assign(new window.MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }), { pointerType: "touch" });
+    await act(async () => { priorityMenu("pri-1").dispatchEvent(tap); });
+    expect(item('[data-act="copy-link"]')).not.toBeNull();
+    expect(priorityMenu("pri-1").getAttribute("aria-expanded")).toBe("true");
+    await key(document.querySelector('[role="menu"]')!, "Escape");
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    // Focus arms it and stays on the (now Radix) button; Enter is Radix's own.
+    await act(async () => { (priorityMenu("pri-2") as HTMLElement).focus(); });
+    expect(priorityMenu("pri-2").getAttribute("aria-haspopup")).toBe("menu");
+    expect(document.activeElement).toBe(priorityMenu("pri-2"));
+    await key(priorityMenu("pri-2"), "Enter");
+    expect(item('[data-act="copy-link"]')).not.toBeNull();
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
 test("a drag of the rank number drops the priority where it is let go, and rides movePriority", async () => {
   const page = await mount(<Live />);
   try {

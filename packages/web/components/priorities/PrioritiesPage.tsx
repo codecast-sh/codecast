@@ -37,6 +37,7 @@ import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDa
 import { cn } from "../../lib/utils";
 import { PriorityBlock, type RankDrag } from "./PriorityBlock";
 import { MessagesByWorkspace } from "./MessagesByWorkspace";
+import { DayCardHost } from "./parts";
 import { linkedSessionIds, usePriorityLiveStates, useRowModels } from "../../hooks/usePriorityModels";
 import { useSidebarFocusId } from "../../hooks/useSidebarFocusId";
 
@@ -276,7 +277,10 @@ export function PrioritiesView({ rows, history, now, layout }: {
   return (
     <div data-priorities data-layout={layout} data-group-by={sections.groupBy} data-compact={view.compact || undefined} className="[container-type:inline-size]">
       <PrioritiesToolbar controls={controls} view={view} groupBy={sections.groupBy} onChange={setView} layout={layout} />
-      <PrioritySections sections={sections} block={block} layout={layout} headings={controls.showSectionHeadings} people={controls.showGroupBy} />
+      {/* One day card for every row's strip. */}
+      <DayCardHost>
+        <PrioritySections sections={sections} block={block} layout={layout} headings={controls.showSectionHeadings} people={controls.showGroupBy} />
+      </DayCardHost>
       <MessagesByWorkspace days={days} todayIndex={todayIndex} />
     </div>
   );
