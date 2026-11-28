@@ -33419,6 +33419,13 @@ async function main(): Promise<void> {
       return pin ? pin.cc_account ?? undefined : saved;
     },
     mayResume: async (convId, sessionId, userInitiated) => !backendSwitchHeld(convId, sessionId) && resumeAllowed(sessionId, convId, userInitiated ? { userInitiated: true } : undefined),
+    // The tmux resume's own placement (resolveResumeCwdOrRefuse), so both backends move a session
+    // whose worktree was torn down to the same checkout, or refuse it the same way.
+    resumeCwd: async (convId, sessionId, cwd) => {
+      if (fs.existsSync(cwd)) return { cwd };
+      const placed = await resolveResumeCwdOrRefuse({ recordedCwd: cwd, conversationId: convId });
+      return placed ? { cwd: placed } : { refused: await refuseResumeNoLocalCheckout(sessionId, convId, cwd) };
+    },
     transcriptExists: (sessionId, cwd, agent) => agent === "grok"
       ? findSessionFile(sessionId, { staleOk: true })?.agentType === "grok"
       : !!claudeTranscriptFor(sessionId) || fs.existsSync(path.join(os.homedir(), ".claude", "projects", claudeProjectDirName(cwd), `${sessionId}.jsonl`)),
