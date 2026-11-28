@@ -1,0 +1,137 @@
+# Union's CI on codecast's generic runner: what own-ci.ts (Union-AI/union-mobile, outreach/scripts/ci, frozen Nov 27)
+# hard-coded, said as a .codecast/ci.toml. Written for Union to adopt at .codecast/ci.toml in union-mobile; this
+# copy is a fixture in codecast and is not read by Union's own runner (ownci-dispatch.service keeps shadowing).
+#
+# Run straight from ci.yml: standalone-backend-lockfile (its setup-bun reads the Dockerfile's bun through a step
+# output), vendored-platform, deploy-scripts, prompt-guard (continue-on-error on a push, so it counts only on a
+# landing run). Hand-mirrored, each pinned to the hash of its ci.yml definition as own-ci.ts's MIRRORED_JOBS was:
+# test (GitHub's services container and its docker exec), build-image (Fly's remote builder, no Docker on the
+# host) and pr-evals (the eval loop in landing mode, since a landing candidate has no pull request number).
+
+repository = "Union-AI/union-mobile"
+name = "union-ci"
+# ci.sh sizes itself to every core: two runs on one host failed timed tests and ran out of Postgres connections.
+runs_per_host = 1
+parallel_jobs = 1
+
+[host]
+env_file = "/etc/union-ci/env"
+pool_file = "/etc/union-ci/pool.json"
+
+# The CI cluster (PostgreSQL 15, pgvector 0.8.2, PostGIS 3.6.4) on 5440, owned by owncipg; each run gets a fresh
+# non-superuser role in its slot's group, dropped with its databases at the run's end.
+[services.postgres]
+kind = "postgres"
+port = 5440
+env = "DATABASE_URL"
+
+# GitHub access is the Union Line app's installation token, minted per job; the key never reaches a job.
+[secrets.UNION_LINE_GITHUB_APP_KEY_B64]
+jobs = []
+
+[secrets.GITHUB_TOKEN]
+github_app = { id = 5942079, installation = 186254298, key_secret = "UNION_LINE_GITHUB_APP_KEY_B64" }
+jobs = ["prompt-guard", "pr-evals-enqueue"]
+
+[secrets.ANTHROPIC_API_KEY]
+vault = "anthropic"
+jobs = ["prompt-guard", "pr-evals", "pr-evals-enqueue"]
+
+[secrets.FLY_API_TOKEN]
+vault = "fly-api-token-prod"
+jobs = ["build-image"]
+
+# Production's database: the eval loop's ledger and fixtures live there, deliberately (ci.yml's pr-evals note).
+[secrets.DATABASE_URL]
+vault = "database-url"
+jobs = ["pr-evals", "pr-evals-enqueue"]
+
+[secrets.OPENAI_API_KEY]
+vault = "openai"
+jobs = ["pr-evals", "pr-evals-enqueue"]
+
+[secrets.OPENROUTER_API_KEY]
+vault = "openrouter"
+jobs = ["pr-evals"]
+
+[secrets.AWS_ACCESS_KEY_ID]
+vault = "aws-access-key-id"
+jobs = ["pr-evals"]
+
+[secrets.AWS_SECRET_ACCESS_KEY]
+vault = "aws-secret-access-key"
+jobs = ["pr-evals"]
+
+[secrets.BETTER_AUTH_SECRET]
+vault = "better-auth-secret"
+jobs = ["pr-evals", "pr-evals-enqueue"]
+
+[secrets.GOOGLE_LOGIN_CLIENT_SECRET]
+vault = "google-login-client-secret"
+jobs = ["pr-evals", "pr-evals-enqueue"]
+
+# Not secrets, and not in the vault: the host's env file holds them, and they are never masked.
+[secrets.GOOGLE_LOGIN_CLIENT_ID]
+public = true
+jobs = ["pr-evals", "pr-evals-enqueue"]
+
+[secrets.AWS_BEDROCK_REGION]
+public = true
+jobs = ["pr-evals"]
+
+[jobs.pr-evals-enqueue]
+skip = "off in shadow: GitHub's pr-evals-enqueue still enqueues this range, and a second enqueue doubles the nightly follow-up"
+
+[jobs.build-image]
+mirrors = "925f8a3b38aa"
+steps = [
+  { name = "flyctl deploy --build-only --push (registry.fly.io/outreach-api:ownci-<sha>)", working-directory = "outreach/backend", run = """
+export PATH=/opt/ownci/fly/bin:$PATH
+short=$(git rev-parse --short=9 "$GITHUB_SHA"); ts=$(git show -s --format=%ct "$GITHUB_SHA")
+flyctl deploy --app outreach-api --config fly.toml --build-only --push --remote-only \\
+  --image-label "ownci-$GITHUB_SHA" --build-arg GIT_SHA="$short" --build-arg CACHE_BUST="$ts"
+""" },
+]
+
+[jobs.test]
+mirrors = "96d415e32fff"
+services = ["postgres"]
+# ci.sh's retry rounds share one GITHUB_RUN_ID and tests name their rows by it; no other job gets one.
+run_id = true
+# ci.sh writes its stage logs to /tmp (each step's private /tmp): keep them whole beside the job's log.
+keep = ["/tmp/ci-*.log"]
+steps = [
+  { name = "Fetch the playbooks arm commit", working-directory = "outreach", run = """
+sha=$(grep -oE "PLAYBOOKS_SHA = '[0-9a-f]{40}'" backend/src/lib/sim/promptVariant.ts | grep -oE '[0-9a-f]{40}')
+git cat-file -e "$sha^{tree}" || git fetch -q --no-tags origin "$sha"
+git cat-file -e "$sha^{tree}"
+git rev-parse --verify HEAD~1
+""" },
+  { name = "Applied migrations unchanged", working-directory = "outreach", run = "scripts/ci-migration-immutable.sh HEAD~1 HEAD" },
+  { name = "setup-bun", uses = "oven-sh/setup-bun@v2", with = { bun-version = "1.4.4" } },
+  { name = "Install dependencies", working-directory = "outreach", run = "bun install" },
+  { name = "Bootstrap isolated test schema", working-directory = "outreach/backend", run = "bun run scripts/bootstrap-test-schema.ts" },
+  { name = "Agent tripwires (deterministic eval scenarios)", working-directory = "outreach/backend", run = "bun scripts/eval/run-comprehensive.ts --deterministic", env = { OPENAI_API_KEY = "placeholder-tripwires-make-no-model-calls", ANTHROPIC_API_KEY = "placeholder-tripwires-make-no-model-calls", OPENROUTER_API_KEY = "placeholder-tripwires-make-no-model-calls", BETTER_AUTH_SECRET = "placeholder-tripwires-run-no-auth-flow", GOOGLE_LOGIN_CLIENT_ID = "placeholder-tripwires-run-no-auth-flow", GOOGLE_LOGIN_CLIENT_SECRET = "placeholder-tripwires-run-no-auth-flow", AWS_ACCESS_KEY_ID = "", AWS_SECRET_ACCESS_KEY = "", AWS_PROFILE = "" } },
+  { name = "CI checks (codegen, typecheck, unit tests, API tests)", working-directory = "outreach", run = "BACKEND_PORT=$CASTCI_PORT_BASE ./ci.sh", env = { BETTER_AUTH_SECRET = "placeholder-ownci-makes-no-call-with-this-better-auth-0123456789abcdef", GOOGLE_LOGIN_CLIENT_ID = "placeholder-ownci-makes-no-call-with-this", GOOGLE_LOGIN_CLIENT_SECRET = "placeholder-ownci-makes-no-call-with-this", E2E_TEST_API_KEY = "placeholder-ownci-makes-no-call-with-this", INTERN_WEBHOOK_SECRET = "placeholder-ownci-makes-no-call-with-this", TWILIO_AUTH_TOKEN = "placeholder-ownci-makes-no-call-with-this", TWILIO_ACCOUNT_SID = "AC00000000000000000000000000000000", R2_ACCOUNT_ID = "0000000000000000000000000000ownci", R2_ACCESS_KEY_ID = "placeholder-ownci-makes-no-call-with-this", R2_SECRET_ACCESS_KEY = "placeholder-ownci-makes-no-call-with-this", R2_BUCKET_NAME = "outreach-files", OPENAI_API_KEY = "placeholder-ci-tests-make-no-model-calls", OPENROUTER_API_KEY = "placeholder-ci-tests-make-no-model-calls", ANTHROPIC_API_KEY = "placeholder-ci-tests-make-no-model-calls", AWS_ACCESS_KEY_ID = "", AWS_SECRET_ACCESS_KEY = "", AWS_PROFILE = "" } },
+]
+
+# A landing candidate has no pull request number: the loop runs in landing mode on the merge of the candidate onto
+# main. Only exit 1 with verdict "block" is red; a pass, a void (3), a usage error (2) or a timeout (124) passes.
+[jobs.pr-evals]
+mirrors = "572ec6354f06"
+steps = [
+  { name = "setup-bun", uses = "oven-sh/setup-bun@v2", with = { bun-version = "1.4.4" } },
+  { name = "Install dependencies", working-directory = "outreach", run = "bun install --frozen-lockfile", timeout-minutes = 5 },
+  { name = "Eval loop on the landing range", working-directory = "outreach/backend", env = { EVAL_TIER = "gate" }, run = """
+set +e
+base="$(git merge-base origin/main "$GITHUB_SHA")"
+timeout 45m bun scripts/eval/loop.ts run --range "$base..$GITHUB_SHA" --landing "$GITHUB_HEAD_REF" --budget-usd 15 --wall-clock-min 30 --json "$RUNNER_TEMP/loop.json"
+rc=$?
+verdict="$(jq -r '.verdict // empty' "$RUNNER_TEMP/loop.json" 2>/dev/null || true)"
+if [ "$rc" = 1 ] && [ "$verdict" = block ]; then exit 1; fi
+case "$rc" in
+  0) echo "Eval loop: pass." ;;
+  *) echo "::warning title=Eval loop did not block::exit $rc: passes; the nightly follow-up draws this range." ;;
+esac
+""" },
+]

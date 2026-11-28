@@ -89,3 +89,34 @@ export function worktreeOfPath(path: string | null | undefined): { path: string;
   const m = path?.match(WORKTREE_PATH_DEEPEST_RE) ?? path?.match(WORKTREE_PATH_RE);
   return m ? { path: m[1], root: m[2], name: m[3] } : null;
 }
+
+/**
+ * The repository checkout a path belongs to, for anything that lists a
+ * person's projects. A managed worktree (worktreeOfPath) and a worktree kept
+ * inside the repository's own .git folder (`…/.git/worktrees/<x>`,
+ * `…/.git/cast-line/<x>`, `…/.git/codecast/<x>`) both fold to the repository
+ * root, so a repo worked through a hundred line runs is one project.
+ */
+export function checkoutRootOfPath(path: string): string {
+  let p = path.replace(/\/+$/, "");
+  const inGitDir = p.match(/^(.+?)\/\.git(?:\/|$)/);
+  if (inGitDir) p = inGitDir[1];
+  return worktreeOfPath(p)?.root || p;
+}
+
+/**
+ * The deepest of `roots` that holds `path` (itself or an ancestor), else null.
+ * A session whose cwd is a plain subfolder (~/src/video-runs/gen-04) belongs
+ * to the machine's project folder that contains it (~/src/video-runs), not to
+ * a project of its own.
+ */
+export function deepestRootHolding(path: string, roots: Iterable<string>): string | null {
+  const p = path.replace(/\/+$/, "");
+  let best: string | null = null;
+  for (const raw of roots) {
+    const root = raw.replace(/\/+$/, "");
+    if (!root) continue;
+    if ((p === root || p.startsWith(root + "/")) && root.length > (best?.length ?? 0)) best = root;
+  }
+  return best;
+}
