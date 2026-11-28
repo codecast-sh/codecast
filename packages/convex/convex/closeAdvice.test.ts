@@ -13,7 +13,7 @@ import { adviceFromFacts, buildCloseAdvicePrompt, gatherCloseAdviceInput, parseC
 setDefaultTimeout(60_000);
 
 const NOW = Date.now();
-const none: CloseFacts = { inFlight: null, role: false, returnsOnDone: true, triggers: 0, parkedWake: null, waitingOnRun: false, takesDown: 0 };
+const none: CloseFacts = { inFlight: null, role: false, returnsOnDone: true, triggers: 0, parkedWake: null, waitingOnRun: false, takesDown: 0, pinned: false };
 
 describe("adviceFromFacts", () => {
   test("closing loses nothing in flight or armed, and says so in the Close tooltip's words", () => {

@@ -32,6 +32,8 @@ export type CloseFacts = {
   /** Agents under it a stop takes down with it (closeCascade
    *  cascadeTakesDownRow): its Task subagents and teammates. */
   takesDown: number;
+  /** Pinned in the inbox: a Close also unpins it (web store hideSessionInDraft). */
+  pinned: boolean;
 };
 
 /** The row fields the facts read the same way on every side. */
@@ -41,6 +43,9 @@ export type CloseFactsRow = {
   armed_trigger_kind?: string | null;
   parked_wake_kind?: string | null;
   updated_at?: number | null;
+  /** The web's session row carries is_pinned; the conversation, inbox_pinned_at. */
+  is_pinned?: boolean | null;
+  inbox_pinned_at?: number | null;
 };
 
 /** What each side gathers its own way: the web from the rows it holds, the
@@ -70,6 +75,7 @@ export function closeFactsFrom(row: CloseFactsRow, g: GatheredCloseFacts, now: n
     parkedWake: parked ? (row.parked_wake_kind as CloseFacts["parkedWake"]) : null,
     waitingOnRun: g.runLive && !g.inProcessRun,
     takesDown: g.takesDown,
+    pinned: !!row.is_pinned || row.inbox_pinned_at != null,
   };
 }
 
@@ -118,8 +124,15 @@ const closedBack = (returnsOnDone: boolean) => (returnsOnDone ? "back when it's 
 /** The words a closed session a machine woke shows for what brings it back. */
 export const closedBackWords = (row: Parameters<typeof closeReturnsOnDone>[0]) => closedBack(closeReturnsOnDone(row));
 
-/** What a Close does, without the "Close: " the tooltip leads with. */
+/** What a Close does, without the "Close: " the tooltip leads with. A pinned
+ *  session's Close unpins it too, so saying so spares an Unpin press first,
+ *  which would move the row out of the pinned group before the Close. */
 export function closeEffect(f: CloseFacts): string {
+  const effect = closeEffectUnpinned(f);
+  return f.pinned ? `unpins it, ${effect}` : effect;
+}
+
+function closeEffectUnpinned(f: CloseFacts): string {
   const them = f.takesDown === 0 ? "it" : f.takesDown === 1 ? "it and the agent under it" : `it and the ${f.takesDown} agents under it`;
   const back = closedBack(f.returnsOnDone);
   switch (closeKindOf(f)) {

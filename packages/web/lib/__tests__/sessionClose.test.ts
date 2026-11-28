@@ -6,7 +6,7 @@ import { closeFactsInStore } from "../closeFactsInStore";
 
 const NOW = 1_800_000_000_000;
 // A role never comes back on done (closeReturnsOnDone), so the facts follow unless a test says otherwise.
-const facts = (f: Partial<CloseFacts> = {}): CloseFacts => ({ inFlight: null, role: false, returnsOnDone: !f.role, triggers: 0, parkedWake: null, waitingOnRun: false, takesDown: 0, ...f });
+const facts = (f: Partial<CloseFacts> = {}): CloseFacts => ({ inFlight: null, role: false, returnsOnDone: !f.role, triggers: 0, parkedWake: null, waitingOnRun: false, takesDown: 0, pinned: false, ...f });
 
 // One row per line of the brief's table: what Close does, and the words its tooltip says.
 describe("what Close does to a session", () => {
