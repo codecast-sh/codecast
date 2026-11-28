@@ -11,12 +11,12 @@
 // row. The list's own width picks the layout: the desktop rows down to a
 // Daylight-sized list, the phone layout below it.
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, Loader2, Play, Target } from "lucide-react";
+import { AlertTriangle, EyeOff, Loader2, Play, SearchX, Target } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { useActiveWorkspaceKey } from "../../hooks/useWorkspaceCollection";
-import { PriorityFiltersProvider, usePriorities, usePriorityFiltersState, usePriorityListMeta, usePrioritiesView, usePriorityWrites, useRunPriorities } from "../../hooks/usePriorities";
+import { CLEAR_ALL_FILTERS, PriorityFiltersProvider, usePriorities, usePriorityFiltersState, usePriorityListMeta, usePrioritiesView, usePriorityWrites, useRunPriorities } from "../../hooks/usePriorities";
 import { useSyncPriorities } from "../../hooks/usePriorityFeeds";
 import { useNowWhen } from "../../hooks/useCoarseNow";
 import { useMountEffect } from "../../hooks/useMountEffect";
@@ -31,8 +31,8 @@ import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
 import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
-import { buildSections, pageControls, rankDraggable, visibleCount } from "../../lib/prioritySections";
-import { facetCounts, hasFilters, pageRows, type KindsOf } from "../../lib/priorityFilters";
+import { buildSections, pageControls, rankDraggable, visibleCount, type Sections } from "../../lib/prioritySections";
+import { facetCounts, hasFilters, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
 import type { MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
 import { PrioritiesToolbar } from "./PrioritiesToolbar";
 import { PrioritySections, type BlockOf } from "./PrioritySections";
@@ -221,6 +221,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   // Every priority on the page, hidden or filtered out or not: their models share one scale and give every facet's counts.
   const all = useMemo(() => pageRows(rows), [rows]);
   const pageWorkspaces = useMemo(() => [...new Set(all.map((r) => r.workspace))].sort(), [all]);
+  const people = useMemo(() => peopleOf(all), [all]);
   const filtering = usePriorityFiltersState(pageWorkspaces);
   const { filters, sort, hidden } = filtering;
   const activeWorkspace = useActiveWorkspaceKey();
@@ -296,22 +297,36 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
         drag={dragOf(r)}
         compact={view.compact}
         face={o?.face}
+        dim={filters.milestones.length ? filters.milestones : undefined}
       />
     );
   };
   return (
     <PriorityFiltersProvider value={filtering}>
       <div data-priorities data-layout={layout} data-group-by={sections.groupBy} data-compact={view.compact || undefined} className="[container-type:inline-size]">
-        <PrioritiesToolbar controls={controls} view={view} groupBy={sections.groupBy} onChange={setView} filtering={filtering} layout={layout} />
-        {/* One day card for every row's strip. */}
-        <DayCardHost>
-          <PrioritySections sections={sections} block={block} layout={layout} headings={controls.showSectionHeadings} people={controls.showGroupBy} />
-        </DayCardHost>
+        <PrioritiesToolbar controls={controls} view={view} groupBy={sections.groupBy} onChange={setView} filtering={filtering} counts={counts} people={people} layout={layout} />
+        {controls.showChips && controls.workspaces.every((w) => hidden.includes(w.key)) ? (
+          <EmptyState icon={EyeOff} title="Every workspace is hidden" action={{ label: "Show all", onClick: () => filtering.set({ hidden: [] }) }} />
+        ) : !drawsAny(sections) ? (
+          <EmptyState icon={SearchX} title="No priorities match" action={{ label: "Clear filters", onClick: () => filtering.set(CLEAR_ALL_FILTERS) }} />
+        ) : (
+          // One day card for every row's strip.
+          <DayCardHost>
+            <PrioritySections sections={sections} block={block} layout={layout} headings={controls.showSectionHeadings} people={controls.showGroupBy} />
+          </DayCardHost>
+        )}
         <MessagesByWorkspace days={days} todayIndex={todayIndex} history={history} />
       </div>
     </PriorityFiltersProvider>
   );
 });
+
+/** Whether the sections hold any priority, listed or folded. */
+function drawsAny(sections: Sections): boolean {
+  if (sections.groupBy === "workspace") return sections.sections.some((s) => s.active.length || s.past.length);
+  if (sections.groupBy === "person_workspace") return sections.sections.some((p) => p.workspaces.some((w) => w.active.length || w.past.length));
+  return sections.sections.some((s) => s.people.some((p) => p.active.length || p.past.length));
+}
 
 const NO_KINDS: ReadonlyMap<MilestoneStateKind, number> = new Map();
 
