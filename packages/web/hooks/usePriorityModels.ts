@@ -135,8 +135,8 @@ export function usePriorityLiveStates(ids: readonly string[], now: number, inbox
   const key = ids.join(",");
   const rowsSig = linkedRowsSig(s.sessions, ids);
   const focus = focusOf(s, focusedId);
-  // The inbox clock's last instant that moved a mark: a tick re-renders only when placing again would draw something new.
-  const [ticked, setTicked] = useState(() => Date.now());
+  // Bumped by an inbox tick that moved a mark: a tick re-renders only when placing again would draw something new.
+  const [ticked, setTicked] = useState(0);
   const marksAt = (at: number, state: typeof s = s) => {
     const marks = new Map<string, DrawnMark>();
     for (const id of key ? key.split(",") : []) {
@@ -145,7 +145,8 @@ export function usePriorityLiveStates(ids: readonly string[], now: number, inbox
     }
     return marks;
   };
-  const marks = useMemo(() => marksAt(Math.max(now, ticked)),
+  // Placed at the present whatever woke it (a tick or a store change); the last tick can be hours old.
+  const marks = useMemo(() => marksAt(Math.max(now, Date.now())),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the wake signatures stand in for the churny refs placement reads
     [key, rowsSig, inbox, focus, now, ticked, sessionsWakeSig(s.sessions), s.sessionsWithQueuedMessages, s.blockedReviveRequestedAt, pendingSendWakeSig(s.pendingMessages), s.pendingSessionCreates, s.currentUser?._id, s.clientState.ui?.inbox_scope, resolveShowOld(s.clientState.ui), teamInboxIdsOf(s), placementDecisionsSig(s.sessionDecisions), queuedDecisionsSig(s.sessionDecisions), s.questionResolutions, s.newSessionHolds, s.killedShelf?.ids, s.livenessHeldAt, hostedStopsSig(s.sessions, s.messages)]);
   // On each tick, place again at the tick's instant over the store as it is now, and compare with what is drawn.
@@ -154,7 +155,7 @@ export function usePriorityLiveStates(ids: readonly string[], now: number, inbox
   latest.current = { marksAt, drawn };
   useWatchEffect(() => subscribeCoarseTick(INBOX_CLOCK_MS, () => {
     const t = Date.now();
-    if (marksSig(latest.current.marksAt(t, useInboxStore.getState() as typeof s)) !== latest.current.drawn) setTicked(t);
+    if (marksSig(latest.current.marksAt(t, useInboxStore.getState() as typeof s)) !== latest.current.drawn) setTicked((n) => n + 1);
   }), []);
   return useMemo(() => (id: string) => marks.get(id), [marks]);
 }

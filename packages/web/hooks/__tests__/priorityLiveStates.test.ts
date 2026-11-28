@@ -321,6 +321,59 @@ test("the wake reads a digest of what a mark reads: streamed messages on a worki
   }
 }, 60_000);
 
+test("an armed loop going overdue repaints on the next inbox tick with no store change, and a wake places at the present, not at the last tick", async () => {
+  const { tickCoarseClocks } = await import("../useCoarseNow");
+  const { LOOP_OVERDUE_GRACE_MS } = await import("@codecast/shared/contracts");
+  const other = fixtureId("loopother");
+  // Placement reads time by the minute (inboxEpoch): the clock moves a minute by hand.
+  const realNow = Date.now;
+  let ahead = 0;
+  Date.now = () => realNow() + ahead;
+  // Sleeping on an armed loop that falls overdue at the next minute: then the inbox files it under Needs You.
+  const arm = () => {
+    ahead = 0;
+    const nextMinute = Math.ceil((Date.now() + 1) / MIN) * MIN;
+    put({
+      [ID]: { ...asking(), thread_state_status: "dormant", loop_state: { status: "armed", wakeup_at: nextMinute - LOOP_OVERDUE_GRACE_MS } },
+      [other]: { ...asking(), thread_state_status: "dormant" },
+    });
+  };
+  function Probe() {
+    // `now` stays the mount's instant, as the page's day clock does.
+    const live = usePriorityLiveStates([ID, other], NOW);
+    return React.createElement("span", { "data-mark": live(ID)?.mark ?? "" });
+  }
+  const drawnMark = (page: { container: HTMLElement }) => page.container.querySelector("[data-mark]")!.getAttribute("data-mark");
+  try {
+    arm();
+    const page = await mountSurface(React.createElement(Probe));
+    try {
+      expect(drawnMark(page)).toBe("dormant");
+      ahead = MIN;
+      // Overdue now, and nothing in the store moved: one tick of the inbox clock repaints it.
+      await (React as any).act(async () => { tickCoarseClocks(); });
+      expect(drawnMark(page)).toBe("needs_you");
+    } finally {
+      await page.unmount();
+    }
+    arm();
+    const again = await mountSurface(React.createElement(Probe));
+    try {
+      expect(drawnMark(again)).toBe("dormant");
+      ahead = MIN;
+      // No tick, but another linked session's state wakes the hook: it places at the present, where the loop is overdue.
+      await (React as any).act(async () => {
+        useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [other]: { ...s.sessions[other], thread_state_status: "working" } } }));
+      });
+      expect(drawnMark(again)).toBe("needs_you");
+    } finally {
+      await again.unmount();
+    }
+  } finally {
+    Date.now = realNow;
+  }
+}, 60_000);
+
 test("a decision reassigned to or away from the viewer repaints the milestone at once", async () => {
   // Not in the store: only the Decisions queue says whether it asks.
   const id = fixtureId("reassigned");
