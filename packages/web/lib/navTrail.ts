@@ -15,7 +15,8 @@
 // Classic and Minimal read it only to close an item (hooks/useNavTrail
 // useNavClose), and draw no Back control of their own.
 
-import { placeKey, placeOf } from "./navPlace";
+import { isConvexId } from "@codecast/shared/entities";
+import { placeKey, placeOf, placeSessionId } from "./navPlace";
 
 export type TrailEntry = { path: string; title?: string; ts: number };
 
@@ -37,6 +38,12 @@ function parentHref(path: string): string | null {
 
 function depth(path: string): number {
   return placeKey(path).split("?")[0].split("/").filter(Boolean).length;
+}
+
+/** A new session's blank, still on its local stub id (a real id is a Convex id). */
+function isStubPlace(path: string): boolean {
+  const sid = placeSessionId(path);
+  return !!sid && !isConvexId(sid);
 }
 
 /** Two detail pages of one list (two tasks, two sessions of the inbox). */
@@ -79,7 +86,12 @@ export function stepTrail(trail: readonly TrailEntry[], path: string, move: Trai
     return [...trail.slice(0, n - 2), { ...trail[n - 2], path, title: title ?? trail[n - 2].title }];
   }
   if (move === "up" && top) return [...trail.slice(0, n - 1), entry];
-  if (top && n >= 2 && siblings(top.path, path) && placeKey(trail[n - 2].path) === placeKey(parentHref(path)!)) {
+  // A new session is a place you went, not the next row of the inbox: it
+  // stacks. Its stub entry then gives way to whatever follows (its server id
+  // once created, or the next place when it was left unsent), so the trail
+  // never leads back to a blank that no longer exists.
+  if (top && isStubPlace(top.path)) return [...trail.slice(0, n - 1), entry];
+  if (top && n >= 2 && !isStubPlace(path) && siblings(top.path, path) && placeKey(trail[n - 2].path) === placeKey(parentHref(path)!)) {
     return [...trail.slice(0, n - 1), entry];
   }
   const next = [...trail, entry];
