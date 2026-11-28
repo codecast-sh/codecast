@@ -3176,6 +3176,29 @@ diffs-container {
   color: var(--sol-red);
   background: color-mix(in srgb, var(--sol-red) 12%, transparent);
 }
+.cc-review-tray-goto:hover {
+  color: var(--sol-cyan);
+  background: color-mix(in srgb, var(--sol-cyan) 12%, transparent);
+}
+/* A quote's note, opened in place from its row. */
+.cc-review-tray-edit {
+  display: block;
+  width: 100%;
+  margin-top: 0.25rem;
+  padding: 0.25rem 0.4rem;
+  resize: none;
+  font: inherit;
+  font-size: var(--fs-meta);
+  line-height: 1.4;
+  color: var(--sol-text);
+  background: var(--sol-bg-alt);
+  border: 1px solid var(--sol-border);
+  border-radius: 0.3rem;
+  outline: none;
+}
+.cc-review-tray-edit:focus {
+  border-color: color-mix(in srgb, var(--sol-cyan) 60%, var(--sol-border));
+}
 .cc-bar-keys {
   display: inline-flex;
   gap: 2px;

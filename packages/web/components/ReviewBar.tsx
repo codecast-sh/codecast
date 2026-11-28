@@ -3,13 +3,15 @@
 // comments or answers to an org proposal's cards (org-staffing.md S39). It
 // previews what the next send carries: the quotes as text, the answers applied
 // and written in plain words. The head is one sentence from batchSendWords (the
-// one home for the counting); each row is removable with an x; "Edit in input"
+// one home for the counting); each row is removable with an x, and a quote's
+// row opens its note for editing in place (with a separate jump to the
+// passage where the host can jump); "Edit in input"
 // optionally materializes the quotes as editable text in the composer (answers
 // stay); "Clear" discards everything.
 
-import React, { useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { X, Trash2, PencilLine } from "lucide-react";
+import { X, Trash2, PencilLine, ArrowUpRight } from "lucide-react";
 import { useInboxStore } from "../store/inboxStore";
 import { useReviewComposer } from "./reviewContext";
 import { batchSendWords, cancelReview } from "../lib/reviewActions";
@@ -110,45 +112,91 @@ export function PendingBatchRows({ batchKey, proposalId, onJump }: { batchKey: s
           ))}
         </React.Fragment>
       ))}
-      {quotes.map((c) => (
-        <div key={c.id} className="cc-review-tray-item">
-          <button
-            type="button"
-            className="cc-review-tray-item-main cc-review-tray-jump"
-            title={c.image ? "Jump to the message with this image" : c.page ? "Jump to the message with this page" : "Jump to quoted passage"}
-            disabled={!onJump}
-            onClick={() => onJump?.(c)}
-          >
-            <span className="cc-review-tray-quote">
-              {c.image
-                ? (
-                  <span className="cc-review-tray-thumb">
-                    <img src={c.image.src} alt="" draggable={false} />
-                    {c.image.point && (
-                      <span className="cc-review-tray-pin" style={{ left: `${c.image.point.x * 100}%`, top: `${c.image.point.y * 100}%` }} />
-                    )}
-                  </span>
-                )
-                : c.page
-                  ? <PageFavicon className="mr-1.5 h-3.5 w-3.5 align-[-2px]" />
-                  : <span className="cc-comment-quote-mark">❝</span>}
-              {(c.quote || "").replace(/\s+/g, " ").trim().slice(0, 140)}
-            </span>
-            {c.verdict ? <span className="block"><VerdictLabel verdict={c.verdict} /></span> : null}
-            {c.body ? <span className="cc-review-tray-note block">{c.body}</span> : null}
-          </button>
-          <button
-            type="button"
-            className="cc-review-tray-x"
-            title="Remove from message"
-            aria-label="Remove this quote"
-            onClick={() => remove([c])}
-          >
-            <X size={13} />
-          </button>
-        </div>
-      ))}
+      {quotes.map((c) => <QuoteRow key={c.id} batchKey={batchKey} comment={c} onJump={onJump} onRemove={() => remove([c])} />)}
     </>
+  );
+}
+
+/**
+ * A quote's tray row. The row is the quote's control: pressing it opens its
+ * note right here, where Enter (or leaving the field) saves it into the batch
+ * the next send carries and Escape puts it back. Jumping to the passage is its
+ * own named button, there only when the host can jump.
+ */
+function QuoteRow({ batchKey, comment: c, onJump, onRemove }: { batchKey: string; comment: PendingComment; onJump?: (comment: PendingComment) => void; onRemove: () => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  // Escape closes without saving; the blur the closing field fires must not save it after all.
+  const cancelledRef = useRef(false);
+  const editing = draft !== null;
+  useLayoutEffect(() => {
+    const el = fieldRef.current;
+    if (!editing || !el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [editing]);
+  const save = () => {
+    if (draft === null || cancelledRef.current) return;
+    useInboxStore.getState().commitReviewComment(batchKey, c.id, draft.trim());
+    setDraft(null);
+  };
+  const what = c.image ? "the message with this image" : c.page ? "the message with this page" : "quoted passage";
+  return (
+    <div className="cc-review-tray-item">
+      <div className="cc-review-tray-item-main">
+        <button
+          type="button"
+          className="cc-review-tray-edit-open w-full text-left"
+          title={c.body ? "Edit your note on this quote" : "Add a note to this quote"}
+          aria-label={c.body ? "Edit your note on this quote" : "Add a note to this quote"}
+          aria-expanded={editing}
+          onClick={() => { cancelledRef.current = false; setDraft(editing ? draft : c.body); }}
+        >
+          <span className="cc-review-tray-quote">
+            {c.image
+              ? (
+                <span className="cc-review-tray-thumb">
+                  <img src={c.image.src} alt="" draggable={false} />
+                  {c.image.point && (
+                    <span className="cc-review-tray-pin" style={{ left: `${c.image.point.x * 100}%`, top: `${c.image.point.y * 100}%` }} />
+                  )}
+                </span>
+              )
+              : c.page
+                ? <PageFavicon className="mr-1.5 h-3.5 w-3.5 align-[-2px]" />
+                : <span className="cc-comment-quote-mark">❝</span>}
+            {(c.quote || "").replace(/\s+/g, " ").trim().slice(0, 140)}
+          </span>
+          {c.verdict ? <span className="block"><VerdictLabel verdict={c.verdict} /></span> : null}
+          {!editing && c.body ? <span className="cc-review-tray-note block">{c.body}</span> : null}
+        </button>
+        {editing ? (
+          <textarea
+            ref={fieldRef}
+            className="cc-review-tray-edit"
+            rows={2}
+            placeholder="Your note on this quote"
+            aria-label="Your note on this quote"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={save}
+            onKeyDown={(e) => {
+              // The field sits inside the composer: its Enter must not send the message.
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); save(); }
+              else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancelledRef.current = true; setDraft(null); }
+            }}
+          />
+        ) : null}
+      </div>
+      {onJump ? (
+        <button type="button" className="cc-review-tray-x cc-review-tray-goto cc-review-tray-jump" title={`Jump to ${what}`} aria-label={`Jump to ${what}`} onClick={() => onJump(c)}>
+          <ArrowUpRight size={13} />
+        </button>
+      ) : null}
+      <button type="button" className="cc-review-tray-x" title="Remove from message" aria-label="Remove this quote" onClick={onRemove}>
+        <X size={13} />
+      </button>
+    </div>
   );
 }
 
