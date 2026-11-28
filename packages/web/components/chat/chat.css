@@ -571,7 +571,7 @@
 }
 
 .ch-msg-author {
-  font-size: 12.5px;
+  font-size: var(--fs-body);
   font-weight: 600;
   color: var(--sol-text);
   min-width: 0;
@@ -613,8 +613,8 @@
 }
 
 .ch-msg-body {
-  font-size: 13px;
-  line-height: 1.58;
+  font-size: var(--fs-read);
+  line-height: 24px;
   color: var(--sol-text-secondary);
   overflow-wrap: anywhere;
   /* Prose gets a measure. Unbounded, a message ran 150 characters a line at
@@ -660,7 +660,7 @@
 }
 
 .ch-msg-deleted {
-  font-size: 12.5px;
+  font-size: var(--fs-body);
   font-style: italic;
   color: var(--sol-text-muted);
 }
@@ -1034,7 +1034,7 @@ div.ch-reaction-tip {
 }
 
 .ch-call-lead {
-  font-size: var(--fs-meta);
+  font-size: var(--fs-ui);
   color: var(--sol-text-muted);
 }
 
@@ -2156,7 +2156,7 @@ div.ch-reaction-tip {
   border-radius: 6px;
   background: var(--sol-card);
   color: var(--sol-text);
-  font-size: 13px;
+  font-size: var(--fs-read);
   line-height: 1.55;
   font-family: inherit;
   resize: vertical;

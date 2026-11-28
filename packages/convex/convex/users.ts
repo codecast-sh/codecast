@@ -15,7 +15,7 @@ import { paginationOptsValidator } from "convex/server";
 import type { PaginationOptions, PaginationResult, RegisteredQuery } from "convex/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { enqueueStartSession, getDeviceLocalRoots, getOnlineLocalRoots, ownDevice } from "./devices";
+import { enqueueStartSession, getAllDeviceRoots, getDeviceLocalRoots, ownDevice } from "./devices";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { reissueStrandedCloudSpawns } from "./cloudPlacement";
 import { reissueWaitingMigrations, settleLateResume } from "./sessionMigrations";
@@ -611,7 +611,7 @@ export const daemonHeartbeat = mutation({
     if (args.local_project_roots !== undefined && ownsMachineFields) {
       // NOTE: a per-user field written by daemons; the owner rule above keeps
       // multi-machine users from flip-flopping it on each heartbeat. Read paths
-      // use the per-device union (getOnlineLocalRoots) instead; this write is
+      // use the per-device rows (getAllDeviceRoots) instead; this write is
       // retained only for rollback safety and can be dropped once nothing depends
       // on it. Write only when the set actually changed — an unconditional
       // rewrite is a needless invalidation of every user-doc reader.
@@ -630,7 +630,7 @@ export const daemonHeartbeat = mutation({
     }
 
     // Per-device row upsert (multi-machine): the stable, non-clobbered source the
-    // read paths consume via getOnlineLocalRoots (union across online devices).
+    // read paths consume via getAllDeviceRoots (union across the machines).
     let deviceRow: any = null;
     // The team this machine is enrolled in through its MDM profile; its policy
     // rides back on this beat (team_policy).
@@ -3492,26 +3492,30 @@ export async function performGetRecentProjectPaths(
     const windowStart = Date.now() - 30 * 24 * 60 * 60 * 1000;
     const conversations = await scanRecentConversations(ctx, userId, 500, windowStart);
 
-    // Hide paths none of the user's machines can see locally. Read the union of
-    // online devices' roots (NOT the per-user field, which every daemon clobbers
-    // on each heartbeat — that made the list flip-flop between machines). Empty
-    // union (no device online/reporting) → don't filter: showing too much beats
-    // showing nothing.
+    // Hide paths none of the person's machines holds. Unscoped, that is the
+    // union of every machine's roots, sleeping ones and cloud hosts included:
+    // the new-session picker lists one set of projects for the person and
+    // routes each pick to a machine that holds it. (Not the per-user field,
+    // which every daemon clobbers on each heartbeat.) No machine reporting
+    // roots → don't filter: showing too much beats showing nothing.
     //
-    // Scoped to one device, its roots are the whole truth: an empty root list
-    // means that machine reports no checkouts, so filter to nothing rather than
-    // falling back to unfiltered (which would offer dirs it can't open).
+    // Scoped to one device (older clients), its roots are the whole truth: an
+    // empty root list means that machine reports no checkouts, so filter to
+    // nothing rather than falling back to unfiltered.
     const deviceRoots = args.device_id
       ? await getDeviceLocalRoots(ctx, userId, args.device_id)
       : null;
     if (args.device_id && !deviceRoots) return [];
-    const onlineRoots = deviceRoots ?? (await getOnlineLocalRoots(ctx, userId));
-    const localRoots = deviceRoots || onlineRoots.length > 0 ? onlineRoots : null;
+    const machineRoots = deviceRoots ?? (await getAllDeviceRoots(ctx, userId));
+    const localRoots = deviceRoots || machineRoots.length > 0 ? machineRoots : null;
 
     const pathCounts = new Map<string, { count: number; lastActive: number; repository?: string }>();
-    const checkouts = knownCheckoutRoots(conversations);
+    // A cwd that is no checkout of its own (a plain subfolder like
+    // ~/src/video-runs/gen-04) counts toward the deepest checkout or machine
+    // project folder that holds it, never as a project of its own.
+    const knownRoots = new Set([...knownCheckoutRoots(conversations), ...machineRoots]);
     for (const conv of conversations) {
-      const path = conversationProjectRoot(conv, checkouts);
+      const path = conversationProjectRoot(conv, knownRoots);
       if (!path) continue;
       if (localRoots && !pathWithinLocalRoots(path, localRoots)) continue;
       // Bucket to the minute as the value enters the tally, so both the ranking
@@ -3567,9 +3571,9 @@ export async function performGetRecentProjectPaths(
       }))
       .sort((a, b) => Number(b.count > 0) - Number(a.count > 0) || b.score - a.score)
       .slice(0, limit);
-    const recents: { path: string; count: number; lastActive: number; suggested?: true; repository?: string; team_id?: Id<"teams"> | null; team_name?: string | null }[] = [];
-    for (const { path, count, lastActive, repository } of ranked) {
-      recents.push({ path, count, lastActive, repository, ...(await shareOf(path, repository)) });
+    const recents: { path: string; count: number; lastActive: number; suggested?: true; repository?: string; checkouts?: string[]; team_id?: Id<"teams"> | null; team_name?: string | null }[] = [];
+    for (const { path, count, lastActive, repository, checkouts } of ranked) {
+      recents.push({ path, count, lastActive, repository, ...(checkouts ? { checkouts } : {}), ...(await shareOf(path, repository)) });
     }
 
     // A freshly-picked machine may have almost no history here, so pad with its
