@@ -4,7 +4,7 @@
 // as the sidebar files it) opens the session to answer, and New session (the
 // New session button's pen, filled primary) opens the composer seeded with
 // the milestone's brief.
-import { createContext, useContext, useMemo, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from "react";
+import { createContext, memo, useContext, useMemo, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from "react";
 import Link from "next/link";
 import { Rocket, SquarePen } from "lucide-react";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
@@ -139,9 +139,10 @@ export function DayCardHost({ children }: { children: ReactNode }) {
  * spreads them across the page with a date under each. On a touch screen the
  * strip is one tap target listing all ten days (StripTap). `pending`: the
  * typing has not arrived, so every day is its empty baseline and no day
- * opens a card (it would say 0 messages).
+ * opens a card (it would say 0 messages). Memoized: a row whose shape
+ * changes (Compact) keeps its strip.
  */
-export function DayStrip(props: { counts: number[]; days: readonly string[]; todayIndex: number; peak: number; page?: boolean; pending?: boolean }) {
+export const DayStrip = memo(function DayStrip(props: { counts: number[]; days: readonly string[]; todayIndex: number; peak: number; page?: boolean; pending?: boolean }) {
   const cards = useContext(DayCardsContext);
   if (!cards && !props.pending) return <DayCardHost><DayStrip {...props} /></DayCardHost>;
   const { counts, days, todayIndex, peak, page, pending } = props;
@@ -187,7 +188,7 @@ export function DayStrip(props: { counts: number[]; days: readonly string[]; tod
   );
   // The strip is a registered mark (quiet: each day has its own card), so the legend lists it; a pending one draws no data yet.
   return pending ? strip : <Mark id="priority.ten_days" quiet className={page ? "w-full" : undefined}>{strip}</Mark>;
-}
+});
 
 /** A strip's ten days in one card (StripTap): drawn only once the card opens. */
 function StripDaysCard({ counts, days, todayIndex }: { counts: number[]; days: readonly string[]; todayIndex: number }) {
