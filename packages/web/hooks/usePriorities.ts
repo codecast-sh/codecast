@@ -1,14 +1,14 @@
-// Priorities (convex priorities.ts): the feeder and reader of the `priorities`
+// Priorities (convex priorities.ts): the feeders and reader of the `priorities`
 // collection, and the person's controls with their put-back on a refusal.
-// One subscription feeds it: priorities.list over every workspace the viewer
-// holds; the active workspace's pass timing is its own small query.
-// /priorities mounts it, and so do the sync host's feeders wherever the
-// active workspace has Priorities on (useSyncInboxPriorities).
+// priorities.list over every workspace the viewer holds feeds it: live while
+// /priorities is open (useSyncPriorities), polled by the sync host's feeders
+// otherwise (useSyncInboxPriorities; hooks/usePriorityFeeds says why). The
+// active workspace's pass timing is its own small query.
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { serverErrorText } from "../lib/errorCause";
-import { listMeta, listRows, prioritySig, withLiveRanks, type PriorityListMeta, type PriorityRow, type PriorityWrites } from "../lib/priorities";
+import { listMeta, prioritySig, withLiveRanks, type PriorityListMeta, type PriorityRow, type PriorityWrites } from "../lib/priorities";
 import { priorityWrites } from "../lib/priorityWrites";
 import { DEFAULT_GROUP_BY, type GroupBy } from "../lib/prioritySections";
 import { useInboxStore } from "../store/inboxStore";
@@ -16,7 +16,7 @@ import { useAnyWorkspaceFeature } from "../lib/teamFeatures";
 import { isRefusedDispatchError } from "../store/mutativeMiddleware";
 // Installs sonner as the undo notifier, which raises a check-off's Undo receipt (lib/priorityWrites).
 import "../store/undoStack";
-import { useSyncCollection } from "./useSyncCollection";
+import { usePollPriorities } from "./usePriorityFeeds";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useServerAuthSettled } from "./useServerAuthSettled";
 import { useNowWhen } from "./useCoarseNow";
@@ -24,25 +24,18 @@ import { useActiveWorkspaceKey, useWorkspacesCollection } from "./useWorkspaceCo
 
 const api = _api as any;
 
-/** The list's args, the same object for every caller: every workspace, one subscription. */
-const EVERY_WORKSPACE = {};
-
-/** Feeder: the priorities the viewer can read in every workspace they hold, a snapshot of all of them. */
-export function useSyncPriorities(on = true) {
-  return useSyncCollection("priorities", api.priorities.list, on ? EVERY_WORKSPACE : "skip", { select: listRows });
-}
-
 /**
  * The priorities the inbox sorts by in its Priorities view and filters by in
  * its Top 3 / 5 / 10, while any workspace the viewer holds has the feature on:
- * the filter is offered in every view, so the ranks it reads stay live in
- * every view. Mounted in the sync host's feeders (DashboardLayout
- * HostFeeders), so the host feeds them whether or not its own window draws
- * the inbox panel; followers read the replicated rows. The same call as
- * /priorities, so neither one's snapshot drops the other's rows.
+ * the filter is offered in every view, so the ranks it reads stay fresh in
+ * every view, a minute at most behind (polled, usePollPriorities). Mounted in
+ * the sync host's feeders (DashboardLayout HostFeeders), so the host feeds
+ * them whether or not its own window draws the inbox panel; followers read the
+ * replicated rows. The same call as /priorities, so neither one's snapshot
+ * drops the other's rows.
  */
 export function useSyncInboxPriorities() {
-  useSyncPriorities(useAnyWorkspaceFeature("priorities"));
+  usePollPriorities(useAnyWorkspaceFeature("priorities"));
 }
 
 /** When the active workspace's pass runs (priorities.timing): its own small subscription, so a workspace switch never re-runs the list. It only enriches the header. */
