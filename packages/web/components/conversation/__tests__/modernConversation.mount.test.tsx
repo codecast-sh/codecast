@@ -446,7 +446,7 @@ describe("Modern asks: the one loud card", () => {
     expect(question.className).toContain("font-semibold");
     const buttons = [...card.querySelectorAll("button.cc-btn")].map((b) => [text(b), b.className.includes("cc-btn-primary"), b.className.includes("modern:h-control-md")]);
     expect(buttons.slice(0, 2)).toEqual([["Log it once", true, true], ["Retry like a 5xx", false, true]]);
-    expect(card.querySelector('input[aria-label="Answer in your own words"]')).not.toBeNull();
+    expect(card.querySelector('input[data-decision-words]')).not.toBeNull();
   });
 
   test("answered, it folds to one row that says what was chosen", () => {
