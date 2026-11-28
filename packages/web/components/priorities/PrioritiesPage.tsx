@@ -10,7 +10,7 @@
 // session's live state is the inbox's own verdict when the store holds its
 // row. The list's own width picks the layout: the desktop rows down to a
 // Daylight-sized list, the phone layout below it.
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Loader2, Play, Target } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
@@ -32,12 +32,12 @@ import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
 import { buildSections, pageControls, rankDraggable, visibleCount, type Sections } from "../../lib/prioritySections";
 import { PrioritiesToolbar } from "./PrioritiesToolbar";
-import { OwnerFace, PrioritySections, type BlockOf } from "./PrioritySections";
-import { COARSE_TALL, LIST_DAYS, buildModels, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
+import { PrioritySections, type BlockOf } from "./PrioritySections";
+import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { PriorityBlock, type RankDrag } from "./PriorityBlock";
 import { MessagesByWorkspace } from "./MessagesByWorkspace";
-import { linkedPrRefs, linkedSessionIds, usePriorityLiveStates, usePriorityLookups } from "../../hooks/usePriorityModels";
+import { linkedSessionIds, usePriorityLiveStates, useRowModels } from "../../hooks/usePriorityModels";
 import { useSidebarFocusId } from "../../hooks/useSidebarFocusId";
 
 const api = _api as any;
@@ -195,37 +195,46 @@ export function PrioritiesView({ rows, history, now, layout }: {
   const sections = useMemo(() => buildSections(rows, { ...opts, groupBy: view.groupBy }), [rows, opts, view.groupBy]);
   // Every row the sections draw, open or folded: their models share one scale.
   const shown = useMemo(() => sectionRows(sections), [sections]);
-  const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
-  const todayIndex = days.indexOf(localDayKey(now));
+  // The same days all day: a clock tick that stays inside today hands the rows the same array.
+  const today = localDayKey(now);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- lastDays reads only now's local day
+  const days = useMemo(() => lastDays(LIST_DAYS, now), [today]);
+  const todayIndex = days.indexOf(today);
   const ids = useMemo(() => linkedSessionIds(shown), [shown]);
   const live = usePriorityLiveStates(ids, now, "sidebar", useSidebarFocusId());
-  const models = useMemo(() => buildModels(shown, history, live, days), [shown, history, live, days]);
+  const models = useRowModels(shown, history, live, days);
   const peak = useMemo(() => Math.max(1, ...models.flatMap((m) => m.counts)), [models]);
-  const prs = useMemo(() => linkedPrRefs(shown), [shown]);
-  const lookups = usePriorityLookups(ids, prs, useMemo(() => shown.map((r) => r.workspace), [shown]));
   const writes = usePriorityWrites();
   // A drag of the viewer's rank on a desktop list: which row (in which workspace), and where it would land.
   const [drag, setDrag] = useState<{ id: string; workspace: string; over: string | null; after: boolean } | null>(null);
+  // The drag and rows as last drawn, for a drop: the callbacks below stay the same objects for the page's life.
+  const latest = useRef({ drag, rows });
+  useLayoutEffect(() => { latest.current = { drag, rows }; });
+  // Each row's part in a drag is one of these five shared objects (the callbacks take the row), so a row
+  // re-renders only when its part changes: at the drag's start and end, and as the drop point passes it.
+  const parts = useMemo(() => {
+    const start = (r: PriorityRow) => setDrag({ id: r.short_id, workspace: r.workspace, over: null, after: false });
+    const end = () => setDrag(null);
+    const hover = (r: PriorityRow, after: boolean) => setDrag((d) => (d && (d.over !== r.short_id || d.after !== after) ? { ...d, over: r.short_id, after } : d));
+    const drop = (r: PriorityRow, after: boolean) => {
+      const { drag: d, rows: all } = latest.current;
+      if (!d) return;
+      const rest = effectivePriorityOrder(all.filter((x) => x.mine && x.workspace === r.workspace)).map((x) => x.short_id).filter((x) => x !== d.id);
+      writes.move(d.id, rest.indexOf(r.short_id) + (after ? 1 : 0) + 1);
+      setDrag(null);
+    };
+    const part = (dragging: boolean, accepts: boolean, over: RankDrag["over"]): RankDrag => ({ dragging, accepts, over, start, end, hover, drop });
+    return { idle: part(false, false, null), dragging: part(true, false, null), accepts: part(false, true, null), before: part(false, true, "before"), after: part(false, true, "after") };
+  }, [writes]);
 
   const byId = new Map(models.map((m) => [m.row.short_id, m]));
   const dragOf = (r: PriorityRow): RankDrag | undefined => {
     if (layout !== "wide" || !rankDraggable(sections.groupBy, r)) return undefined;
+    if (!drag) return parts.idle;
+    if (drag.id === r.short_id) return parts.dragging;
     // A drop lands only among the viewer's priorities in the dragged one's workspace.
-    const peer = !!drag && drag.id !== r.short_id && drag.workspace === r.workspace;
-    return {
-      dragging: drag?.id === r.short_id,
-      accepts: peer,
-      over: peer && drag.over === r.short_id ? (drag.after ? "after" : "before") : null,
-      start: () => setDrag({ id: r.short_id, workspace: r.workspace, over: null, after: false }),
-      end: () => setDrag(null),
-      hover: (after) => setDrag((d) => (d && (d.over !== r.short_id || d.after !== after) ? { ...d, over: r.short_id, after } : d)),
-      drop: (after) => {
-        if (!drag) return;
-        const rest = effectivePriorityOrder(rows.filter((x) => x.mine && x.workspace === r.workspace)).map((x) => x.short_id).filter((x) => x !== drag.id);
-        writes.move(drag.id, rest.indexOf(r.short_id) + (after ? 1 : 0) + 1);
-        setDrag(null);
-      },
-    };
+    if (drag.workspace !== r.workspace) return parts.idle;
+    return drag.over === r.short_id ? (drag.after ? parts.after : parts.before) : parts.accepts;
   };
   const block: BlockOf = (r, o) => {
     const m: PriorityModel | undefined = byId.get(r.short_id);
@@ -238,11 +247,9 @@ export function PrioritiesView({ rows, history, now, layout }: {
         todayIndex={todayIndex}
         peak={peak}
         typingPending={!history}
-        now={now}
-        lookups={lookups}
         drag={dragOf(r)}
         compact={view.compact}
-        face={o?.face ? <OwnerFace row={r} /> : undefined}
+        face={o?.face}
       />
     );
   };

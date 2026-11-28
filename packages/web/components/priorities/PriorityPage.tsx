@@ -19,7 +19,7 @@ import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
 import type { PriorityView } from "../../lib/priorityDetail";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { usePriorityDetail, useSyncPriorityDetail } from "../../hooks/usePriorityDetail";
-import { linkedPrRefs, linkedSessionIds, usePriorityLookups, usePriorityModel } from "../../hooks/usePriorityModels";
+import { usePriorityModel } from "../../hooks/usePriorityModels";
 import { useSidebarFocusId } from "../../hooks/useSidebarFocusId";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useMountEffect } from "../../hooks/useMountEffect";
@@ -81,8 +81,6 @@ function PriorityBody({ row }: { row: PriorityView }) {
   const model = usePriorityModel(row, history, days, "sidebar", useSidebarFocusId());
   // The priority's plan shows once, above the milestones; a milestone lists only a plan of its own (Connected).
   const plan = model.plan;
-  const linked = useMemo(() => ({ ids: linkedSessionIds([row]), prs: linkedPrRefs([row]) }), [row]);
-  const lookups = usePriorityLookups(linked.ids, linked.prs, [row.workspace]);
   const corrections = row.corrections;
   const writes = usePriorityWrites();
   const [renaming, setRenaming] = useState(false);
@@ -139,7 +137,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
       )}
 
       <section data-milestones className="mt-4">
-        <Milestones model={model} layout="wide" now={now} lookups={lookups} expand focus={focus} />
+        <Milestones model={model} layout="wide" expand focus={focus} />
       </section>
 
       {corrections.length > 0 && (

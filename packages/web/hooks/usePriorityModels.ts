@@ -3,9 +3,9 @@
 // linked session, and the store's lookups for a milestone's branches, pull
 // requests and deploys (lib/priorityList builds the models from them).
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import type { PriorityHistory, PriorityRow } from "@codecast/shared/contracts/priorities";
-import { buildModels, type MilestoneModel, type PriorityModel } from "../lib/priorityList";
+import { alignCounts, buildModels, type MilestoneModel, type PriorityModel } from "../lib/priorityList";
 import { milestoneLinksOf } from "../lib/priorities";
 import type { TeamDeployRow } from "../lib/deploys/targets";
 import { hostedStopsSig } from "../lib/hostedNotice";
@@ -205,6 +205,43 @@ export function usePriorityModel(row: PriorityRow, history?: PriorityHistory, da
   const ids = useMemo(() => linkedSessionIds([row]), [row]);
   const live = usePriorityLiveStates(ids, now, inbox, focusedId);
   return useMemo(() => buildModels([row], history, live, days)[0], [row, history, live, days]);
+}
+
+/** What a row's model reads from `live`: each linked session's drawn mark, whether it asks, and where it opens. */
+function rowMarksSig(row: PriorityRow, live: (conversationId: string) => DrawnMark | undefined): string {
+  let out = "";
+  for (const l of milestoneLinksOf(row)) for (const s of l.sessions) {
+    const d = live(s.conversation_id);
+    out += d ? `${d.mark}.${d.asks ? 1 : 0}.${d.target};` : "-;";
+  }
+  return out;
+}
+
+type KeptModel = { row: PriorityRow; marks: string; counts: string; model: PriorityModel };
+
+/**
+ * Every row's model (lib/priorityList buildModels), each the same object
+ * while its row object, its linked sessions' drawn marks and its typing lane
+ * on `days` are unchanged. A clock tick, a history answer or a live verdict
+ * that moves one session rebuilds only the rows it touches, so a memoized
+ * row (components/priorities/PriorityBlock) keeps its props.
+ */
+export function useRowModels(rows: readonly PriorityRow[], history: PriorityHistory | undefined, live: (conversationId: string) => DrawnMark | undefined, days: readonly string[]): PriorityModel[] {
+  const kept = useRef(new Map<string, KeptModel>());
+  return useMemo(() => {
+    const lanes = new Map((history?.lanes ?? []).map((l) => [l.short_id ?? l.key, l]));
+    const next = new Map<string, KeptModel>();
+    const models = rows.map((row) => {
+      const marks = rowMarksSig(row, live);
+      const counts = alignCounts(history, days, lanes.get(row.short_id)?.counts).join(",");
+      const was = kept.current.get(row.short_id);
+      const keep = was && was.row === row && was.marks === marks && was.counts === counts ? was : { row, marks, counts, model: buildModels([row], history, live, days)[0] };
+      next.set(row.short_id, keep);
+      return keep.model;
+    });
+    kept.current = next;
+    return models;
+  }, [rows, history, live, days]);
 }
 
 /** Every pull request (`owner/repo#N`) the milestones of `rows` name, sorted, once each. */
