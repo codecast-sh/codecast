@@ -598,7 +598,11 @@ export async function askPersonToRun(deps: PublishDeps, ask: { question: string;
   return decisionHandle(result);
 }
 
+// A report is a file to publish, or a page already published (its codecast
+// url or slug), attached as it is, the way --option-page attaches one.
 async function publishReport(deps: PublishDeps, file: string, sessionId: string): Promise<{ slug?: string; url?: string }> {
+  const existing = pageRefToSlug(file);
+  if (existing) return { slug: existing, url: /^https?:\/\//.test(file) ? file : undefined };
   const absPath = path.resolve(file);
   if (!fs.existsSync(absPath)) fail(`No such report file: ${file}`);
   const payload = buildPublishPayload(absPath);
@@ -714,7 +718,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
     )
     .option("--question <text>", stdinText("edit: replace the question"))
     .option("--context <text>", stdinText("Markdown context for someone who never saw this session, read alone: what went wrong (one real case), what you would pick and why, what cuts against it. Explain everything where you mention it, with no ids, file paths or rule numbers; never repeat the question or options. A cast-canvas block renders inline, so options worth comparing can sit side by side"))
-    .option("--report <file>", "HTML/markdown report published as the decision's body (reuses cast publish)")
+    .option("--report <file|slug|url>", "HTML/markdown report published as the decision's body (reuses cast publish); a slug or codecast url attaches an existing page")
     .option("--proposal <xp-N>", "The expectations proposal this decision settles: an answer opening with Apply lands it, one opening with Keep closes it, any other course leaves it open for you")
     .option("--run <command>", "Ask permission for any cast command only your person may run (a grant, a spend, a publish, a pairing, a setting on their laptop): the question says in plain words what will happen, the card asks Yes or Not now with the command only as a small terminal line at its foot, and Yes runs it as theirs; its output comes back as the answer. Never ask them to type a cast command instead")
     .option("--on <machine>", "With --run: where it runs. laptop is their own computer (from a cloud host, the laptop that manages it); or a machine's label or id. Default: this session's machine")

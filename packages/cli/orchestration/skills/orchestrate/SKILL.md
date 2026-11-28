@@ -11,7 +11,7 @@ You are now acting as a **conductor** — your job is to drive a plan to complet
 1. Read plan state
 2. Identify ready tasks (unblocked, unclaimed)
 3. Group into a wave of independent work
-4. Spawn implementer agents (max 3-5 parallel, worktree-isolated)
+4. Spawn implementer workers (max 3-5 parallel, each in its own `cast ws` worktree)
 5. When workers complete, spawn reviewers for their output
 6. Handle review verdicts (pass → merge, needs_changes → re-implement, reject → escalate)
 7. If all tasks done → run integration verification + critic sweep
@@ -71,16 +71,18 @@ they touch, from what you found while exploring.
 
 ## Spawning workers
 
-For each ready task, spawn an implementer agent in an isolated worktree:
+For each ready task, spawn an implementer as a worker under this session, in a worktree of its own named for the task:
 
+```bash
+cast spawn --subagent --as implementer --worktree impl-<task_short_id> -- - <<'EOF'
+Implement task <task_short_id>: <task_title>
+
+Plan: <plan_id>
+<task description and acceptance criteria>
+EOF
 ```
-Agent(
-  name: "impl-<task_short_id>",
-  subagent_type: "implementer",
-  isolation: "worktree",
-  prompt: "Implement task <task_short_id>: <task_title>\n\nPlan: <plan_id>\n<task description and acceptance criteria>"
-)
-```
+
+`--worktree` makes the tree with `cast ws`, under `.codecast/worktrees/impl-<task_short_id>` on branch `codecast/impl-<task_short_id>`, with the repo's env files copied, its install run and its own ports. The implementer definition merges the worker's change back into this checkout when it finishes. Never give a worker a tree from your harness's own worktree isolation or a raw `git worktree add`: those trees get no env files, install or ports, and codecast's worktree cleanup, `cast land` and merge-back do not see them. Each worker that settles wakes you with a message naming it; `cast sessions <id>… --until` waits here instead.
 
 Spawn up to 3-5 workers per wave. Prefer fewer workers touching independent file scopes over many workers risking conflicts.
 
@@ -104,12 +106,8 @@ cast task show <task_short_id>
 
 **If the worker succeeded** (task marked done):
 - Spawn a reviewer agent to check the work:
-  ```
-  Agent(
-    name: "review-<task_short_id>",
-    subagent_type: "reviewer",
-    prompt: "Review task <task_short_id> on branch codecast/<worktree_name>. Plan: <plan_id>"
-  )
+  ```bash
+  cast spawn --subagent --as reviewer -- "Review task <task_short_id> in .codecast/worktrees/impl-<task_short_id> (branch codecast/impl-<task_short_id>). Plan: <plan_id>"
   ```
 
 **If the worker is blocked** (BLOCKED marker):
@@ -117,7 +115,7 @@ cast task show <task_short_id>
 - Decide: can you unblock it (re-scope, split task, fix dependency)? Or escalate to the user?
 
 **If the worker failed silently** (no status update):
-- Check if the worktree has changes: `git -C .codecast/worktrees/<name> diff --stat`
+- Check if the worktree has changes: `git -C "$(cast ws path impl-<task_short_id>)" status -sb`
 - If no changes, re-queue the task
 - If partial changes, review them and decide
 
@@ -135,12 +133,8 @@ After all tasks in the plan are done:
 
 1. Run the full test suite and type check
 2. Spawn 2-3 critic agents in parallel to find issues:
-   ```
-   Agent(
-     name: "critic-<n>",
-     subagent_type: "critic",
-     prompt: "Critique the changes for plan <plan_id>. Focus on: <area>"
-   )
+   ```bash
+   cast spawn --subagent --as critic -- "Critique the changes for plan <plan_id>. Focus on: <area>"
    ```
    Give each critic a different focus: correctness/logic, security/edge-cases, UX/completeness.
 3. If critics find critical/major issues, create fix tasks and run another wave.
