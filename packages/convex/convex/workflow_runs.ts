@@ -2069,12 +2069,14 @@ export async function enrichRun(ctx: Ctx, run: any, reads: RunReads = newRunRead
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   const plan = run.plan_id ? await ctx.db.get(run.plan_id) : null;
   const decision = run.gate_decision_id ? await ctx.db.get(run.gate_decision_id) : null;
+  const originConv: any = (task as any)?.created_from_conversation ? await ctx.db.get((task as any).created_from_conversation) : null;
   return {
     ...run,
     task_short_id: task?.short_id,
     task_title: task?.title,
     // Where the task started (the session it was filed from), so every view of the run can step back to it.
     task_origin_conversation_id: (task as any)?.created_from_conversation ?? undefined,
+    task_origin_title: originConv?.title ?? undefined,
     plan_short_id: plan?.short_id,
     workflow_name: run.workflow_name ?? workflow?.name,
     workflow_slug: workflow?.slug,

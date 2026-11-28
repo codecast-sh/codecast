@@ -152,6 +152,20 @@ describe("blameHunks", () => {
     ]);
     expect(hunks[1].session).toEqual({ id: "jx7auth", conversation_id: "jx7author00000", title: "session jx7", message_id: "m1" });
   });
+
+  test("a sweep commit names its session count instead of the session that committed it", () => {
+    const hunks = blameHunks(parsed, {
+      bySha: new Map(),
+      byLine: new Map([["b", session("jx7author00000")]]),
+      sweeps: new Map([[H, 30]]),
+    });
+    expect(hunks.map((h) => [h.start, h.end, h.session?.id, h.sweep_sessions])).toEqual([
+      [1, 1, undefined, 30],
+      [2, 2, "jx7auth", undefined],
+      [3, 3, undefined, undefined],
+      [4, 5, undefined, undefined],
+    ]);
+  });
 });
 
 describe("sourcedPaths", () => {
