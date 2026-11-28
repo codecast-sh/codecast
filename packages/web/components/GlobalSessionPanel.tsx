@@ -1576,8 +1576,9 @@ const DISMISSED_VISIBLE_MS = 45 * 24 * 60 * 60 * 1000;
 // (fires on scroll AND container resize with zero per-frame work); a
 // per-render node check re-attaches it when a resort replaces the card's DOM
 // node without any scroll event.
-// A move of the open row this soon after a send from here counts as caused by it.
-const SEND_MOVE_WINDOW_MS = 15_000;
+// The list never scrolls itself when the target's row moves to another section
+// (a send, a status update, a result landing): the reader stays where they
+// were and this pill points at the row (docs/line/principles.md CC-design-1).
 
 function SessionBeacon({
   containerRef,
@@ -1596,24 +1597,6 @@ function SessionBeacon({
   const [dir, setDir] = useState<"up" | "down" | null>(null);
   const observedRef = useRef<Element | null>(null);
   const ioRef = useRef<IntersectionObserver | null>(null);
-  // Whether the target's row was in view, and whose row it was: when the row
-  // the person was looking at moves to another section (it started waiting on
-  // them, its result landed), the list follows it instead of leaving a pill
-  // where it was.
-  const inViewRef = useRef(false);
-  const observedIdRef = useRef<string | null | undefined>(null);
-  // When the person last sent into the target from this window. A move that
-  // their own send caused (Needs input to Working) leaves the list where it
-  // is: the pill points at the row instead, so the list does not jump under
-  // the reader the moment they press Enter.
-  const sentAtRef = useRef(0);
-  useMountEffect(() => useInboxStore.subscribe((st, prev) => {
-    const id = observedIdRef.current;
-    if (!id || st.pendingMessages[id] === prev.pendingMessages[id]) return;
-    const before = new Set((prev.pendingMessages[id] ?? []).map((m) => m._id));
-    if ((st.pendingMessages[id] ?? []).some((m) => m._isOptimistic && !m._isLocalQueue && !before.has(m._id))) sentAtRef.current = Date.now();
-  }));
-
   // No dep array on purpose: the parent re-renders exactly when the list
   // restructures, which is when the active card's node can change identity.
   // The body is a single querySelector + ref compare, so the steady-state
@@ -1625,20 +1608,14 @@ function SessionBeacon({
       : null;
     if (el === observedRef.current) return;
     ioRef.current?.disconnect();
-    const movedBySend = Date.now() - sentAtRef.current < SEND_MOVE_WINDOW_MS;
-    const follow = !!el && !!container && observedIdRef.current === activeSessionId && inViewRef.current && !movedBySend;
     observedRef.current = el;
-    observedIdRef.current = activeSessionId;
     if (!el || !container) {
-      inViewRef.current = false;
       setDir(null);
       return;
     }
-    if (follow) scrollRowIntoView(container, el);
     const io = new IntersectionObserver(
       ([entry]) => {
         if (!entry) return;
-        inViewRef.current = entry.isIntersecting;
         if (entry.isIntersecting) {
           setDir(null);
           return;
@@ -1658,8 +1635,6 @@ function SessionBeacon({
     ioRef.current?.disconnect();
     ioRef.current = null;
     observedRef.current = null;
-    observedIdRef.current = null;
-    inViewRef.current = false;
   });
 
   const handleJump = useCallback(() => {
