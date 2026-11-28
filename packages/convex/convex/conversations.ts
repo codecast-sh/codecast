@@ -3797,6 +3797,8 @@ export async function performListRecentSessions(ctx: { db: QueryCtx["db"] }, use
         git_root: c.git_root,
         agent_type: c.agent_type,
         message_count: c.message_count,
+        // Own sessions span workspaces: the palette marks one from another.
+        team_id: c.team_id ?? null,
         // The command palette builds its list from two sources: favorites
         // carry whole store rows (so the marker arrives), while recents come
         // from THIS projection. Omitting it left inbox_killed_at permanently
