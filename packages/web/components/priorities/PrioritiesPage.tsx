@@ -32,9 +32,9 @@ import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
 import { buildSections, pageControls, rankDraggable, visibleCount, type Sections } from "../../lib/prioritySections";
-import { facetCounts, hasFilters, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
+import { facetCounts, hasFilters, hiddenByFilters, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
 import type { MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
-import { PrioritiesToolbar } from "./PrioritiesToolbar";
+import { FilterSummary, HiddenByFilters, HiddenByFiltersText, PrioritiesToolbar } from "./PrioritiesToolbar";
 import { PrioritySections, type BlockOf } from "./PrioritySections";
 import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
@@ -250,7 +250,10 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const controls = useMemo(() => pageControls(rows, { ...opts, workspaceCounts: narrowed ? counts.workspaces : undefined }), [rows, opts, narrowed, counts.workspaces]);
   const sections = useMemo(() => buildSections(rows, { ...opts, groupBy: view.groupBy, filters, sort, kindsOf: sectionKinds }), [rows, opts, view.groupBy, filters, sort, sectionKinds]);
   const countLabel = narrowed ? `${counts.listed} of ${counts.total}` : null;
-  useLayoutEffect(() => { onCount?.(countLabel); }, [onCount, countLabel]);
+  const hiddenNow = useMemo(() => (narrowed ? hiddenByFilters(rows, filters, hidden, kindsOf) : null), [narrowed, rows, filters, hidden, kindsOf]);
+  const clearAll = () => filtering.set(CLEAR_ALL_FILTERS);
+  // Taken back when the list goes (every row merged): the page counts again.
+  useLayoutEffect(() => { onCount?.(countLabel); return () => onCount?.(null); }, [onCount, countLabel]);
   const writes = usePriorityWrites();
   // A drag of the viewer's rank on a desktop list: which row (in which workspace), and where it would land.
   const [drag, setDrag] = useState<{ id: string; workspace: string; over: string | null; after: boolean } | null>(null);
@@ -305,15 +308,32 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
     <PriorityFiltersProvider value={filtering}>
       <div data-priorities data-layout={layout} data-group-by={sections.groupBy} data-compact={view.compact || undefined} className="[container-type:inline-size]">
         <PrioritiesToolbar controls={controls} view={view} groupBy={sections.groupBy} onChange={setView} filtering={filtering} counts={counts} people={people} layout={layout} />
+        {narrowed && (
+          <FilterSummary
+            listed={counts.listed}
+            total={counts.total}
+            filters={filters}
+            hiddenNames={controls.workspaces.filter((w) => hidden.includes(w.key)).map((w) => w.name)}
+            people={people}
+            onClear={clearAll}
+          />
+        )}
         {controls.showChips && controls.workspaces.every((w) => hidden.includes(w.key)) ? (
-          <EmptyState icon={EyeOff} title="Every workspace is hidden" action={{ label: "Show all", onClick: () => filtering.set({ hidden: [] }) }} />
+          <EmptyState icon={EyeOff} title="Every workspace is hidden" action={{ label: "Show all", onClick: () => filtering.set({ hidden: [] }) }}>
+            {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} more={false} /></p>}
+          </EmptyState>
         ) : !drawsAny(sections) ? (
-          <EmptyState icon={SearchX} title="No priorities match" action={{ label: "Clear filters", onClick: () => filtering.set(CLEAR_ALL_FILTERS) }} />
+          <EmptyState icon={SearchX} title="No priorities match" action={{ label: "Clear filters", onClick: clearAll }}>
+            {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} more={false} /></p>}
+          </EmptyState>
         ) : (
-          // One day card for every row's strip.
-          <DayCardHost>
-            <PrioritySections sections={sections} block={block} layout={layout} headings={controls.showSectionHeadings} people={controls.showGroupBy} />
-          </DayCardHost>
+          <>
+            {/* One day card for every row's strip. */}
+            <DayCardHost>
+              <PrioritySections sections={sections} block={block} layout={layout} headings={controls.showSectionHeadings} people={controls.showGroupBy} />
+            </DayCardHost>
+            {hiddenNow && hiddenNow.count > 0 && <HiddenByFilters count={hiddenNow.count} needsYou={hiddenNow.needsYou} onShow={clearAll} />}
+          </>
         )}
         <MessagesByWorkspace days={days} todayIndex={todayIndex} history={history} />
       </div>

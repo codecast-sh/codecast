@@ -263,8 +263,9 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
     expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
       // The pref write (clientState.ui.priorities_view).
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
-      // Clear all joins the toolbar while a workspace is hidden (was 8,400 before the filter bar).
-      priorities: 80, domNodes: 8421,
+      // Clear all, the line saying what narrows the page and the foot saying
+      // what it hides join while a workspace is hidden (was 8,400 before the filter bar).
+      priorities: 80, domNodes: 8438,
       // The 80 rows still shown keep every prop (was 80 renders: the link
       // lookups changed whenever the set of shown sessions did). The list
       // renders for the pref write and again for the address (the hidden
@@ -367,7 +368,7 @@ await test("priorities-filter", "picking a person in the Filter menu renders and
       // The pref write (priorities_view.filters); the address rides the router.
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
       // Mate 1's eight active priorities stay; the other 104 go.
-      priorities: 8, domNodes: 1053,
+      priorities: 8, domNodes: 1070,
       // The list renders for the pref and again for the address (as for a
       // chip); the eight rows that stay keep every prop.
       rendered: { PrioritiesView: 2, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
@@ -399,7 +400,7 @@ await test("priorities-type", "typing a search writes nothing to the store and r
     expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
       storeWrites: 0, keys: [], convexSubscribes: 0,
       // The 28 active titles holding "broker fix" stay.
-      priorities: 28, domNodes: 3167,
+      priorities: 28, domNodes: 3184,
       // Each key renders the list twice (the box's text, then the deferred
       // filter); no row that stays renders or mounts.
       rendered: { PrioritiesView: 20, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },

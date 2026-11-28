@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import type { MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
 import type { PriorityRow } from "../priorities";
 import {
-  DEFAULT_FILTERS, facetCounts, filterParams, filterRows, hasFilters, namesFilters, openCritical, parseFilterParams, peopleOf, rememberedFilters, sortRows,
+  DEFAULT_FILTERS, facetCounts, filterParams, filterRows, hasFilters, hiddenByFilters, namesFilters, openCritical, parseFilterParams, peopleOf, rememberedFilters, sortRows,
   storedFilters, storedSort, type KindsOf, type PriorityFilters,
 } from "../priorityFilters";
 
@@ -133,6 +133,15 @@ describe("faceted counts", () => {
 test("people: once each, the viewer first as You, then by name; merged rows' owners left out", () => {
   const rows = [...ROWS, row({ short_id: "b1", user_id: "ann" }), row({ short_id: "m1", user_id: "ghost", status: "merged" })];
   expect(peopleOf(rows).map((p) => `${p.user_id}:${p.name}`)).toEqual([`${ME}:You`, "ann:ann", "zoe:zoe"]);
+});
+
+test("what the filters hide: listed-status rows kept off the page, and how many of them need the viewer", () => {
+  expect(hiddenByFilters(ROWS, f(), [], kindsOf)).toEqual({ count: 0, needsYou: 0 });
+  // Zoe's z1 asks; a1 (asks), a2 and u1 are hidden by the person filter; past rows never count.
+  expect(hiddenByFilters(ROWS, f({ people: ["zoe"] }), [], kindsOf)).toEqual({ count: 3, needsYou: 1 });
+  expect(hiddenByFilters(ROWS, f({ q: "union" }), ["team:union"], kindsOf)).toEqual({ count: 4, needsYou: 2 });
+  // With a status filter, the hidden ones are of those statuses.
+  expect(hiddenByFilters(ROWS, f({ statuses: ["done"], q: "nothing" }), [], kindsOf)).toEqual({ count: 1, needsYou: 0 });
 });
 
 describe("sorts", () => {
