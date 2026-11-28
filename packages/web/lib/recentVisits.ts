@@ -18,6 +18,7 @@ import { isForeignSession } from "./liveEntities";
 import { activeTeamIdOf } from "./activeTeam";
 import { formatShortDate } from "./utils";
 import { featurePageRedirect } from "./teamFeatures";
+import { isConvexId } from "./entityLinks";
 import { teamMembersOf } from "./activeTeam";
 
 // What a visit points at, resolved live so a row can show the object's own
@@ -123,13 +124,18 @@ export function resolveVisit(
     const row = state.sessions?.[v.key];
     if (row && isForeignSession(row, state.conversations?.[v.key], state.currentUser?._id?.toString?.())
       && String(row.team_id ?? "") !== String(activeTeamIdOf(state) ?? "")) return null;
-    // Untitled blanks (pre-warm stubs the user summoned but never used) are
-    // noise, and entries we can't name at all are unrenderable — skip both.
-    if (sess && !sess.title && (sess.message_count ?? 0) === 0) return null;
+    // A session you just created has no title yet, but you opened it, so it
+    // belongs in recents as "New session". Only an entry we can't name at all
+    // (gone from the store, no label) is unrenderable.
     // A hosted conversation is named by the one rule every surface reads
     // (sessionCardTitle), so an untitled one shows what was asked, never a
     // stale "New conversation" label from its stub.
-    const title = sess && isHostedAgentType(sess.agent_type) ? sessionCardTitle(sess) : cleanTitle(sess?.title || v.label || "");
+    const title = sess && isHostedAgentType(sess.agent_type)
+      ? sessionCardTitle(sess)
+      : cleanTitle(sess?.title || v.label || "") || (sess ? "New session" : "");
+    // A client stub id the store no longer holds was either rekeyed to its
+    // server id or abandoned before it was created: not a place to go back to.
+    if (!sess && !isConvexId(v.key)) return null;
     if (!title) return null;
     return { key: v.key, kind: v.kind, ts: v.ts, title, objectType: "session", entity: sess, sessionId: v.key };
   }
