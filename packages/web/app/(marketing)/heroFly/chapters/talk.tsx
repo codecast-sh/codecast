@@ -64,7 +64,7 @@ export function ApiSide({ now }: PartProps) {
                 forkChildren={step ? FORK_CHILDREN : undefined}
                 onBranchSwitch={noop}
                 activeBranchId={null}
-                mainDivergentPreview={MAIN_LINE}
+                mainLine={{ preview: MAIN_LINE }}
               />
             )}
           />
