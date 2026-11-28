@@ -8,7 +8,9 @@ import { useConvex } from "convex/react";
 import { toast } from "sonner";
 import { createDictation, dictationRunning, dictationStopLine, DICTATION_IDLE, type Dictation, type DictationField, type DictationState } from "@codecast/shared/contracts/dictation";
 import { useMountEffect } from "../../hooks/useMountEffect";
-import { dictationHost } from "./host";
+import { setMuted } from "../calls/callManager";
+import { walkieCallState } from "../calls/walkie";
+import { DICTATION_CALL_BUSY, dictationHost } from "./host";
 
 /** A field plus the bookkeeping a box that is not a plain string needs. */
 export type DictationFieldAdapter = DictationField & {
@@ -105,7 +107,7 @@ export function useDictation(field: DictationFieldAdapter): DictationControls {
           // ends: the mic keeps the reason, but a hover-less screen never shows
           // its tooltip. A cancel or a finish ends with neither. Top centre:
           // the app's toasts stack bottom-right, over the composer's Send.
-          if (next.error) toast.error(next.error, { position: "top-center" });
+          if (next.error) toast.error(next.error, { position: "top-center", action: muteHuddleAction(next.error) });
           else {
             const line = dictationStopLine(next.stopped);
             if (line) toast(line, { position: "top-center" });
@@ -117,16 +119,33 @@ export function useDictation(field: DictationFieldAdapter): DictationControls {
       boxes.set(made, fieldRef);
       return made;
     };
+    const start = () => {
+      const c = controller();
+      if (c.active) return;
+      fieldRef.current.begin?.();
+      c.start();
+      fieldRef.current.focus?.();
+    };
+    // Refused because this window's huddle has the mic open: the way out is
+    // offered on the refusal itself. Pressed, it mutes the huddle (for this
+    // recording, not as the person's choice for the next call) and starts
+    // dictating. A huddle in another tab is not this window's to mute.
+    const muteHuddleAction = (error: string) => {
+      if (error !== DICTATION_CALL_BUSY) return undefined;
+      const call = walkieCallState();
+      if (call.phase !== "connecting" && call.phase !== "connected") return undefined;
+      return {
+        label: "Mute huddle and dictate",
+        onClick: async () => {
+          await setMuted(true, { remember: false });
+          start();
+        },
+      };
+    };
     const running = () => ctl.current?.active === true;
     return {
       running,
-      start: () => {
-        const c = controller();
-        if (c.active) return;
-        fieldRef.current.begin?.();
-        c.start();
-        fieldRef.current.focus?.();
-      },
+      start,
       finish: () => ctl.current?.finish() ?? Promise.resolve(true),
       finishThen: (then: () => void) => {
         const c = ctl.current;
