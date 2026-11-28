@@ -897,7 +897,8 @@ async function setupPriorities(mode: Workload): Promise<Bench> {
   convexAnswers.set("priorities:list", list(world.rows));
   convexAnswers.set("priorities:history", {
     days,
-    lanes: world.rows.filter((r) => r.status === "active").map((r, i) => ({ key: r.short_id, short_id: r.short_id, title: r.title, status: r.status, counts: days.map((_, d) => (i + d) % 4), total: 15 })),
+    lanes: world.rows.filter((r) => r.status === "active").map((r, i) => ({ key: r.short_id, short_id: r.short_id, title: r.title, status: r.status, workspace: r.workspace, counts: days.map((_, d) => (i + d) % 4), total: 15 })),
+    unassigned_by_workspace: Object.fromEntries(PRI_SPACES.map((ws, w) => [ws, days.map((_, d) => (w + d) % 3)])),
     sessions: {}, unassigned_today: [],
   });
   mount();
