@@ -115,6 +115,8 @@ test("a run merged outside it says so, and the stations that failed before that 
   expect(out).not.toContain("✗");
   expect(out).toMatch(/✓ deploy__wait/);
   expect(formatRunDetail({ ...run, merge: { ...(run.merge as object), by: "ashot" } }, new Map(), 60_000)).toContain("Merged outside the run at fec4c95 by ashot.");
+  // A check that failed before the merge is no landing step: a red CI a person merged over stays red.
+  expect(formatRunDetail({ ...run, node_statuses: [{ node_id: "ci", status: "failed", outcome: "failure", started_at: 0, completed_at: 1_000 }, ...run.node_statuses!] }, new Map(), 60_000)).toMatch(/✗ ci\s+failed/);
   // A station that failed after the merge still failed.
   const after = formatRunDetail({ ...run, node_statuses: [...run.node_statuses!, { node_id: "retest", status: "failed", outcome: "failure", started_at: 45_000, completed_at: 55_000 }] }, new Map(), 60_000);
   expect(after).toMatch(/✗ retest\s+failed/);

@@ -24,9 +24,15 @@ export function outsideMergeLine(run: OutsideMergeRun | null | undefined): strin
   return m?.outside && m.sha ? `Merged outside the run at ${m.sha.slice(0, 7)}${m.by ? ` by ${m.by}` : ""}` : null;
 }
 
-/** A station that failed before a person merged the run's change outside it (a refused merge, a rebase onto main, a
- *  retest): that merge made the failure moot, so a reader draws it as the merge, neither failed nor passed. */
-export function failedBeforeOutsideMerge(run: OutsideMergeRun | null | undefined, node: { status: string; started_at?: number | null; completed_at?: number | null }): boolean {
+/** The stations that land a change (the change flow's merge, the wait for green main, onto main, retest, the line's
+ *  rebase, ship and watch): a merge made outside the run does their work, so their failure is moot. A check or a
+ *  review is not one of them: a red CI a person merged over stays red. */
+const LANDS = new Set(["merge", "moved", "retest", "wait_main", "onto_main", "landed", "rebase", "ship", "watch"]);
+
+/** A landing station that failed before a person merged the run's change outside it (a refused merge, a rebase onto
+ *  main, a retest): that merge made the failure moot, so a reader draws it as the merge, neither failed nor passed. */
+export function failedBeforeOutsideMerge(run: OutsideMergeRun | null | undefined, node: { id?: string; node_id?: string; status: string; started_at?: number | null; completed_at?: number | null }): boolean {
   const at = run?.merge?.at;
-  return node.status === "failed" && !!outsideMergeLine(run) && (at == null || (node.completed_at ?? node.started_at ?? 0) <= at);
+  const leaf = (node.node_id ?? node.id ?? "").split("__").pop() ?? "";
+  return node.status === "failed" && LANDS.has(leaf) && !!outsideMergeLine(run) && (at == null || (node.completed_at ?? node.started_at ?? 0) <= at);
 }
