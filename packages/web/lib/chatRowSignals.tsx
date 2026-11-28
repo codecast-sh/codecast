@@ -21,8 +21,9 @@ export function channelSignals(
   channel: ChatRailChannel,
   viewer: string,
   teamMembers: ChatMember[],
-): { control: React.ReactNode; trailing: React.ReactNode } {
+): { control: React.ReactNode; trailing: React.ReactNode; unread: boolean } {
   return {
+    unread: (channel.mentionCount ?? 0) > 0 || (channel.unreadCount ?? 0) > 0,
     control: (
       <Suspense fallback={null}>
         <OccupancyChip roomKey={chatViewRoomKey(channel, viewer, teamMembers)} className="flex-shrink-0" />
