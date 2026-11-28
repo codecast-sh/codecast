@@ -218,7 +218,7 @@ const ROWS = ["PrioritiesView", "PriorityBlock", "MilestoneRow", "DayStrip"];
 await test("priorities-load", "/priorities mounts 112 active priorities with 5 history subscriptions beside the list", async () => {
   await setup("priorities-load");
   for (const r of await twice()) {
-    expect({ ...pick(r, ["commits", "storeWrites", "convexSubscribes", "convexQueries", "convexMutations", "priorities", "domNodes"]), rendered: renders(r, ROWS) }).toEqual({
+    expect({ ...pick(r, ["commits", "storeWrites", "convexSubscribes", "convexQueries", "convexMutations", "priorities", "domNodes"]), rendered: renders(r, ROWS), radix: mounts(r, ["Popper", "HoverCard", "DropdownMenu"]) }).toEqual({
       // The first paint, then the page once each for the feeder saying its
       // first answer landed, the pass timing (the header) and the history
       // answer, with empty commits between. Only the history gives the rows
@@ -234,6 +234,12 @@ await test("priorities-load", "/priorities mounts 112 active priorities with 5 h
       // wave 1: about 100 nodes per expanded priority, nothing windowed.
       // One flat list (was 11,481: a section, a group and a list per group).
       domNodes: 11454,
+      // Radix roots mounted: the 40 day parts of "Where your messages went"
+      // and the toolbar's two (Group by is one). Every strip shares one day card (parts
+      // DayCardHost) and each ⋯, its Correct… and the strip's tap card mount
+      // theirs when first used (was 1,758 Poppers: 1,120 day cards, 241
+      // menus, 240 Correct… popovers, 116 strip cards).
+      radix: { Popper: 42, HoverCard: 40, DropdownMenu: 1 },
     });
   }
 });
