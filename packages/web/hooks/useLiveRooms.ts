@@ -120,11 +120,12 @@ export type RoomDoor = "team" | "locked" | "private";
  *  (callRooms), the echo reconciles. */
 export function useRoomDoor(roomKey: string | null): {
   door: RoomDoor;
-  /** Only its owner may enter (roomIsOwnerOnly): private, and no gesture opens it. */
+  /** Only its owner (roomIsOwnerOnly) or a private channel's members may
+   *  enter: private, and no gesture opens it. */
   fixed: boolean;
   setDoor: (door: Exclude<RoomDoor, "private">) => void;
 } {
-  const fixed = useInboxStore((st: any) => !!roomKey && roomIsOwnerOnly(st, roomKey));
+  const fixed = useInboxStore((st: any) => !!roomKey && (roomIsOwnerOnly(st, roomKey) || !!st.callRooms?.[roomKey]?.members_only));
   const door = useInboxStore((st: any) => {
     const r = roomKey ? st.callRooms?.[roomKey] : undefined;
     return r?.private ? "private" : r?.locked ? "locked" : "team";
