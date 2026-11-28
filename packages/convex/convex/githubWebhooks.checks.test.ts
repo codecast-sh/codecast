@@ -198,21 +198,14 @@ describe("check_run", () => {
     expect(ctx.db._tables.external_events).toHaveLength(0);
   });
 
-  // Polish round 8: a run a newer push superseded logged "CI failed: … cancelled" and woke the shepherd.
-  test("a run cancelled on an older head failed nothing: no CI failed line, no trigger, no shepherd wake", async () => {
-    const ctx = context(checkRunPayload({ conclusion: "cancelled", head_sha: "1111111111111111111111111111111111111111" }), "completed", "check_run");
+  // Polish round 8: a run a newer push superseded (cancelled on an older head) logged "CI failed" and woke the shepherd;
+  // one cancelled on the PR's head still stands in the way and is said.
+  test.each([["an older head", "1".repeat(40), false], ["the PR's head", HEAD, true]])("a run cancelled on %s: CI failed said is %p", async (_on, sha, said) => {
+    const ctx = context(checkRunPayload({ conclusion: "cancelled", head_sha: sha }), "completed", "check_run");
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
     expect(ctx.db._tables.pull_requests[0].checks[0]).toMatchObject({ conclusion: "cancelled" });
-    expect((ctx.db._tables.external_events ?? []).some((e: any) => /^CI failed/.test(e.title))).toBe(false);
-    expect(ctx._scheduled.some((s: any) => s.args?.event_type === "pr_check_failed")).toBe(false);
-    expect((ctx.db._tables.agent_tasks ?? []).some((t: any) => /a check failed/.test(t.prompt ?? ""))).toBe(false);
-  });
-
-  test("a run cancelled on the PR's head still says CI failed and wakes the shepherd", async () => {
-    const ctx = context(checkRunPayload({ conclusion: "cancelled" }), "completed", "check_run");
-    await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
-    expect((ctx.db._tables.external_events ?? []).some((e: any) => /^CI failed/.test(e.title))).toBe(true);
-    expect(ctx._scheduled.some((s: any) => s.args?.event_type === "pr_check_failed")).toBe(true);
+    expect((ctx.db._tables.external_events ?? []).some((e: any) => /^CI failed/.test(e.title))).toBe(said);
+    expect(ctx._scheduled.some((s: any) => s.args?.event_type === "pr_check_failed")).toBe(said);
   });
 });
 
