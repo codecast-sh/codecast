@@ -44,6 +44,8 @@ export type SectionRowSpec = {
   control?: React.ReactNode;
   /** A suggestion rather than a live object — rendered quieter until hover. */
   dim?: boolean;
+  /** Something new waits inside: the name carries weight and full ink. */
+  unread?: boolean;
   /** Hover text when it should say more than the name ("Message Sam"). */
   title?: string;
   /** Hover actions, in order. Each is its own small button. */
@@ -59,6 +61,7 @@ export function SectionRow({ row, className }: { row: SectionRowSpec; className?
       onContextMenu={row.onContextMenu}
       {...(row.path ? paneDragProps(row.path, row.name) : {})}
       data-nav-dim={row.dim ? "" : undefined}
+      data-nav-unread={row.unread ? "" : undefined}
       className={`flex items-center group/v transition-colors ${
         row.active
           ? "bg-sol-bg-highlight text-sol-text"
@@ -78,7 +81,7 @@ export function SectionRow({ row, className }: { row: SectionRowSpec; className?
         aria-current={row.active ? "page" : undefined}
       >
         {row.icon}
-        <span className={`truncate text-[13px] min-w-0 ${row.active ? "text-sol-text" : ""}`}>{row.name}</span>
+        <span className={`truncate text-[13px] min-w-0 ${row.active || row.unread ? "text-sol-text" : ""} ${row.unread ? "font-semibold" : ""}`}>{row.name}</span>
       </button>
       {/* A control is the point of the row it sits on, so it survives the
           hover swap below and shares the width with the actions. */}
