@@ -66,17 +66,18 @@ export function usePriorities(): PriorityRow[] {
   return useMemo(() => withLiveRanks(rows), [rows]);
 }
 
-/** The viewer's view of /priorities (components/priorities/PrioritiesToolbar): workspaces turned off, the grouping as stored, Compact. */
-export type PrioritiesViewPrefs = { hidden: string[]; groupBy: unknown; compact: boolean };
-type PrioritiesViewPatch = Partial<{ hidden: string[]; group_by: GroupBy; compact: boolean }>;
+/** The viewer's view of /priorities (components/priorities/PrioritiesToolbar): workspaces turned off, the grouping as stored, Compact, folded headings (lib/priorityGlance). */
+export type PrioritiesViewPrefs = { hidden: string[]; groupBy: unknown; compact: boolean; collapsed: string[] };
+type PrioritiesViewPatch = Partial<{ hidden: string[]; group_by: GroupBy; compact: boolean; collapsed: string[] }>;
 
 const NO_HIDDEN: string[] = [];
+const NO_COLLAPSED: string[] = [];
 
 /** The viewer's view of /priorities and its setter, from the ui prefs bag (one stamped key, written whole). */
 export function usePrioritiesView(): [PrioritiesViewPrefs, (patch: PrioritiesViewPatch) => void] {
   const stored = useInboxStore((s) => s.clientState.ui?.priorities_view);
   const updateClientUI = useInboxStore((s) => s.updateClientUI);
-  const view = useMemo(() => ({ hidden: stored?.hidden ?? NO_HIDDEN, groupBy: stored?.group_by ?? DEFAULT_GROUP_BY, compact: !!stored?.compact }), [stored]);
+  const view = useMemo(() => ({ hidden: stored?.hidden ?? NO_HIDDEN, groupBy: stored?.group_by ?? DEFAULT_GROUP_BY, compact: !!stored?.compact, collapsed: stored?.collapsed ?? NO_COLLAPSED }), [stored]);
   const set = useCallback((patch: PrioritiesViewPatch) => {
     const current = useInboxStore.getState().clientState.ui?.priorities_view;
     updateClientUI({ priorities_view: { ...current, ...patch } });
