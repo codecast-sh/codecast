@@ -229,6 +229,7 @@ export function SidebarNavView({
   changesOn,
   prioritiesOn,
   flowsOn = true,
+  flowsSections,
   railMore,
   workspaceHeader,
 }: {
@@ -257,6 +258,8 @@ export function SidebarNavView({
   prioritiesOn?: boolean;
   /** The workspace has the Flows feature on (teams.features.line). */
   flowsOn?: boolean;
+  /** The Flows sections, nested under the Flows row while a Flows page is open (lib/line/flowsNav.ts). */
+  flowsSections?: SectionRowSpec[];
   /** A solo account's More/Fewer row (lib/railFocus.ts): `focused` while the
    *  team and fleet rows are folded away. Absent for everyone else. */
   railMore?: { focused: boolean; onToggle: () => void };
@@ -313,6 +316,9 @@ export function SidebarNavView({
           title="Flows: every change through steps your team can see"
           badge={offers?.line ? <NewMark /> : undefined}
           icon={<Waypoints className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
+          // Inside Flows its sections open under it, the way Chat's rooms do; elsewhere the row is Flows alone.
+          items={flowsSections}
+          alwaysOpen
         />}
         {/* Ops is its own area: the running product, beside the team's own streams, above chat and calls so the live huddles' heading never sits over it. */}
         {shown("/ops") && <NavSection

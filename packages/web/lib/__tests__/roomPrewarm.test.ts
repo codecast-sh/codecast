@@ -60,9 +60,11 @@ class FakeRoom {
       kind: "audio",
       sid: `sid_${identity}`,
       attaches: 0,
+      lastEl: null as any,
       attach() {
         this.attaches++;
-        return { dataset: {} as any, remove() {} };
+        this.lastEl = { dataset: {} as any, remove() {} };
+        return this.lastEl;
       },
       detach: () => [],
     };
@@ -508,6 +510,25 @@ describe("adopting a warm room that is already carrying a voice", () => {
     // be attached a second time and play the voice twice.
     callManager.__attachAudioForTest(track as any, "them");
     expect(track.attaches).toBe(1);
+    expect(callManager.getAudioElementCount()).toBe(1);
+    await callManager.leaveCall();
+  });
+
+  test("a new track under the same sid replaces the element bound to the old one", async () => {
+    await warmUp(ROOM);
+    const warmRoom = FakeRoom.made[0];
+    const first = warmRoom.seatRemote("them");
+    await callManager.joinCall(ROOM);
+    let removed = 0;
+    const firstEl = (first as any).lastEl;
+    if (firstEl) firstEl.remove = () => removed++;
+    // LiveKit makes a new RemoteAudioTrack for every subscription. Skipping it
+    // because the sid matched left the old element playing a dead track: one
+    // voice silent for one listener (the 2026-11-27 huddle).
+    const second = { ...first, attaches: 0, attach: first.attach };
+    callManager.__attachAudioForTest(second as any, "them");
+    expect(second.attaches).toBe(1);
+    expect(removed).toBe(1);
     expect(callManager.getAudioElementCount()).toBe(1);
     await callManager.leaveCall();
   });

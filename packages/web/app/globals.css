@@ -8080,6 +8080,19 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 .modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head]:not([aria-expanded]) { cursor: default; }
 .modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head]:not([aria-expanded]):hover { background: transparent; }
 .modern-style [data-sv-feed] [data-cc-row="divider"] [data-cc-row-sub] { max-width: none; }
+/* A switch (machine, agent, a revive, a fresh context) marks where the thread
+   turned, so it stays a captioned rule: gradient lines run in to its caption. */
+.modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head] { align-items: center; gap: 10px; }
+.modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head]:hover { background: transparent; }
+.modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head] [data-cc-divider] > [data-cc-row-rule] {
+  display: block;
+  flex: 1 1 24px;
+  min-width: 24px;
+  align-self: center;
+}
+.modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head] :is([data-cc-row-icon], [data-cc-row-lead] > svg) { align-self: center; margin-top: 0; }
+.modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head] [data-cc-row-meta] { order: 0; }
+.modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head]::after { align-self: center; margin-top: 0; }
 .modern-style [data-sv-feed] [data-cc-ask] + [data-cc-ask] { margin-top: 8px; }
 /* A workflow gate posted before decisions existed asks with its own choices: the asks' Needs you edge while open. */
 .modern-style [data-sv-feed] [data-cc-gate="open"] { border-left: 2px solid var(--sol-class-yellow); }
