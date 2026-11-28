@@ -14,7 +14,7 @@
 import { deepStrictEqual } from "node:assert/strict";
 import type { Report, Workload } from "./harness";
 
-const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-push", "priorities-push-unseen"];
+const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen"];
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
@@ -221,10 +221,11 @@ await test("priorities-load", "/priorities mounts 112 active priorities with 5 h
     expect({ ...pick(r, ["commits", "storeWrites", "convexSubscribes", "convexQueries", "convexMutations", "priorities", "domNodes"]), rendered: renders(r, ROWS), radix: mounts(r, ["Popper", "HoverCard", "DropdownMenu"]) }).toEqual({
       // The first paint, then the page once each for the feeder saying its
       // first answer landed, the pass timing (the header) and the history
-      // answer, with empty commits between. Only the history gives the rows
-      // anything new (each strip's typing): every row renders once, not 3 times.
+      // answer, with empty commits between. Only the history gives the list
+      // anything new (each strip's typing): the memoized list renders once
+      // (was 3), every row once.
       commits: 6,
-      rendered: { PrioritiesView: 3, PriorityBlock: 112, MilestoneRow: 299, DayStrip: 112 },
+      rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 299, DayStrip: 112 },
       storeWrites: 0,
       // priorities.list, priorities.timing, and priorities.history five
       // times: the page's own (every workspace) and one per workspace from
@@ -279,7 +280,8 @@ await test("priorities-compact", "Compact folds every priority's milestones in o
     expect({ ...pick(r, ["storeWrites", "domMutations", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
       storeWrites: 1, keys: ["clientState"], domMutations: 340,
       priorities: 112, domNodes: 5455,
-      rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 0, DayStrip: 112 },
+      // Every block's shape changes; its strip is memoized and keeps (was 112).
+      rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 0, DayStrip: 0 },
     });
   }
 });
@@ -296,14 +298,15 @@ for (const [workload, what] of [["priorities-heartbeat", "a heartbeat on an unre
   });
 }
 
-await test("priorities-clock", "the page's 30 s clock re-renders the page and none of its priorities", async () => {
-  await setup("priorities-clock");
+for (const [workload, what] of [["priorities-clock", "the 30 s page clock"], ["priorities-clock-inbox", "the 15 s inbox clock"]] as const) await test(workload, `a tick of ${what} commits nothing on /priorities`, async () => {
+  await setup(workload);
   for (const r of await twice()) {
-    expect({ ...pick(r, ["storeWrites", "domMutations"]), rendered: renders(r, ROWS) }).toEqual({
-      storeWrites: 0, domMutations: 0,
-      // The page still renders (its clock feeds the days and the live
-      // marks), but no row takes `now` or a new model (was 112).
-      rendered: { PrioritiesView: 1, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+    expect({ ...pick(r, ["storeWrites", "commits", "domMutations"]), rendered: renders(r, ROWS) }).toEqual({
+      storeWrites: 0, commits: 0, domMutations: 0,
+      // The list reads the clock only for the local day (useNowWhen), and
+      // the live marks place again on each inbox tick and re-render only
+      // when a mark would change (was 1 commit: the page, ~11 ms of React).
+      rendered: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
     });
   }
 });

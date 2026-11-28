@@ -3,7 +3,7 @@
 // linked session, and the store's lookups for a milestone's branches, pull
 // requests and deploys (lib/priorityList builds the models from them).
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { PriorityHistory, PriorityRow } from "@codecast/shared/contracts/priorities";
 import { alignCounts, buildModels, type MilestoneModel, type PriorityModel } from "../lib/priorityList";
 import { milestoneLinksOf } from "../lib/priorities";
@@ -16,7 +16,8 @@ import {
 import { makeCollectionSig } from "../store/wakeSig";
 import { inboxMarkOf, type DrawnMark, type MarkInbox } from "../store/inboxMark";
 import { useWorkspacesCollection } from "./useWorkspaceCollection";
-import { INBOX_CLOCK_MS, useCoarseNow } from "./useCoarseNow";
+import { INBOX_CLOCK_MS, subscribeCoarseTick, useCoarseNow } from "./useCoarseNow";
+import { useWatchEffect } from "./useWatchEffect";
 import type { DeployInfo } from "../lib/priorityList";
 
 /**
@@ -104,9 +105,10 @@ function linkedRowsSig(sessions: Record<string, InboxSession>, ids: readonly str
  * (lib/priorityList buildModels reads it and states the whole rule). The
  * inbox is placed again only when what placement reads moves: the inbox's
  * own wake signatures (structural session change, pending sends, decisions,
- * the view keys), a linked row's own facts, the focus and a coarse clock for
- * its time-driven flips. A heartbeat that changes none of them places nothing
- * and wakes nothing.
+ * the view keys), a linked row's own facts and the focus. Its time-driven
+ * flips ride the inbox clock: each tick places again and re-renders only when
+ * a mark would change. A heartbeat that changes none of them places nothing
+ * and wakes nothing, and neither does a tick.
  */
 export function usePriorityLiveStates(ids: readonly string[], now: number, inbox: LiveInbox = "sidebar", focusedId?: Focus): (conversationId: string) => DrawnMark | undefined {
   const s = useTrackedStore([
@@ -130,21 +132,34 @@ export function usePriorityLiveStates(ids: readonly string[], now: number, inbox
     // Each linked row's own facts its card reads (an ask, an error, a stop), and its role lead's: a digest.
     (st) => linkedRowsSig(st.sessions, ids),
   ]);
-  const coarseNow = useCoarseNow(INBOX_CLOCK_MS);
   const key = ids.join(",");
   const rowsSig = linkedRowsSig(s.sessions, ids);
   const focus = focusOf(s, focusedId);
-  return useMemo(() => {
-    const at = Math.max(now, coarseNow);
+  // The inbox clock's last instant that moved a mark: a tick re-renders only when placing again would draw something new.
+  const [ticked, setTicked] = useState(() => Date.now());
+  const marksAt = (at: number, state: typeof s = s) => {
     const marks = new Map<string, DrawnMark>();
     for (const id of key ? key.split(",") : []) {
-      const m = liveMarkOf(s as any, id, at, inbox, focus);
+      const m = liveMarkOf(state as any, id, at, inbox, focus);
       if (m) marks.set(id, m);
     }
-    return (id: string) => marks.get(id);
+    return marks;
+  };
+  const marks = useMemo(() => marksAt(Math.max(now, ticked)),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the wake signatures stand in for the churny refs placement reads
-  }, [key, rowsSig, inbox, focus, now, coarseNow, sessionsWakeSig(s.sessions), s.sessionsWithQueuedMessages, s.blockedReviveRequestedAt, pendingSendWakeSig(s.pendingMessages), s.pendingSessionCreates, s.currentUser?._id, s.clientState.ui?.inbox_scope, resolveShowOld(s.clientState.ui), teamInboxIdsOf(s), placementDecisionsSig(s.sessionDecisions), queuedDecisionsSig(s.sessionDecisions), s.questionResolutions, s.newSessionHolds, s.killedShelf?.ids, s.livenessHeldAt, hostedStopsSig(s.sessions, s.messages)]);
+    [key, rowsSig, inbox, focus, now, ticked, sessionsWakeSig(s.sessions), s.sessionsWithQueuedMessages, s.blockedReviveRequestedAt, pendingSendWakeSig(s.pendingMessages), s.pendingSessionCreates, s.currentUser?._id, s.clientState.ui?.inbox_scope, resolveShowOld(s.clientState.ui), teamInboxIdsOf(s), placementDecisionsSig(s.sessionDecisions), queuedDecisionsSig(s.sessionDecisions), s.questionResolutions, s.newSessionHolds, s.killedShelf?.ids, s.livenessHeldAt, hostedStopsSig(s.sessions, s.messages)]);
+  // On each tick, place again at the tick's instant over the store as it is now, and compare with what is drawn.
+  const drawn = useMemo(() => marksSig(marks), [marks]);
+  const latest = useRef({ marksAt, drawn });
+  latest.current = { marksAt, drawn };
+  useWatchEffect(() => subscribeCoarseTick(INBOX_CLOCK_MS, () => {
+    const t = Date.now();
+    if (marksSig(latest.current.marksAt(t, useInboxStore.getState() as typeof s)) !== latest.current.drawn) setTicked(t);
+  }), []);
+  return useMemo(() => (id: string) => marks.get(id), [marks]);
 }
+
+const marksSig = (marks: Map<string, DrawnMark>) => [...marks].map(([id, m]) => `${id}:${m.mark}:${m.asks ? 1 : 0}:${m.target}`).join(",");
 
 /** Every linked session's conversation id across `rows`, sorted, once each. */
 export function linkedSessionIds(rows: ReadonlyArray<Pick<PriorityRow, "links" | "mapped_links">>): string[] {
