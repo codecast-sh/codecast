@@ -89,6 +89,19 @@ describe("readConversationRange", () => {
     expect(steps.log.scans).toEqual([0]);
   });
 
+  // `cast read <id> 1:` on a session of 20,000 lines handed every fetch step
+  // the whole remainder of the range, and Convex refused the arguments
+  // ("Array length is too long (N > maximum length 8192)").
+  test("each fetch step is handed at most one page of ids", async () => {
+    const steps = stepsOver(9000, { stepRows: 3000 });
+    const sizes: number[] = [];
+    const fetch = steps.fetch;
+    steps.fetch = async (args: any) => { sizes.push(args.ids.length); return fetch(args); };
+    const result = await readConversationRange(steps, { ...base, start_line: 1 });
+    expect(result.messages).toHaveLength(9000);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(READ_PAGE_SIZE);
+  });
+
   test("an open ended start scans to the last message", async () => {
     const steps = stepsOver(130);
     const result = await readConversationRange(steps, { ...base, start_line: 12 });
@@ -214,6 +227,22 @@ describe("the read steps against the real queries", () => {
     const anchored = await readConversationRange(steps, { api_token: token, conversation_id, around_message_id: all.messages[3].id, context: 1 });
     expect(anchored.target_line).toBe(4);
     expect(anchored.messages.map((m: any) => m.content)).toEqual(["third", "fourth"]);
+  });
+
+  // A tool result cut at its 1000-character cap inside an emoji left half a
+  // surrogate pair, and Convex failed the query on its own return value
+  // ("Could not parse return value as json: unexpected end of hex escape").
+  test("a tool result cut inside an emoji reads as well formed text", async () => {
+    const { t, conversation_id } = await seed([{ content: "first" }]);
+    await t.run(async (ctx) => {
+      const m = (await ctx.db.query("messages").collect())[0];
+      await ctx.db.patch(m._id, { tool_results: [{ tool_use_id: "x", content: "a".repeat(999) + "\u{1F600}tail" }] } as any);
+    });
+    const ids = (await t.run((ctx) => ctx.db.query("messages").collect())).map((m) => String(m._id));
+    const read = await t.query(internal.conversations.readConversationLines, { api_token: token, conversation_id, ids, first_line: 1 });
+    const content = read.messages[0].tool_results[0].content;
+    expect(content).toBe("a".repeat(999) + "...");
+    expect(content.isWellFormed()).toBe(true);
   });
 
   test("a tail read over image rows returns the newest messages", async () => {
