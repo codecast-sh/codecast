@@ -203,12 +203,13 @@ await test("diff", "opening a long diff draws its first 150 rows in 2 commits an
 
 // /priorities over a busy account (harness setupPriorities: 150 priorities in
 // four workspaces, 112 of them active and drawn, 300 linked sessions beside
-// 2,000 unrelated ones). BASELINE of the code as it stood on 2026-11-28
-// (pl-1154 wave 0): these counts are what the page costs today, recorded so
-// CI holds them while wave 1 brings them down. Every count marked "wave 1"
-// is one the plan means to tighten (each priority row re-renders on any
-// render of the page because PriorityBlock is not memoized and its models are
-// rebuilt; Group by remounts every row). Change them in the change that
+// 2,000 unrelated ones). Recorded as a baseline on 2026-11-28 (pl-1154 wave
+// 0), then tightened as wave 1 landed: PriorityBlock is memoized and every
+// prop it takes keeps its identity while its row has nothing new to draw
+// (usePriorityModels useRowModels, shared drag parts, `now` and the link
+// lookups read only by an opened milestone), and the list's feeder renders
+// apart from the page. Counts still marked "wave 1" are the plan's to
+// tighten (Group by remounts every row). Change them in the change that
 // moves them, and say why.
 const renders = (r: Report, names: string[]) => Object.fromEntries(names.map((n) => [n, Number(r.detail.rendered.find((x) => x.startsWith(`${n} x`))?.split(" x")[1] ?? 0)]));
 const ROWS = ["PrioritiesView", "PriorityBlock", "MilestoneRow", "DayStrip"];
@@ -216,11 +217,13 @@ const ROWS = ["PrioritiesView", "PriorityBlock", "MilestoneRow", "DayStrip"];
 await test("priorities-load", "/priorities mounts 112 active priorities with 5 history subscriptions beside the list", async () => {
   await setup("priorities-load");
   for (const r of await twice()) {
-    expect(pick(r, ["commits", "storeWrites", "convexSubscribes", "convexQueries", "convexMutations", "priorities", "domNodes"])).toEqual({
-      // wave 1: the first paint, then a whole-page render each when the
-      // feeder's list answer and the history answer land in PrioritiesPage's
-      // own query state, and empty commits between.
+    expect({ ...pick(r, ["commits", "storeWrites", "convexSubscribes", "convexQueries", "convexMutations", "priorities", "domNodes"]), rendered: renders(r, ROWS) }).toEqual({
+      // The first paint, then the page once each for the feeder saying its
+      // first answer landed, the pass timing (the header) and the history
+      // answer, with empty commits between. Only the history gives the rows
+      // anything new (each strip's typing): every row renders once, not 3 times.
       commits: 6,
+      rendered: { PrioritiesView: 3, PriorityBlock: 112, MilestoneRow: 299, DayStrip: 112 },
       storeWrites: 0,
       // priorities.list, priorities.timing, and priorities.history five
       // times: the page's own (every workspace) and one per workspace from
@@ -233,15 +236,16 @@ await test("priorities-load", "/priorities mounts 112 active priorities with 5 h
   }
 });
 
-await test("priorities-chip", "turning one workspace chip off re-renders every priority still shown", async () => {
+await test("priorities-chip", "turning one workspace chip off re-renders none of the priorities still shown", async () => {
   await setup("priorities-chip");
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
       // The pref write (clientState.ui.priorities_view).
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
       priorities: 80, domNodes: 8366,
-      // wave 1: the 80 rows still shown re-render though none of them changed.
-      rendered: { PrioritiesView: 1, PriorityBlock: 80, MilestoneRow: 213, DayStrip: 80 },
+      // The 80 rows still shown keep every prop (was 80 renders: the link
+      // lookups changed whenever the set of shown sessions did).
+      rendered: { PrioritiesView: 1, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
     });
   }
 });
@@ -282,42 +286,45 @@ for (const [workload, what] of [["priorities-heartbeat", "a heartbeat on an unre
   });
 }
 
-await test("priorities-clock", "the page's 30 s clock re-renders every priority", async () => {
+await test("priorities-clock", "the page's 30 s clock re-renders the page and none of its priorities", async () => {
   await setup("priorities-clock");
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "domMutations"]), rendered: renders(r, ROWS) }).toEqual({
       storeWrites: 0, domMutations: 0,
-      // wave 1: `now` is a prop of every block, so each tick renders all 112
-      // and changes nothing on screen.
-      rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 299, DayStrip: 112 },
+      // The page still renders (its clock feeds the days and the live
+      // marks), but no row takes `now` or a new model (was 112).
+      rendered: { PrioritiesView: 1, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
     });
   }
 });
 
-await test("priorities-push", "a priorities.list push that renames one priority re-renders the page twice", async () => {
+await test("priorities-push", "a priorities.list push that renames one priority re-renders the page once and that priority alone", async () => {
   await setup("priorities-push");
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "domMutations", "convexSubscribes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
       storeWrites: 1, keys: ["priorities"], convexSubscribes: 0,
       // The title's text node and its link's title attribute.
       domMutations: 3,
-      // wave 1: once for the feeder's query state in PrioritiesPage, once for
-      // the store write; only pri-41's block has anything new.
-      rendered: { PrioritiesView: 2, PriorityBlock: 224, MilestoneRow: 598, DayStrip: 224 },
+      // Once, for the store write; only pri-41's block has anything new (was
+      // the page twice, the feeder's query state lived in it, and 224 rows:
+      // withLiveRanks made the viewer's re-ranked rows new objects on each call).
+      rendered: { PrioritiesView: 1, PriorityBlock: 1, MilestoneRow: 3, DayStrip: 1 },
     });
   }
 });
 
-await test("priorities-push-unseen", "a priorities.list push that changes nothing drawn still re-renders every priority", async () => {
+await test("priorities-push-unseen", "a priorities.list push that changes nothing drawn renders only the feeder", async () => {
   await setup("priorities-push-unseen");
   for (const r of await twice()) {
-    expect({ ...pick(r, ["storeWrites", "domMutations"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
+    expect({ ...pick(r, ["storeWrites", "domMutations", "commits"]), keys: r.detail.storeKeys, rendered: renders(r, [...ROWS, "PrioritiesPage", "PrioritiesFeed"]) }).toEqual({
       // Only a mapped session's updated_at moved (row.sessions): the store
       // takes it; usePriorities' signature does not wake.
       storeWrites: 1, keys: ["priorities"], domMutations: 0,
-      // wave 1: the feeder's query state re-renders PrioritiesPage and with it
-      // every block. On Jason's account such pushes land ~15 times a minute.
-      rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 299, DayStrip: 112 },
+      // One commit: the feeder's own query state, in a child that draws
+      // nothing (was PrioritiesPage and every block). On Jason's account such
+      // pushes land ~15 times a minute.
+      commits: 1,
+      rendered: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0, PrioritiesPage: 0, PrioritiesFeed: 1 },
     });
   }
 });
