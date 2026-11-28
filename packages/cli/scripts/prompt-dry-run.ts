@@ -6,7 +6,7 @@
 //   bun packages/cli/scripts/prompt-dry-run.ts --run <dir> --prompt <file> --model <id>
 //        [--max-turns 80] [--tools Bash,Read,Write,Edit] [--guard <dir>] [--serve <dir>] [--then <file>]
 //        [--account <profile>] [--max-output-tokens N] [--claude-md <file>] [--seed <jsonl>] [--cwd <dir>] [--read-only [--allow-port N]...]
-//        [--fake <bin> [--fake-seed <json>]]
+//        [--fake <bin> [--fake-seed <json>]] [--agents <json file>]
 //   bun packages/cli/scripts/prompt-dry-run.ts --run <dir> --prompt <file> --model <id> --call
 //        [--system <file>] [--json-schema <file>] [--max-output-tokens N]
 //
@@ -174,6 +174,10 @@
 // the agent load user-scope sources, so an agent run carries the global
 // instructions under test the way a person's session does. The config dir
 // holds nothing else, so no other user setting reaches the run.
+//
+// `--agents <file>` gives the agent the subagents a flow station's session gets
+// (claude `--agents`, the JSON agentLaunch.ts subagentsJson writes), so a
+// station's brief and its subagents are tried together.
 
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -233,6 +237,7 @@ const serveDir = arg("serve") ? path.resolve(arg("serve")!) : undefined;
 const thenFiles = process.argv.flatMap((a, i) => (a === "--then" && process.argv[i + 1] ? [path.resolve(process.argv[i + 1])] : []));
 for (const f of thenFiles) if (!fs.existsSync(f)) refuse(`--then: no such file ${f}`);
 const claudeMdFile = arg("claude-md") ? path.resolve(arg("claude-md")!) : undefined;
+const agentsFile = arg("agents") ? path.resolve(arg("agents")!) : undefined;
 const readOnly = process.argv.includes("--read-only");
 const seedFile = arg("seed") ? path.resolve(arg("seed")!) : undefined;
 if (seedFile && call) refuse("--seed does not apply to --call: a call is one model call with no history");
@@ -251,6 +256,8 @@ if (agentCwd && !fs.existsSync(agentCwd)) refuse(`--cwd: no such directory ${age
 if (readOnly && call) refuse("--read-only does not apply to --call: a call has no tools to write with");
 if (claudeMdFile && call) refuse("--claude-md does not apply to --call: a call carries no CLAUDE.md");
 if (claudeMdFile && !fs.existsSync(claudeMdFile)) refuse(`--claude-md: no such file ${claudeMdFile}`);
+if (agentsFile && call) refuse("--agents does not apply to --call: a call starts no subagents");
+if (agentsFile && !fs.existsSync(agentsFile)) refuse(`--agents: no such file ${agentsFile}`);
 
 fs.mkdirSync(runDir, { recursive: true });
 // One run per run dir. A run started over a live one deletes the live one's
@@ -297,7 +304,7 @@ const isolationGap = call ? null : scratchIsolationGap(runDir, guardDir, agentCw
 if (isolationGap) { fs.rmSync(pidFile, { force: true }); refuse(`an agent run needs its sandbox, and this machine cannot give it one (${isolationGap}): without it the agent could read and write the real machine and reach the network`); }
 const isolation = call ? null : "sandbox-exec";
 
-fs.writeFileSync(path.join(runDir, "args.json"), JSON.stringify({ model, call, maxOutputTokens: maxOutputTokens ? Number(maxOutputTokens) : null, tools, maxTurns: Number(maxTurns), serve: serveDir ?? null, guard: guardDir, isolation, claudeMd: claudeMdFile ?? null, seed: seedFile ?? null, cwd: agentCwd ?? null, readOnly: !call, fake: fakeBin ?? null, fakeSeed: fakeSeed ?? null }, null, 1) + "\n");
+fs.writeFileSync(path.join(runDir, "args.json"), JSON.stringify({ model, call, maxOutputTokens: maxOutputTokens ? Number(maxOutputTokens) : null, tools, maxTurns: Number(maxTurns), serve: serveDir ?? null, guard: guardDir, isolation, claudeMd: claudeMdFile ?? null, agents: agentsFile ?? null, seed: seedFile ?? null, cwd: agentCwd ?? null, readOnly: !call, fake: fakeBin ?? null, fakeSeed: fakeSeed ?? null }, null, 1) + "\n");
 
 // The child env (src/subscriptionCall.ts isolatedEnv): none of the launching
 // session's identity, the login as CLAUDE_CODE_OAUTH_TOKEN alone, and
@@ -502,6 +509,7 @@ function runTurn(name: string, promptText?: string, resume?: string): Promise<{ 
           "--setting-sources", claudeMdFile ? "user,project" : "project",
           ...(resume ? ["--resume", resume] : []), "-p", ...(promptText === undefined ? [] : [promptText]), "--allowedTools", ...tools, "--dangerously-skip-permissions", "--strict-mcp-config",
           "--max-turns", maxTurns,
+          ...(agentsFile ? ["--agents", fs.readFileSync(agentsFile, "utf8")] : []),
           "--model", model!,
           "--output-format", "stream-json", "--verbose",
         ];

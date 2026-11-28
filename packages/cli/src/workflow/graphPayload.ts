@@ -29,6 +29,7 @@ export function graphNodesPayload(graph: WorkflowGraph) {
     ...(n.category ? { category: n.category } : {}),
     ...(n.card ? { card: n.card } : {}),
     ...(n.asker ? { asker: n.asker } : {}),
+    ...(n.subagent_of ? { subagent_of: n.subagent_of } : {}),
     ...(n.answerer ? { answerer: n.answerer } : {}),
     // What the server reads of a stop (convex flowStops.ts): which exits say the shared pipeline broke, and which
     // stations are a segment's exit step or bookkeeping, never the station a run resumes at.

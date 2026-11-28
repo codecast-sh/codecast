@@ -250,3 +250,19 @@ describe("a flow run around one step", () => {
     expect(d.steps.find((s) => s.label === "Merge")!.side).toContainEqual(expect.objectContaining({ tone: "back", leadsTo: "Build" }));
   });
 });
+
+describe("a step's subagents (flows.md FL12)", () => {
+  test("hang on the step whose session starts them, never as steps", () => {
+    const model = flowDiagram({
+      nodes: [
+        { id: "start", label: "Start", type: "start" },
+        { id: "build", label: "Build", type: "agent", backend: "session" },
+        { id: "presenter", label: "Writes and posts the decision", type: "agent", subagent_of: "build" },
+        { id: "exit", label: "Exit", type: "exit" },
+      ],
+      edges: [{ from: "start", to: "build" }, { from: "build", to: "exit" }],
+    });
+    expect(model.steps.map((s) => s.id)).toEqual(["build"]);
+    expect(model.steps[0].subagents).toEqual([{ id: "presenter", label: "Writes and posts the decision" }]);
+  });
+});

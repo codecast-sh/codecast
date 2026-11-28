@@ -37,6 +37,8 @@ export type FlowNodeIn = {
   fold?: boolean;
   /** A side-route person's step: what makes a run ask, finishing "Asks you if …" (`asks_if="it edits CI"`). */
   asks_if?: string;
+  /** A subagent: the station whose session may start it (drawn on that step, never as a step). */
+  subagent_of?: string;
 };
 export type FlowEdgeIn = { from: string; to: string; label?: string; condition?: string };
 
@@ -180,6 +182,8 @@ export function foldFlow(nodes: ReadonlyArray<FlowNodeIn>, edges: ReadonlyArray<
   const top = new Map<string, FlowNodeIn>();
   const steps = new Map<string, number>();
   for (const n of nodes) {
+    // A subagent is a helper of its station's session, never a station (flowDiagram draws it on that step).
+    if (n.subagent_of) continue;
     const t = segmentTopOf(n.id);
     if (t === n.id) top.set(t, n);
     else if (!n.segment_exit && n.type !== "exit") steps.set(t, (steps.get(t) ?? 0) + 1);

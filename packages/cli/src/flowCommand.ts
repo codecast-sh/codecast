@@ -25,6 +25,7 @@ import { registerFlowEditCommand } from "./flowEditCommand.js";
 import { registerFlowAwaitDeployCommand } from "./flowAwaitDeployCommand.js";
 import { registerFlowRunsCommand } from "./flowRunsCommand.js";
 import { baseOf, graphOf, printVariantChanges } from "./flowBase.js";
+import { subagentName } from "./workflow/subagents.js";
 import { findFlow, flowAsDefaultHasIt, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
 import { flowRunSubjects, personalHandoff, personalShipOf, personalTaskRefusal, workflowRunArgs } from "./flowPersonal.js";
 import { boundOpenTask, callingSubject, sessionTitleOf, spawnerArgs, taskChange } from "./flowRunSubject.js";
@@ -199,6 +200,12 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const byId = new Map(found.stations.map((x) => [x.id, x]));
       const branches = new Set(found.stations.filter((x) => x.kind === "parallel").flatMap((x) => x.next.map((n) => n.toId)));
       const joinAfter = (p: typeof found.stations[number]) => p.next.flatMap((n) => byId.get(n.toId)?.next ?? []).map((n) => byId.get(n.toId)).find((x) => x?.kind === "join");
+      // A station's subagents (flows.md FL12) print under it: helpers its session starts, never steps.
+      const subagentsOf = new Map<string, Array<{ name: string; label: string }>>();
+      for (const n of (graphOf(found)?.nodes ?? new Map()).values()) {
+        if (!n.subagent_of) continue;
+        subagentsOf.set(n.subagent_of, [...(subagentsOf.get(n.subagent_of) ?? []), { name: subagentName(n.id), label: n.label }]);
+      }
       let i = 0;
       for (const s of found.stations) {
         if (s.kind === "join" || branches.has(s.id)) continue;
@@ -210,6 +217,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
           for (const n of joinAfter(s)?.next ?? []) console.log(dim(`       → ${n.to}${n.when ? `  when ${n.when}` : ""}`));
           continue;
         }
+        for (const a of subagentsOf.get(s.id) ?? []) console.log(`       ◇ ${a.name}  ${dim(`subagent · ${a.label}`)}`);
         for (const n of s.next) console.log(dim(`       → ${n.to}${n.when ? `  when ${n.when}` : ""}`));
       }
       printSlots(found);

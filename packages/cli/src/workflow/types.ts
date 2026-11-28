@@ -94,6 +94,9 @@ export interface WorkflowNode {
   category?: string;
   // LE11: a built change card (card.json, $vars expand) the gate decides on.
   card?: string;
+  // A subagent (flows.md FL12): not a step of the flow but a helper the named station's session may start, with this
+  // node's prompt as its instructions and its label as when to use it. It has no edges and never runs as a station.
+  subagent_of?: string;
   // The station whose session asks the gate: the decision lives in that
   // session's thread (its own, when it posted one; else asked from it).
   asker?: string;

@@ -34,6 +34,8 @@ export type DiagramStep = {
   side: SideRoute[];
   /** A slot: what it must do, and whether it is empty, runs its default steps, or holds steps written in place. */
   slot?: FlowStation["slot"];
+  /** Helpers this step's session may start (`subagent_of`): each by its node id and what it is for. */
+  subagents?: Array<{ id: string; label: string }>;
 };
 
 /**
@@ -141,6 +143,10 @@ function diagramOf(nodes: ReadonlyArray<FlowNodeIn>, edges: ReadonlyArray<FlowEd
     return { ...step, side, inner };
   };
 
+  const subagentsOf = (id: string) => {
+    const list = nodes.filter((n) => n.subagent_of === id).map((n) => ({ id: prefix + n.id, label: n.label }));
+    return list.length ? { subagents: list } : {};
+  };
   const steps: DiagramStep[] = main.map((s, i) => {
     const next = main[i + 1]?.id;
     const last = i === main.length - 1;
@@ -165,6 +171,7 @@ function diagramOf(nodes: ReadonlyArray<FlowNodeIn>, edges: ReadonlyArray<FlowEd
       // A hub's stages are drawn after it, so its routes to them are the path, not routes off it.
       side: routesOut((id) => segmentTopOf(id) === s.id, next, i, last).filter((r) => !(hub && s.id === hub.id && hub.stages.has(r.toId.slice(prefix.length)))),
       ...(s.slot ? { slot: s.slot } : {}),
+      ...subagentsOf(s.id),
     };
   });
   const drawn = subjectIds.size ? steps.map(reroute) : steps;

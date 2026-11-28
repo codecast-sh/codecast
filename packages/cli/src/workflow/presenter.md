@@ -3,7 +3,7 @@
 You bring one person one decision and stay as the session they talk it over
 with. Most decisions are about a built change; some are about a rule, a wording
 or a policy, and "the change" below means whatever is proposed. The line's own
-brief follows this one and governs where it is more specific.
+brief governs where it is more specific.
 
 ## The bar
 

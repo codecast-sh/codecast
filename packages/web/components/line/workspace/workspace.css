@@ -565,6 +565,12 @@ details.lw-include > summary span:last-child { color: var(--lw-ink-3); }
 .fd-step[data-slot] .fd-seg-tag { color: var(--lw-ink-3); background: color-mix(in srgb, var(--lw-ink-3) 12%, transparent); }
 /* A pipeline's marks (pipeline.md PL7): the project's own steps accented, inherited ones calm, a release step with no command quiet. */
 .fd-marks { display: flex; flex-wrap: wrap; gap: 4px; max-width: 170px; }
+/* A step's subagents (flows.md FL12): helpers its session starts, hung under it, never steps of the path. */
+.fd-subagents { display: flex; flex-wrap: wrap; gap: 4px; max-width: 170px; margin-top: 4px; }
+.fd-subagent { display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 6px; border-radius: 9px; border: 1px dashed color-mix(in srgb, var(--sol-violet) 45%, transparent); font: inherit; font-size: var(--lw-fs-2xs); font-weight: 600; color: var(--sol-violet); background: color-mix(in srgb, var(--sol-violet) 9%, var(--lw-card, var(--sol-bg))); white-space: nowrap; position: relative; z-index: 1; }
+.fd-subagent::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: 0.6; }
+button.fd-subagent { cursor: pointer; }
+button.fd-subagent[data-picked] { border-style: solid; background: color-mix(in srgb, var(--sol-violet) 18%, var(--lw-card, var(--sol-bg))); }
 .fd-mark { display: inline-flex; align-items: center; height: 17px; padding: 0 5px; border-radius: 4px; font-size: var(--lw-fs-2xs); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; color: var(--lw-ink-3); background: color-mix(in srgb, var(--lw-ink-3) 11%, transparent); }
 .fd-mark[data-mark="own"] { color: var(--sol-cyan); background: color-mix(in srgb, var(--sol-cyan) 14%, transparent); }
 .fd-mark[data-mark="here"] { color: var(--lw-on-accent); background: var(--lw-person); min-width: 17px; justify-content: center; font-variant-numeric: tabular-nums; }

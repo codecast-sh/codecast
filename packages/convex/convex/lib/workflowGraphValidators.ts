@@ -35,6 +35,8 @@ export const workflowNodeValidator = v.object({
   category: v.optional(v.string()),
   card: v.optional(v.string()),
   asker: v.optional(v.string()),
+  // A subagent (flows.md FL12): the station whose session may start it; never a step.
+  subagent_of: v.optional(v.string()),
   answerer: v.optional(v.string()),
   // A run's stop (flowStops.ts): an exit that says the shared pipeline broke, and the segment exit steps and
   // bookkeeping stations a stop is never resumed at. A string names the breakage (the incident's key); true, pushed by

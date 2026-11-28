@@ -3,6 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseWorkflowSource } from "./parser";
 import { PRESENTER_BASE, presentsDecision, stationBrief } from "./runner";
+import { stationSubagents } from "./nodePrompt";
+import { validateWorkflow } from "./parser";
+import { foldFlow } from "@codecast/shared/contracts/flowPool";
+import { flowNodeOf, edgesOf } from "./flowGraphIn";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates";
 
 const graphWith = (gate: string) => parseWorkflowSource(`digraph g {
@@ -15,14 +19,14 @@ const graphWith = (gate: string) => parseWorkflowSource(`digraph g {
 }`);
 
 describe("the base presenter", () => {
-  test("a station a human gate names as its asker reads the base, then its own prompt as the line's addendum", () => {
+  test("a station a human gate names as its asker reads its own prompt first, then the base", () => {
     const graph = graphWith(", asker=present");
     const brief = stationBrief(graph.nodes.get("present")!, graph, { task_id: "ct-7" });
     const base = brief.indexOf(PRESENTER_BASE);
-    const addendum = brief.indexOf("This line's addendum for ct-7.");
-    expect(base).toBeGreaterThan(-1);
-    expect(addendum).toBeGreaterThan(base);
-    expect(brief.slice(base, addendum)).toContain("# This line");
+    const own = brief.indexOf("This line's addendum for ct-7.");
+    expect(own).toBe(0);
+    expect(base).toBeGreaterThan(own);
+    expect(brief.indexOf("## How to work")).toBeGreaterThan(base);
   });
 
   test("every other station, and a graph whose gate names no asker, gets its prompt alone", () => {
@@ -52,5 +56,70 @@ describe("the base presenter", () => {
     const opening = PRESENTER_BASE.split("\n").slice(2, 4).join("\\n");
     for (const source of Object.values(BUILTIN_WORKFLOW_TEMPLATES)) expect(source).not.toContain(opening);
     expect(fs.existsSync(path.join(import.meta.dir, "presenter.md"))).toBe(true);
+  });
+});
+
+const withPresenter = (extra = "") => parseWorkflowSource(`digraph g {
+  graph [goal="Intro emails go to the address the contact asked for"]
+  start [shape=Mdiamond] exit [shape=Msquare]
+  build [label="Build", backend=session, prompt="Fix $task_id end to end."]
+  presenter [subagent_of=build, label="Writes and posts the decision card", prompt="On this line, the answer that lands the change is Ship it; $task_id."]
+  ${extra}
+  decide [label="Decide", shape=hexagon, asker=build, prompt="Ship it?"]
+  start -> build -> decide
+  decide -> exit [label="[S] Ship"]
+}`);
+
+describe("the presenter as a subagent (flows.md FL12)", () => {
+  test("the asker reads the work first, a short handoff to its presenter instead of the base, and how to work last", () => {
+    const graph = withPresenter();
+    const brief = stationBrief(graph.nodes.get("build")!, graph, { task_id: "ct-7", run_dir: "/r" });
+    expect(brief.startsWith("# Intro emails go to the address the contact asked for\n\nFix ct-7 end to end.")).toBe(true);
+    expect(brief).not.toContain(PRESENTER_BASE);
+    expect(brief).toContain("start the `presenter` subagent");
+    expect(brief).toContain("/r/subagents/presenter.md");
+    expect(brief.indexOf("## How to work")).toBeGreaterThan(brief.indexOf("## Presenting a decision"));
+  });
+
+  test("the presenter reads that it works for the session, the base, then the line's addendum with its variables filled", () => {
+    const graph = withPresenter();
+    const [p] = stationSubagents(graph.nodes.get("build")!, graph, { task_id: "ct-7" });
+    expect(p.name).toBe("presenter");
+    expect(p.description).toBe("Writes and posts the decision card");
+    expect(p.prompt.startsWith("You are the presenter for the session that started you.")).toBe(true);
+    const base = p.prompt.indexOf(PRESENTER_BASE);
+    expect(base).toBeGreaterThan(0);
+    expect(p.prompt.indexOf("# This line\n\nOn this line, the answer that lands the change is Ship it; ct-7.")).toBeGreaterThan(base);
+  });
+
+  test("another subagent is listed by name in its station's brief and reads only its own prompt", () => {
+    const graph = withPresenter(`repro [subagent_of=build, label="Reproduces a miss on today's code", prompt="Reproduce it for $task_id."]`);
+    const brief = stationBrief(graph.nodes.get("build")!, graph, { task_id: "ct-7", run_dir: "/r" });
+    expect(brief).toContain("- `repro`: Reproduces a miss on today's code");
+    const subs = stationSubagents(graph.nodes.get("build")!, graph, { task_id: "ct-7" });
+    expect(subs.map((s) => s.name)).toEqual(["presenter", "repro"]);
+    expect(subs[1].prompt).toBe("Reproduce it for ct-7.");
+  });
+
+  test("a subagent is never a step: the flow is valid, and it draws on no path", () => {
+    const graph = withPresenter();
+    expect(validateWorkflow(graph)).toEqual([]);
+    const folded = foldFlow([...graph.nodes.values()].map(flowNodeOf), edgesOf(graph));
+    expect(folded.stations.map((s) => s.id)).not.toContain("presenter");
+  });
+
+  test("a subagent on an edge, without instructions, or of a station that has no session is refused", () => {
+    const routed = parseWorkflowSource(`digraph g { start [shape=Mdiamond] exit [shape=Msquare]
+      build [backend=session, prompt="b"] helper [subagent_of=build, label="h", prompt="h"] start -> build -> helper -> exit }`);
+    expect(validateWorkflow(routed).join("\n")).toContain("is a subagent, not a step");
+    const empty = parseWorkflowSource(`digraph g { start [shape=Mdiamond] exit [shape=Msquare]
+      build [backend=session, prompt="b"] helper [subagent_of=build, label="h"] start -> build -> exit }`);
+    expect(validateWorkflow(empty).join("\n")).toContain("has no prompt");
+    const script = parseWorkflowSource(`digraph g { start [shape=Mdiamond] exit [shape=Msquare]
+      s [shape=parallelogram, script="true"] helper [subagent_of=s, label="h", prompt="h"] start -> s -> exit }`);
+    expect(validateWorkflow(script).join("\n")).toContain("only a session station's session starts subagents");
+    const dangling = parseWorkflowSource(`digraph g { start [shape=Mdiamond] exit [shape=Msquare]
+      build [backend=session, prompt="b"] helper [subagent_of=nobody, label="h", prompt="h"] start -> build -> exit }`);
+    expect(validateWorkflow(dangling).join("\n")).toContain(`helper [subagent_of="nobody"] names no station`);
   });
 });

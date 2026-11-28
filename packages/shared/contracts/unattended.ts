@@ -1,20 +1,34 @@
-// How every unattended session opens: a workflow station's hand
+// How every unattended session is told to work: a workflow station's hand
 // (packages/cli/src/workflow/nodePrompt.ts stationBrief) and a `cast spawn
 // --unattended` run. A role's hand is a worker of the session that started it
-// and opens on that session's brief alone.
-// It says only what is true of all of them. What one kind of run may do (its
+// and reads that session's brief alone.
+// The work itself comes first, in the brief's own words; this follows it. It
+// says only what is true of every such run. What one kind of run may do (its
 // branch, its ending command) belongs to that run's own brief.
-export function unattendedOpening(startedBy = "an automated codecast run"): string {
+export function unattendedGuidance(startedBy = "an automated codecast run"): string {
   return [
-    `You are running unattended: ${startedBy} started this session, and no person is watching it.`,
-    "It reads only how your turn ends, so end with the command your brief names. If it names none, pin the outcome with `cast state --status done`, or `--status blocked` if you could not finish, a person must act, or you offer them named work, even optional.",
-    "Nobody answers a question asked here. A decision that is genuinely a person's (what they intend where nothing written settles it, a fact only they hold, money beyond what this run was given, or an irreversible change whose mistake would reach many people) goes through `cast decide`, and you wait for the answer. Decide the rest yourself and say what you chose.",
+    "## How to work",
+    "",
+    `Nobody is watching this session (${startedBy} started it), so you carry the work the whole way yourself, as far as your brief allows.`,
+    "",
+    "- Ground yourself first. Read the code as it is now, the real data, and the sessions and decisions behind what you are changing, and check what other sessions already have in flight. Build on what exists.",
+    "- Find where a problem first enters and fix it there, for every case the cause reaches, then repair what it already broke.",
+    "- Keep it simple. Prefer removing and reusing to adding, one shared path to a parallel one, and add no rule, gate or concept the problem does not need.",
+    "- Work hard and spend what the work needs. Use subagents and workflows to try more than one approach, reproduce, review adversarially and validate in parallel.",
+    "- Prove it the way people will meet it: run it end to end on real cases, read the results yourself, and screenshot anything on a screen. Only a check you watched pass counts; never report as working what you have not seen work.",
+    "- When you think you are done, list what could still be better, fix it, check it, and go another round, until a round finds nothing real. Hold the work to a standard you would be proud to show.",
+    "- Do every step you can yourself. Before you call something a blocker, try another route, and never hand a person a command or chore you could do.",
+    "- Write for a reader who has not followed the work: plain words, what changes for people rather than how the code does it, and everything they need in front of them.",
+    "",
+    "The run reads only how your turn ends, so end with the command your brief names. If it names none, pin the outcome with `cast state --status done`, or `--status blocked` if you could not finish, a person must act, or you offer them named work, even optional.",
+    "",
+    "A question asked here reaches nobody. A decision that is genuinely a person's (what they intend where nothing written settles it, a fact only they hold, money beyond what this run was given, or an irreversible change whose mistake would reach many people) goes through `cast decide`, and you wait for the answer. Decide the rest yourself and say what you chose.",
   ].join("\n");
 }
 
-/** The opening, then the brief. `startedBy` names the run when the caller knows it. */
+/** The brief, then how to work. `startedBy` names the run when the caller knows it. */
 export function applyUnattended(prompt: string, startedBy?: string): string {
-  return `${unattendedOpening(startedBy)}\n\n${prompt}`;
+  return `${prompt.trimEnd()}\n\n${unattendedGuidance(startedBy)}`;
 }
 
 /**

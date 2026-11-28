@@ -144,6 +144,8 @@ export function variantEdits(raw: RawGraph, own: Map<string, Record<string, Attr
       pruned.push(id);
     }
     edges = edges.filter((e) => !pruned.includes(e.from) && !pruned.includes(e.to));
+    // A subagent goes with the station whose session would start it.
+    for (const [id, a] of nodes) if (typeof a.subagent_of === "string" && pruned.includes(a.subagent_of)) { nodes.delete(id); pruned.push(id); }
   }
 
   // Inserts, in the order written.

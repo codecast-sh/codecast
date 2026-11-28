@@ -1470,3 +1470,37 @@ that does not resolve, a failed script
 or call, an answer that is not JSON, ship false, out of scope, or a refused
 citation. Asker removes any earlier intent.json first, so a leftover file
 never reads as a verified word.
+
+## FL12. Subagents
+
+A station's session can hand work to helpers of its own: subagents, declared
+in the flow as nodes that name the station (`subagent_of=<station>`). A
+subagent is never a step. No edge reaches or leaves it, the runner never runs
+it, `foldFlow` counts no station for it, and a diagram hangs it under its
+station (`cast flow show` prints it there, and the app opens its
+instructions from that chip). Its `prompt` is its instructions ($vars expand
+as a station's do), its `label` is what it is for, as the session reads it in
+its tool list, and its id is the name the session calls it by. Being a node,
+it versions, saves, diffs and edits like any station's prompt.
+
+When the runner starts the station's session it hands the subagents to the
+spawn (`/cli/spawn` `subagents`), and the daemon launches Claude with them
+(`--agents`); another client drops them with a warning. Each subagent's
+instructions are also written to `$run_dir/subagents/<name>.md`, and the
+station's brief names that path, so a session resumed without its launch
+flags, or on another client, gives the file to a general subagent.
+
+A subagent named `presenter` on a station some gate names as its asker
+(`asker=<station>`) writes that station's decision. It reads that it works for
+the session that started it, then the base presenter (`presenter.md`), then
+its own prompt as the line's addendum, and posts the decision with `cast
+decide`, which posts it as the station session's own. The station's brief
+carries a short handoff in place of the base presenter: start the presenter
+with the work, read what it posted as the person will, fix it with `cast
+decide edit`, and answer the person's replies. A station that presents with no
+presenter subagent reads its own prompt and then the base presenter, as before.
+
+Every unattended station reads the work first: the flow's goal as a heading,
+then the station's prompt, then how to work (`unattendedGuidance`, shared
+contracts), which ends with how the turn ends and when a decision goes to a
+person.

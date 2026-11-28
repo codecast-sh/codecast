@@ -9,6 +9,7 @@ import { Parser, tokenize, inlineRef, isStopExit, mentionsFailure, shapeOf, type
 import { VARIANT_KEYS, applyOverrides, variantEdits, withGuides } from "./variantEdits";
 import { teamFlowFile } from "./teamFlowIndex";
 import { machineSlotProblem } from "../machineSlot.js";
+import { PRESENTER_SUBAGENT, subagentName } from "./subagents";
 
 export type { ReadFile };
 const readDisk: ReadFile = (abs) => (fs.existsSync(abs) && fs.statSync(abs).isFile() ? fs.readFileSync(abs, "utf-8") : null);
@@ -266,7 +267,7 @@ function shippedSlugOf(src: string, raw: RawGraph): string | null {
 }
 
 const STRING_FIELDS = ["prompt", "script", "doc", "card", "stop", "goal", "guide"];
-const ID_FIELDS = ["asker", "answerer", "retry_target", "no_slot", "resume"];
+const ID_FIELDS = ["asker", "answerer", "retry_target", "no_slot", "resume", "subagent_of"];
 
 /**
  * A segment's params (`params="except above=50"`): `$except` in its stations
@@ -454,7 +455,7 @@ export function validateWorkflow(graph: WorkflowGraph): string[] {
         errors.push(gone.has(top)
           ? `${node.id} [${f}="${v}"] names ${v}, and this flow skips ${top}: point ${f} at a station that stays, or stop skipping ${top}`
           : `${node.id} [${f}="${v}"] names no station of this flow`);
-      } else if (gated[top] && top !== segmentTopOf(node.id)) {
+      } else if (gated[top] && top !== segmentTopOf(node.id) && f !== "subagent_of") {
         errors.push(`${node.id} [${f}="${v}"] names ${v}, and ${top} ${runsWhen(top)}: point ${f} at a station that always runs, or drop ${top}'s when=`);
       }
     }
@@ -488,6 +489,17 @@ export function validateWorkflow(graph: WorkflowGraph): string[] {
       const off = graph.edges.filter((e) => e.from === b && e.to !== join).map((e) => e.to);
       if (off.length) errors.push(`${fan.id}'s branch ${b} goes on to ${off.join(", ")}, but a fan-out runs only its branches and goes on from ${join}: lead ${b} straight to ${join}`);
     }
+  }
+
+  // A subagent is a helper its station's session starts, never a step: no route reaches it or leaves it, and it has
+  // instructions of its own (the presenter may add none to the base it reads).
+  for (const node of graph.nodes.values()) {
+    if (!node.subagent_of) continue;
+    if (graph.edges.some((e) => e.from === node.id || e.to === node.id)) errors.push(`${node.id} [subagent_of="${node.subagent_of}"] is a subagent, not a step: take it off every edge`);
+    const parent = graph.nodes.get(node.subagent_of);
+    if (parent && parent.type !== "agent" && parent.type !== "prompt") errors.push(`${node.id} [subagent_of="${node.subagent_of}"]: only a session station's session starts subagents`);
+    if (!node.prompt?.trim() && subagentName(node.id) !== PRESENTER_SUBAGENT) errors.push(`${node.id} [subagent_of="${node.subagent_of}"] has no prompt: write what the subagent does`);
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(subagentName(node.id).replace(/_/g, "-"))) errors.push(`${node.id}: a subagent's id is its name, in lowercase letters, digits and - or _`);
   }
 
   // Check command nodes have scripts

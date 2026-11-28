@@ -313,6 +313,7 @@ export class Parser {
     if (attrs.category) node.category = String(attrs.category);
     if (attrs.card) node.card = String(attrs.card);
     if (attrs.asker) node.asker = String(attrs.asker);
+    if (attrs.subagent_of) node.subagent_of = String(attrs.subagent_of);
     if (attrs.answerer) node.answerer = String(attrs.answerer);
     if (attrs.stop) node.stop = String(attrs.stop);
     if (attrs.resume !== undefined) node.resume = String(attrs.resume);

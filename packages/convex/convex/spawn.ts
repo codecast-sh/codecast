@@ -343,6 +343,13 @@ export async function spawnSessionCore(
 }
 
 
+/** A spawn's definition with a flow station's subagents on it: a station with no definition of its own launches from
+ *  one that carries only them. */
+export function withSubagents(def: AgentDefinitionSpec | undefined, subagents: AgentDefinitionSpec["subagents"]): AgentDefinitionSpec | undefined {
+  if (!subagents?.length) return def;
+  return { ...(def ?? { name: "flow-station", description: "A flow station's session" }), subagents: [...(def?.subagents ?? []), ...subagents] };
+}
+
 /** `--as <name>`: fold a definition into a spawn's agent/model/effort (explicit
  *  values win) and hand the rest (tools, prompt, mode, worktree) to the daemon.
  *  Clients with no system prompt flag get the prompt prefixed to the seeded
@@ -439,6 +446,15 @@ export const createSessionFromCli = mutation({
     stashed: v.optional(v.boolean()),
     // `cast spawn --as <name>`: a definition in the caller's workspace.
     definition: v.optional(v.string()),
+    // A flow station's subagents (`subagent_of=`): helpers its session may start, folded into the definition the
+    // daemon launches from (claude `--agents`).
+    subagents: v.optional(v.array(v.object({
+      name: v.string(),
+      description: v.string(),
+      prompt: v.string(),
+      model: v.optional(v.string()),
+      tools: v.optional(v.array(v.string())),
+    }))),
     // The line's review station (the-line.md L3): a task short id. The new
     // session is stamped review_of_task_id, never org_role_id, and counts
     // against the caps of the role doing the task's work.
@@ -548,7 +564,7 @@ export const createSessionFromCli = mutation({
       effort: asDef.effort,
       ccAccount: args.cc_account,
       isolated: asDef.isolated,
-      definition: asDef.definition,
+      definition: withSubagents(asDef.definition, args.subagents),
       worktreeName: args.worktree_name,
       worktree: args.worktree_path && args.worktree_name
         ? { name: args.worktree_name, branch: args.worktree_branch, path: args.worktree_path, seed: args.cloud_seed }

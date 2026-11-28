@@ -266,12 +266,15 @@ field.
 
 ## L11. Limits
 
-Hands started by a run are unattended principals. Each opens with three
-lines (`unattendedOpening`, `packages/shared/contracts/unattended.ts`) that
-say only what is true of every unattended session: which step started it and
-that nobody is watching, that the run reads the outcome from the command the
-brief ends with (a pin when it names none), and that a decision which is a
-person's goes through `cast decide`, which pins the holder to a person. What one
+Hands started by a run are unattended principals. Each reads its work first,
+then how to work (`unattendedGuidance`, `packages/shared/contracts/unattended.ts`,
+FL12 in flows.md), which says only what is true of every unattended session:
+which step started it and that nobody is watching, the standard the work is
+held to (grounded in the record, fixed at the cause, simple, proven where
+people meet it, iterated until a round finds nothing), that the run reads the
+outcome from the command the brief ends with (a pin when it names none), and
+that a decision which is a person's goes through `cast decide`, which pins the
+holder to a person. What one
 station may do, such as committing and pushing its branch, is in that
 station's own prompt. A hand that settles with no message and no result
 never ran a turn, and one that shows no work for a while is killed (no

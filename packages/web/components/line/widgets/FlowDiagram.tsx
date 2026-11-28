@@ -200,7 +200,23 @@ function Step({ step, state, compact, run, pick, fold, markId }: { step: Diagram
         ? <button type="button" {...attrs} aria-pressed={pick.picked === step.id} data-picked={pick.picked === step.id ? "" : undefined} onClick={() => pick.onPick!({ id: step.id, kind: step.kind })} data-fd-pick={step.id}>{body}</button>
         : <div {...attrs}>{body}</div>}
       {mark ? <MarkRow mark={mark} compact={compact} onOpen={pick.onPick ? () => pick.onPick!({ id: step.id, kind: step.kind }) : undefined} /> : null}
+      {step.subagents?.length ? <Subagents step={step} pick={pick} /> : null}
       {!compact && step.side.length ? <Routes routes={step.side} run={run} /> : null}
+    </div>
+  );
+}
+
+/** The helpers a step's session may start (`subagent_of`): drawn under it, each opening its own instructions. */
+function Subagents({ step, pick }: { step: DiagramStep; pick: Pick }) {
+  return (
+    <div className="fd-subagents" aria-label={`${step.label}'s subagents`}>
+      {step.subagents!.map((a) => {
+        const name = a.id.includes("__") ? a.id.slice(a.id.lastIndexOf("__") + 2) : a.id;
+        const title = `${name}: a subagent ${step.label}'s session starts. ${a.label}`;
+        return pick.onPick
+          ? <button key={a.id} type="button" className="fd-subagent" title={title} aria-pressed={pick.picked === a.id} data-picked={pick.picked === a.id ? "" : undefined} onClick={() => pick.onPick!({ id: a.id, kind: "agent" })} data-fd-pick={a.id}>{name}</button>
+          : <span key={a.id} className="fd-subagent" title={title}>{name}</span>;
+      })}
     </div>
   );
 }

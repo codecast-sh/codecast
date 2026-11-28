@@ -56,6 +56,7 @@ export function pushedFlow(row: PushedFlowRow): AppFlow {
   const fold = flowNodeAttrOf(row.source, "fold");
   const asksIf = flowNodeAttrOf(row.source, "asks_if");
   const stops = flowNodeAttrOf(row.source, "stop");
+  const subagentOf = flowNodeAttrOf(row.source, "subagent_of");
   const nodes: FlowNodeIn[] = row.nodes.map((n) => {
     const top = segmentTopOf(n.id);
     const entry = top === n.id && row.nodes.some((x) => x.id.startsWith(`${n.id}__`));
@@ -72,6 +73,7 @@ export function pushedFlow(row: PushedFlowRow): AppFlow {
       ...(fold[n.id] === "true" ? { fold: true } : {}),
       ...(asksIf[n.id] ? { asks_if: asksIf[n.id] } : {}),
       ...(stops[n.id] ? { stop: stops[n.id] } : {}),
+      ...(subagentOf[n.id] ? { subagent_of: subagentOf[n.id] } : {}),
       ...(top !== n.id ? { segment: top } : {}),
       ...(exit ? { segment_exit: exit } : {}),
       ...(entry ? { segment_entry: true, ...(written ? {} : { segment_flow: n.id }) } : {}),

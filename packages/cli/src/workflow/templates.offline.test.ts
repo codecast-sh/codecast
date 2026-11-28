@@ -10,7 +10,7 @@ import { spawnSync } from "child_process";
 import { parseWorkflowSource } from "./parser";
 import { PRESENTER_BASE, lineRunDir, runWorkflow } from "./runner";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates";
-import { unattendedOpening } from "../unattended";
+import { unattendedGuidance } from "../unattended";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
 import { ACME_PROFILE } from "../test-helpers/acmeLineProfile";
 isolateCodecastDirEachTest("cast-wf-state-");
@@ -124,7 +124,8 @@ describe("line.cast offline run through the session path", () => {
     expect(outcome).toBe("completed");
     expect(stations()).toEqual(["ground", "analyze", "prove", "implement", "review", "card_write"]);
     const s = spawns();
-    expect(s[0].prompt.startsWith(`${unattendedOpening('the "Ground" step of workflow line (run run_1)')}\n\n`)).toBe(true);
+    expect(s[0].prompt.endsWith(`\n\n${unattendedGuidance('the "Ground" step of workflow line (run run_1)')}`)).toBe(true);
+    expect(s[0].prompt).not.toMatch(/^## How to work/);
     expect(s[0].prompt).toContain("cast goals --brief");
     expect(s[1].prompt).toContain("cast task update ct-7 --steps -");
     // prove and implement share the line's worktree and branch.
@@ -148,7 +149,7 @@ describe("line.cast offline run through the session path", () => {
     const gate = calls.find((c) => c.route === "/cli/workflow-runs/gate")!.body;
     // The card names the repository the run merges into first (gatePayload): this checkout has no origin, so its directory.
     expect(gate).toMatchObject({ node_id: "decide", prompt: expect.stringMatching(/^In line-\w+: Should the thing be added\?$/), category: "review", asker_session_id: "s6" });
-    // The presenting station reads codecast's base presenter, then the line's addendum.
+    // The presenting station reads the line's own prompt, then codecast's base presenter.
     expect(s[5].prompt).toContain(PRESENTER_BASE);
     expect(gate.stack).toBeUndefined();
     expect(gate.doc_md).toBe("Y.");
