@@ -1852,7 +1852,10 @@ function SessionListPanelImpl({
   // the shared computation, never a filter bypass. Read here only to render
   // the toggle; the counting read happens inside computeInboxVisible.
   const showAllSessions = resolveShowOld(s.clientState.ui);
-  const focusedId = activeSessionId ?? s.currentSessionId;
+  // Only the session on stage holds its place (sessionListActiveIdOf): a
+  // remembered currentSessionId behind the home feed or another page would
+  // keep a teammate's session in this rail after the viewer left it.
+  const focusedId = activeSessionId ?? null;
   const inboxScope = s.clientState.ui?.inbox_scope ?? "mine";
   const meId = s.currentUser?._id?.toString?.() ?? null;
   // The wake signature ignores updated_at, so the panel no longer re-renders on
