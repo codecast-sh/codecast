@@ -250,7 +250,8 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const controls = useMemo(() => pageControls(rows, { ...opts, workspaceCounts: narrowed ? counts.workspaces : undefined }), [rows, opts, narrowed, counts.workspaces]);
   const sections = useMemo(() => buildSections(rows, { ...opts, groupBy: view.groupBy, filters, sort, kindsOf: sectionKinds }), [rows, opts, view.groupBy, filters, sort, sectionKinds]);
   const countLabel = narrowed ? `${counts.listed} of ${counts.total}` : null;
-  useLayoutEffect(() => { onCount?.(countLabel); }, [onCount, countLabel]);
+  // Taken back when the list goes (every row merged): the page counts again.
+  useLayoutEffect(() => { onCount?.(countLabel); return () => onCount?.(null); }, [onCount, countLabel]);
   const writes = usePriorityWrites();
   // A drag of the viewer's rank on a desktop list: which row (in which workspace), and where it would land.
   const [drag, setDrag] = useState<{ id: string; workspace: string; over: string | null; after: boolean } | null>(null);
