@@ -81,7 +81,12 @@ import { useSessionHuddle } from '@/components/calls/SessionHuddleButton';
 import { RenameSessionSheet } from '@/components/session/RenameSessionSheet';
 import { appAlert, showActionSheet, type SheetItem } from '@/lib/popups';
 import { MessageIdentity } from '@codecast/web/lib/conversationBlockContexts';
-import { MessageLongPressContext, OutsideMessage, useMessageLongPress, type BlockCopy } from '@/components/MessageLongPress';
+import { MessageLongPressContext, MessageTapContext, OutsideMessage, useMessageLongPress, type BlockCopy } from '@/components/MessageLongPress';
+import { CommentAnchorContext } from '@/components/comments/CommentBubble';
+import { openCommentEditor } from '@/components/comments/CommentEditor';
+import { CommentTray } from '@/components/comments/CommentTray';
+import { commentLabel, quotesWholeUnit, type CommentUnit } from '@/lib/messageComments';
+import { genCommentId } from '@codecast/web/lib/reviewActions';
 import { openSelectText } from '@/components/SelectTextSheet';
 import { readableText } from '@/lib/markdown';
 import { ComposeButton } from '@/components/session/ComposeButton';
@@ -1993,11 +1998,18 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
   useEffect(() => { setLocalExpanded(false); }, [globalCollapsed]);
   const isBookmarked = bookmarkedSet?.has(message._id);
 
+  // The agent's words can be commented on, into the next message sent here.
+  const commentAnchor = useMemo(
+    () => (conversationId && message.role === 'assistant' ? { conversationId, messageId: message._id } : null),
+    [conversationId, message.role, message._id],
+  );
+
   // The bubble's menu. A block inside it (a tool row, a link, thinking) puts
   // what of it can be copied first; the message's own actions follow.
-  const handleLongPress = (copies: BlockCopy[] = []) => {
+  const handleLongPress = (copies: BlockCopy[] = [], unit?: CommentUnit) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     const messageText = stripSystemTags(message.content || '').trim();
+    const target = commentAnchor;
     const canFork = !message.role?.startsWith('system') && message.message_uuid && onFork;
     const canBookmark = !!conversationId;
     const copyRow = ({ label, text, icon = 'copy' }: BlockCopy): SheetItem => ({
@@ -2009,12 +2021,33 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
         showToast?.('Copied to clipboard');
       },
     });
-    const items: SheetItem[] = copies.map(copyRow);
+    const items: SheetItem[] = [];
+    // A comment on the block pressed leads: it rides the next message as a
+    // quote with the words written under it. A block already commented on
+    // whole opens that comment instead, to read or add to it.
+    if (unit && target) {
+      const mine = (useInboxStore.getState().reviewComments[target.conversationId] ?? [])
+        .find((c) => c.messageId === message._id && !c.image && !c.page && !c.proposal && quotesWholeUnit(c.quote, unit.text));
+      items.push({
+        label: mine ? 'Edit your comment' : commentLabel(unit.kind),
+        icon: 'message-square',
+        onPress: () => {
+          if (mine) return openCommentEditor({ conversationId: target.conversationId, id: mine.id, isNew: false }, 350);
+          const id = genCommentId();
+          useInboxStore.getState().addReviewComment(target.conversationId, {
+            id, messageId: message._id, blockIndex: unit.index, quote: unit.text, body: '', createdAt: Date.now(),
+          });
+          openCommentEditor({ conversationId: target.conversationId, id, isNew: true }, 350);
+        },
+      });
+    }
+    items.push(...copies.map(copyRow));
     if (messageText) {
       items.push(copyRow({ label: 'Copy text', text: messageText }));
       // A press on the transcript is this menu; picking out part of a turn
-      // happens on a page with the system's selection handles.
-      items.push({ label: 'Select text', icon: 'type', onPress: () => openSelectText(readableText(messageText)) });
+      // happens on a page with the system's selection handles, where a
+      // selection can be commented on too.
+      items.push({ label: 'Select text', icon: 'type', onPress: () => openSelectText(readableText(messageText), target ?? undefined) });
     }
     items.push(
       {
@@ -2114,6 +2147,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
   };
+  const rowTap = globalCollapsed && !localExpanded ? handleTapToExpand : Keyboard.dismiss;
 
   return (
     // The bubble claims every tap (it holds the long-press menu), so the
@@ -2121,8 +2155,9 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
     // with nothing to do puts the keyboard away here. Links, tool rows and
     // images inside are deeper pressables and take their own taps.
     <MessageLongPressContext.Provider value={handleLongPress}>
+    <MessageTapContext.Provider value={rowTap}>
     <MessageIdentity.Provider value={identity}>
-    <Pressable onLongPress={() => handleLongPress()} onPress={globalCollapsed && !localExpanded ? handleTapToExpand : Keyboard.dismiss}>
+    <Pressable onLongPress={() => handleLongPress()} onPress={rowTap}>
       {isUser && sender ? <RNText style={styles.userBubbleSender} numberOfLines={1}>{sender}</RNText> : null}
       <RNView
         style={[styles.messageBubble, isUser ? styles.userBubble : styles.assistantBubble, showHeader && !isUser && styles.assistantBubbleFirst, isToolCallOnly && styles.toolCallOnlyBubble]}>
@@ -2172,6 +2207,8 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
             !contentExpanded && !isLongContent && estimatedOverflow && { maxHeight: ASSISTANT_CONTENT_MAX_HEIGHT, overflow: 'hidden' as const },
           ]}
         >
+          {/* Only the body's own words take comments, not tool output inside the bubble. */}
+          <CommentAnchorContext.Provider value={commentAnchor}>
           {(() => {
             if (typeof content !== 'string') {
               return <MarkdownContent text={content} baseStyle={bodyStyle} isUser={isUser} />;
@@ -2225,6 +2262,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
             }
             return <MarkdownContent text={content} baseStyle={bodyStyle} isUser={isUser} />;
           })()}
+          </CommentAnchorContext.Provider>
           {!contentExpanded && (isLongContent || estimatedOverflow) && (
             <LinearGradient
               colors={isUser ? [userFill + '00', userFill] : [Theme.bg + '00', Theme.bg]}
@@ -2371,6 +2409,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
       </RNView>
     </Pressable>
     </MessageIdentity.Provider>
+    </MessageTapContext.Provider>
     </MessageLongPressContext.Provider>
   );
 }
@@ -2475,7 +2514,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     return () => task.cancel();
   }, [autoFocus]);
   const [error, setError] = useState<string | null>(null);
-  const images = useComposerImages(setMessage, { recordingsTo: !hosted && isConvexId(String(conversationId)) ? String(conversationId) : undefined });
+  const images = useComposerImages(setMessage, { recordingsTo: !hosted && isConvexId(String(conversationId)) ? String(conversationId) : undefined, files: !hosted });
   const { selectedImages } = images;
   // The session row's live fields (synced with the inbox): is_connected is
   // the heartbeat verdict, agent_status what the agent is doing now.
@@ -2536,10 +2575,12 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     const staged = (useInboxStore.getState().reviewComments[conversationId] ?? []).length > 0;
     if (!trimmedMessage && !images.attached && !staged) return;
     if (allowanceOut) return;
+    // A file still going up holds the send, as on web.
+    if (images.filesUploading) return void showNotice('A file is still uploading');
     setError(null);
 
     const sendImages = images.optimisticImages();
-    const content = images.withRecording(attachReviewToMessage(conversationId, trimmedMessage)) || IMAGE_ONLY_CONTENT;
+    const content = images.withAttachments(attachReviewToMessage(conversationId, trimmedMessage)) || IMAGE_ONLY_CONTENT;
 
     // The bubble lands on the next frame, in a commit of its own: written
     // inside the press, it shares the composer's commit, which Reanimated
@@ -2645,8 +2686,9 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
           },
         }}
         onFocusChange={hosted ? undefined : setComposerFocused}
-        above={hosted ? null : (
+        above={hosted ? <CommentTray conversationId={conversationId as string} /> : (
           <>
+            <CommentTray conversationId={conversationId as string} />
             {isConvexId(String(conversationId)) && (
               <ComposerOwnerStrip conversationId={conversationId as string} active={composerFocused || !!message.trim()} />
             )}
