@@ -1,7 +1,9 @@
-import type { Plugin, ResolvedConfig } from "vite";
-import type { OutputBundle, OutputChunk } from "rollup";
+import type { Plugin, ResolvedConfig, Rolldown } from "vite";
 import { inlineIife } from "./inlineIife";
 import { EARLY_ROUTES } from "../src/earlyRoutePaths";
+
+type OutputBundle = Rolldown.OutputBundle;
+type OutputChunk = Rolldown.OutputChunk;
 
 /**
  * Inlines the browser → desktop hand-off gate into index.html's <head>.
@@ -158,8 +160,15 @@ export function bootChunkUrls(
     return chunk?.type === "chunk" && Object.keys(chunk.modules).some((id) => id.endsWith(module));
   };
 
-  const share = entry.dynamicImports.filter((f) => holds(f, SHARE_BOOT_MODULE));
-  const boot = entry.dynamicImports.filter((f) => holds(f, BOOT_MODULE));
+  // The imports the html entry defers, its own and those of the chunks it
+  // loads statically: the bundler may give a module the entry shares with boot
+  // (src/earlyRoutes.ts) a chunk of its own, and its dynamic imports go with it.
+  const deferred = [...new Set(graph([entry.fileName]).flatMap((file) => {
+    const chunk = bundle[file];
+    return chunk?.type === "chunk" ? chunk.dynamicImports : [];
+  }))];
+  const share = deferred.filter((f) => holds(f, SHARE_BOOT_MODULE));
+  const boot = deferred.filter((f) => holds(f, BOOT_MODULE));
   if (!boot.length) console.warn(`[${PLUGIN_NAME}] no chunk holds ${BOOT_MODULE} — the app preload hints are missing.`);
   const app = graph(boot);
   const appCss = css(app);
@@ -168,7 +177,7 @@ export function bootChunkUrls(
   const inAppCss = new Set(appCss);
   const routes: RoutePreload[] = [];
   for (const route of EARLY_ROUTES) {
-    const opener = entry.dynamicImports.filter((f) => holds(f, `/${route.module}`));
+    const opener = deferred.filter((f) => holds(f, `/${route.module}`));
     if (!opener.length) {
       console.warn(`[${PLUGIN_NAME}] no chunk holds the early route ${route.module} — it is not preloaded.`);
       continue;

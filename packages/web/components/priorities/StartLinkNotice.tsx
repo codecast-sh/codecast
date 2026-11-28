@@ -20,13 +20,13 @@ export function StartLinkNotice({ conversationId }: { conversationId: string }) 
     const row: any = st.sessions[conversationId];
     const priority: string = row?._start?.priority ?? "";
     const workspace = priority ? priorityWorkspaceIn(st as any, priority) ?? "" : "";
-    return [priority, workspace, row?._visibility ?? "", row?._team === "team" ? "1" : "", row?.git_root || row?.project_path || "", activeTeamIdOf(st) ?? ""].join("\u0001");
+    return [priority, workspace, row?._audience ?? "", row?.git_root || row?.project_path || "", activeTeamIdOf(st) ?? ""].join("\u0001");
   });
-  const [priority, workspace, picked, team, path, activeTeam] = sig.split("\u0001");
-  // The same args as the visibility picker's (NewSessionVisibilityPicker): one subscription.
+  const [priority, workspace, audience, path, activeTeam] = sig.split("\u0001");
+  // The same args as the audience chip's (NewSessionAudience): one subscription.
   const destination = useQueryNoThrow(api.sessionVisibilityPreview.creationTeam, priority ? { path: path || undefined, priority } : "skip").data as StartDestination;
   if (!priority || isConvexId(conversationId)) return null;
-  const forecast = startLinkForecast(workspace || undefined, destination, { visibility: picked || undefined, team: !!team });
+  const forecast = startLinkForecast(workspace || undefined, destination, { visibility: audience && audience !== "team" ? audience : undefined, team: audience === "team" });
   if (!forecast) {
     if (!destination || workspace !== `team:${destination.team_id}` || destination.team_id === activeTeam) return null;
     return <span data-start-link-notice="shared" className="truncate text-meta text-sol-text-dim">Shared with {destination.team_name} · on {priority}</span>;
@@ -42,7 +42,7 @@ export function StartLinkNotice({ conversationId }: { conversationId: string }) 
         <button
           type="button"
           data-start-share
-          onClick={() => useInboxStore.getState().setStubVisibility(conversationId, "summary")}
+          onClick={() => useInboxStore.getState().setStubAudience(conversationId, "summary")}
           className={cn("shrink-0 rounded-control border border-sol-border px-2 py-0.5 text-meta font-medium text-sol-text hover:bg-sol-bg-alt", TOUCH_AREA)}
         >
           Share summary with {forecast.team}

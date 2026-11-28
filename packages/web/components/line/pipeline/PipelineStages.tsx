@@ -4,7 +4,7 @@
 // its page; /flows/pipeline?repo=<owner/repo> is one pipeline whole, with
 // what is live per target, what waits on main and what is in flight, and a
 // panel on each station.
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import Link from "next/link";
 import { usePipelineModels } from "../../../hooks/usePipelines";
 import { usePipeline, useSyncPipelines } from "../../../hooks/useSyncPipelines";
@@ -35,7 +35,8 @@ function Figures({ model, stuckCheckouts }: { model: PipelineModel; stuckCheckou
 }
 
 /** /flows: every pipeline of the team, each a strip that opens its page. */
-export const PipelinesStage = memo(function PipelinesStage({ workspace }: { workspace: string | null }) {
+/** `strip`: the Flows figures under the page's title (FlowsStrip). */
+export const PipelinesStage = memo(function PipelinesStage({ workspace, strip = null }: { workspace: string | null; strip?: ReactNode }) {
   const { models, pipelines, ready, failed } = usePipelineModels(workspace);
   // Each card counts its repo's stuck checkouts: the team's checkouts feed once here.
   useSyncCheckouts(teamWorkspaceKey(teamOf(workspace)));
@@ -44,6 +45,8 @@ export const PipelinesStage = memo(function PipelinesStage({ workspace }: { work
   if (!ready && !models.length) return <div className="lw-skeleton" aria-busy><i style={{ width: "70%" }} /><i style={{ width: "54%" }} /></div>;
   if (!models.length) return <div className="rpl-empty"><b>{failed ? `Pipelines ${failed}` : workspace?.startsWith("team:") ? "No pipelines published" : "Pipelines belong to a team"}</b></div>;
   return (
+    <>
+    {strip}
     <div className="rpl-list" data-pipelines>
       {models.map((m, i) => (
         <article key={m.repository} className="rpl-card" data-pipeline-repo={m.repository}>
@@ -58,12 +61,13 @@ export const PipelinesStage = memo(function PipelinesStage({ workspace }: { work
         </article>
       ))}
     </div>
+    </>
   );
 });
 
 /** /flows/pipeline?repo=: one pipeline, whole. */
 /** `pickSpace`: read another workspace (the flows app's switcher), for an address whose repository lives there. */
-export const RepoPipelineStage = memo(function RepoPipelineStage({ workspace, repository, pickSpace }: { workspace: string | null; repository: string; pickSpace?: (key: string) => void }) {
+export const RepoPipelineStage = memo(function RepoPipelineStage({ workspace, repository, pickSpace, strip = null }: { workspace: string | null; repository: string; pickSpace?: (key: string) => void; strip?: ReactNode }) {
   const { models, pipelines, ready, failed } = usePipelineModels(workspace);
   const i = models.findIndex((m) => m.repository === repository.toLowerCase());
   const model = models[i] ?? null;
@@ -76,7 +80,7 @@ export const RepoPipelineStage = memo(function RepoPipelineStage({ workspace, re
   // The overview carries the page's header (name, Edit pipeline, Share), its lanes, its drawer and its checkouts.
   return (
     <div className="rpl-page" data-pipeline-page={model.repository}>
-      <PipelineDiagram model={model} pipeline={pipelines[i]} teamId={teamOf(workspace)} />
+      <PipelineDiagram model={model} pipeline={pipelines[i]} teamId={teamOf(workspace)} strip={strip} />
     </div>
   );
 });
