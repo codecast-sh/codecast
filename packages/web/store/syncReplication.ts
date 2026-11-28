@@ -332,14 +332,33 @@ export function forgetSeenBeforeOwnEcho(updates: MutUpdate[]): void {
   if (keys.length > 0 || rowPrefixes.length > 0) useInboxStore.getState().forgetLockSeen(keys, rowPrefixes);
 }
 
-/** The follower runtime. The host's rows land through applyUpdatesToStore, authoritative for this window. */
-export function replicationFollowerFor(selfId: string, channel: ReplicationChannel, onSynced: (synced: boolean) => void): ReplicationFollower {
+/**
+ * The follower runtime. The host's rows land through applyUpdatesToStore, authoritative for this window.
+ *
+ * `keys` narrows what this window applies to the keys it reads. A window that
+ * draws a few collections (the call stage) otherwise applies every row the
+ * host writes: on a busy account that was one to two seconds of main thread
+ * at a time during a live call (ct-103196). The engine filters snapshots by
+ * `replicatedKeys` but applies live updates as sent, so the filter sits here.
+ * Keys left out keep whatever the window hydrated from IDB at boot.
+ */
+export function replicationFollowerFor(
+  selfId: string,
+  channel: ReplicationChannel,
+  onSynced: (synced: boolean) => void,
+  keys?: readonly string[],
+): ReplicationFollower {
+  const wanted = keys ? new Set(keys.filter((key) => REPLICATED_STORE_KEYS.includes(key))) : null;
   return createReplicationFollower({
     selfId,
     channel,
-    replicatedKeys: REPLICATED_STORE_KEYS,
+    replicatedKeys: wanted ? [...wanted] : REPLICATED_STORE_KEYS,
     isCollectionKey: isReplicatedCollectionKey,
-    applyUpdates: (updates) => applyUpdatesToStore(updates),
+    applyUpdates: (updates) => {
+      if (!wanted) return applyUpdatesToStore(updates);
+      const applied = updates.filter((u) => wanted.has(u.key));
+      if (applied.length > 0) applyUpdatesToStore(applied);
+    },
     onOwnEcho: forgetSeenBeforeOwnEcho,
     onSynced,
   });
@@ -506,7 +525,7 @@ function setRole(role: "host" | "follower"): void {
  * acts for; with none (signed out) there is nothing to replicate and the
  * window stays a self-sufficient host. Returns a stop for unmount/HMR.
  */
-export function startSyncReplication(opts: { eligible: boolean; principalId: string | null }): () => void {
+export function startSyncReplication(opts: { eligible: boolean; principalId: string | null; keys?: readonly string[] }): () => void {
   if (running) return running.stop;
   if (!transportAvailable() || !opts.principalId) {
     // No transport (React Native, SSR, ancient browser) or no account: stay
@@ -590,7 +609,7 @@ export function startSyncReplication(opts: { eligible: boolean; principalId: str
       } else {
         armSoloFallback();
       }
-    });
+    }, opts.keys);
     armSoloFallback();
   };
 

@@ -19,6 +19,7 @@ import { useRoomThreadAlerts } from "../../hooks/useRoomThreadAlerts";
 import { isVoiceHost } from "../../lib/desktop";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { lazyNamed } from "../../lib/lazyNamed";
+import type { ClientSyncStoreKey, REPLICATED_EPHEMERAL_KEYS } from "../../store/clientSyncRegistry";
 
 // The command palette in PICK mode is how the stage's transcript rail chooses
 // where the live words go ("+ feed": a session, a doc, a new agent). The
@@ -108,6 +109,43 @@ function CallPanelWindow() {
   );
 }
 
+/**
+ * The replicated keys this window applies when it follows a sync host: what
+ * its own pumps feed when it runs solo (teams and members, the viewer, the
+ * sessions and the docs the feed picker lists, the chat rail), plus the few
+ * rows the stage looks up beside them (a room named from a conversation, a
+ * task it files, a call's detail). Every other key the host writes (ops, the
+ * line, trials, deploys) is drawn by nothing here, and on a busy account its
+ * stream cost the stage one to two seconds of main thread at a time. Those
+ * keys keep what the window hydrated from IDB at boot.
+ */
+const CALL_WINDOW_KEYS = [
+  "teams",
+  "teamMembers",
+  "currentUser",
+  "clientState",
+  "settingsData",
+  "bookmarks",
+  "syncMeta",
+  "sessions",
+  "sessionsProjection",
+  "liveInboxIdList",
+  "teamInboxIdSnapshot",
+  "conversations",
+  "docs",
+  "tasks",
+  "chatChannels",
+  "chatMessages",
+  "chatReactions",
+  "chatReads",
+  "chatAuthors",
+  "chatRail",
+  "chatSlackLinks",
+  "chatSlackPeople",
+  "callList",
+  "callDetails",
+] as const satisfies readonly (ClientSyncStoreKey | (typeof REPLICATED_EPHEMERAL_KEYS)[number])[];
+
 function CallPanelSyncEffects() {
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id) as
     | Id<"teams">
@@ -120,7 +158,9 @@ function CallPanelSyncEffects() {
   // which held until routes started rendering without a sidebar.
   useSyncTeams();
   // Channel rooms are named from the rail (a huddle in #design says so).
-  useSyncReplication(false);
+  // Only the keys this window reads (CALL_WINDOW_KEYS): following the whole
+  // stream stalled the stage for seconds at a time (ct-103196).
+  useSyncReplication(false, CALL_WINDOW_KEYS);
   useChatChannelsSync();
   // The call plane: occupancy, live rooms, the lock — and `bindConvex`, which
   // is what lets this window take the call over in the first place.
