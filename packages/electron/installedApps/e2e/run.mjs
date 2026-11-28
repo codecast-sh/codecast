@@ -88,7 +88,7 @@ const SLUG = PROD ? flag("--slug") : "e2eneedsyou";
 // Stand-in pages: one declaring no icon, one whose team turned installs off.
 const NOICON = "e2enoicon";
 const BLOCKED = "e2eblocked";
-const KEY = PROD ? flag("--k") : "e2ekey";
+const KEY = PROD ? flag("--k") || process.env.CODECAST_E2E_K || null : "e2ekey";
 if (PROD && !SLUG) {
   console.error("--prod needs --slug <slug> of a published page (and --k <key> for a gated one)");
   process.exit(2);
@@ -132,6 +132,9 @@ function assert(cond, message) {
   if (!cond) throw new Error(message);
 }
 const eq = (a, b, what) => assert(JSON.stringify(a) === JSON.stringify(b), `${what}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`);
+/** A URL with its gate keys (k, e, m, i) masked, for anything printed or saved. */
+const redactKeys = (u) => String(u).replace(/([?&#](?:k|e|m|i)=)[^&#\s]+/g, "$1…");
+
 const shot = (name, png) => {
   const file = path.join(SHOTS, name);
   fs.writeFileSync(file, png);
@@ -469,7 +472,7 @@ async function runHost(kind, standin) {
         eq(plist.CFBundleIdentifier, bundleId, "bundle id");
         eq(plist.CodecastAppSlug, SLUG, "slug");
         eq(plist.CodecastHostBundleId, "com.github.Electron", "host bundle id");
-        assert(plist.CodecastPageUrl === `${pageOrigin}/${SLUG}?host=app${gateQs}`, `page URL ${plist.CodecastPageUrl}`);
+        assert(plist.CodecastPageUrl === `${pageOrigin}/${SLUG}?host=app${gateQs}`, `page URL ${redactKeys(plist.CodecastPageUrl)}`);
         eq([plist.CodecastWindowWidth, plist.CodecastWindowHeight, plist.CodecastMinWidth, plist.CodecastMinHeight], [facts.app.window.width, facts.app.window.height, facts.app.window.minWidth, facts.app.window.minHeight], "window keys");
         assert(fs.existsSync(path.join(record.bundlePath, "Contents/Resources/client.js")), "no client.js");
         execFileSync("codesign", ["--verify", "--deep", "--strict", record.bundlePath], { stdio: "pipe" });
@@ -493,11 +496,29 @@ async function runHost(kind, standin) {
         const t = await target("the app window", (t) => isPageUrl(t.url, pageOrigin, "window") && (!KEY || new URL(t.url).searchParams.get("k") === KEY));
         const partition = path.join(userData, "Partitions", `app-${SLUG}`);
         await until("the partition on disk", () => fs.existsSync(partition), 10_000);
-        return t.url.replace(pageOrigin, "");
+        return redactKeys(t.url.replace(pageOrigin, ""));
       });
     }
     if (PROD) {
-      skip("page checks", "--prod: no probe in the real page, no control over its data or versions");
+      // The real page runs on its own data: it must load it, put its count on
+      // the menu bar (when the manifest asks for it), and draw a window worth
+      // looking at. The probe-driven checks need the stand-in.
+      if (asked.includes("menu-bar")) {
+        await check("the real page loads its data and puts its count on the menu bar", async () => {
+          if (kind === "mac") {
+            await until("a menu bar title from the page", () => /\[appshim\] tray title "\d+"/.test(logText()), 90_000);
+            return logText().match(/\[appshim\] tray title "(\d+)"/g).pop();
+          }
+          await until("a menu bar title from the page", async () => (await mainRec()).titles.some((t) => /^\d+$/.test(t)), 90_000);
+          return `title ${(await mainRec()).titles.filter((t) => /^\d+$/.test(t)).pop()}`;
+        });
+      }
+      await check("screenshot of the app window", async () => {
+        if (kind === "mac") return (await snapshot("mac-prod")).files.window;
+        const t = await target("the app window", (t) => isPageUrl(t.url, pageOrigin, "window"));
+        return shot("electron-prod-window.png", await (await open(t)).screenshot());
+      });
+      skip("probe checks", "--prod: no probe in the real page, no control over its versions");
     } else {
       const win = await windowPage({ since: pageSince });
       await check("cast.app.info() reports the app, its version and grants", async () => {
@@ -832,7 +853,7 @@ async function runHost(kind, standin) {
       }
       await until("the app window to close", async () => !(await targets()).some((t) => t.url.startsWith(`${pageOrigin}/${SLUG}`)), 10_000);
       const rec = await mainRec();
-      assert(rec.traysDestroyed >= 1, "the tray item was not destroyed");
+      if (!PROD || asked.includes("menu-bar")) assert(rec.traysDestroyed >= 1, "the tray item was not destroyed");
       if (!PROD) assert(!(await main.eval(`process.mainModule.require("electron").globalShortcut.isRegistered("CmdOrCtrl+Alt+Shift+F19")`)), "the shortcut is still registered");
       if (!PROD) {
         // The page's origin, read back in the app's partition through a document with no sandbox.

@@ -57,6 +57,8 @@ import {
 import { shouldRejoinAfterDisconnect, shouldYieldCallOnDisconnect } from "./callHandoff";
 import { track as trackEvent } from "../analytics";
 import { bindCallCursors } from "./callCursors";
+import { arriving, unheardAfter, voiceFault, type VoiceFault } from "./audioHealth";
+import { announceScreenShare } from "./shareBanner";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
 import { getMicLevel, startLevelMeter, stopLevelMeter } from "./localMicLevel";
 import { peekOsPermissions, permissionHint, refreshOsPermissions } from "../osPermissions";
@@ -86,7 +88,10 @@ let callGen = 0;
 // reads it: a walkie's background seat never transcribes.
 let deliberateRoomKey: string | null = null;
 let audioHost: HTMLElement | null = null;
-const audioEls = new Map<string, HTMLMediaElement>();
+// Each voice's element, with the RemoteTrack it was made for: LiveKit makes a
+// new track object for every subscription, and an element bound to the old
+// one plays nothing (lib/calls/audioHealth).
+const audioEls = new Map<string, { el: HTMLMediaElement; track: RemoteTrack }>();
 
 // React binds the live Convex client here (useCallSync); everything below
 // no-ops politely until it has.
@@ -192,7 +197,9 @@ async function controlJoin(roomKey: string, opts?: { walkieJoin?: boolean; priva
     // Only ever true, never false: the stamp says a conversation started here
     // and nothing takes that back but leaving.
     ...(opts?.walkieJoin || walkieJoinedSeat === roomKey ? { walkie_join: true } : {}),
-    ...(opts?.private ? { private: true } : {}),
+    // Either choice is sent when one was made: absent lets the server pick
+    // the room's default (private for a people room).
+    ...(opts?.private !== undefined ? { private: opts.private } : {}),
     ...(opts?.intent === "deliberate" ? { deliberate: true } : {}),
   });
 }
@@ -242,23 +249,38 @@ function stopHeartbeat() {
 
 function attachAudio(track: RemoteTrack, participantId: string) {
   if (track.kind !== Track.Kind.Audio) return;
-  // Idempotent: the prewarm sweep below and the TrackSubscribed listener can
-  // both reach the same track, and a second element would play the voice twice.
-  if (audioEls.has(`${participantId}:${track.sid}`)) return;
+  const key = `${participantId}:${track.sid}`;
+  const held = audioEls.get(key);
+  // Idempotent for the SAME track: the prewarm sweep below and the
+  // TrackSubscribed listener can both reach it, and a second element would
+  // play the voice twice. A different track object under the same sid is a
+  // resubscription, and the old element is bound to a track that no longer
+  // carries anything: replace it, or the voice stays silent here while
+  // everybody else hears it.
+  if (held?.track === track) return;
+  if (held) dropAudioEl(key, held);
   const el = track.attach();
   el.dataset.participant = participantId;
   ensureAudioHost().appendChild(el);
-  audioEls.set(`${participantId}:${track.sid}`, el);
+  audioEls.set(key, { el, track });
+}
+
+function dropAudioEl(key: string, held: { el: HTMLMediaElement; track: RemoteTrack }) {
+  try {
+    held.track.detach(held.el);
+  } catch {}
+  held.el.remove();
+  audioEls.delete(key);
 }
 
 function detachAudio(track: RemoteTrack, participantId: string) {
   const key = `${participantId}:${track.sid}`;
-  const el = audioEls.get(key);
+  const held = audioEls.get(key);
+  // Only this track's element: a stale unsubscribe for a track already
+  // replaced must not take down the element playing its successor.
+  if (held && held.track !== track) return;
   track.detach().forEach((e) => e.remove());
-  if (el) {
-    el.remove();
-    audioEls.delete(key);
-  }
+  if (held) dropAudioEl(key, held);
 }
 
 /** Is this LiveKit identity (a user id, per `mintAccessToken`) a live seat in
@@ -297,8 +319,10 @@ function teardownMedia() {
   stopHeartbeat();
   stopSeatSoundWatch();
   stopLevelMeter();
-  for (const el of audioEls.values()) el.remove();
+  stopAudioWatch();
+  for (const { el } of audioEls.values()) el.remove();
   audioEls.clear();
+  setCall({ audioBlocked: false, unheard: [] });
   if (room) {
     room.removeAllListeners();
     void room.disconnect();
@@ -600,6 +624,17 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     // different event from unsubscribe and must also clear the tile — without
     // this a stopped share leaves a dead hero on the stage.
     r.on(RoomEvent.TrackUnpublished, () => rebuildTiles());
+    // The browser refused to play an element until the person interacts
+    // (autoplay). LiveKit reports it here; the stage offers Turn on sound, and
+    // the next click anywhere in the window unblocks it too.
+    r.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+      if (self === room) setCall({ audioBlocked: !self.canPlaybackAudio });
+    });
+    // A teammate starting a share is worth a system banner (lib/calls/shareBanner).
+    r.on(RoomEvent.TrackPublished, (pub, participant: RemoteParticipant) => {
+      if (self !== room || pub.source !== Track.Source.ScreenShare) return;
+      announceScreenShare({ roomKey, identity: participant.identity, name: participant.name, trackSid: pub.trackSid });
+    });
     // Teammates' pointers over a screen share, on the data channel.
     bindCallCursors(r);
     r.on(RoomEvent.TrackMuted, rebuildTiles);
@@ -750,7 +785,8 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     if (seatError) throw seatError;
     if (superseded(r)) return;
     startLevelMeter(room);
-    setCall({ phase: "connected", reconnecting: false });
+    setCall({ phase: "connected", reconnecting: false, audioBlocked: !r.canPlaybackAudio });
+    startAudioWatch();
     if (!rejoin) soundCallJoin();
     startHeartbeat(roomKey);
     rebuildTiles();
@@ -1143,6 +1179,138 @@ export function getRoom(): Room | null {
  *  hand. */
 export function getAudioElementCount(): number {
   return audioEls.size;
+}
+
+// ── can I hear everybody ─────────────────────────────────────────────────
+
+const AUDIO_WATCH_MS = 3_000;
+let audioWatch: ReturnType<typeof setInterval> | null = null;
+let audioWatchBusy = false;
+const lastPackets = new Map<string, number | null>();
+const audioMisses = new Map<string, number>();
+const reportedFaults = new Set<string>();
+
+function startAudioWatch() {
+  if (audioWatch || typeof window === "undefined") return;
+  audioWatch = setInterval(() => void checkAudio(), AUDIO_WATCH_MS);
+  window.addEventListener("pointerdown", unblockOnGesture, true);
+  window.addEventListener("keydown", unblockOnGesture, true);
+}
+
+function stopAudioWatch() {
+  if (audioWatch) clearInterval(audioWatch);
+  audioWatch = null;
+  lastPackets.clear();
+  audioMisses.clear();
+  reportedFaults.clear();
+  if (typeof window === "undefined") return;
+  window.removeEventListener("pointerdown", unblockOnGesture, true);
+  window.removeEventListener("keydown", unblockOnGesture, true);
+}
+
+// Autoplay lets go inside a user gesture only, so the unblock rides any
+// press in the window while the sound is held.
+function unblockOnGesture() {
+  if (useInboxStore.getState().call.audioBlocked) void startCallAudio();
+}
+
+/** Each remote voice's microphone, as the watch and the repair read it. */
+function remoteVoices(r: Room) {
+  const out: { identity: string; key: string; track: RemoteTrack | null; expected: boolean }[] = [];
+  for (const p of r.remoteParticipants.values()) {
+    const pub = p.getTrackPublication(Track.Source.Microphone);
+    if (!pub) continue;
+    const track = (pub.isSubscribed ? pub.track : null) as RemoteTrack | null;
+    const live = !!track && track.mediaStreamTrack?.readyState === "live";
+    out.push({ identity: p.identity, key: `${p.identity}:${pub.trackSid}`, track, expected: live && !pub.isMuted });
+  }
+  return out;
+}
+
+function elementPlays(el: HTMLMediaElement, track: RemoteTrack): boolean {
+  const src = el.srcObject as MediaStream | null;
+  return !!src?.getAudioTracks?.().includes(track.mediaStreamTrack);
+}
+
+/** One beat of the watch: judge every voice, repair what is wrong, and name
+ *  the voices a repair did not bring back. Exported for tests. */
+export async function checkAudio(): Promise<VoiceFault[]> {
+  const r = room;
+  if (!r || audioWatchBusy) return [];
+  audioWatchBusy = true;
+  try {
+    const voices = remoteVoices(r);
+    const readings = await Promise.all(
+      voices.map(async (v) => {
+        const held = audioEls.get(v.key);
+        let packets: number | null = null;
+        try {
+          packets = ((await (v.track as any)?.getReceiverStats?.()) as any)?.packetsReceived ?? null;
+        } catch {}
+        const fault = voiceFault({
+          identity: v.identity,
+          expected: v.expected,
+          packets,
+          element: held && v.track
+            ? { current: held.track === v.track && elementPlays(held.el, v.track), paused: held.el.paused }
+            : null,
+        });
+        const came = arriving(lastPackets.get(v.identity), packets);
+        lastPackets.set(v.identity, packets);
+        return { v, held, fault, arriving: came };
+      }),
+    );
+    if (r !== room) return [];
+    for (const { v, held, fault, arriving: came } of readings) {
+      if (fault === "ok" || !v.track) continue;
+      if (!reportedFaults.has(`${v.identity}:${fault}`)) {
+        reportedFaults.add(`${v.identity}:${fault}`);
+        trackEvent("call_audio_fault", { fault, arriving: came });
+      }
+      if (fault === "paused" && held) {
+        held.el.play().catch(() => setCall({ audioBlocked: true }));
+      } else {
+        if (held) dropAudioEl(v.key, held);
+        attachAudio(v.track, v.identity);
+      }
+    }
+    const unheard = unheardAfter(
+      audioMisses,
+      readings.map((x) => ({ identity: x.v.identity, fault: x.fault, arriving: x.arriving })),
+    );
+    const prev = useInboxStore.getState().call.unheard ?? [];
+    if (prev.join() !== unheard.join()) setCall({ unheard });
+    return readings.map((x) => x.fault);
+  } finally {
+    audioWatchBusy = false;
+  }
+}
+
+/** Unblock the room's sound after the browser held it (autoplay), and set
+ *  every voice playing again. Must run inside a user gesture to work. */
+export async function startCallAudio(): Promise<void> {
+  if (voiceHostElsewhere() && !room && (await sendVoiceCommand("startCallAudio"))) return;
+  const r = room;
+  if (!r) return;
+  await r.startAudio().catch(() => {});
+  for (const { el } of audioEls.values()) void el.play().catch(() => {});
+  if (r === room) setCall({ audioBlocked: !r.canPlaybackAudio });
+}
+
+/** Rebuild every voice's element from the tracks LiveKit holds now: the
+ *  person's own fix for a voice they cannot hear. */
+export async function repairCallAudio(): Promise<void> {
+  if (voiceHostElsewhere() && !room && (await sendVoiceCommand("repairCallAudio"))) return;
+  const r = room;
+  if (!r) return;
+  for (const v of remoteVoices(r)) {
+    const held = audioEls.get(v.key);
+    if (held) dropAudioEl(v.key, held);
+    if (v.track) attachAudio(v.track, v.identity);
+  }
+  audioMisses.clear();
+  await startCallAudio();
+  setCall({ unheard: [] });
 }
 
 /** The attach path itself, for the test that proves it is idempotent — a track
@@ -1614,6 +1782,10 @@ export async function runCallCommand(cmd: string, args: unknown[]): Promise<void
     case "setNoiseCancellation":
       if (room) await syncRoomNoiseCancellation(room, !!a[0]);
       return;
+    case "startCallAudio":
+      return startCallAudio();
+    case "repairCallAudio":
+      return repairCallAudio();
     case "startHuddle":
       return a[0] && typeof a[0] === "object" ? startHuddleHere(a[0]) : undefined;
     case "acceptInvite":
