@@ -51,8 +51,12 @@
    draws no second one: a hairline parts it from the headline, as on the
    decision page, and the width goes to the content. */
 .cc-inline { border: 0; border-radius: 0; background: none; padding: 1rem 0 0; border-top: 1px solid color-mix(in srgb, var(--sol-border) 70%, transparent); }
-/* Under a verdict bar, whose own hairline already parts them. */
-.cc-verdict-bar ~ * .cc-inline { border-top: 0; padding-top: 0; }
+/* Under a verdict bar, whose own hairline already parts them. The path is
+   spelled out: a universal compound joined by a descendant combinator
+   (`~ * .cc-inline`) walks every ancestor up to body's children, marking body
+   so that each focus guard Radix inserts restyles the whole document
+   (lib/__tests__/bodyRestyle.guard.test.ts). */
+.cc-verdict-bar ~ * > .decision-sheet-context > .cc-inline { border-top: 0; padding-top: 0; }
 /* The card sizes itself to its own width, not the window's: it renders full
    width on a phone and in split panes and side panels on a wide screen alike. */
 .cc-full, .cc-inline, .change-card-answer:not(.is-line) { container: cc / inline-size; }

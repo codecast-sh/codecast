@@ -128,6 +128,9 @@ async function main() {
   const shellRaw = readFileSync(join(DIST, "index.html"), "utf-8");
   const ROOT_DIV = '<div id="root"></div>';
   if (!shellRaw.includes(ROOT_DIV)) throw new Error("dist/index.html has no empty #root div to inject into");
+  const BOOT_SHELL_TAG = '<div id="boot-shell">';
+  const BOOT_SHELL_HIDDEN = '<div id="boot-shell" data-hidden="true">';
+  if (!shellRaw.includes(BOOT_SHELL_TAG)) throw new Error("dist/index.html has no #boot-shell div to hide");
   const shell = stripShellMeta(shellRaw);
   if (!shell.includes("<head>")) throw new Error("dist/index.html has no <head>");
 
@@ -160,7 +163,10 @@ async function main() {
       if (!html || html.length < 500) throw new Error(`suspiciously small render (${html.length} bytes)`);
       const doc = shell
         .replace("<head>", `<head>\n    ${buildHead(entry, SITE_URL, carded.has(entry.path) ? { ...cardSize, path: cardImagePath(entry.path), alt: cardHeading(entry) } : null)}`)
-        .replace(ROOT_DIV, `<div id="root">${html}</div>`);
+        .replace(ROOT_DIV, `<div id="root">${html}</div>`)
+        // Drawn before any script runs, so the boot loader goes out hidden
+        // (index.html hides it by script, never a sibling rule; server/share.ts).
+        .replace(BOOT_SHELL_TAG, BOOT_SHELL_HIDDEN);
       const dir = entry.path === "/" ? OUT : join(OUT, ...entry.path.split("/").filter(Boolean));
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, "index.html"), doc);
