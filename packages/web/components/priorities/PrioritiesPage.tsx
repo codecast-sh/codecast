@@ -10,15 +10,16 @@
 // session's live state is the inbox's own verdict when the store holds its
 // row. The list's own width picks the layout: the desktop rows down to a
 // Daylight-sized list, the phone layout below it.
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Loader2, Play, Target } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { useActiveWorkspaceKey } from "../../hooks/useWorkspaceCollection";
 import { usePriorities, usePriorityListMeta, usePrioritiesView, usePriorityWrites, useRunPriorities, useSyncPriorities } from "../../hooks/usePriorities";
-import { useNowWhen } from "../../hooks/useCoarseNow";
+import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useMountEffect } from "../../hooks/useMountEffect";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { Button } from "../ui/button";
 import { SwitchReview, type SwitchLedger } from "../consequential/ConsequentialSwitch";
 import { EmptyState } from "../ui/empty-state";
@@ -37,7 +38,6 @@ import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDa
 import { cn } from "../../lib/utils";
 import { PriorityBlock, type RankDrag } from "./PriorityBlock";
 import { MessagesByWorkspace } from "./MessagesByWorkspace";
-import { DayCardHost } from "./parts";
 import { linkedSessionIds, usePriorityLiveStates, useRowModels } from "../../hooks/usePriorityModels";
 import { useSidebarFocusId } from "../../hooks/useSidebarFocusId";
 
@@ -58,6 +58,7 @@ export default function PrioritiesPage() {
   const [view] = usePrioritiesView();
   const meta = usePriorityListMeta();
   const pass = useRunPriorities(rows.length);
+  const now = useCoarseNow(30_000);
   const behind = behindLabel(meta.behind_by_ms);
 
   const [measure, layout] = useListLayout();
@@ -85,9 +86,9 @@ export default function PrioritiesPage() {
   } else if (rows.length === 0 && !feed.ready) {
     body = <SkeletonRows rows={6} className="pt-2" rowClassName="h-8" />;
   } else if (!rows.some((r) => r.status !== "merged")) {
-    body = <NoPrioritiesYetNow meta={meta} pass={pass} />;
+    body = <NoPrioritiesYet nextPass={nextPassLabel(meta.next_pass_at, now)} running={pass.running || passDue(meta, now)} onRun={pass.run} />;
   } else {
-    body = <PrioritiesView rows={rows} history={history} layout={layout} />;
+    body = <PrioritiesView rows={rows} history={history} now={now} layout={layout} />;
   }
 
   return (
@@ -117,10 +118,9 @@ const FEED_PENDING: FeedState = { ready: false, retry: () => {} };
  */
 function PrioritiesFeed({ onState }: { onState: (s: FeedState) => void }) {
   const { ready, error, retry } = useSyncPriorities();
-  // Reported before paint, so an empty or failing list never flashes the skeleton. Keyed on the error's
-  // message: a failing query can hand back a new Error object on every read.
+  // Keyed on the error's message: a failing query can hand back a new Error object on every read.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useLayoutEffect(() => onState({ ready, error, retry }), [onState, ready, error?.message, retry]);
+  useWatchEffect(() => onState({ ready, error, retry }), [onState, ready, error?.message, retry]);
   return null;
 }
 
@@ -178,12 +178,6 @@ const RUN_LEDGER: SwitchLedger = {
   keep: "Not now",
 };
 
-/** The empty page with its own clock, re-rendered when what it says moves, so the list's page never ticks. */
-function NoPrioritiesYetNow({ meta, pass }: { meta: ReturnType<typeof usePriorityListMeta>; pass: ReturnType<typeof useRunPriorities> }) {
-  const now = useNowWhen((t) => `${nextPassLabel(meta.next_pass_at, t)}|${passDue(meta, t)}`, 30_000);
-  return <NoPrioritiesYet nextPass={nextPassLabel(meta.next_pass_at, now)} running={pass.running || passDue(meta, now)} onRun={pass.run} />;
-}
-
 /** No priorities yet: when the next pass runs, and a pass now. */
 export function NoPrioritiesYet({ nextPass, running, onRun }: { nextPass: string | null; running: boolean; onRun: (() => void) | null }) {
   const [reviewing, setReviewing] = useState(false);
@@ -206,10 +200,10 @@ export function NoPrioritiesYet({ nextPass, running, onRun }: { nextPass: string
   );
 }
 
-/** Memoized: the page re-renders for its header (the pass timing) with the list's props unchanged. */
-export const PrioritiesView = memo(function PrioritiesView({ rows, history, layout }: {
+export function PrioritiesView({ rows, history, now, layout }: {
   rows: PriorityRow[];
   history: PriorityHistory | undefined;
+  now: number;
   layout: ListLayout;
 }) {
   const [view, setView] = usePrioritiesView();
@@ -221,8 +215,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const sections = useMemo(() => buildSections(rows, { ...opts, groupBy: view.groupBy }), [rows, opts, view.groupBy]);
   // Every row the sections draw, open or folded: their models share one scale.
   const shown = useMemo(() => sectionRows(sections), [sections]);
-  // Re-rendered by the clock only when the local day turns: the days and the live marks' floor.
-  const now = useNowWhen(localDayKey, 30_000);
+  // The same days all day: a clock tick that stays inside today hands the rows the same array.
   const today = localDayKey(now);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- lastDays reads only now's local day
   const days = useMemo(() => lastDays(LIST_DAYS, now), [today]);
@@ -283,14 +276,11 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   return (
     <div data-priorities data-layout={layout} data-group-by={sections.groupBy} data-compact={view.compact || undefined} className="[container-type:inline-size]">
       <PrioritiesToolbar controls={controls} view={view} groupBy={sections.groupBy} onChange={setView} layout={layout} />
-      {/* One day card for every row's strip. */}
-      <DayCardHost>
-        <PrioritySections sections={sections} block={block} layout={layout} headings={controls.showSectionHeadings} people={controls.showGroupBy} />
-      </DayCardHost>
+      <PrioritySections sections={sections} block={block} layout={layout} headings={controls.showSectionHeadings} people={controls.showGroupBy} />
       <MessagesByWorkspace days={days} todayIndex={todayIndex} />
     </div>
   );
-});
+}
 
 /** Every priority the sections draw, active and folded. */
 function sectionRows(sections: Sections): PriorityRow[] {

@@ -5,9 +5,8 @@
 // menu holds Copy link alone. A drop and a merge cannot be taken back, so
 // each opens the confirm flow (components/consequential) first. Correct…
 // opens a popover on the menu's own button; its box is uncontrolled, so a
-// keystroke commits nothing. Menus and that popover mount their Radix roots
-// only when first used.
-import { cloneElement, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactElement, type ReactNode, type Ref, type RefObject } from "react";
+// keystroke commits nothing.
+import { useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { MoreHorizontal } from "lucide-react";
 import type { PriorityRow, PriorityStep } from "@codecast/shared/contracts/priorities";
@@ -57,61 +56,8 @@ function menuButtonClass(reveal?: string) {
   );
 }
 
-/**
- * A ⋯ menu whose Radix root mounts the first time a mouse or focus comes to
- * its button, and stays (a list draws one per row and milestone, most never
- * opened). Until then the button is drawn alone, the same look. A press that
- * comes first (a tap: touch sends no hover before it) mounts it open, as
- * Radix's own trigger opens on pointerdown, Enter, Space and ArrowDown.
- */
-function LazyMenu({ button, children }: { button: ReactElement<ButtonHTMLAttributes<HTMLButtonElement> & { ref?: Ref<HTMLButtonElement> }>; children: ReactNode }) {
-  const [armed, setArmed] = useState(false);
-  const [open, setOpen] = useState(false);
-  const el = useRef<HTMLButtonElement>(null);
-  // Arming by focus swaps the button for Radix's: give the new one the focus.
-  const refocus = useRef(false);
-  useLayoutEffect(() => {
-    if (!armed || !refocus.current) return;
-    refocus.current = false;
-    el.current?.focus();
-  }, [armed]);
-  if (armed) {
-    return (
-      <DropdownMenu open={open} onOpenChange={setOpen}>
-        <DropdownMenuTrigger asChild>{cloneElement(button, { ref: el })}</DropdownMenuTrigger>
-        {children}
-      </DropdownMenu>
-    );
-  }
-  const openNow = (e: { preventDefault: () => void }) => { e.preventDefault(); setOpen(true); setArmed(true); };
-  return cloneElement(button, {
-    ref: el,
-    onPointerEnter: (e) => { if (e.pointerType !== "touch") setArmed(true); },
-    onFocus: () => { refocus.current = true; setArmed(true); },
-    onPointerDown: (e) => { if (e.button === 0 && !e.ctrlKey) openNow(e); },
-    onKeyDown: (e) => { if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") openNow(e); },
-  });
-}
-
-/**
- * "Correct…": what the pass got wrong about a priority or one of its
- * milestones. Saved, the row reads "correction pending" until a pass reads
- * it. `children` is the one element it opens on; the popover's Radix root
- * mounts the first time it opens (a list draws one per row and milestone).
- */
-export function CorrectPopover({ open, onOpenChange, subject, onSave, children }: { open: boolean; onOpenChange: (open: boolean) => void; subject: string; onSave: (text: string) => void; children: ReactElement<{ ref?: Ref<HTMLElement> }> }) {
-  const anchor = useRef<HTMLElement>(null);
-  const [used, setUsed] = useState(false);
-  if (open && !used) setUsed(true);
-  return (
-    <>
-      {cloneElement(children, { ref: anchor })}
-      {used && <CorrectBox open={open} onOpenChange={onOpenChange} subject={subject} onSave={onSave} anchor={anchor} />}
-    </>
-  );
-}
-
-function CorrectBox({ open, onOpenChange, subject, onSave, anchor }: { open: boolean; onOpenChange: (open: boolean) => void; subject: string; onSave: (text: string) => void; anchor: RefObject<HTMLElement | null> }) {
+/** "Correct…": what the pass got wrong about a priority or one of its milestones. Saved, the row reads "correction pending" until a pass reads it. */
+export function CorrectPopover({ open, onOpenChange, subject, onSave, children }: { open: boolean; onOpenChange: (open: boolean) => void; subject: string; onSave: (text: string) => void; children: ReactNode }) {
   const box = useRef<HTMLTextAreaElement>(null);
   const save = () => {
     const text = box.current?.value.trim() ?? "";
@@ -121,7 +67,7 @@ function CorrectBox({ open, onOpenChange, subject, onSave, anchor }: { open: boo
   };
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverAnchor virtualRef={anchor as RefObject<HTMLElement>} />
+      <PopoverAnchor asChild>{children}</PopoverAnchor>
       <PopoverContent align="end" sideOffset={6} className="w-80 max-w-[calc(100vw-2rem)] p-3" onClick={stop} onKeyDown={stop} data-correct-popover>
         <div className="truncate text-meta text-sol-text-dim">Correct <span className="font-medium text-sol-text">{subject}</span></div>
         <textarea
@@ -213,20 +159,19 @@ export function PriorityMenu({ row, reveal, label, className, onRename }: { row:
     <span className={cn("inline-flex", className)} onClick={stop} onKeyDown={stop}>
       <CorrectPopover open={correcting} onOpenChange={setCorrecting} subject={row.title} onSave={(text) => writes.correct(row.short_id, text, null)}>
         <span className="inline-flex">
-          <LazyMenu
-            button={
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
               <button type="button" data-priority-menu={row.short_id} aria-label={label ?? `More for ${row.title}`} onClick={stop} className={menuButtonClass(reveal)}>
                 <MoreHorizontal className="size-3.5" />
               </button>
-            }
-          >
+            </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className={cn("min-w-[12rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
               {why && <DropdownMenuLabel data-menu-rank-by className="text-meta font-normal text-sol-text-dim">#{row.rank} · {why}</DropdownMenuLabel>}
               {row.mine && onRename && <DropdownMenuItem data-act="rename" onSelect={afterMenu(onRename)} className="[@media(pointer:fine)]:hidden">Rename</DropdownMenuItem>}
               {row.mine && <OwnerPriorityItems row={row} onCorrect={afterMenu(() => setCorrecting(true))} onMerge={setMerging} />}
               <DropdownMenuItem data-act="copy-link" onSelect={() => copyLink(row.short_id)}>Copy link</DropdownMenuItem>
             </DropdownMenuContent>
-          </LazyMenu>
+          </DropdownMenu>
         </span>
       </CorrectPopover>
       {merging && (
@@ -306,13 +251,12 @@ export function MilestoneMenu({ row, step, onRename, reveal, className }: {
     <span className={cn("inline-flex", className)} onClick={stop} onKeyDown={stop}>
       <CorrectPopover open={correcting} onOpenChange={setCorrecting} subject={step.title} onSave={(text) => writes.correct(row.short_id, text, step.key)}>
         <span className="inline-flex">
-          <LazyMenu
-            button={
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
               <button type="button" data-milestone-menu={step.key} aria-label={`More for ${step.title}`} onClick={stop} className={menuButtonClass(reveal)}>
                 <MoreHorizontal className="size-3.5" />
               </button>
-            }
-          >
+            </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className={cn("min-w-[11rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
               <DropdownMenuItem data-act="step-done" onSelect={() => writes.setStepDone(row.short_id, step.key, !step.done)}>{step.done ? "Undone" : "Done"}</DropdownMenuItem>
               <DropdownMenuItem data-act="rename" onSelect={afterMenu(onRename)} className="[@media(pointer:fine)]:hidden">Rename</DropdownMenuItem>
@@ -321,7 +265,7 @@ export function MilestoneMenu({ row, step, onRename, reveal, className }: {
               <DropdownMenuSeparator />
               <DropdownMenuItem data-act="correct" onSelect={afterMenu(() => setCorrecting(true))}>Correct…</DropdownMenuItem>
             </DropdownMenuContent>
-          </LazyMenu>
+          </DropdownMenu>
         </span>
       </CorrectPopover>
       {dropping && (

@@ -19,7 +19,7 @@ import "../store/undoStack";
 import { useSyncCollection } from "./useSyncCollection";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useServerAuthSettled } from "./useServerAuthSettled";
-import { useNowWhen } from "./useCoarseNow";
+import { useCoarseNow } from "./useCoarseNow";
 import { useActiveWorkspaceKey, useWorkspacesCollection } from "./useWorkspaceCollection";
 
 const api = _api as any;
@@ -102,8 +102,7 @@ const RUN_SHOWN_MS = 5 * 60_000;
 export function useRunPriorities(rowCount: number): { running: boolean; run: (() => void) | null } {
   const workspace = useActiveWorkspaceKey();
   const [since, setSince] = useState<number | null>(null);
-  // Re-rendered by the clock only when "running" would flip.
-  const now = useNowWhen((t) => (since != null && rowCount === 0 && t - since < RUN_SHOWN_MS ? "running" : ""), 30_000);
+  const now = useCoarseNow(30_000);
   const run = useCallback(() => {
     if (!workspace) return;
     setSince(Date.now());

@@ -5,7 +5,6 @@
 // each part with a hover card; on a touch screen a row is one tap target
 // whose card lists every day (parts StripTap). Every workspace's history is an
 // enrichment read: one that fails or has not answered draws as no messages.
-import { memo } from "react";
 import { useWorkspaceDays } from "../../hooks/useWorkspaceDays";
 import { HoverCard } from "../ui/HoverCard";
 import {
@@ -18,12 +17,8 @@ import { StripTap } from "./parts";
 /** A bar's full height in px. */
 const BAR = 28;
 
-/**
- * `days`: local day keys, oldest first, the same the priority rows' strips
- * draw; `todayIndex`: today's place in them. Memoized: both hold all day, so
- * a render of the list above leaves it alone.
- */
-export const MessagesByWorkspace = memo(function MessagesByWorkspace({ days, todayIndex }: { days: string[]; todayIndex: number }) {
+/** `days`: local day keys, oldest first, the same the priority rows' strips draw; `todayIndex`: today's place in them. */
+export function MessagesByWorkspace({ days, todayIndex }: { days: string[]; todayIndex: number }) {
   const spaces = busiestFirst(useWorkspaceDays(days));
   if (!spaces.length) return null;
   const totals = dayTotals(spaces, days.length);
@@ -47,7 +42,7 @@ export const MessagesByWorkspace = memo(function MessagesByWorkspace({ days, tod
       ))}
     </section>
   );
-});
+}
 
 /** One day's stack: no priority on top, 1–3 at the base; a stub for a day with none. */
 function DayBar({ space, day, label, today, allThatDay, peak }: { space: WorkspaceDays; day: BreakdownDay; label: string; today: boolean; allThatDay: number; peak: number }) {

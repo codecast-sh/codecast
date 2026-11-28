@@ -416,7 +416,7 @@ export function milestoneLinksOf(row: Pick<PriorityRow, "links" | "mapped_links"
 
 /** What a priority row paints, for the store reader's wake signature. */
 export function prioritySig(r: PriorityRow): string {
-  const steps = r.steps.map((s) => `${s.key}:${s.tier}:${s.done ? 1 : 0}:${s.refs.map((x) => `${x.kind}.${x.id}`).join("+")}:${s.title}`).join(",");
+  const steps = r.steps.map((s) => `${s.key}:${s.tier}:${s.done ? 1 : 0}:${s.refs.length}:${s.title}`).join(",");
   const sessions = r.sessions.map((s) => `${s.short_id}:${s.step_key ?? ""}:${s.title}`).join(",");
   const planSig = (p: PriorityPlanRef | null | undefined) => (p ? `${p.short_id}.${p.title}.${p.done}/${p.total}/${p.size}` : "");
   const links = milestoneLinksOf(r).map((l) => [
