@@ -14,7 +14,7 @@
 import { deepStrictEqual } from "node:assert/strict";
 import type { Report, Workload } from "./harness";
 
-const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type"];
+const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type"];
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
@@ -291,17 +291,25 @@ await test("priorities-groupby", "switching Group by to person moves every prior
   }
 });
 
-await test("priorities-compact", "Compact folds every priority's milestones in one render", async () => {
-  await setup("priorities-compact");
-  for (const r of await twice()) {
-    expect({ ...pick(r, ["storeWrites", "domMutations", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
-      storeWrites: 1, keys: ["clientState"], domMutations: 340,
-      priorities: 112, domNodes: 5527,
-      // Every block's shape changes; its strip is memoized and keeps (was 112).
-      rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 0, DayStrip: 0 },
-    });
-  }
-});
+// Compact hides every drawn row's milestones and keeps them mounted
+// (PriorityBlock), so both presses mount nothing once drawn: Compact off
+// mounted all 299 MilestoneRows again (~150-240 ms in Chrome).
+for (const [workload, what] of [["priorities-compact", "Compact hides every priority's milestones in one render"], ["priorities-compact-off", "Compact off shows every priority's milestones without mounting one"]] as const) {
+  await test(workload, what, async () => {
+    await setup(workload);
+    for (const r of await twice()) {
+      expect({ ...pick(r, ["storeWrites", "domMutations", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
+        // Each block's classes and its milestones' hidden flag (340, as when they mounted and unmounted); the
+        // milestones stay in the DOM, hidden (was 5,527 nodes compact).
+        storeWrites: 1, keys: ["clientState"], domMutations: 340,
+        priorities: 112, domNodes: 11526,
+        // Every block's shape changes; its milestones and strip are memoized and keep (was 112 DayStrip).
+        rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 0, DayStrip: 0 },
+        mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      });
+    }
+  });
+}
 
 // A heartbeat or a streamed message, on an unrelated session or a linked one
 // whose mark it leaves alone: the store takes the row, the page renders

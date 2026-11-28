@@ -17,7 +17,7 @@ import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = "priorities-load" | "priorities-chip" | "priorities-groupby" | "priorities-compact" | "priorities-heartbeat" | "priorities-heartbeat-linked" | "priorities-stream" | "priorities-clock" | "priorities-clock-inbox" | "priorities-push" | "priorities-push-unseen" | "priorities-filter" | "priorities-sort" | "priorities-type" | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = "priorities-load" | "priorities-chip" | "priorities-groupby" | "priorities-compact" | "priorities-compact-off" | "priorities-heartbeat" | "priorities-heartbeat-linked" | "priorities-stream" | "priorities-clock" | "priorities-clock-inbox" | "priorities-push" | "priorities-push-unseen" | "priorities-filter" | "priorities-sort" | "priorities-type" | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -949,10 +949,15 @@ async function setupPriorities(mode: Workload): Promise<Bench> {
         reset: async () => { await setView({ group_by: "workspace_person" }); await until(() => !host.querySelector("[data-person-heading]"), "the workspace headings"); await settle(); },
       };
     case "priorities-compact":
-      return {
-        run: async () => withNodes(await measure(async () => { await click("[data-compact-toggle]"); await until(() => !host.querySelector("li[data-milestone]"), "the milestones to fold"); await settle(); })),
-        reset: async () => { await click("[data-compact-toggle]"); await until(() => !!host.querySelector("li[data-milestone]"), "the milestones to return"); await settle(); },
-      };
+    case "priorities-compact-off": {
+      // Compact keeps every drawn row's milestones mounted and hides them (PriorityBlock); -off measures the press back.
+      const shown = () => !!host.querySelector("[data-milestones-wrap]:not([hidden])");
+      const fold = async () => { await click("[data-compact-toggle]"); await until(() => !shown(), "the milestones to fold"); await settle(); };
+      const unfold = async () => { await click("[data-compact-toggle]"); await until(shown, "the milestones to return"); await settle(); };
+      if (mode === "priorities-compact") return { run: async () => withNodes(await measure(fold)), reset: unfold };
+      await fold();
+      return { run: async () => withNodes(await measure(unfold)), reset: fold };
+    }
     case "priorities-heartbeat":
       return { run: () => measure(async () => { await beat(world.unrelated(7), () => ({ last_heartbeat: realNow + n * 1000 })); await settle(); }), reset: () => settle() };
     case "priorities-heartbeat-linked":
@@ -1050,6 +1055,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "priorities-chip": () => setupPriorities("priorities-chip"),
   "priorities-groupby": () => setupPriorities("priorities-groupby"),
   "priorities-compact": () => setupPriorities("priorities-compact"),
+  "priorities-compact-off": () => setupPriorities("priorities-compact-off"),
   "priorities-heartbeat": () => setupPriorities("priorities-heartbeat"),
   "priorities-heartbeat-linked": () => setupPriorities("priorities-heartbeat-linked"),
   "priorities-stream": () => setupPriorities("priorities-stream"),
