@@ -43,6 +43,9 @@ export function subscribeCoarseTick(intervalMs: number, listener: () => void): (
   const c = clockFor(intervalMs);
   c.listeners.add(listener);
   if (c.timer === null) {
+    // A clock starting now is current: an idle one froze at its last tick, and a hook reading it after this listener
+    // started the timer would otherwise keep that stale time until the first tick.
+    c.now = Date.now();
     const tick = () => {
       c.deferred = null;
       c.now = Date.now();

@@ -17,7 +17,7 @@ import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = "priorities-load" | "priorities-chip" | "priorities-groupby" | "priorities-compact" | "priorities-heartbeat" | "priorities-heartbeat-linked" | "priorities-stream" | "priorities-clock" | "priorities-push" | "priorities-push-unseen" | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = "priorities-load" | "priorities-chip" | "priorities-groupby" | "priorities-compact" | "priorities-heartbeat" | "priorities-heartbeat-linked" | "priorities-stream" | "priorities-clock" | "priorities-clock-inbox" | "priorities-push" | "priorities-push-unseen" | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -939,8 +939,9 @@ async function setupPriorities(mode: Workload): Promise<Bench> {
       // A message streaming into a linked session: its count and stamp move, its mark does not.
       return { run: () => measure(async () => { await beat(linked, (r) => ({ message_count: (r.message_count ?? 0) + 1, updated_at: realNow + n * 1000 })); await settle(); }), reset: () => settle() };
     case "priorities-clock":
-      // The page's 30 s clock ticks once (PRIORITIES_TICK_MS=15000: the inbox clock its live states ride).
-      const tickMs = Number(process.env.PRIORITIES_TICK_MS ?? 30_000);
+    case "priorities-clock-inbox":
+      // The page's 30 s clock ticks once; -inbox: the 15 s inbox clock its live states ride.
+      const tickMs = mode === "priorities-clock-inbox" ? 15_000 : 30_000;
       return {
         run: () => measure(async () => { await act(async () => { for (const t of frozenTicks) if (t.ms === tickMs) t.fn(); }); await settle(); }),
         reset: () => settle(),
@@ -985,6 +986,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "priorities-heartbeat-linked": () => setupPriorities("priorities-heartbeat-linked"),
   "priorities-stream": () => setupPriorities("priorities-stream"),
   "priorities-clock": () => setupPriorities("priorities-clock"),
+  "priorities-clock-inbox": () => setupPriorities("priorities-clock-inbox"),
   "priorities-push": () => setupPriorities("priorities-push"),
   "priorities-push-unseen": () => setupPriorities("priorities-push-unseen"),
   "palette-open": () => setupPalette("open"),

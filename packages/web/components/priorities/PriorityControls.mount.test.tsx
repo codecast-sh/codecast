@@ -87,7 +87,7 @@ afterAll(() => (useInboxStore.getState() as any)._clearRuntimeBindings?.());
 /** The list as /priorities draws it, read from the store so each paint shows. */
 function Live({ layout = "wide" }: { layout?: "wide" | "phone" }) {
   const live = usePriorities();
-  return <PrioritiesView rows={live} history={{ days, lanes: [] } as any} now={NOW} layout={layout} />;
+  return <PrioritiesView rows={live} history={{ days, lanes: [] } as any} layout={layout} />;
 }
 const mount = (node: React.ReactNode) => mountSurface(<MemoryRouter initialEntries={["/priorities"]}>{node}</MemoryRouter>);
 

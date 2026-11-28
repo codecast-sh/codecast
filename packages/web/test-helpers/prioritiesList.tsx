@@ -90,7 +90,7 @@ export const listOf = (priorities: unknown[], timing: { next_pass_at?: number | 
   ({ priorities, own_truncated: false, teammates_truncated: false, next_pass_at: null, behind_by_ms: null, ...timing });
 export const mount = (node: React.ReactNode, path = "/priorities") => mountSurface(<MemoryRouter initialEntries={[path]}>{node}</MemoryRouter>);
 export const order = (el: HTMLElement) => [...el.querySelectorAll("li[data-priority]")].map((n) => n.getAttribute("data-priority"));
-export const view = (over: Record<string, unknown> = {}) => <PrioritiesView rows={ROWS as any} history={HISTORY as any} now={NOW} layout="wide" {...over} />;
+export const view = (over: Record<string, unknown> = {}) => <PrioritiesView rows={ROWS as any} history={HISTORY as any} layout="wide" {...over} />;
 export const block = (el: HTMLElement, id: string) => el.querySelector(`li[data-priority="${id}"]`) as HTMLElement;
 /** Each milestone line's state, by key. */
 export const states = (b: HTMLElement) => Object.fromEntries([...b.querySelectorAll("li[data-milestone]")].map((li) => [li.getAttribute("data-milestone"), li.getAttribute("data-state")]));
