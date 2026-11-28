@@ -1,6 +1,6 @@
-import type { Device } from "../components/DeviceBadge";
+import type { Device } from "./deviceRow";
 import { cloudHostManaged, cloudHostRetired, cloudPlacementFor, deviceDisplayName, isReservedDevice, type CloudHostReport, type CloudStartFrom } from "@codecast/shared/contracts";
-import { defaultMachineId, intendedMachineId, type MachineCandidate } from "./machinePicker";
+import { defaultMachineId, intendedMachineId, projectCheckoutOn, type MachineCandidate } from "./machinePicker";
 import { compactAge } from "./threadState";
 
 export type SessionMachine = Device & { bot_name?: string | null; runner_name?: string | null };
@@ -78,6 +78,87 @@ export function defaultSessionMachineId(devices: Candidate[], opts: SelectionOpt
   return owner?.device_id
     ?? intendedMachineId(devices, { ...opts, localDeviceId, wakeOk })
     ?? defaultMachineId(own.length ? own : devices, { ...opts, wakeOk });
+}
+
+/**
+ * Whether a machine chip should say it lacks the project: a machine that
+ * reports its project folders and holds no checkout of it. A cloud host never
+ * does, since it clones what it is given, and a machine reporting no folders
+ * is unknown rather than lacking.
+ */
+export function machineLacksProject(d: Candidate, project: { path: string; checkouts?: string[] } | null | undefined): boolean {
+  return !!project && !isCloudHost(d) && projectCheckoutOn(d, project) === null;
+}
+
+export type ProjectRoute = {
+  /** The machine the session runs on: the pill moves to it before send. */
+  deviceId: string | null;
+  /** The folder on that machine. */
+  path: string;
+  /** True when the pick moved the session off the selected machine. */
+  moved: boolean;
+};
+
+/**
+ * Where a project picked from the person's list runs. The list spans every
+ * machine, but the stamp wins routing outright, so a pick must never land on
+ * a machine that cannot cd into it. The selected machine keeps the session
+ * when it can serve the project: a cloud host (it clones what it is given),
+ * a machine holding a checkout (its own path is used), or a machine that
+ * reports no folders (nothing to judge by). Otherwise the session moves to a
+ * machine holding the project: the one this window runs on first, then the
+ * usual ladder (saved default, last hand pick, online local, remotes) over the
+ * holders. When only a cloud host holds it, a cloud host takes it. With no
+ * holder anywhere it stays put. The caller shows the move in
+ * the machine pill and stamps that same machine: never a silent re-home.
+ */
+export function routeProjectPick<T extends Candidate>(
+  devices: T[],
+  project: { path: string; checkouts?: string[] },
+  opts: SelectionOpts & { selectedDeviceId: string | null },
+): ProjectRoute {
+  const stay = { deviceId: opts.selectedDeviceId, path: project.path, moved: false };
+  const selected = devices.find((d) => d.device_id === opts.selectedDeviceId);
+  if (!selected || isCloudHost(selected)) return stay;
+  const own = projectCheckoutOn(selected, project);
+  if (own !== null) return { ...stay, path: own ?? project.path };
+  const holders = devices.filter((d) => !isReservedDevice(d) && !isCloudHost(d) && projectCheckoutOn(d, project));
+  if (holders.length === 0) {
+    // Only a cloud host has it (or one could clone it): run there rather than
+    // on a machine that cannot open it.
+    const host = devices.find((d) => d.device_id === opts.lastPicked && isCloudHost(d)) ?? cloudHostOf(devices);
+    return host && devices.some((d) => isCloudHost(d) && projectCheckoutOn(d, project))
+      ? { deviceId: host.device_id, path: project.path, moved: true }
+      : stay;
+  }
+  const here = holders.find((d) => d.device_id === opts.localDeviceId);
+  const target = here?.device_id ?? defaultSessionMachineId(holders, { ...opts, ownerDeviceId: null, projectPath: project.path });
+  const device = target ? holders.find((d) => d.device_id === target) : undefined;
+  if (!device) return stay;
+  return { deviceId: device.device_id, path: projectCheckoutOn(device, project) ?? project.path, moved: true };
+}
+
+/**
+ * The folder a session keeps when the person picks machine `d` by hand: that
+ * machine's checkout of the current project, else the path as it stands (a
+ * cloud host clones the path it is given; a machine without the project is
+ * marked by machineLacksProject).
+ */
+export function projectPathOnPick(d: Candidate, project: { path: string; checkouts?: string[] }): string {
+  return (isCloudHost(d) ? null : projectCheckoutOn(d, project)) ?? project.path;
+}
+
+/**
+ * The project a new session opens on when nobody chose one: the top project
+ * of the person's list the selected machine can serve where it is, so the
+ * defaulted folder never sits on a machine without it.
+ */
+export function firstServableProject<T extends { path: string; checkouts?: string[]; suggested?: boolean }>(
+  devices: Candidate[],
+  projects: T[],
+  selectedDeviceId: string | null,
+): T | undefined {
+  return projects.find((p) => !p.suggested && !routeProjectPick(devices, p, { selectedDeviceId }).moved) ?? projects[0];
 }
 
 export type MachineSelection = { pickedDeviceId: string | null; cloudMode: boolean };
