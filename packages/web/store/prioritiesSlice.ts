@@ -126,7 +126,7 @@ export function createPrioritiesSlice(): PrioritiesSliceActions {
     movePrioritySession: asyncAction(function (this: PaintState, session: string, from: string, to: string, stepKey: string | null) {
       const a = paintedRow(this, from);
       const b = paintedRow(this, to);
-      if (a && b) paintSessionMove(this, session, a, b, stepKey, Date.now());
+      if (a && b) paintSessionMove(this, session, a, b, stepKey);
       heldWhole(a, b);
     }) as PrioritiesSliceActions["movePrioritySession"],
     prioritySessionNotThis: asyncAction(function (this: PaintState, session: string, from: string) {
