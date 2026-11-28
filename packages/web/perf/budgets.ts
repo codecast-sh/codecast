@@ -14,10 +14,11 @@
 import { deepStrictEqual } from "node:assert/strict";
 import type { Report, Workload } from "./harness";
 
+const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-push", "priorities-push-unseen"];
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "diff"]) {
+  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -196,6 +197,127 @@ await test("diff", "opening a long diff draws its first 150 rows in 2 commits an
       // scroller's height and scrollHeight and the file's offset in it.
       layoutReads: 32,
       reads: ["getBoundingClientRect x23", "scrollHeight x4", "getComputedStyle x3", "offsetHeight x2"],
+    });
+  }
+});
+
+// /priorities over a busy account (harness setupPriorities: 150 priorities in
+// four workspaces, 112 of them active and drawn, 300 linked sessions beside
+// 2,000 unrelated ones). BASELINE of the code as it stood on 2026-11-28
+// (pl-1154 wave 0): these counts are what the page costs today, recorded so
+// CI holds them while wave 1 brings them down. Every count marked "wave 1"
+// is one the plan means to tighten (each priority row re-renders on any
+// render of the page because PriorityBlock is not memoized and its models are
+// rebuilt; Group by remounts every row). Change them in the change that
+// moves them, and say why.
+const renders = (r: Report, names: string[]) => Object.fromEntries(names.map((n) => [n, Number(r.detail.rendered.find((x) => x.startsWith(`${n} x`))?.split(" x")[1] ?? 0)]));
+const ROWS = ["PrioritiesView", "PriorityBlock", "MilestoneRow", "DayStrip"];
+
+await test("priorities-load", "/priorities mounts 112 active priorities with 5 history subscriptions beside the list", async () => {
+  await setup("priorities-load");
+  for (const r of await twice()) {
+    expect(pick(r, ["commits", "storeWrites", "convexSubscribes", "convexQueries", "convexMutations", "priorities", "domNodes"])).toEqual({
+      // wave 1: the first paint, then a whole-page render each when the
+      // feeder's list answer and the history answer land in PrioritiesPage's
+      // own query state, and empty commits between.
+      commits: 6,
+      storeWrites: 0,
+      // priorities.list, priorities.timing, and priorities.history five
+      // times: the page's own (every workspace) and one per workspace from
+      // MessagesByWorkspace (useWorkspaceDays). wave 1: one history read.
+      convexSubscribes: 7, convexQueries: 0, convexMutations: 0,
+      priorities: 112,
+      // wave 1: about 100 nodes per expanded priority, nothing windowed.
+      domNodes: 11481,
+    });
+  }
+});
+
+await test("priorities-chip", "turning one workspace chip off re-renders every priority still shown", async () => {
+  await setup("priorities-chip");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
+      // The pref write (clientState.ui.priorities_view).
+      storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
+      priorities: 80, domNodes: 8366,
+      // wave 1: the 80 rows still shown re-render though none of them changed.
+      rendered: { PrioritiesView: 1, PriorityBlock: 80, MilestoneRow: 213, DayStrip: 80 },
+    });
+  }
+});
+
+await test("priorities-groupby", "switching Group by to person remounts every priority", async () => {
+  await setup("priorities-groupby");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
+      storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
+      priorities: 112, domNodes: 11513,
+      // wave 1: every block lands under a new parent and mounts afresh (a
+      // mount is not counted as a re-render here, so the rows read 0).
+      rendered: { PrioritiesView: 1, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+    });
+  }
+});
+
+await test("priorities-compact", "Compact folds every priority's milestones in one render", async () => {
+  await setup("priorities-compact");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "domMutations", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
+      storeWrites: 1, keys: ["clientState"], domMutations: 340,
+      priorities: 112, domNodes: 5482,
+      rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 0, DayStrip: 112 },
+    });
+  }
+});
+
+// A heartbeat or a streamed message, on an unrelated session or a linked one
+// whose mark it leaves alone: the store takes the row, the page renders
+// nothing (usePriorityLiveStates wakes on its signatures alone).
+for (const [workload, what] of [["priorities-heartbeat", "a heartbeat on an unrelated session"], ["priorities-heartbeat-linked", "a heartbeat on a linked session"], ["priorities-stream", "a message streaming into a linked session"]] as const) {
+  await test(workload, `${what} re-renders nothing on /priorities`, async () => {
+    await setup(workload);
+    for (const r of await twice()) {
+      expect({ ...pick(r, ["storeWrites", "commits", "domMutations", "layoutReads"]), keys: r.detail.storeKeys, rendered: r.detail.rendered }).toEqual({ storeWrites: 1, keys: ["sessions"], commits: 0, domMutations: 0, layoutReads: 0, rendered: [] });
+    }
+  });
+}
+
+await test("priorities-clock", "the page's 30 s clock re-renders every priority", async () => {
+  await setup("priorities-clock");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "domMutations"]), rendered: renders(r, ROWS) }).toEqual({
+      storeWrites: 0, domMutations: 0,
+      // wave 1: `now` is a prop of every block, so each tick renders all 112
+      // and changes nothing on screen.
+      rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 299, DayStrip: 112 },
+    });
+  }
+});
+
+await test("priorities-push", "a priorities.list push that renames one priority re-renders the page twice", async () => {
+  await setup("priorities-push");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "domMutations", "convexSubscribes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
+      storeWrites: 1, keys: ["priorities"], convexSubscribes: 0,
+      // The title's text node and its link's title attribute.
+      domMutations: 3,
+      // wave 1: once for the feeder's query state in PrioritiesPage, once for
+      // the store write; only pri-41's block has anything new.
+      rendered: { PrioritiesView: 2, PriorityBlock: 224, MilestoneRow: 598, DayStrip: 224 },
+    });
+  }
+});
+
+await test("priorities-push-unseen", "a priorities.list push that changes nothing drawn still re-renders every priority", async () => {
+  await setup("priorities-push-unseen");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "domMutations"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
+      // Only a mapped session's updated_at moved (row.sessions): the store
+      // takes it; usePriorities' signature does not wake.
+      storeWrites: 1, keys: ["priorities"], domMutations: 0,
+      // wave 1: the feeder's query state re-renders PrioritiesPage and with it
+      // every block. On Jason's account such pushes land ~15 times a minute.
+      rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 299, DayStrip: 112 },
     });
   }
 });
