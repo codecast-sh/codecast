@@ -4,7 +4,7 @@
 // as the sidebar files it) opens the session to answer, and New session (the
 // New session button's pen, filled primary) opens the composer seeded with
 // the milestone's brief.
-import { createContext, memo, useContext, useMemo, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from "react";
+import { createContext, memo, useContext, useId, useMemo, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from "react";
 import Link from "next/link";
 import { Rocket, SquarePen } from "lucide-react";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
@@ -42,6 +42,9 @@ export function StripTap({ label, card }: { label: string; card: ReactNode }) {
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [used, setUsed] = useState(false);
+  const id = useId();
+  // Closed by a press or focus elsewhere: focus stays where the person went (Radix's non-modal rule), so a phone never scrolls back to the strip.
+  const outside = useRef(false);
   return (
     <>
       <button
@@ -51,6 +54,7 @@ export function StripTap({ label, card }: { label: string; card: ReactNode }) {
         aria-label={label}
         aria-haspopup="dialog"
         aria-expanded={open}
+        aria-controls={id}
         data-state={open ? "open" : "closed"}
         onClick={() => { setUsed(true); setOpen((o) => !o); }}
         className="absolute inset-x-0 top-1/2 z-10 hidden h-full min-h-11 -translate-y-1/2 rounded-control [@media(pointer:coarse)]:block"
@@ -59,14 +63,22 @@ export function StripTap({ label, card }: { label: string; card: ReactNode }) {
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverAnchor virtualRef={button as RefObject<HTMLButtonElement>} />
           <PopoverContent
+            id={id}
             side="bottom"
             align="end"
             collisionPadding={8}
             className="w-auto max-w-[calc(100vw-16px)] p-0"
             data-strip-card
-            // A press on the button itself is its own toggle, not a press outside.
-            onInteractOutside={(e) => { if (button.current?.contains(e.target as Node)) e.preventDefault(); }}
-            onCloseAutoFocus={(e) => { e.preventDefault(); button.current?.focus(); }}
+            onInteractOutside={(e) => {
+              // A press on the button itself is its own toggle, not a press outside.
+              if (button.current?.contains(e.target as Node)) e.preventDefault();
+              else outside.current = true;
+            }}
+            onCloseAutoFocus={(e) => {
+              e.preventDefault();
+              if (!outside.current) button.current?.focus({ preventScroll: true });
+              outside.current = false;
+            }}
           >
             {card}
           </PopoverContent>

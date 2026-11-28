@@ -120,6 +120,22 @@ test("on a touch screen a priority's strip is one 44px tap target over its bars,
     expect(rows.map((r) => r.getAttribute("data-strip-day"))).toEqual(days);
     expect(rows[9].textContent).toContain("4 messages");
     expect(rows[8].textContent).toContain("0 messages");
+    expect(tap.getAttribute("aria-controls")).toBe(document.querySelector("[data-strip-card]")!.id);
+    // Escape hands focus back to the strip without scrolling to it; a press outside leaves focus where the person went.
+    const focused: unknown[] = [];
+    const realFocus = tap.focus.bind(tap);
+    tap.focus = (o?: FocusOptions) => { focused.push(o); realFocus(o); };
+    await act(async () => { document.dispatchEvent(new (window as any).KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    // Radix hands focus back a task after the card unmounts.
+    await page.waitFor(() => focused.length > 0, 2000);
+    expect(focused).toEqual([{ preventScroll: true }]);
+    await act(async () => { tap.click(); });
+    await page.waitFor(() => !!document.querySelector("[data-strip-card]"), 2000);
+    const Pointer = (window as any).PointerEvent ?? (window as any).MouseEvent;
+    await act(async () => { document.body.dispatchEvent(new Pointer("pointerdown", { bubbles: true })); });
+    await page.waitFor(() => !document.querySelector("[data-strip-card]"), 2000);
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(focused).toHaveLength(1);
     // A mouse still opens each day on its own.
     const bars = [...strip.querySelectorAll("[data-day]")];
     expect(bars).toHaveLength(days.length);
