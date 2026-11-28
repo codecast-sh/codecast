@@ -197,6 +197,7 @@ export default defineConfig(({ mode, command }) => ({
   server: {
     port: 3000,
     host: true,
+    headers: { "Document-Policy": "js-profiling" }, // TEMP-PROFILE
     allowedHosts: ["local.codecast.sh", "local.1.codecast.sh", "local.2.codecast.sh", "local.3.codecast.sh"],
     // Tests run under bun, never through vite — but a single stray HTTP fetch
     // of a test file (an agent probing the dev server) makes it a permanent
