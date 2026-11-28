@@ -1,7 +1,7 @@
 // The phone's Priorities list, the twin of web's /priorities: every priority
 // the viewer can read, in every workspace they hold, in sections per
 // workspace and person (web's lib/prioritySections, laid out as rows by
-// lib/prioritiesList sectionItems), under one row of chips, Group by and
+// web lib/prioritySections sectionItems), under one row of chips, Group by and
 // Compact (components/priorities/PrioritiesToolbar). Each priority has its
 // title, its ⋯ and ten days of typing, then its open critical milestones,
 // each carrying its state as a session mark (needs you and New session are
@@ -26,14 +26,13 @@ import { useActiveWorkspaceKey } from '@codecast/web/hooks/useWorkspaceCollectio
 import { linkedPrRefs, linkedSessionIds, usePriorityLiveStates, usePriorityLookups, type LinkLookups } from '@codecast/web/hooks/usePriorityModels';
 import { LIST_DAYS, buildModels, lastDays, localDayKey, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { nextPassLabel, pastBadge } from '@codecast/web/lib/priorities';
-import { buildSections, pageControls, visibleCount } from '@codecast/web/lib/prioritySections';
+import { buildSections, itemRows, pageControls, sectionItems, visibleCount, type SectionItem } from '@codecast/web/lib/prioritySections';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { usePriorityList, usePrioritiesView } from '@/hooks/usePriorityList';
 import { ObjectMissing, objectStyles } from '@/components/objects/ObjectParts';
 import { DayStrip, Milestones, More, PendingMark, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
 import { OwnerFace, PrioritiesToolbar, WorkspaceMark } from '@/components/priorities/PrioritiesToolbar';
 import { Legend } from '@/components/priorities/Legend';
-import { itemRows, sectionItems, type ListItem } from '@/lib/prioritiesList';
 import { showActionSheet } from '@/lib/popups';
 
 const api = _api as any;
@@ -123,14 +122,16 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
     if (!next.delete(key)) next.add(key);
     return next;
   });
-  const item = (i: ListItem, index: number) => {
-    if (i.kind === 'priority') return block(i.row, i.face);
+  // Workspace grouping puts the owner's face after each rank, folded rows' too.
+  const foldFace = sections.groupBy === 'workspace';
+  const item = (i: SectionItem, index: number) => {
+    if (i.kind === 'row') return block(i.row, !!i.face);
     if (i.kind === 'heading') return <ListHeading key={`h:${i.key}`} item={i} first={index === 0} />;
     const open = openFolds.has(i.key);
     return (
       <Fragment key={`f:${i.key}`}>
         <PastFold item={i} open={open} onToggle={() => toggleFold(i.key)} />
-        {open && i.rows.map((r) => block(r, i.face))}
+        {open && i.rows.map((r) => block(r, foldFace))}
       </Fragment>
     );
   };
@@ -144,19 +145,20 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
 }
 
 /** A heading: its mark centred in the rank column, its name at the titles' edge; a top one is a section's own. */
-function ListHeading({ item, first }: { item: Extract<ListItem, { kind: 'heading' }>; first: boolean }) {
+function ListHeading({ item, first }: { item: Extract<SectionItem, { kind: 'heading' }>; first: boolean }) {
+  const top = item.level === 'section';
   const mark = item.mark == null ? null : 'workspace' in item.mark ? <WorkspaceMark workspace={item.mark.workspace} /> : <OwnerFace row={item.mark.face} size={16} />;
   return (
-    <RNView style={[styles.heading, item.top ? styles.topHeading : styles.groupHeading, item.top && !first && styles.sectionGap]} testID={`priorities-heading-${item.key}`}>
+    <RNView style={[styles.heading, top ? styles.topHeading : styles.groupHeading, top && !first && styles.sectionGap]} testID={`priorities-heading-${item.key}`}>
       <RNView style={styles.headingMark}>{mark}</RNView>
-      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1} style={[item.top ? styles.topName : styles.label, styles.headingName]}>{item.top ? item.name : item.name.toUpperCase()}</RNText>
+      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1} style={[top ? styles.topName : styles.label, styles.headingName]}>{top ? item.name : item.name.toUpperCase()}</RNText>
       {item.count != null && <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.label, { fontWeight: '400' }]}>{item.count}</RNText>}
     </RNView>
   );
 }
 
 /** "Done and set aside n": a group's last row, starting at the titles' edge. */
-function PastFold({ item, open, onToggle }: { item: Extract<ListItem, { kind: 'fold' }>; open: boolean; onToggle: () => void }) {
+function PastFold({ item, open, onToggle }: { item: Extract<SectionItem, { kind: 'past' }>; open: boolean; onToggle: () => void }) {
   const Theme = useTheme();
   return (
     <TouchableOpacity onPress={onToggle} style={styles.pastHead} accessibilityRole="button" accessibilityState={{ expanded: open }} testID={`priorities-past-${item.key}`}>

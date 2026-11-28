@@ -239,64 +239,6 @@ export function sessionTargets(row: PriorityRow, own: readonly PriorityRow[], st
   ];
 }
 
-// ── The list's sections ─────────────────────────────────────────────────
-
-/** A heading's mark: a workspace's icon, or a person's face (their first row carries it). */
-export type HeadingMark = { workspace: string } | { face: Pick<PriorityRow, 'owner' | 'owner_image' | 'mine'> } | null;
-
-/**
- * What the list draws, top to bottom. A `top` heading is a section's own (a
- * workspace, or a person grouped first); otherwise it labels a group inside
- * one. `face` puts the owner's face after the rank (Workspace grouping). A
- * fold is a group's last row, its done and set-aside priorities folded.
- */
-export type ListItem =
-  | { kind: 'heading'; key: string; top: boolean; mark: HeadingMark; name: string; count?: number }
-  | { kind: 'priority'; key: string; row: PriorityRow; face: boolean }
-  | { kind: 'fold'; key: string; rows: PriorityRow[]; face: boolean };
-
-/**
- * Web's PrioritySections as rows: `headings` (more than one workspace shown)
- * gives each workspace its heading, `people` (a teammate is on the page)
- * labels each person inside one.
- */
-export function sectionItems(sections: Sections, { headings, people }: { headings: boolean; people: boolean }): ListItem[] {
-  const out: ListItem[] = [];
-  const group = (key: string, active: readonly PriorityRow[], past: PriorityRow[], face = false) => {
-    for (const row of active) out.push({ kind: 'priority', key: row.short_id, row, face });
-    if (past.length) out.push({ kind: 'fold', key: `${key}/past`, rows: past, face });
-  };
-  const faceOf = (rows: readonly PriorityRow[]): HeadingMark => (rows[0] ? { face: rows[0] } : null);
-  if (sections.groupBy === 'workspace') {
-    for (const s of sections.sections) {
-      if (headings) out.push({ kind: 'heading', key: s.key, top: true, mark: { workspace: s.key }, name: s.name, count: s.active.length });
-      group(s.key, s.active.map((x) => x.row), s.past, true);
-    }
-  } else if (sections.groupBy === 'person_workspace') {
-    for (const p of sections.sections) {
-      const first = p.workspaces.flatMap((w) => [...w.active, ...w.past]);
-      out.push({ kind: 'heading', key: p.user_id, top: true, mark: faceOf(first), name: p.mine ? 'You' : p.owner, count: p.workspaces.reduce((n, w) => n + w.active.length, 0) });
-      for (const w of p.workspaces) {
-        out.push({ kind: 'heading', key: `${p.user_id}/${w.key}`, top: false, mark: { workspace: w.key }, name: w.name });
-        group(`${p.user_id}/${w.key}`, w.active, w.past);
-      }
-    }
-  } else {
-    for (const s of sections.sections) {
-      if (headings) out.push({ kind: 'heading', key: s.key, top: true, mark: { workspace: s.key }, name: s.name, count: s.people.reduce((n, p) => n + p.active.length, 0) });
-      for (const p of s.people) {
-        if (people) out.push({ kind: 'heading', key: `${s.key}/${p.user_id}`, top: false, mark: faceOf([...p.active, ...p.past]), name: p.mine ? 'You' : p.owner });
-        group(`${s.key}/${p.user_id}`, p.active, p.past);
-      }
-    }
-  }
-  return out;
-}
-
-/** Every priority the list draws, open or folded: their models share one scale. */
-export const itemRows = (items: readonly ListItem[]): PriorityRow[] =>
-  items.flatMap((i) => (i.kind === 'priority' ? [i.row] : i.kind === 'fold' ? i.rows : []));
-
 /** A workspace chip's press: turn it off, or back on. */
 export const toggleHidden = (hidden: readonly string[], key: string): string[] =>
   hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key];

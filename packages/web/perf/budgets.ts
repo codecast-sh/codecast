@@ -208,10 +208,11 @@ await test("diff", "opening a long diff draws its first 150 rows in 2 commits an
 // prop it takes keeps its identity while its row has nothing new to draw
 // (usePriorityModels useRowModels, shared drag parts, `now` and the link
 // lookups read only by an opened milestone), and the list's feeder renders
-// apart from the page. Counts still marked "wave 1" are the plan's to
-// tighten (Group by remounts every row). Change them in the change that
-// moves them, and say why.
+// apart from the page; the sections are one flat keyed list, so Group by
+// moves rows. Counts still marked "wave 1" are the plan's to tighten. Change
+// them in the change that moves them, and say why.
 const renders = (r: Report, names: string[]) => Object.fromEntries(names.map((n) => [n, Number(r.detail.rendered.find((x) => x.startsWith(`${n} x`))?.split(" x")[1] ?? 0)]));
+const mounts = (r: Report, names: string[]) => Object.fromEntries(names.map((n) => [n, Number(r.detail.mounted?.find((x) => x.startsWith(`${n} x`))?.split(" x")[1] ?? 0)]));
 const ROWS = ["PrioritiesView", "PriorityBlock", "MilestoneRow", "DayStrip"];
 
 await test("priorities-load", "/priorities mounts 112 active priorities with 5 history subscriptions beside the list", async () => {
@@ -231,7 +232,8 @@ await test("priorities-load", "/priorities mounts 112 active priorities with 5 h
       convexSubscribes: 7, convexQueries: 0, convexMutations: 0,
       priorities: 112,
       // wave 1: about 100 nodes per expanded priority, nothing windowed.
-      domNodes: 11481,
+      // One flat list (was 11,481: a section, a group and a list per group).
+      domNodes: 11454,
     });
   }
 });
@@ -242,7 +244,7 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
     expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
       // The pref write (clientState.ui.priorities_view).
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
-      priorities: 80, domNodes: 8366,
+      priorities: 80, domNodes: 8348,
       // The 80 rows still shown keep every prop (was 80 renders: the link
       // lookups changed whenever the set of shown sessions did).
       rendered: { PrioritiesView: 1, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
@@ -250,15 +252,17 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
   }
 });
 
-await test("priorities-groupby", "switching Group by to person remounts every priority", async () => {
+await test("priorities-groupby", "switching Group by to person moves every priority without mounting or re-rendering one", async () => {
   await setup("priorities-groupby");
   for (const r of await twice()) {
-    expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
+    expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
-      priorities: 112, domNodes: 11513,
-      // wave 1: every block lands under a new parent and mounts afresh (a
-      // mount is not counted as a re-render here, so the rows read 0).
+      priorities: 112, domNodes: 11485,
+      // The sections are one flat keyed list (PrioritySections), so each
+      // block keeps its identity and only moves; only headings mount (was
+      // 112 PriorityBlock, 299 MilestoneRow and 112 DayStrip mounts).
       rendered: { PrioritiesView: 1, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
     });
   }
 });
@@ -268,7 +272,7 @@ await test("priorities-compact", "Compact folds every priority's milestones in o
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "domMutations", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
       storeWrites: 1, keys: ["clientState"], domMutations: 340,
-      priorities: 112, domNodes: 5482,
+      priorities: 112, domNodes: 5455,
       rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 0, DayStrip: 112 },
     });
   }
