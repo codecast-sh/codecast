@@ -6,11 +6,12 @@ import { OptionPreview } from "../../tools/AskUserQuestionToolView";
 import { buildPollPayload, pollCardAnswers, pollClosedLabel, pollKeyForOption, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION, type PollQuestion, type PollSelection, type PollSelections } from "../../../lib/pollPayload";
 import { ModernAnsweredRow, ModernAskCard } from "../ModernAsk";
 import type { ToolCall, ToolResult } from "../types";
-import { sentByCall } from "../../../lib/modernAskSent";
+import { draftByCall, sentByCall } from "../../../lib/modernAskSent";
 
 // An agent's AskUserQuestion in the Modern style (interactiveBlocks branches
 // here). Open, it is the loud card: the question, the options as Buttons (the
-// one Claude marks "(Recommended)" primary, the rest outline), a field for an
+// one Claude marks "(Recommended)" primary, the rest outline; a picked one
+// keeps its fill or gains one, with a check), a field for an
 // answer in the person's own words, a Submit when the answers are picked
 // first and sent together. Answered or closed, each question folds to one row
 // with the choice at its right. The wire format is lib/pollPayload's, the
@@ -30,7 +31,10 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
   parsedInput: AskInput;
   deadline?: Deadline;
 }) {
-  const [selections, setSelections] = useState<PollSelections>(() => sentByCall.get(tool.id) ?? {});
+  const [selections, setSelectionsState] = useState<PollSelections>(() => sentByCall.get(tool.id) ?? draftByCall.get(tool.id) ?? {});
+  // Picks before Submit are kept per call too, so a card drawn again shows them.
+  const setSelections = (next: (prev: PollSelections) => PollSelections) =>
+    setSelectionsState((prev) => { const sels = next(prev); draftByCall.set(tool.id, sels); return sels; });
   const [sent, setSent] = useState(() => sentByCall.has(tool.id));
   const [texts, setTexts] = useState<Record<number, string>>({});
 
@@ -47,7 +51,8 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
 
   const send = (sels: PollSelections, payload = buildPollPayload(questions, sels)) => {
     sentByCall.set(tool.id, sels);
-    setSelections(sels);
+    draftByCall.delete(tool.id);
+    setSelectionsState(sels);
     setSent(true);
     onSendMessage!(payload);
   };
@@ -123,7 +128,7 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
                   <Button
                     type="button"
                     size="md"
-                    variant={on ? "secondary" : recommended ? "primary" : "outline"}
+                    variant={recommended ? "primary" : on ? "secondary" : "outline"}
                     aria-pressed={needsSubmit ? on : undefined}
                     disabled={!interactive}
                     onClick={() => pick(qi, { key, label: clean(opt.label) })}
