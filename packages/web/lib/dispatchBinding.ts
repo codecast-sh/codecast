@@ -145,6 +145,20 @@ const CALLER_REPORTED_ACTIONS = new Set([
   "liveSendOps",
 ]);
 
+// A model or effort pick (lib/modelSwitch commitModelChange: convCommand
+// reconfigureSession / switchSessionAgent carrying only model and effort).
+// Its caller takes the pick back and names the refused model with the next
+// step; "Reconfigure session didn't go through" would say it a second time,
+// in the server's terms.
+function isModelPickCommand(action: string, args: unknown): boolean {
+  if (action !== "convCommand" || !Array.isArray(args)) return false;
+  const [, command, sel] = args as [unknown, unknown, unknown];
+  if (command !== "reconfigureSession" && command !== "switchSessionAgent") return false;
+  if (typeof sel !== "object" || sel === null) return false;
+  const keys = Object.keys(sel);
+  return keys.length > 0 && keys.every((k) => k === "model" || k === "effort");
+}
+
 // The quote record's writes (store saveQuoteDrafts / removeQuoteDrafts). The
 // composer's batch is the person's state and works the same without them, so
 // a refusal (a backend from before quoteDrafts, a conversation since lost) is
@@ -237,7 +251,7 @@ export function applyDispatchFailure(action: string, error: unknown, args?: unkn
   // A permanent rejection is dropped from the outbox (no re-drive will
   // land it), so it's the user's only chance to hear their action didn't
   // take: record it for the platform's feedback surface to render.
-  if (isPermanentDispatchError(error) && !CALLER_REPORTED_ACTIONS.has(action)) {
+  if (isPermanentDispatchError(error) && !CALLER_REPORTED_ACTIONS.has(action) && !isModelPickCommand(action, args)) {
     // An org edit the rail rejected for good has no echo coming: stop
     // replaying its intent, put the draft back, and say so. Only here: a
     // transient exhaustion (a backend timeout) leaves the parked outbox

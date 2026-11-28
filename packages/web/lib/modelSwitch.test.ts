@@ -124,6 +124,6 @@ describe("model changes for other agents", () => {
     const notes: string[] = [];
     await commitModelChange({ conversationId: convId, agentType: "codex", current: { model: "gpt-5.6-sol", effort: "high" }, sel: { model: "gpt-6-astra" }, blank: false, notify: message => notes.push(message) });
     expect(useInboxStore.getState().sessions[convId].model).toBe("gpt-5.6-sol");
-    expect(notes).toEqual(["Switch rejected"]);
+    expect(notes).toEqual(["Couldn't switch to GPT-6 Astra: Switch rejected. Pick another model."]);
   });
 });

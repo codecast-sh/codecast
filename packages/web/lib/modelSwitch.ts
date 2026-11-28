@@ -2,12 +2,14 @@ import {
   AGENT_MODEL_CONFIG,
   cloudAgentProviderOfConversation,
   findModelOption,
+  humanizeConvexError,
   modelAgentKey,
   modelFitsAgent,
   modelOptionKey,
 } from "@codecast/shared/contracts";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
 import { DispatchNotWiredError } from "../store/mutativeMiddleware";
+import { dispatchRefusalReason } from "./dispatchRefusal";
 // The engine, not web's undoStack, whose load installs sonner as the notifier (the phone reaches this file).
 import { withoutUndo } from "@platform/engine";
 
@@ -115,6 +117,27 @@ export async function commitModelChange(opts: {
     // with the server the moment it lands. Keep the choice; stay quiet.
     if (err instanceof DispatchNotWiredError && err.parked) return;
     withoutUndo(() => store.setConversationModel(conversationId, prev));
-    notify(err instanceof Error ? err.message : "Failed to switch model");
+    notify(modelRefusalNotice(agentType, sel, err));
   }
+}
+
+/**
+ * What a refused pick says: which choice didn't take, the server's reason
+ * without its request id, stack or command name, and what to do instead. The
+ * dispatch failure toast stays quiet for these (dispatchBinding
+ * isModelPickCommand), so this is the one report.
+ */
+export function modelRefusalNotice(
+  agentType: string | undefined,
+  sel: { model?: string; effort?: string },
+  err: unknown,
+): string {
+  const raw = humanizeConvexError(err, "");
+  const reason = raw ? dispatchRefusalReason(raw, "") : "";
+  const why = reason ? `: ${reason.replace(/\.$/, "")}.` : ".";
+  if (sel.model !== undefined) {
+    const label = findModelOption(agentType, sel.model)?.label ?? sel.model;
+    return `Couldn't switch to ${label}${why} Pick another model.`;
+  }
+  return `Couldn't change effort${why} Pick another level.`;
 }

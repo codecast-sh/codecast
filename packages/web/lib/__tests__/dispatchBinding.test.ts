@@ -166,6 +166,19 @@ describe("one friendly message per refused write", () => {
     }
   });
 
+  it("leaves a model or effort pick to its caller, and still reports the other session reconfigures", () => {
+    const err = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      applyDispatchFailure("convCommand", new Error(RAW_REFUSAL), [ID, "reconfigureSession", { model: "opus", effort: "high" }]);
+      applyDispatchFailure("convCommand", new Error(RAW_REFUSAL), [ID, "switchSessionAgent", { effort: "low" }]);
+      expect(store().lastDispatchFailure).toBeNull();
+      applyDispatchFailure("convCommand", new Error(RAW_REFUSAL), [ID, "reconfigureSession", { agent_type: "codex" }]);
+      expect(store().lastDispatchFailure).toMatchObject({ action: "convCommand" });
+    } finally {
+      err.mockRestore();
+    }
+  });
+
   it("an unreported error toasts its reason, never the raw server text", () => {
     const shown = spyOn(toast, "error").mockImplementation(() => "" as any);
     try {
