@@ -47,6 +47,7 @@ const WORKLOAD: Record<string, string> = {
   "priorities chip toggle": "priorities-chip",
   "priorities group by switch": "priorities-groupby",
   "priorities compact toggle": "priorities-compact",
+  "priorities compact off": "priorities-compact-off",
   "priorities heartbeat on an unrelated session": "priorities-heartbeat",
   "priorities heartbeat on a linked session": "priorities-heartbeat-linked",
   "priorities clock tick": "priorities-clock",

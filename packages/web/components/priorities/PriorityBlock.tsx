@@ -79,6 +79,11 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
   // The row's own correction, when no milestone line carries it.
   const pending = row.correction_pending && !model.milestones.some((m) => m.correctionPending);
   const [renaming, setRenaming] = useState(false);
+  // Milestones stay mounted once drawn and are hidden while compact: Compact off then shows them without building every
+  // row again (Milestones is memoized, so the press re-renders none of them). A display:none subtree adds nothing to the
+  // row's height, so the size content-visibility remembers for a compact row is its head's.
+  const [drawn, setDrawn] = useState(!compact);
+  if (!compact && !drawn) setDrawn(true);
   return (
     <li
       data-priority={row.short_id}
@@ -119,8 +124,8 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
         </span>
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} />
       </div>
-      {!compact && (
-        <div className={wide ? "ml-[28px] mt-1" : "ml-[24px] mt-1"}>
+      {drawn && (
+        <div data-milestones-wrap hidden={compact || undefined} className={wide ? "ml-[28px] mt-1" : "ml-[24px] mt-1"}>
           <Milestones model={model} layout={layout} dim={dim} />
         </div>
       )}

@@ -195,22 +195,30 @@ const oneLine = (root: Element) => [...root.querySelectorAll("[data-priority-tit
 test("Compact folds every priority to one line, in every grouping", async () => {
   const page = await mount(view({ rows: ROWS }));
   const c = page.container;
+  // Compact hides drawn milestones and keeps them mounted (PriorityBlock), so off shows the same elements again.
+  const shown = () => [...c.querySelectorAll("li[data-milestone]")].filter((li) => !li.closest("[hidden]"));
   try {
-    expect(c.querySelectorAll("li[data-milestone]").length).toBeGreaterThan(0);
+    const first = shown()[0];
+    expect(first).toBeDefined();
     await press(c.querySelector("[data-compact-toggle]")!);
     expect(c.querySelector("[data-compact-toggle]")!.getAttribute("aria-pressed")).toBe("true");
     expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ compact: true });
-    expect(c.querySelectorAll("li[data-milestone]")).toHaveLength(0);
+    expect(shown()).toHaveLength(0);
     expect(order(c)).toHaveLength(7);
     // One line per title at every width and pointer: truncated, never wrapping to two.
     expect(oneLine(c)).toBe(true);
     for (const g of ["workspace", "person_workspace"]) {
       setView({ compact: true, group_by: g });
       await act(async () => {});
-      expect(c.querySelectorAll("li[data-milestone]")).toHaveLength(0);
+      expect(shown()).toHaveLength(0);
       expect(order(c)).toHaveLength(7);
       expect(oneLine(c)).toBe(true);
     }
+    setView({ compact: false });
+    await act(async () => {});
+    expect(shown()).toContain(first);
+    setView({ compact: true });
+    await act(async () => {});
   } finally {
     await page.unmount();
   }
