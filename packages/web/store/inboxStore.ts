@@ -2163,7 +2163,7 @@ export type ClientUI = HuddleClientUI & {
   // lingers in server docs; nothing may ever read it (resolveShowOld).
   inbox_show_old?: boolean;
   // /priorities' view (PrioritiesToolbar): workspaces off (a list: one joined later starts on), grouping, Compact. Stamped.
-  priorities_view?: { hidden?: string[]; group_by?: string; compact?: boolean };
+  priorities_view?: { hidden?: string[]; group_by?: string; compact?: boolean; collapsed?: string[] };
   // When the user last said "Not now" to the "clear out your working set"
   // prompt. Stamped LWW: a snooze on one device silences the prompt on every
   // device for its window (STALE_PROMPT_SNOOZE_MS in GlobalSessionPanel).
