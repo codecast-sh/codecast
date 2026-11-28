@@ -281,7 +281,8 @@ await test("priorities-groupby", "switching Group by to person moves every prior
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
-      priorities: 112, domNodes: 11557,
+      // +1: the picker's off-default dot (PrioritiesToolbar).
+      priorities: 112, domNodes: 11558,
       // The sections are one flat keyed list (PrioritySections), so each
       // block keeps its identity and only moves; only headings mount (was
       // 112 PriorityBlock, 299 MilestoneRow and 112 DayStrip mounts).
@@ -390,7 +391,8 @@ await test("priorities-sort", "a sort change moves every priority without mounti
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
-      priorities: 112, domNodes: 11526,
+      // +1: the picker's off-default dot (PrioritiesToolbar).
+      priorities: 112, domNodes: 11527,
       // Only the viewer's 48 active rows render: their rank stops being a
       // drag handle (drag needs rank order). Their milestones are memoized
       // and keep (was 128 MilestoneRow renders, 14.6 ms of React).
