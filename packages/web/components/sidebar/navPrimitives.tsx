@@ -44,6 +44,8 @@ export type SectionRowSpec = {
   control?: React.ReactNode;
   /** A suggestion rather than a live object — rendered quieter until hover. */
   dim?: boolean;
+  /** A real address: the row is a link to it (open in a new tab, copy), and `onSelect` runs after the click. */
+  href?: string;
   /** Hover text when it should say more than the name ("Message Sam"). */
   title?: string;
   /** Hover actions, in order. Each is its own small button. */
@@ -65,6 +67,24 @@ export function SectionRow({ row, className }: { row: SectionRowSpec; className?
           : "text-sol-text-muted hover:bg-sol-bg-highlight/40"
       } ${row.dim ? "opacity-60 hover:opacity-100 modern:opacity-100" : ""} ${className ?? ""}`}
     >
+      {row.href ? (
+        <Link
+          href={row.href}
+          onClick={(e) => {
+            // A split stage makes the destination ambiguous — offer the picker; modified clicks keep their browser meaning.
+            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && requestStagePlacement(row.href!, row.name)) { e.preventDefault(); return; }
+            row.onSelect();
+          }}
+          data-nav-subrow
+          className="flex items-center gap-1.5 pl-2 pr-1.5 py-1 hover:text-sol-text transition-colors flex-1 min-w-0 text-left"
+          title={row.title ?? row.name}
+          aria-current={row.active ? "page" : undefined}
+          draggable={false}
+        >
+          {row.icon}
+          <span className={`truncate text-[13px] min-w-0 ${row.active ? "text-sol-text" : ""}`}>{row.name}</span>
+        </Link>
+      ) : (
       <button
         onClick={() => {
           // A split stage makes the destination ambiguous — offer the picker
@@ -80,6 +100,7 @@ export function SectionRow({ row, className }: { row: SectionRowSpec; className?
         {row.icon}
         <span className={`truncate text-[13px] min-w-0 ${row.active ? "text-sol-text" : ""}`}>{row.name}</span>
       </button>
+      )}
       {/* A control is the point of the row it sits on, so it survives the
           hover swap below and shares the width with the actions. */}
       {row.control && <span className="flex flex-shrink-0">{row.control}</span>}
