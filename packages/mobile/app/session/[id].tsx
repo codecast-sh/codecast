@@ -36,7 +36,8 @@ import { teamVisibilityFor } from '@codecast/web/lib/teamVisibility';
 import { extractSessionImages, mergeSessionImages, type SessionImageEntry } from '@codecast/web/lib/sessionImages';
 import { isResentCopyOfSentMessage } from '@codecast/web/lib/staleDraft';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { pollCardAnswers, pollClosedLabel, typedPollAnswerTexts, pollDeadline, POLL_TIMED_OUT } from '@codecast/web/lib/pollPayload';
+import { buildPollPayload, pollCardAnswers, pollClosedLabel, pollKeyForOption, typedPollAnswerTexts, pollDeadline, POLL_TIMED_OUT, type PollSelections } from '@codecast/web/lib/pollPayload';
+import { pollAllAnswered, pollNeedsSubmit, tapPollOption } from '@/lib/askPoll';
 import { useComposerField, nativeComposerText } from '@/lib/composerField';
 import { ImageGallery } from '@/components/ImageGallery';
 import { isTrustedImageSrc } from '@/lib/convex';
@@ -479,13 +480,13 @@ function TaskToolBlock({ tool, result, childConversationId }: { tool: ToolCall; 
   );
 }
 
-// Remembers, per tool-call id, the option the user tapped — so the pill stays
+// Remembers, per tool-call id, the answers the user sent — so the pills stay
 // selected (and locked) across re-renders/remounts before the agent's answer
 // echoes back. Mirrors web's _askUserSentState.
-const _askUserSentState = new Map<string, string>();
+const _askUserSentState = new Map<string, PollSelections>();
 
 type AskUserQuestionProps = { tool: ToolCall; result?: ToolResult; conversationId?: string };
-type AskUserQuestionInput = { questions?: Array<{ question: string; header?: string; detail?: string; options: Array<{ label: string; description?: string; preview?: string }>; multiSelect?: boolean; isConfirmation?: boolean }>; answers?: Record<string, string>; deniesAt?: number };
+type AskUserQuestionInput = { questions?: Array<{ question: string; header?: string; detail?: string; options: Array<{ label: string; description?: string; preview?: string }>; multiSelect?: boolean; multi_select?: boolean; isConfirmation?: boolean }>; answers?: Record<string, string>; deniesAt?: number };
 
 function AskUserQuestionBlock(props: AskUserQuestionProps) {
   let parsedInput: AskUserQuestionInput = {};
@@ -504,45 +505,57 @@ function TimedAskUserQuestion({ deniesAt, ...props }: AskUserQuestionProps & { p
 function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadline }: AskUserQuestionProps & { parsedInput: AskUserQuestionInput; deadline?: ReturnType<typeof pollDeadline> }) {
   const Theme = useTheme();
 
-  const [sentLabel, setSentLabel] = useState<string | undefined>(() => _askUserSentState.get(tool.id));
+  const [selections, setSelections] = useState<PollSelections>(() => _askUserSentState.get(tool.id) ?? {});
+  const [sent, setSent] = useState(() => _askUserSentState.has(tool.id));
 
-  const questions = parsedInput.questions || [];
+  const questions = (parsedInput.questions || []).map(q => ({ ...q, multiSelect: q.multiSelect ?? q.multi_select }));
   if (questions.length === 0) return null;
 
   const answers = pollCardAnswers(questions, parsedInput.answers, result);
 
   // Interactive while the agent is still waiting: no answer yet, a live
-  // conversation to send into, and the user hasn't already tapped. Confirmation
-  // questions map to Enter/Escape; everything else to the 1-based option index
-  // (matches web's poll-key contract that drives the live /poll picker).
+  // conversation to send into, and the user hasn't already sent. Several
+  // questions or a multiSelect one collect picks and send from Submit
+  // (lib/askPoll); a lone single-select question answers on the tap.
   const isConfirmation = questions[0]?.isConfirmation;
   const expired = !!deadline?.expired;
-  const isInteractive = !result && !!conversationId && sentLabel === undefined && !expired;
+  const isInteractive = !result && !!conversationId && !sent && !expired;
   const closedLabel = expired ? POLL_TIMED_OUT : pollClosedLabel(result, answers);
+  const needsSubmit = pollNeedsSubmit(questions);
+  const answeredCount = questions.filter((_, i) => (selections[i]?.length ?? 0) > 0).length;
+  const allAnswered = pollAllAnswered(questions, selections);
 
-  const handlePick = (j: number, cleanLabel: string) => {
+  // Local-first: add the optimistic poll message, then dispatch it through the
+  // outbox with that clientId (same two-step the composer uses). This drives
+  // the live /poll picker on the daemon to advance the blocked agent.
+  const send = (sels: PollSelections, content: string) => {
     if (!conversationId) return;
-    const pollKey = isConfirmation ? (j === 0 ? 'Enter' : 'Escape') : String(j + 1);
-    _askUserSentState.set(tool.id, cleanLabel);
-    setSentLabel(cleanLabel);
+    _askUserSentState.set(tool.id, sels);
+    setSelections(sels);
+    setSent(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    // Local-first: add the optimistic poll message, then dispatch it through the
-    // outbox with that clientId (same two-step the composer uses). This drives
-    // the live /poll picker on the daemon to advance the blocked agent.
-    const content = JSON.stringify({ __cc_poll: true, keys: [pollKey], display: cleanLabel });
     const store = useInboxStore.getState();
     const clientId = store.addOptimisticMessage(conversationId, content);
     store.sendMessageWhenReady(conversationId, content, undefined, clientId);
+  };
+
+  const handlePick = (i: number, j: number) => {
+    const next = tapPollOption(questions, selections, i, j);
+    if (next.send) send(next.sels, next.send);
+    else setSelections(next.sels);
   };
 
   return (
     <RNView style={styles.askQuestionBlock}>
       {questions.map((q, i) => {
         const answer = answers[q.question];
+        // A multiSelect answer arrives as the chosen labels joined with ", ".
+        const answerParts = answer === undefined ? [] : q.multiSelect ? answer.split(', ') : [answer];
         const hasDescriptions = q.options.some(o => o.description) || q.options.some(o => o.preview);
-        const isCustom = answer !== undefined && !q.options.some(
-          o => o.label === answer || o.label.replace(' (Recommended)', '') === answer
-        );
+        const isCustom = answer !== undefined && !answerParts.every(p => q.options.some(
+          o => o.label === p || o.label.replace(' (Recommended)', '') === p
+        ));
+        const sels = selections[i] ?? [];
         return (
           <RNView key={i} style={styles.questionItem}>
             {q.header && (
@@ -550,12 +563,18 @@ function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadli
                 <RNText style={styles.questionHeaderText}>{q.header}</RNText>
               </RNView>
             )}
-            <RNText style={styles.questionText}>{q.question}</RNText>
+            <RNText style={styles.questionText}>
+              {q.question}
+              {q.multiSelect && isInteractive && <RNText style={styles.questionMultiHint}>  Select all that apply</RNText>}
+            </RNText>
             {!!q.detail && <RNText style={styles.optionDescription}>{q.detail}</RNText>}
             <RNView style={[styles.optionsRow, hasDescriptions && styles.optionsColumn]}>
               {q.options.map((opt, j) => {
                 const cleanLabel = opt.label.replace(' (Recommended)', '');
-                const isSelected = (answer !== undefined && (opt.label === answer || cleanLabel === answer)) || sentLabel === cleanLabel;
+                const picked = sels.some(s => s.key === pollKeyForOption(j, isConfirmation));
+                const isSelected = answerParts.some(p => opt.label === p || cleanLabel === p) || (sent && picked);
+                // Picked but not sent yet (waiting on Submit): violet, not the sent green.
+                const isPicked = isInteractive && picked;
                 // The option's `preview` is the ASCII/mockup box the terminal
                 // shows — surface it while interactive (read before tapping,
                 // one tap submits) and on the chosen option once answered.
@@ -580,22 +599,24 @@ function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadli
                       styles.optionPill,
                       isInteractive && styles.optionPillInteractive,
                       isSelected && styles.optionPillSelected,
+                      isPicked && styles.optionPillPicked,
                     ]}
                   >
-                    {isSelected && (
-                      <FontAwesome name="check" size={10} color={Theme.green} style={{ marginRight: 4 }} />
+                    {(isSelected || isPicked) && (
+                      <FontAwesome name="check" size={10} color={isPicked ? Theme.violet : Theme.green} style={{ marginRight: 4 }} />
                     )}
                     <RNText style={[
                       styles.optionPillText,
                       isInteractive && styles.optionPillTextInteractive,
                       isSelected && styles.optionPillTextSelected,
+                      isPicked && styles.optionPillTextPicked,
                     ]}>
                       {opt.label}
                     </RNText>
                   </RNView>
                 );
                 const wrapped = isInteractive ? (
-                  <Pressable key={j} onPress={() => handlePick(j, cleanLabel)} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                  <Pressable key={j} onPress={() => handlePick(i, j)} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
                     {opt.description || previewBox ? (
                       <RNView style={styles.optionItem}>
                         {pill}
@@ -625,6 +646,17 @@ function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadli
           </RNView>
         );
       })}
+      {needsSubmit && isInteractive && (
+        <Pressable
+          onPress={() => send(selections, buildPollPayload(questions, selections))}
+          disabled={!allAnswered}
+          style={[styles.auqSubmit, !allAnswered && styles.auqSubmitDisabled]}
+        >
+          <RNText style={styles.auqSubmitText}>
+            {questions.length > 1 ? `Submit answers ${answeredCount}/${questions.length}` : `Submit ${selections[0]?.length ?? 0} selected`}
+          </RNText>
+        </Pressable>
+      )}
       {closedLabel ? (
         <RNText style={styles.optionDescription}>{closedLabel}</RNText>
       ) : isInteractive && deadline ? (
@@ -5678,6 +5710,36 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
   optionPillTextSelected: {
     color: Theme.green,
     fontWeight: '500',
+  },
+  optionPillPicked: {
+    backgroundColor: Theme.violet + '35',
+    borderColor: Theme.violet,
+  },
+  optionPillTextPicked: {
+    fontWeight: '500',
+  },
+  questionMultiHint: {
+    fontSize: 10,
+    color: Theme.textDim,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  auqSubmit: {
+    alignSelf: 'flex-start',
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+    borderRadius: 999,
+    backgroundColor: Theme.violet,
+    marginBottom: 6,
+  },
+  auqSubmitDisabled: {
+    opacity: 0.4,
+  },
+  auqSubmitText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#fff',
   },
   optionPillCustom: {
     flexDirection: 'row',
