@@ -187,10 +187,6 @@
       .boot-stuck .state, .boot-stuck button:not(.primary) { opacity: 0.85; }
       .boot-stuck button:hover { opacity: 1; }
       .boot-stuck button.primary:hover { border-color: color-mix(in srgb, currentColor 65%, transparent); }
-      /* Out of the page once the app paints, not just transparent: an
-         invisible full-window layer stays composited for the life of the app
-         and its bar animation keeps running on the main thread. */
-      #root:not(:empty) ~ #boot-shell { display: none; }
 
       /* Desktop hand-off screen. Shown when the page is sent to the desktop
          app (lib/desktopHandoff.ts showHandoffScreen): on the pre-boot path the
@@ -338,6 +334,31 @@
         </div>
       </div>
     </div>
+    <script>
+      // The boot shell leaves the page once #root holds anything (the app's
+      // first commit, server-rendered share or prerendered markup) and comes
+      // back if #root empties again (a render that threw past every boundary).
+      // Out of the page, not just transparent: an invisible full-window layer
+      // stays composited for the life of the app and its bar animation keeps
+      // running on the main thread. This is script, never a sibling rule such
+      // as `#root:not(:empty) ~ #boot-shell`: one sibling combinator matched
+      // against body's children marks body for good, and every element then
+      // inserted at body's start (each Radix focus guard, on every popover,
+      // menu and dialog open and close) restyled the whole document.
+      // Guarded by lib/__tests__/bodyRestyle.guard.test.ts.
+      (function () {
+        var root = document.getElementById('root');
+        var shell = document.getElementById('boot-shell');
+        function sync() {
+          for (var n = root.firstChild; n; n = n.nextSibling) {
+            if (n.nodeType === 1 || n.nodeType === 3) return shell.setAttribute('data-hidden', 'true');
+          }
+          shell.removeAttribute('data-hidden');
+        }
+        sync();
+        new MutationObserver(sync).observe(root, { childList: true });
+      })();
+    </script>
     <div id="cc-handoff">
       <div class="card" role="dialog" aria-label="Opened in Codecast desktop">
         <button class="dismiss" data-cc-handoff-action="browser" aria-label="Dismiss">
