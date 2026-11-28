@@ -52,6 +52,9 @@ const WORKLOAD: Record<string, string> = {
   "priorities clock tick": "priorities-clock",
   "priorities push of one renamed row": "priorities-push",
   "priorities push nothing drawn changed": "priorities-push-unseen",
+  "priorities filter by a person": "priorities-filter",
+  "priorities sort change": "priorities-sort",
+  "priorities typing a search": "priorities-type",
 };
 
 export default bench({
@@ -80,5 +83,8 @@ export default bench({
     "priorities clock tick": harnessCase(),
     "priorities push of one renamed row": harnessCase(),
     "priorities push nothing drawn changed": harnessCase(),
+    "priorities filter by a person": harnessCase(["priorities", "domNodes"]),
+    "priorities sort change": harnessCase(["priorities", "domNodes"]),
+    "priorities typing a search": harnessCase(["priorities", "domNodes"]),
   },
 });

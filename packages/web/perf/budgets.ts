@@ -14,7 +14,7 @@
 import { deepStrictEqual } from "node:assert/strict";
 import type { Report, Workload } from "./harness";
 
-const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen"];
+const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type"];
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
@@ -354,6 +354,36 @@ await test("priorities-push-unseen", "a priorities.list push that changes nothin
       // pushes land ~15 times a minute.
       commits: 1,
       rendered: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0, PrioritiesPage: 0, PrioritiesFeed: 1 },
+    });
+  }
+});
+
+await test("priorities-filter", "picking a person in the Filter menu renders and mounts none of the priorities that stay", async () => {
+  await setup("priorities-filter");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
+      storeWrites: 0, keys: [], convexSubscribes: 0, priorities: 0, domNodes: 0,
+      rendered: {}, mounted: {},
+    });
+  }
+});
+
+await test("priorities-sort", "a sort change moves every priority without mounting one", async () => {
+  await setup("priorities-sort");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
+      storeWrites: 0, keys: [], convexSubscribes: 0, priorities: 0, domNodes: 0,
+      rendered: {}, mounted: {},
+    });
+  }
+});
+
+await test("priorities-type", "typing a search writes nothing to the store and renders none of the priorities that stay", async () => {
+  await setup("priorities-type");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "commits", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
+      storeWrites: 0, commits: 0, keys: [], convexSubscribes: 0, priorities: 0, domNodes: 0,
+      rendered: {}, mounted: {},
     });
   }
 });
