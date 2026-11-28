@@ -14,7 +14,7 @@
 // `/flows` draws this over every project; `/flows/<owner>` draws it for one
 // flow, pinned to a project of its own; a project's Flow tab draws it pinned
 // to that project.
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useStageScroll } from "./useStageScroll";
@@ -314,8 +314,8 @@ export function LineWorkspace({ projectId: pinned = null, embedded, Frame, space
   const sections = useMemo(() => flowsSections(figures, stage, landing || pipeline !== null, stageHref), [figures, stage, landing, pipeline, stageHref]);
   const strip = useMemo(() => <FlowsStrip figures={flowsStrip(figures, stageHref)} />, [figures, stageHref]);
   // The sidebar nests the sections under its Flows row while this page is open; a project's embedded tab feeds nothing.
-  useEffect(() => { if (!embedded) useFlowsNav.setState({ sections }); }, [embedded, sections]);
-  useEffect(() => () => { if (!embedded) useFlowsNav.setState({ sections: null }); }, [embedded]);
+  useWatchEffect(() => { if (!embedded) useFlowsNav.setState({ sections }); }, [embedded, sections]);
+  useWatchEffect(() => () => { if (!embedded) useFlowsNav.setState({ sections: null }); }, [embedded]);
   // Signals reads the flow map and Shipped what the store holds: neither waits on the line's feeds to answer.
   const ownFeeds = selection.view === "foryou" || selection.view === "signals" || selection.view === "shipped";
   // Every problem's ct-N link inside /line opens its problem page here, a shared component's included (taskHrefContext).
