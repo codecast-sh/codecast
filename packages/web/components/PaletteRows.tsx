@@ -1,4 +1,4 @@
-import { FolderGit2, Map as MapIcon, Clock, Waypoints, Cpu, Link as LinkIcon, ListTodo, Newspaper, Radar, Network, KeyRound, Rocket } from "lucide-react";
+import { FolderGit2, Map as MapIcon, Clock, Waypoints, Cpu, Link as LinkIcon, ListTodo, Newspaper, Radar, Network, KeyRound, Rocket, User } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { Command as CommandPrimitive } from "cmdk";
 import { SessionGlyph, SessionIdentityLine } from "./identity";
@@ -8,7 +8,10 @@ import { sessionCardTitle } from "../lib/sessionCard";
 import { formatDateSmart } from "@codecast/shared/time";
 import { paletteSearchValue, paletteSessionValue } from "../lib/paletteRowValues";
 import { AvatarImg } from "../lib/avatarCache";
-import { getProjectName } from "../store/inboxStore";
+import { getProjectName, useInboxStore } from "../store/inboxStore";
+import { workspaceMarkOf } from "../store/priorityOrder";
+import { activeWorkspaceKeyOf } from "../lib/workspaceScope";
+import { TeamIcon } from "./TeamIcon";
 import { useLabelColor } from "../lib/labelColors";
 import { itemClass } from "./paletteStyles";
 import { ShortId } from "./ShortId";
@@ -18,10 +21,9 @@ import { highlightMatch, getSnippet } from "../lib/searchHighlight";
 import { SearchOrigin } from "./search/SearchOrigin";
 import { StampTime } from "./StampTime";
 import { DeviceIcon, deviceDisplayName, type Device } from "./DeviceBadge";
-import { standingMark, type SessionStanding } from "../lib/instantSessionSearch";
-import { useIsModernStyle } from "../hooks/useVisualStyle";
-import { statusOfStanding, type StatusRow } from "../lib/sessionStatus";
-import { SessionStatusMark, SessionStatusWord } from "./inbox/SessionStatusMark";
+import { type SessionStanding } from "../lib/instantSessionSearch";
+import { SESSION_STATUS, statusOfStanding, type StatusRow } from "../lib/sessionStatus";
+import { SessionStatusMark } from "./inbox/SessionStatusMark";
 
 // Presentational rows of the Cmd+K palette. CommandPalette owns the data and
 // the select handlers; these draw a row from plain props, so the marketing
@@ -121,39 +123,32 @@ export type PaletteSessionRowConv = {
   [key: string]: unknown;
 };
 
-// Only the states that ask something of the reader get a mark: the rest
-// (done, dormant, idle) are the quiet default of a list of past sessions.
-// Colours are the inbox section captions', so the dot reads as the section.
-const STATE_MARK: Record<"needs_input" | "working", { dot: string; label: string; ping?: boolean }> = {
-  needs_input: { dot: "bg-sol-yellow", label: "Needs you" },
-  working: { dot: "bg-sol-green", label: "Working", ping: true },
-};
-
-/** The row's leading glyph with its state marked on the corner. */
-function StandingGlyph({ standing, children }: { standing?: SessionStanding; children: ReactNode }) {
-  const state = standingMark(standing);
-  const mark = state ? STATE_MARK[state] : undefined;
-  if (!mark) return <>{children}</>;
-  return (
-    <span className="relative flex flex-shrink-0" title={mark.label}>
-      {children}
-      <span className="absolute -right-[3px] -bottom-[3px] flex h-[7px] w-[7px]">
-        {mark.ping && <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${mark.dot}`} style={{ animationDuration: "2s" }} />}
-        <span className={`relative inline-flex h-[7px] w-[7px] rounded-full ring-2 ring-sol-bg ${mark.dot}`} />
-      </span>
-      <span className="sr-only">{mark.label}</span>
-    </span>
-  );
+/** A session's workspace key: its stored key, its team, or (team_id null, as
+ *  the server's palette rows send for a personal session) the owner's own.
+ *  Null when the row does not say. */
+function sessionWorkspaceKey(conv: PaletteSessionRowConv, viewerId: string | null): string | null {
+  if (typeof conv.workspace === "string") return conv.workspace;
+  if (conv.team_id) return `team:${String(conv.team_id)}`;
+  if (conv.team_id === null && viewerId) return `user:${String(conv.user_id ?? viewerId)}`;
+  return null;
 }
 
-/** The inbox's mark for a worker under another session (SessionCardView). */
-function SubGlyph() {
+/** The workspace a session lives in, only when that is not the active one:
+ *  the workspace's own icon, as the switcher draws it. */
+function ForeignWorkspaceMark({ conv }: { conv: PaletteSessionRowConv }) {
+  const viewerId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
+  const activeKey = useInboxStore(activeWorkspaceKeyOf);
+  const key = sessionWorkspaceKey(conv, viewerId);
+  const foreign = !!key && !!activeKey && key !== activeKey;
+  const teams = useInboxStore((s) => (foreign ? s.teams : null));
+  const mark = foreign ? workspaceMarkOf(key, teams, viewerId) : null;
+  if (!mark) return null;
   return (
-    <span className="flex-shrink-0 w-4 h-4 flex items-center justify-center text-sol-violet/60" title="Worker under another session">
-      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2} aria-hidden="true">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M6 4v12h12" />
-        <path strokeLinecap="round" strokeLinejoin="round" d="M14 12l4 4-4 4" />
-      </svg>
+    <span className="flex-shrink-0 flex items-center" title={`In ${mark.name}`} data-palette-workspace={key}>
+      {mark.personal
+        ? <User className="w-3.5 h-3.5 text-sol-text-muted" aria-hidden />
+        : <TeamIcon icon={mark.icon} color={mark.color} className="w-3.5 h-3.5" />}
+      <span className="sr-only">In {mark.name}</span>
     </span>
   );
 }
