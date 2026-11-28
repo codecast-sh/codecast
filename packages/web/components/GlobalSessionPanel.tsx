@@ -25,7 +25,7 @@ import { useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewCo
 import { hiddenBucketTree, killAllIds } from "../store/hiddenBucketTree";
 import { sessionsWakeSig, teamInboxIdsOf, resolveInboxViewMode, resolveInboxOldestFirst, manualOrderKeysForDrop, resolveShowOld, classifySession, inboxNestParentOf, drawnUnderParentIds, flatHeaderCount, isSpawnedWorker, nestsWorkers, NEW_SESSION_HOLD_MS, ensureHydrated } from "../store/inboxStore";
 import { loadMoreKilledSessions } from "../hooks/killedShelf";
-import { makeCollectionSig } from "../store/wakeSig";
+import { makeCollectionSig, shellUiSig } from "../store/wakeSig";
 import { INBOX_CLOCK_MS, useCoarseNow } from "../hooks/useCoarseNow";
 import { LivePulseDot } from "./SessionActivityLine";
 import { useTriggerKillNotice } from "../hooks/useTriggerKillNotice";
@@ -1701,7 +1701,8 @@ function SessionListPanelImpl({
   activeSessionId?: string | null;
 }) {
   const s = useTrackedStore([
-    s => s.clientState.ui,
+    // Every ui pref but another page's own view controls (a /priorities press re-renders /priorities alone).
+    s => shellUiSig(s.clientState.ui),
     // Team-mode active set + viewer identity — gate the scope pre-filter below.
     s => teamInboxIdsOf(s),
     s => s.currentUser?._id,

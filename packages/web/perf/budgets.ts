@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -133,6 +133,14 @@ await test("inbox-heartbeat-modern", "in the Modern style a heartbeat on a drawn
   await setup("inbox-heartbeat-modern");
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "commits", "domMutations", "layoutReads"]), rendered: r.detail.rendered, storeKeys: r.detail.storeKeys }).toEqual({ storeKeys: ["sessions", "sessionsProjection"], storeWrites: 1, commits: 0, domMutations: 0, layoutReads: 0, rendered: [] });
+  }
+});
+
+await test("inbox-priorities-pref", "a /priorities view press writes its pref and the inbox beside it commits nothing", async () => {
+  await setup("inbox-priorities-pref");
+  for (const r of await twice()) {
+    // Before the panel signed ui without page-local prefs: 1 commit, 51 CardBars re-rendered.
+    expect({ ...pick(r, ["storeWrites", "commits", "domMutations", "layoutReads"]), rendered: r.detail.rendered, storeKeys: r.detail.storeKeys }).toEqual({ storeKeys: ["clientState"], storeWrites: 1, commits: 0, domMutations: 0, layoutReads: 0, rendered: [] });
   }
 });
 

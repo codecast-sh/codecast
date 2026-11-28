@@ -17,7 +17,7 @@ import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = "priorities-load" | "priorities-chip" | "priorities-groupby" | "priorities-compact" | "priorities-heartbeat" | "priorities-heartbeat-linked" | "priorities-stream" | "priorities-clock" | "priorities-clock-inbox" | "priorities-push" | "priorities-push-unseen" | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = "priorities-load" | "priorities-chip" | "priorities-groupby" | "priorities-compact" | "priorities-heartbeat" | "priorities-heartbeat-linked" | "priorities-stream" | "priorities-clock" | "priorities-clock-inbox" | "priorities-push" | "priorities-push-unseen" | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -624,6 +624,22 @@ async function setupInboxHeartbeat(modern = false, owners = false): Promise<Benc
   };
 }
 
+// A /priorities view control pressed while the inbox is on screen (Modern):
+// the write lands in clientState.ui.priorities_view, which no part of the
+// panel reads (store/wakeSig shellUiSig), so the panel commits nothing.
+async function setupInboxPrioritiesPref(): Promise<Bench> {
+  const { show } = await inboxPanel(true);
+  await show();
+  return {
+    run: () => measure(async () => {
+      const current = useInboxStore.getState().clientState.ui?.priorities_view;
+      await act(async () => { useInboxStore.getState().updateClientUI({ priorities_view: { ...current, compact: !current?.compact } } as any); });
+      await settle();
+    }),
+    reset: () => settle(),
+  };
+}
+
 // A push of the visible cards' owners reads (listOwnersFor), as fresh objects
 // a decoded push is, saying what the store already holds: it may write
 // nothing and re-render nothing. Its follow-up changes one card's owners.
@@ -1002,6 +1018,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "inbox-load-owners": () => setupInboxLoad(false, true),
   "inbox-heartbeat-owners": () => setupInboxHeartbeat(false, true),
   "inbox-owners-push": setupInboxOwnersPush,
+  "inbox-priorities-pref": setupInboxPrioritiesPref,
   diff: setupDiff,
 };
 
