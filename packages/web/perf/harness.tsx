@@ -869,7 +869,7 @@ function priorityWorld(realNow: number) {
       serves: null, steps, counts: { critical_done: steps.filter((s) => s.tier === "critical" && s.done).length, critical_total: 3 },
       workspace, user_id, owner: mine ? "Perf" : `Mate ${user_id.slice(-1)}`, owner_image: null, mine,
       first_seen_at: realNow - (5 + (i % 20)) * 24 * HOUR, last_active_at: realNow - (i % 30) * HOUR, done_at: active ? null : realNow - 3 * 24 * HOUR,
-      session_count: 2, session_count_more: false, sessions: [{ short_id: "jx7aaaa", title: "Mapped session", step_key: "s1", updated_at: realNow - i * 60_000 }], correction_pending: false,
+      session_count: 2, session_count_more: false, sessions: [{ short_id: "jx7aaaa", title: "Mapped session", step_key: "s1" }], correction_pending: false,
       ...(full ? { links, plan: null } : { mapped_links: links }),
     };
   });
@@ -978,13 +978,13 @@ async function setupPriorities(mode: Workload): Promise<Bench> {
       };
     }
     case "priorities-push-unseen": {
-      // A snapshot in which only a mapped session's updated_at moved (row.sessions, which nothing on the
-      // list draws): what a message streaming into a linked session pushes on a real account.
+      // A snapshot in which only a field of row.sessions that nothing on the list draws moved: what a
+      // stamp the server adds to a mapped session would push.
       const target = world.rows[40];
       return {
         run: () => measure(async () => {
           n++;
-          await act(async () => { pushAnswer("priorities:list", list(world.rows.map((r) => (r === target ? { ...r, sessions: [{ ...r.sessions[0], updated_at: realNow + n * 1000 }] } : r)))); });
+          await act(async () => { pushAnswer("priorities:list", list(world.rows.map((r) => (r === target ? { ...r, sessions: [{ ...r.sessions[0], unseen: realNow + n * 1000 } as any] } : r)))); });
           await settle();
         }),
         reset: () => settle(),

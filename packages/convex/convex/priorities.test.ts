@@ -288,6 +288,22 @@ describe("reads", () => {
     expect(row.shipped_sessions).toBeUndefined();
   });
 
+  test("a message batch streaming into a mapped session leaves the list's answer as it was, teammate's view too", async () => {
+    const { t, as, ada, bea, c1 } = await world();
+    // Inside one 10-minute bucket, so the links' rounded last activity holds too.
+    const bucket = Math.floor(NOW / 600_000) * 600_000;
+    await t.run((ctx) => ctx.db.patch(c1, { updated_at: bucket + 1_000 }));
+    const before = { ada: await as(ada).query(pri.list, {}), bea: await as(bea).query(pri.list, {}) };
+    // What messages.ts addMessages patches on every batch.
+    await t.run(async (ctx) => {
+      const c = (await ctx.db.get(c1))!;
+      await ctx.db.patch(c1, { updated_at: bucket + 2_000, message_count: c.message_count + 5 });
+    });
+    expect(await as(ada).query(pri.list, {})).toEqual(before.ada);
+    expect(await as(bea).query(pri.list, {})).toEqual(before.bea);
+    expect(before.ada.priorities.find((r: any) => r.short_id === "pri-1").sessions.map((s: any) => s.short_id)).toContain("jx7one1");
+  });
+
   test("history names today's sessions no priority holds, for the No priority share", async () => {
     const { as, ada, ws } = await world();
     const res = await as(ada).query(pri.history, { days: 10, workspace: ws });

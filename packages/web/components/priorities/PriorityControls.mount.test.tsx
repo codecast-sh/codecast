@@ -61,7 +61,7 @@ const row = (id: number, title: string, rank: number, steps: any[], extra: Recor
 const FEED = sess("feed01", "Eval feed redesign", "dormant");
 const rows = () => [
   row(1, "Cam's eval requests flow", 1, [step("s1", "Work the open eval requests", "critical"), step("s2", "Change request flow design", "critical")], {
-    sessions: [{ short_id: FEED.short_id, title: FEED.title, step_key: "s1", updated_at: NOW - HOUR }],
+    sessions: [{ short_id: FEED.short_id, title: FEED.title, step_key: "s1" }],
     links: [links("s1", [FEED]), links("s2", [])],
   }),
   row(2, "One simple ship flow", 2, [step("s1", "Auto-deploy from main", "critical"), step("p1", "Deploy notes", "polish")]),

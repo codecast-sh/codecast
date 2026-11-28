@@ -283,9 +283,9 @@ function takeSession(s: PaintState, row: PriorityRow, session: string, stays: bo
 }
 
 /** The person puts one of their sessions on a priority, on a milestone of it or none: the pass never moves it. */
-export function paintSessionMove(s: PaintState, session: string, from: PriorityRow, to: PriorityRow, stepKey: string | null, now: number): void {
+export function paintSessionMove(s: PaintState, session: string, from: PriorityRow, to: PriorityRow, stepKey: string | null): void {
   const { linked, held } = takeSession(s, from, session, from === to);
-  const entry = { short_id: session, title: held?.title ?? linked?.title ?? "", step_key: stepKey, updated_at: held?.updated_at ?? now, set_by_person: true };
+  const entry = { short_id: session, title: held?.title ?? linked?.title ?? "", step_key: stepKey, set_by_person: true };
   const kept = to.sessions.find((x) => x.short_id === session);
   if (kept) Object.assign(kept, entry);
   else {
