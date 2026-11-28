@@ -34,14 +34,18 @@ export type RailPointers = {
   currentSessionId?: string | null;
   viewingDismissedId?: string | null;
   sidePanelSessionId?: string | null;
+  /** The inbox shows its home feed, not the attended conversation. */
+  showMySessions?: boolean;
 };
 
-/** The session the rail lights. Which pointer it reads comes from the shared
- *  helper (sessionFocusKind), so whatever MOVES this highlight (the workbench
- *  filter's eviction) reads the same answer. On conversation pages the id
- *  comes from the URL, so non-owner viewers (ViewerView), who never set
- *  currentSessionId, still get the right row lit. The rail places its rows
- *  holding `sessionListActiveIdOf(..) ?? currentSessionId` in place. */
+/** The session the rail lights: the one on stage, or null when the stage
+ *  shows no session (the inbox home feed, a /tasks-style page). Which pointer
+ *  it reads comes from the shared helper (sessionFocusKind), so whatever MOVES
+ *  this highlight (the workbench filter's eviction) reads the same answer. On
+ *  conversation pages the id comes from the URL, so non-owner viewers
+ *  (ViewerView), who never set currentSessionId, still get the right row lit.
+ *  The rail keeps exactly this row visible whatever its membership, so a
+ *  teammate's session you opened leaves the rail once you stop looking at it. */
 export function sessionListActiveIdOf(st: RailPointers, pathname: string | null): string | null {
   const isOnConversationPage = pathname?.includes("/conversation/") ?? false;
   const conversationPageId = isOnConversationPage && pathname
@@ -49,7 +53,7 @@ export function sessionListActiveIdOf(st: RailPointers, pathname: string | null)
     : null;
   const focusKind = sessionFocusKind(pathname, st.currentConversation?.source);
   return (focusKind === "current"
-    ? (st.viewingDismissedId ?? st.currentSessionId)
+    ? (st.showMySessions ? null : (st.viewingDismissedId ?? st.currentSessionId))
     : focusKind === "url"
     ? (conversationPageId ?? st.currentSessionId)
     : st.sidePanelSessionId) ?? null;
