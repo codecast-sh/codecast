@@ -59,6 +59,7 @@ mock.module("convex/react", () => ({ ...convexReact, useQuery: () => undefined, 
 
 const { useInboxStore } = await import("../../../../store/inboxStore");
 const { LineWorkspace } = await import("../LineWorkspace");
+const { useFlowsNav } = await import("../../../../lib/line/flowsNav");
 const { default: LineFence } = await import("../../widgets/LineFence");
 
 const ME = "u1";
@@ -96,39 +97,42 @@ async function mount(el: React.ReactElement) {
 
 beforeEach(() => { moves.length = 0; pushed.length = 0; seed(); });
 
+/** The section the page publishes as open, for the sidebar's Flows rows (lib/line/flowsNav.ts). */
+const openSection = () => useFlowsNav.getState().sections?.find((x) => x.active)?.key ?? null;
+
 const key = (k: string) => act(async () => { document.body.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: k, bubbles: true })); });
 
 test("the bare address is the team's pipelines; with no live flow the Flows stage is the library, and a flow the address names opens on its map", async () => {
   search = "";
   const landing = await mount(React.createElement(LineWorkspace));
-  expect(landing.host.querySelector("[data-pipelines-link]")?.getAttribute("aria-current")).toBe("page");
-  expect(landing.host.querySelector("[data-pipeline-stage='flows']")?.getAttribute("aria-current")).toBeNull();
+  expect(openSection()).toBe("pipelines");
+  // The strip under the title: the decisions figure opens the Decisions page narrowed to the flows.
+  expect(landing.host.querySelector("[data-flows-fig='decisions']")?.getAttribute("href")).toBe("/decisions?tab=team&source=flows");
   await act(async () => { landing.root.unmount(); });
   search = "view=flows";
   const lib = await mount(React.createElement(LineWorkspace));
-  expect(lib.host.querySelector("[data-pipeline-stage='flows']")?.getAttribute("aria-current")).toBe("page");
+  expect(openSection()).toBe("flows");
   expect(lib.host.querySelector("[data-flows-home]")).not.toBeNull();
   await act(async () => { lib.root.unmount(); });
   search = "graph=line";
   const { host, root } = await mount(React.createElement(LineWorkspace));
-  expect(host.querySelector("[data-pipeline-stage='flows']")?.getAttribute("aria-current")).toBe("page");
+  expect(openSection()).toBe("flows");
   expect(host.querySelector("[data-line-view='graph']")).not.toBeNull();
   expect(host.querySelector("[data-line-mode='map']")?.getAttribute("aria-selected")).toBe("true");
   await act(async () => { root.unmount(); });
 }, 30_000);
 
-test("the nav: For you first with its count, then the stages on a rail, the open one marked; G then a letter opens a stage, a digit never does", async () => {
+test("the sections the sidebar nests: Pipelines, then the stages, each a real address, the open one marked, running flows named Runs; G then a letter opens a stage, a digit never does", async () => {
   search = "view=flows";
   useInboxStore.setState({ sessionDecisions: { d1: { _id: "d1", short_id: "sd-9", status: "pending", blocking: true, task_id: "t1", workflow_run_id: "a", created_at: now - 3_600_000, question: "Ship it?", options: [{ label: "Ship" }, { label: "Drop" }] } } } as any);
   const { host, root } = await mount(React.createElement(LineWorkspace));
-  expect([...host.querySelectorAll<HTMLElement>("[data-pipeline-stage]")].map((b) => b.dataset.pipelineStage)).toEqual(["decisions", "volume", "signals", "problems", "flows", "shipped"]);
-  expect([...host.querySelectorAll<HTMLElement>("[data-pipeline-rail] [data-pipeline-stage]")].map((b) => b.dataset.pipelineStage)).toEqual(["signals", "problems", "flows", "shipped"]);
-  // The library sits under Flows.
-  expect(host.querySelector("[data-pipeline-stage='flows']")?.getAttribute("aria-current")).toBe("page");
+  const sections = useFlowsNav.getState().sections ?? [];
+  expect(sections.map((x) => [x.key, x.label])).toEqual([["pipelines", "Pipelines"], ["volume", "Volume"], ["signals", "Signals"], ["problems", "Problems"], ["flows", "Runs"], ["shipped", "Shipped"]]);
+  expect(sections.find((x) => x.key === "signals")?.href).toBe("/flows?view=signals");
+  // The library sits under Runs.
+  expect(openSection()).toBe("flows");
   expect(host.querySelector("[data-flows-home]")).not.toBeNull();
-  // For you counts what the viewer can answer now; no process picker, and the project filter only on Problems.
-  expect(host.querySelector("[data-pipeline-stage='decisions'] .pn-label")?.textContent).toBe("Decisions");
-  expect(host.querySelector("[data-pipeline-stage='decisions'] .pn-n")?.textContent).toBe("1");
+  // No process picker, and the project filter only on Problems.
   expect(host.querySelector("[data-line-view-tab]")).toBeNull();
   expect(host.querySelector("[data-line-graph-pick]")).toBeNull();
   expect(host.querySelector("[data-line-project-filter]")).toBeNull();
@@ -158,7 +162,7 @@ test("Problems carries the project filter, and only Problems", async () => {
   search = "project=pr-1&view=problems";
   const { host, root } = await mount(React.createElement(LineWorkspace));
   expect(host.querySelector("[data-line-project-filter]")?.textContent).toBe("Codecast");
-  expect(host.querySelector("[data-pipeline-stage='problems']")?.getAttribute("aria-current")).toBe("page");
+  expect(openSection()).toBe("problems");
   await act(async () => { root.unmount(); });
   search = "view=foryou";
   const other = await mount(React.createElement(LineWorkspace));
@@ -237,7 +241,7 @@ test("a review stage opens its drawer over Signals; nothing arriving is said pla
   const { host, root } = await mount(React.createElement(LineWorkspace));
   expect(host.querySelector("[data-line-drawer='Moments']")).not.toBeNull();
   expect(host.querySelector("[data-line-moments-quiet]")?.textContent).toContain("Nothing arriving");
-  expect(host.querySelector("[data-pipeline-stage='signals']")?.getAttribute("aria-current")).toBe("page");
+  expect(openSection()).toBe("signals");
   // The drawer's head walks to another stage in place.
   await act(async () => { host.querySelector<HTMLElement>("[data-line-drawer-stage='grouping']")!.click(); });
   expect(moves.at(-1)).toBe("/flows?project=pr-1&view=signals&graph=line&stage=grouping");

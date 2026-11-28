@@ -26,7 +26,7 @@ async function teamFor(ctx: any, args: { api_token?: string; team_id?: Id<"teams
  * The team a runner verdict is written for: the one GitHub routes the repository to, as for GitHub's own CI rows,
  * and only by its members. Anyone else is refused, so no team can write over another's verdict.
  */
-async function routedTeamFor(ctx: any, userId: Id<"users">, rawRepository: string, asked?: Id<"teams">) {
+export async function routedTeamFor(ctx: any, userId: Id<"users">, rawRepository: string, asked?: Id<"teams">) {
   const repository = repositoryArg(rawRepository);
   const team = await resolveTeamForRepository(ctx, repository);
   if (!team) throw new Error(`No codecast team has the GitHub App on ${repository}, so it takes no CI verdicts.`);

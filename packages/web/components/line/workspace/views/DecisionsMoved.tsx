@@ -2,7 +2,7 @@
 // The Line app's old Decisions address (`view=foryou`): decisions have one
 // home, the Decisions page. A count scoped to a line, a project or a flow
 // ("3 waiting on you") opens exactly the decisions it counted, as a set to
-// flip through; an unscoped one the "Every flow" source. The address is
+// flip through; an unscoped one the "Flows" source. The address is
 // replaced, so Back skips this hop.
 import { useMemo } from "react";
 import { useRouter } from "next/navigation";

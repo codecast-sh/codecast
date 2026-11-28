@@ -14,6 +14,8 @@
 .rpl-fig[data-tone="bad"], .rpl-fig[data-tone="bad"] b { color: var(--lw-bad); }
 
 /* /flows: the team's pipelines, one card each. */
+/* The pipelines landing: the page's own margin, now that no rail sits beside it. */
+.rpl-landing { padding: 4px 22px 40px; }
 .rpl-list { display: flex; flex-direction: column; gap: 24px; width: 100%; min-width: 0; }
 .rpl-card { border: 1px solid var(--lw-rule); border-radius: 12px; background: var(--lw-card); padding: 16px 20px 12px; min-width: 0; }
 .rpl-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
