@@ -3,9 +3,10 @@
 // one row per workspace on the priority rows' own day columns, busiest first.
 // Each day is a stack of priorities 1–3, 4+ and no priority (lib/priorityBreakdown),
 // each part with a hover card; on a touch screen a row is one tap target
-// whose card lists every day (parts StripTap). Every workspace's history is an
-// enrichment read: one that fails or has not answered draws as no messages.
+// whose card lists every day (parts StripTap). The history is the page's one
+// enrichment read: until it answers, or when it fails, it draws as no messages.
 import { memo } from "react";
+import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
 import { useWorkspaceDays } from "../../hooks/useWorkspaceDays";
 import { HoverCard } from "../ui/HoverCard";
 import {
@@ -20,11 +21,12 @@ const BAR = 28;
 
 /**
  * `days`: local day keys, oldest first, the same the priority rows' strips
- * draw; `todayIndex`: today's place in them. Memoized: both hold all day, so
+ * draw; `todayIndex`: today's place in them; `history`: the page's answer
+ * over every workspace. Memoized: all three hold until the history moves, so
  * a render of the list above leaves it alone.
  */
-export const MessagesByWorkspace = memo(function MessagesByWorkspace({ days, todayIndex }: { days: string[]; todayIndex: number }) {
-  const spaces = busiestFirst(useWorkspaceDays(days));
+export const MessagesByWorkspace = memo(function MessagesByWorkspace({ days, todayIndex, history }: { days: string[]; todayIndex: number; history: PriorityHistory | undefined }) {
+  const spaces = busiestFirst(useWorkspaceDays(days, history));
   if (!spaces.length) return null;
   const totals = dayTotals(spaces, days.length);
   const peak = Math.max(1, ...spaces.flatMap((s) => s.days.map((d) => d.total)));

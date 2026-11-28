@@ -250,6 +250,8 @@ export type PriorityHistoryLane = {
   short_id: string | null;
   title: string;
   status: PriorityStatus | null;
+  /** The priority's workspace (none on the unassigned lane). */
+  workspace?: string;
   /** The priority owner's typing per day (the reader's own lanes: theirs). */
   counts: number[];
   total: number;
@@ -263,6 +265,8 @@ export type PriorityHistory = {
   lanes: PriorityHistoryLane[];
   /** Per session short id, the same daily counts: only sessions a priority lane above holds, and the reader can open. */
   sessions?: Record<string, number[]>;
+  /** The unassigned lane's counts split by the workspace each session counts in. */
+  unassigned_by_workspace?: Record<string, number[]>;
   /** The viewer's sessions typed into today that no priority holds (the unassigned lane's today), newest first. */
   unassigned_today?: PriorityLooseSession[];
 };

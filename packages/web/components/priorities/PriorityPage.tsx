@@ -72,10 +72,11 @@ function PriorityBody({ row }: { row: PriorityView }) {
   });
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
   const todayIndex = days.indexOf(localDayKey(now));
-  // Typing per day is computed on read from typed messages: the page paints without it.
+  // Typing per day is computed on read from typed messages: the page paints without it. The same call as
+  // /priorities (every workspace), so beside the list it shares that subscription rather than adding one.
   const history = useQueryNoThrow(
     api.priorities.history,
-    { workspace: row.workspace, days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() },
+    { days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() },
     { remember: true },
   ).data as PriorityHistory | undefined;
   const model = usePriorityModel(row, history, days, "sidebar", useSidebarFocusId());

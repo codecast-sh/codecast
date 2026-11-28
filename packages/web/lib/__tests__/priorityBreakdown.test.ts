@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { PriorityHistory, PriorityHistoryLane } from "@codecast/shared/contracts/priorities";
-import { barHeight, busiestFirst, dayAriaLabel, dayDate, dayTotals, percent, segmentHeights, splitDays, type BreakdownDay, type WorkspaceDays } from "../priorityBreakdown";
+import { barHeight, busiestFirst, dayAriaLabel, dayDate, dayTotals, percent, segmentHeights, splitDays, workspaceHistory, type BreakdownDay, type WorkspaceDays } from "../priorityBreakdown";
 
 const lane = (short_id: string | null, counts: number[], extra: Partial<PriorityHistoryLane> = {}): PriorityHistoryLane => ({
   key: short_id ?? "unassigned", short_id, title: short_id ?? "Unassigned", status: short_id ? "active" : null, counts, total: counts.reduce((a, b) => a + b, 0), ...extra,
@@ -35,6 +35,17 @@ describe("splitDays", () => {
     const h: PriorityHistory = { days: ["d"], lanes: [lane("pri-x", [2]), lane("pri-n", [3])] };
     expect(splitDays(h, new Map(), ["d"])).toEqual([day(0, 5, 0)]);
   });
+});
+
+test("workspaceHistory narrows the one answer to a workspace: its priorities' lanes and its share of unassigned", () => {
+  const all: PriorityHistory = {
+    days: ["d1", "d2"],
+    lanes: [lane("pri-a", [1, 2], { workspace: "team:a" }), lane("pri-b", [3, 0], { workspace: "team:b" }), lane(null, [5, 5])],
+    unassigned_by_workspace: { "team:a": [4, 1], "team:b": [1, 4] },
+  };
+  expect(workspaceHistory(all, "team:a")).toEqual({ days: ["d1", "d2"], lanes: [lane("pri-a", [1, 2], { workspace: "team:a" }), lane(null, [4, 1])] });
+  expect(workspaceHistory(all, "team:c")).toEqual({ days: ["d1", "d2"], lanes: [] });
+  expect(workspaceHistory(undefined, "team:a")).toBeUndefined();
 });
 
 const space = (workspace: string, days: BreakdownDay[]): WorkspaceDays => ({ workspace, name: workspace, days, total: days.reduce((c, d) => c + d.total, 0) });

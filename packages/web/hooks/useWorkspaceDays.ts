@@ -1,27 +1,23 @@
 // The data under "Where your messages went" (components/priorities/MessagesByWorkspace):
 // each workspace the viewer belongs to with Priorities on, its typing per day
-// (convex priorities.history, an enrichment read: other workspaces' typing is
-// not in the store) split by where the viewer's priorities rank today (the
-// store's priorityRanks, every held workspace, fed by the sync host:
-// DashboardLayout HostFeeders, useSyncPriorityRanks).
+// (the page's one convex priorities.history answer over every workspace, an
+// enrichment read: typing is not in the store) split by where the viewer's
+// priorities rank today (the store's priorityRanks, every held workspace, fed
+// by the sync host: DashboardLayout HostFeeders, useSyncPriorityRanks).
 import { useMemo } from "react";
-import { useQueries } from "convex/react";
-import { api } from "@codecast/convex/convex/_generated/api";
 import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
 import { workspaceFeatureEnabled } from "@codecast/shared/contracts";
-import { splitDays, type WorkspaceDays } from "../lib/priorityBreakdown";
+import { splitDays, workspaceHistory, type WorkspaceDays } from "../lib/priorityBreakdown";
 import { useInboxStore, useTrackedStore } from "../store/inboxStore";
 import { makeCollectionSig } from "../store/wakeSig";
 import type { PriorityRankEntry } from "../store/priorityOrder";
 
 /**
  * Every workspace the viewer belongs to (each team, and their personal one)
- * where Priorities is on, its typing per day split by today's ranks. One
- * useQueries call holds a history read per workspace, so the set can change
- * without breaking hook order; a failed read comes back as its Error and
- * counts as no data.
+ * where Priorities is on, its typing per day split by today's ranks, from
+ * the page's history answer (undefined until it lands: no messages).
  */
-export function useWorkspaceDays(days: string[]): WorkspaceDays[] {
+export function useWorkspaceDays(days: string[], history: PriorityHistory | undefined): WorkspaceDays[] {
   const teams = useInboxStore((s) => s.teams);
   const viewerId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
   // Woken by a digest of what the split reads off the ranks, then read whole.
@@ -43,17 +39,8 @@ export function useWorkspaceDays(days: string[]): WorkspaceDays[] {
     }
     return out;
   }, [entries]);
-  const n = days.length;
-  const tz = new Date().getTimezoneOffset();
-  const queries = useMemo(
-    () => Object.fromEntries(spaces.map((w) => [w.workspace, { query: api.priorities.history, args: { workspace: w.workspace, days: n, tz_offset_minutes: tz } }])),
-    [spaces, n, tz],
-  );
-  const results = useQueries(queries);
   return spaces.map((w) => {
-    const value = results[w.workspace];
-    const history = value === undefined || value instanceof Error ? undefined : (value as PriorityHistory);
-    const split = splitDays(history, ranks.get(w.workspace) ?? NO_RANKS, days);
+    const split = splitDays(workspaceHistory(history, w.workspace), ranks.get(w.workspace) ?? NO_RANKS, days);
     return { ...w, days: split, total: split.reduce((c, d) => c + d.total, 0) };
   });
 }

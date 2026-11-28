@@ -74,11 +74,12 @@ export const at = (n: number) => days.map((_, i) => (i === days.length - 1 ? n :
 export const HISTORY = {
   days,
   lanes: [
-    { key: "pri-1", short_id: "pri-1", title: "Cam's eval requests flow", status: "active", counts: at(4), total: 4 },
-    { key: "pri-2", short_id: "pri-2", title: "One simple ship flow", status: "active", counts: at(1), total: 1 },
-    { key: "pri-4", short_id: "pri-4", title: "Priorities for Union", status: "active", counts: at(1), total: 1 },
+    { key: "pri-1", short_id: "pri-1", title: "Cam's eval requests flow", status: "active", workspace: `team:${TEAM_ID}`, counts: at(4), total: 4 },
+    { key: "pri-2", short_id: "pri-2", title: "One simple ship flow", status: "active", workspace: `team:${TEAM_ID}`, counts: at(1), total: 1 },
+    { key: "pri-4", short_id: "pri-4", title: "Priorities for Union", status: "active", workspace: `team:${TEAM_ID}`, counts: at(1), total: 1 },
     { key: "unassigned", short_id: null, title: "Unassigned", status: null, counts: at(4), total: 4 },
   ],
+  unassigned_by_workspace: { [`team:${TEAM_ID}`]: at(4) },
   sessions: { jx7crflo: at(4) },
   unassigned_today: [
     { short_id: "jx7jamie", conversation_id: fixtureId("jamie"), title: "Jamie's workflow review", last_active_at: NOW - 60_000, count: 3 },

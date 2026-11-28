@@ -66,10 +66,11 @@ function PriorityBody({ row }: { row: PriorityView }) {
   const now = useCoarseNow(30_000);
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
   const todayIndex = days.indexOf(localDayKey(now));
-  // Typing per day is computed on read (no table to mirror): an enrichment beside the row.
+  // Typing per day is computed on read (no table to mirror): an enrichment beside the row. The same call as the
+  // Priorities screen (every workspace), so opened from it this shares that subscription rather than adding one.
   const history = useQueryNoThrow(
     api.priorities.history,
-    row.workspace ? { workspace: row.workspace, days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() } : 'skip',
+    { days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() },
     { remember: true },
   ).data as PriorityHistory | undefined;
   // Needs you exactly when the phone's own inbox files a session under Needs You.

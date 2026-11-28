@@ -45,6 +45,18 @@ export function splitDays(history: PriorityHistory | undefined, rank: ReadonlyMa
   });
 }
 
+/**
+ * The one history answer over every workspace narrowed to `workspace`: its
+ * priorities' lanes, and its share of the unassigned lane.
+ */
+export function workspaceHistory(history: PriorityHistory | undefined, workspace: string): PriorityHistory | undefined {
+  if (!history) return undefined;
+  const unassigned = history.unassigned_by_workspace?.[workspace];
+  const lanes = history.lanes.filter((l) => l.short_id && l.workspace === workspace);
+  if (unassigned) lanes.push({ key: "unassigned", short_id: null, title: "Unassigned", status: null, counts: unassigned, total: unassigned.reduce((a, b) => a + b, 0) });
+  return { days: history.days, lanes };
+}
+
 /** The workspaces to draw: those with messages in the window, busiest first. */
 export function busiestFirst(spaces: readonly WorkspaceDays[]): WorkspaceDays[] {
   return spaces.filter((s) => s.total > 0).sort((a, b) => b.total - a.total);

@@ -287,7 +287,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
       <DayCardHost>
         <PrioritySections sections={sections} block={block} layout={layout} headings={controls.showSectionHeadings} people={controls.showGroupBy} />
       </DayCardHost>
-      <MessagesByWorkspace days={days} todayIndex={todayIndex} />
+      <MessagesByWorkspace days={days} todayIndex={todayIndex} history={history} />
     </div>
   );
 });
