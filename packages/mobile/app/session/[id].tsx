@@ -12,13 +12,14 @@ import { useLocalSearchParams, Stack, useRouter, useFocusEffect, router } from '
 import { useQuery, useMutation } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { Id } from '@codecast/convex/convex/_generated/dataModel';
-import { memo, useState, useCallback, useEffect, useRef, useMemo, type ReactNode } from 'react';
+import { memo, useState, useCallback, useContext, useEffect, useRef, useMemo, type ReactNode } from 'react';
 import * as Haptics from 'expo-haptics';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Feather from '@expo/vector-icons/Feather';
 import { mixColor } from '@/lib/solColor';
 import { showNotice } from '@/lib/undoBar';
 import { useUndoBarAnchor } from '@/hooks/useUndoBarAnchor';
+import { useAndroidImeInset } from '@/hooks/useAndroidImeInset';
 import { copyToClipboard } from '@/lib/clipboard';
 import { useActiveTeamFeature } from '@/lib/teamFeatures';
 import { usePolicyRefusal } from '@codecast/web/lib/managedPolicy';
@@ -35,7 +36,8 @@ import { teamVisibilityFor } from '@codecast/web/lib/teamVisibility';
 import { extractSessionImages, mergeSessionImages, type SessionImageEntry } from '@codecast/web/lib/sessionImages';
 import { isResentCopyOfSentMessage } from '@codecast/web/lib/staleDraft';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { pollCardAnswers, pollClosedLabel, typedPollAnswerTexts, pollDeadline, POLL_TIMED_OUT } from '@codecast/web/lib/pollPayload';
+import { buildPollPayload, pollCardAnswers, pollClosedLabel, pollKeyForOption, typedPollAnswerTexts, pollDeadline, POLL_TIMED_OUT, type PollSelections } from '@codecast/web/lib/pollPayload';
+import { pollAllAnswered, pollNeedsSubmit, tapPollOption } from '@/lib/askPoll';
 import { useComposerField, nativeComposerText } from '@/lib/composerField';
 import { ImageGallery } from '@/components/ImageGallery';
 import { isTrustedImageSrc } from '@/lib/convex';
@@ -80,14 +82,19 @@ import { RoleFailoverBanner } from '@/components/org/RoleFailoverBanner';
 import { useSessionHuddle } from '@/components/calls/SessionHuddleButton';
 import { RenameSessionSheet } from '@/components/session/RenameSessionSheet';
 import { appAlert, showActionSheet, type SheetItem } from '@/lib/popups';
+import { mutePatch, NOTIFY_LEVELS, useSessionNotify } from '@codecast/web/lib/sessionNotify';
 import { MessageIdentity } from '@codecast/web/lib/conversationBlockContexts';
-import { MessageLongPressContext, OutsideMessage, useMessageLongPress, type BlockCopy } from '@/components/MessageLongPress';
+import { MessageLongPressContext, MessageTapContext, OutsideMessage, useMessageLongPress, type BlockCopy } from '@/components/MessageLongPress';
+import { CommentAnchorContext } from '@/components/comments/CommentBubble';
+import { CommentTray } from '@/components/comments/CommentTray';
+import { PictureCommentCount } from '@/components/comments/GalleryPins';
+import { unitCommentItem, withComments } from '@/components/comments/messageComments';
+import type { CommentUnit } from '@/lib/messageComments';
 import { openSelectText } from '@/components/SelectTextSheet';
 import { readableText } from '@/lib/markdown';
 import { ComposeButton } from '@/components/session/ComposeButton';
 import { ScreenRecordingCard } from '@/components/ScreenRecordingCard';
 import { ComposerOwnerStrip } from '@/components/session/OwnerComposerLines';
-import { SessionAgentsList } from '@/components/session/SessionAgentsList';
 import { useSyncSessionOwners } from '@codecast/web/hooks/useSyncSessionOwners';
 import { MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT, type ComposerStatus } from '@/components/session/MessageComposer';
 import { sessionLanded } from '@/lib/compose';
@@ -115,6 +122,7 @@ import { hostedConnectionWords } from '@codecast/web/components/conversation/Hos
 import { useLinkDown } from '@/hooks/useLinkDown';
 import { answerNote, conversationTitle } from '@codecast/web/components/simple/lane';
 import { useConversationApprovals, useConversationWorking } from '@codecast/web/components/simple/useLane';
+import { hideMarkerPoints } from '@codecast/web/lib/imageNotes';
 import { agentDisplayName, agentSupportsFork, contextWindowTokens, isHostedAgentType, parseDecisionAnswer, ACTIVE_AGENT_STATUSES, DECISION_ANSWER_TAG_RE, SAFETY_BLOCK_HINT, CLOUD_AGENT_ACTION_SUBTYPE, parseScheduledTask, policyTeamOf, sessionEscalationCaption, stripPastedContent, stripCompactionProvenance, isPollResponsePayload, personalSettingOn, type VaultReadyMessage } from '@codecast/shared/contracts';
 import { DELIVERY_FAILED_SUBTYPE, parseDeliveryFailedNotice } from '@codecast/shared/contracts/deliveryFailed';
 import { MarkdownContent, CodeBlockWithCopy, linkifyPlainText } from '@/components/MarkdownRenderer';
@@ -198,6 +206,9 @@ type ImageData = {
   url?: string;
   // The local file an optimistic attachment paints while it uploads.
   preview_url?: string;
+  // A gallery entry's message and time, which a comment pinned on it names.
+  message_id?: string;
+  timestamp?: number;
 };
 
 type Message = {
@@ -469,13 +480,13 @@ function TaskToolBlock({ tool, result, childConversationId }: { tool: ToolCall; 
   );
 }
 
-// Remembers, per tool-call id, the option the user tapped — so the pill stays
+// Remembers, per tool-call id, the answers the user sent — so the pills stay
 // selected (and locked) across re-renders/remounts before the agent's answer
 // echoes back. Mirrors web's _askUserSentState.
-const _askUserSentState = new Map<string, string>();
+const _askUserSentState = new Map<string, PollSelections>();
 
 type AskUserQuestionProps = { tool: ToolCall; result?: ToolResult; conversationId?: string };
-type AskUserQuestionInput = { questions?: Array<{ question: string; header?: string; detail?: string; options: Array<{ label: string; description?: string; preview?: string }>; multiSelect?: boolean; isConfirmation?: boolean }>; answers?: Record<string, string>; deniesAt?: number };
+type AskUserQuestionInput = { questions?: Array<{ question: string; header?: string; detail?: string; options: Array<{ label: string; description?: string; preview?: string }>; multiSelect?: boolean; multi_select?: boolean; isConfirmation?: boolean }>; answers?: Record<string, string>; deniesAt?: number };
 
 function AskUserQuestionBlock(props: AskUserQuestionProps) {
   let parsedInput: AskUserQuestionInput = {};
@@ -494,45 +505,57 @@ function TimedAskUserQuestion({ deniesAt, ...props }: AskUserQuestionProps & { p
 function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadline }: AskUserQuestionProps & { parsedInput: AskUserQuestionInput; deadline?: ReturnType<typeof pollDeadline> }) {
   const Theme = useTheme();
 
-  const [sentLabel, setSentLabel] = useState<string | undefined>(() => _askUserSentState.get(tool.id));
+  const [selections, setSelections] = useState<PollSelections>(() => _askUserSentState.get(tool.id) ?? {});
+  const [sent, setSent] = useState(() => _askUserSentState.has(tool.id));
 
-  const questions = parsedInput.questions || [];
+  const questions = (parsedInput.questions || []).map(q => ({ ...q, multiSelect: q.multiSelect ?? q.multi_select }));
   if (questions.length === 0) return null;
 
   const answers = pollCardAnswers(questions, parsedInput.answers, result);
 
   // Interactive while the agent is still waiting: no answer yet, a live
-  // conversation to send into, and the user hasn't already tapped. Confirmation
-  // questions map to Enter/Escape; everything else to the 1-based option index
-  // (matches web's poll-key contract that drives the live /poll picker).
+  // conversation to send into, and the user hasn't already sent. Several
+  // questions or a multiSelect one collect picks and send from Submit
+  // (lib/askPoll); a lone single-select question answers on the tap.
   const isConfirmation = questions[0]?.isConfirmation;
   const expired = !!deadline?.expired;
-  const isInteractive = !result && !!conversationId && sentLabel === undefined && !expired;
+  const isInteractive = !result && !!conversationId && !sent && !expired;
   const closedLabel = expired ? POLL_TIMED_OUT : pollClosedLabel(result, answers);
+  const needsSubmit = pollNeedsSubmit(questions);
+  const answeredCount = questions.filter((_, i) => (selections[i]?.length ?? 0) > 0).length;
+  const allAnswered = pollAllAnswered(questions, selections);
 
-  const handlePick = (j: number, cleanLabel: string) => {
+  // Local-first: add the optimistic poll message, then dispatch it through the
+  // outbox with that clientId (same two-step the composer uses). This drives
+  // the live /poll picker on the daemon to advance the blocked agent.
+  const send = (sels: PollSelections, content: string) => {
     if (!conversationId) return;
-    const pollKey = isConfirmation ? (j === 0 ? 'Enter' : 'Escape') : String(j + 1);
-    _askUserSentState.set(tool.id, cleanLabel);
-    setSentLabel(cleanLabel);
+    _askUserSentState.set(tool.id, sels);
+    setSelections(sels);
+    setSent(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    // Local-first: add the optimistic poll message, then dispatch it through the
-    // outbox with that clientId (same two-step the composer uses). This drives
-    // the live /poll picker on the daemon to advance the blocked agent.
-    const content = JSON.stringify({ __cc_poll: true, keys: [pollKey], display: cleanLabel });
     const store = useInboxStore.getState();
     const clientId = store.addOptimisticMessage(conversationId, content);
     store.sendMessageWhenReady(conversationId, content, undefined, clientId);
+  };
+
+  const handlePick = (i: number, j: number) => {
+    const next = tapPollOption(questions, selections, i, j);
+    if (next.send) send(next.sels, next.send);
+    else setSelections(next.sels);
   };
 
   return (
     <RNView style={styles.askQuestionBlock}>
       {questions.map((q, i) => {
         const answer = answers[q.question];
+        // A multiSelect answer arrives as the chosen labels joined with ", ".
+        const answerParts = answer === undefined ? [] : q.multiSelect ? answer.split(', ') : [answer];
         const hasDescriptions = q.options.some(o => o.description) || q.options.some(o => o.preview);
-        const isCustom = answer !== undefined && !q.options.some(
-          o => o.label === answer || o.label.replace(' (Recommended)', '') === answer
-        );
+        const isCustom = answer !== undefined && !answerParts.every(p => q.options.some(
+          o => o.label === p || o.label.replace(' (Recommended)', '') === p
+        ));
+        const sels = selections[i] ?? [];
         return (
           <RNView key={i} style={styles.questionItem}>
             {q.header && (
@@ -540,12 +563,18 @@ function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadli
                 <RNText style={styles.questionHeaderText}>{q.header}</RNText>
               </RNView>
             )}
-            <RNText style={styles.questionText}>{q.question}</RNText>
+            <RNText style={styles.questionText}>
+              {q.question}
+              {q.multiSelect && isInteractive && <RNText style={styles.questionMultiHint}>  Select all that apply</RNText>}
+            </RNText>
             {!!q.detail && <RNText style={styles.optionDescription}>{q.detail}</RNText>}
             <RNView style={[styles.optionsRow, hasDescriptions && styles.optionsColumn]}>
               {q.options.map((opt, j) => {
                 const cleanLabel = opt.label.replace(' (Recommended)', '');
-                const isSelected = (answer !== undefined && (opt.label === answer || cleanLabel === answer)) || sentLabel === cleanLabel;
+                const picked = sels.some(s => s.key === pollKeyForOption(j, isConfirmation));
+                const isSelected = answerParts.some(p => opt.label === p || cleanLabel === p) || (sent && picked);
+                // Picked but not sent yet (waiting on Submit): violet, not the sent green.
+                const isPicked = isInteractive && picked;
                 // The option's `preview` is the ASCII/mockup box the terminal
                 // shows — surface it while interactive (read before tapping,
                 // one tap submits) and on the chosen option once answered.
@@ -570,22 +599,24 @@ function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadli
                       styles.optionPill,
                       isInteractive && styles.optionPillInteractive,
                       isSelected && styles.optionPillSelected,
+                      isPicked && styles.optionPillPicked,
                     ]}
                   >
-                    {isSelected && (
-                      <FontAwesome name="check" size={10} color={Theme.green} style={{ marginRight: 4 }} />
+                    {(isSelected || isPicked) && (
+                      <FontAwesome name="check" size={10} color={isPicked ? Theme.violet : Theme.green} style={{ marginRight: 4 }} />
                     )}
                     <RNText style={[
                       styles.optionPillText,
                       isInteractive && styles.optionPillTextInteractive,
                       isSelected && styles.optionPillTextSelected,
+                      isPicked && styles.optionPillTextPicked,
                     ]}>
                       {opt.label}
                     </RNText>
                   </RNView>
                 );
                 const wrapped = isInteractive ? (
-                  <Pressable key={j} onPress={() => handlePick(j, cleanLabel)} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                  <Pressable key={j} onPress={() => handlePick(i, j)} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
                     {opt.description || previewBox ? (
                       <RNView style={styles.optionItem}>
                         {pill}
@@ -615,6 +646,17 @@ function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadli
           </RNView>
         );
       })}
+      {needsSubmit && isInteractive && (
+        <Pressable
+          onPress={() => send(selections, buildPollPayload(questions, selections))}
+          disabled={!allAnswered}
+          style={[styles.auqSubmit, !allAnswered && styles.auqSubmitDisabled]}
+        >
+          <RNText style={styles.auqSubmitText}>
+            {questions.length > 1 ? `Submit answers ${answeredCount}/${questions.length}` : `Submit ${selections[0]?.length ?? 0} selected`}
+          </RNText>
+        </Pressable>
+      )}
       {closedLabel ? (
         <RNText style={styles.optionDescription}>{closedLabel}</RNText>
       ) : isInteractive && deadline ? (
@@ -774,7 +816,7 @@ function imageKeyOf(image: ImageData): string | undefined {
     || (image.data ? `data:${image.media_type};base64,${image.data}` : undefined);
 }
 
-function ImageBlock({ image, onPress }: { image: ImageData; onPress?: () => void }) {
+function ImageBlock({ image, onPress, conversationId }: { image: ImageData; onPress?: () => void; conversationId?: string }) {
   const messageLongPress = useMessageLongPress();
   const Theme = useTheme();
   const src = useImageSrc(image);
@@ -802,6 +844,7 @@ function ImageBlock({ image, onPress }: { image: ImageData; onPress?: () => void
       <RNView style={styles.imageExpandHint}>
         <FontAwesome name="expand" size={10} color="rgba(255,255,255,0.8)" />
       </RNView>
+      {conversationId ? <PictureCommentCount conversationId={conversationId} pictureKey={image.storage_id ?? src} accent={Theme.accent} /> : null}
     </Pressable>
   );
 }
@@ -1909,7 +1952,7 @@ function displayMessage(item: Message): Message {
   if (!item.content) return item;
   let out = displayCache.get(item);
   if (!out) {
-    out = { ...item, content: stripPastedContent(item.content) };
+    out = { ...item, content: hideMarkerPoints(stripPastedContent(item.content)) };
     displayCache.set(item, out);
   }
   return out;
@@ -1993,11 +2036,19 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
   useEffect(() => { setLocalExpanded(false); }, [globalCollapsed]);
   const isBookmarked = bookmarkedSet?.has(message._id);
 
+  // The agent's words take comments into the batch the composer sends (its key, as proposal answers), where this person can send.
+  const batch = useContext(ProposalBatchContext);
+  const commentAnchor = useMemo(
+    () => (batch?.canSend && message.role === 'assistant' ? { conversationId: batch.conversationId, messageId: message._id } : null),
+    [batch?.canSend, batch?.conversationId, message.role, message._id],
+  );
+
   // The bubble's menu. A block inside it (a tool row, a link, thinking) puts
   // what of it can be copied first; the message's own actions follow.
-  const handleLongPress = (copies: BlockCopy[] = []) => {
+  const handleLongPress = (copies: BlockCopy[] = [], unit?: CommentUnit) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     const messageText = stripSystemTags(message.content || '').trim();
+    const target = commentAnchor;
     const canFork = !message.role?.startsWith('system') && message.message_uuid && onFork;
     const canBookmark = !!conversationId;
     const copyRow = ({ label, text, icon = 'copy' }: BlockCopy): SheetItem => ({
@@ -2009,12 +2060,16 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
         showToast?.('Copied to clipboard');
       },
     });
-    const items: SheetItem[] = copies.map(copyRow);
+    const items: SheetItem[] = [];
+    // A comment on the block pressed leads (components/comments/messageComments).
+    if (unit && target) items.push(unitCommentItem(target.conversationId, message._id, unit));
+    items.push(...copies.map(copyRow));
     if (messageText) {
       items.push(copyRow({ label: 'Copy text', text: messageText }));
       // A press on the transcript is this menu; picking out part of a turn
-      // happens on a page with the system's selection handles.
-      items.push({ label: 'Select text', icon: 'type', onPress: () => openSelectText(readableText(messageText)) });
+      // happens on a page with the system's selection handles, where a
+      // selection can be commented on too.
+      items.push({ label: 'Select text', icon: 'type', onPress: () => openSelectText(readableText(messageText), target ?? undefined) });
     }
     items.push(
       {
@@ -2114,6 +2169,8 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
   };
+  // A commentable block's text takes its own long press; its taps pass on to this.
+  const rowTap = globalCollapsed && !localExpanded ? handleTapToExpand : Keyboard.dismiss;
 
   return (
     // The bubble claims every tap (it holds the long-press menu), so the
@@ -2121,6 +2178,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
     // with nothing to do puts the keyboard away here. Links, tool rows and
     // images inside are deeper pressables and take their own taps.
     <MessageLongPressContext.Provider value={handleLongPress}>
+    <MessageTapContext.Provider value={rowTap}>
     <MessageIdentity.Provider value={identity}>
     <Pressable onLongPress={() => handleLongPress()} onPress={globalCollapsed && !localExpanded ? handleTapToExpand : Keyboard.dismiss}>
       {isUser && sender ? <RNText style={styles.userBubbleSender} numberOfLines={1}>{sender}</RNText> : null}
@@ -2158,7 +2216,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
       {hasImages && (
         <RNView style={styles.imagesContainer}>
           {message.images!.map((img, i) => (
-            <ImageBlock key={i} image={img} onPress={() => openGallery?.(img)} />
+            <ImageBlock key={i} image={img} onPress={() => openGallery?.(img)} conversationId={batch?.conversationId} />
           ))}
         </RNView>
       )}
@@ -2223,7 +2281,12 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
                 );
               }
             }
-            return <MarkdownContent text={content} baseStyle={bodyStyle} isUser={isUser} />;
+            // Only the plain body takes comments: split shapes above would each place every comment.
+            return (
+              <CommentAnchorContext.Provider value={commentAnchor}>
+                <MarkdownContent text={content} baseStyle={bodyStyle} isUser={isUser} />
+              </CommentAnchorContext.Provider>
+            );
           })()}
           {!contentExpanded && (isLongContent || estimatedOverflow) && (
             <LinearGradient
@@ -2371,6 +2434,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
       </RNView>
     </Pressable>
     </MessageIdentity.Provider>
+    </MessageTapContext.Provider>
     </MessageLongPressContext.Provider>
   );
 }
@@ -2475,7 +2539,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     return () => task.cancel();
   }, [autoFocus]);
   const [error, setError] = useState<string | null>(null);
-  const images = useComposerImages(setMessage, { recordingsTo: !hosted && isConvexId(String(conversationId)) ? String(conversationId) : undefined });
+  const images = useComposerImages(setMessage, { recordingsTo: !hosted && isConvexId(String(conversationId)) ? String(conversationId) : undefined, files: !hosted });
   const { selectedImages } = images;
   // The session row's live fields (synced with the inbox): is_connected is
   // the heartbeat verdict, agent_status what the agent is doing now.
@@ -2536,10 +2600,13 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     const staged = (useInboxStore.getState().reviewComments[conversationId] ?? []).length > 0;
     if (!trimmedMessage && !images.attached && !staged) return;
     if (allowanceOut) return;
+    // A file still going up holds the send, as on web.
+    if (images.filesUploading) return void showNotice('A file is still uploading');
     setError(null);
 
-    const sendImages = images.optimisticImages();
-    const content = images.withRecording(attachReviewToMessage(conversationId, trimmedMessage)) || IMAGE_ONLY_CONTENT;
+    // The comments ride along, with the pictures they are pinned on.
+    const { text: review, images: sendImages } = withComments(conversationId, trimmedMessage, images.optimisticImages());
+    const content = images.withAttachments(review) || IMAGE_ONLY_CONTENT;
 
     // The bubble lands on the next frame, in a commit of its own: written
     // inside the press, it shares the composer's commit, which Reanimated
@@ -2645,8 +2712,9 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
           },
         }}
         onFocusChange={hosted ? undefined : setComposerFocused}
-        above={hosted ? null : (
+        above={hosted ? <CommentTray conversationId={conversationId as string} /> : (
           <>
+            <CommentTray conversationId={conversationId as string} />
             {isConvexId(String(conversationId)) && (
               <ComposerOwnerStrip conversationId={conversationId as string} active={composerFocused || !!message.trim()} />
             )}
@@ -2692,27 +2760,6 @@ function SessionHeaderBar({ children, inFlow = false }: { children?: ReactNode; 
       {children}
     </RNView>
   );
-}
-
-// Android IME inset, driven straight from the keyboard events. KAV's Android
-// path can't be trusted for this: it never resets to 0 from a hide event —
-// it RE-DERIVES padding as (own frame height − getWindowVisibleDisplayFrame
-// height), and under edge-to-edge the KAV spans the full window while the
-// visible frame excludes the status bar and any still-animating IME slice.
-// Every dismissal therefore left ~a-status-bar-plus of phantom padding, and
-// IME churn right after a send strobed the composer between padded and
-// unpadded (glitchy bottom on the tablet). Event-driven padding has no frame
-// math: didShow carries the IME height above the system bars, didHide is an
-// authoritative 0.
-function useAndroidImeInset(): number {
-  const [inset, setInset] = useState(0);
-  useEffect(() => {
-    if (Platform.OS !== 'android') return;
-    const show = Keyboard.addListener('keyboardDidShow', (e) => setInset(e.endCoordinates.height));
-    const hide = Keyboard.addListener('keyboardDidHide', () => setInset(0));
-    return () => { show.remove(); hide.remove(); };
-  }, []);
-  return inset;
 }
 
 function ForkFamilyRow({ node, router, currentId, onClose }: { node: FlatForkNode; router: any; currentId: string; onClose: () => void }) {
@@ -2813,7 +2860,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // of this viewer's, but only while the screen is focused and the app is in
   // the foreground.
   useAckActiveSession(typeof id === "string" ? id : null);
-  // The owners read and the agents list under the owners model (session_owners).
+  // The owners read under the owners model (session_owners).
   useSyncSessionOwners(typeof id === "string" && isConvexId(id) ? id : "");
 
   const flatListRef = useRef<FlatList>(null);
@@ -3225,11 +3272,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       serverSessionImages ?? [],
       extractSessionImages(allMessages, isTrustedImageSrc),
     );
-    return entries.map((e): ImageData =>
-      e.storage_id
-        ? { media_type: "image/png", storage_id: e.storage_id }
-        : { media_type: "image", url: e.src }
-    );
+    return entries.map((e): ImageData => ({
+      ...(e.storage_id ? { media_type: "image/png", storage_id: e.storage_id } : { media_type: "image", url: e.src }),
+      message_id: e.message_id,
+      timestamp: e.timestamp,
+    }));
   }, [allMessages, serverSessionImages]);
 
   // Sweep a pre-feature history into conversation_images once, so a thread whose
@@ -3254,6 +3301,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
 
   const [galleryVisible, setGalleryVisible] = useState(false);
   const [galleryIndex, setGalleryIndex] = useState(0);
+  // A spot on a picture takes a comment into the next message sent here.
+  const galleryComments = useMemo(() => (isReal && conversation?.is_own ? {
+    conversationId: id as string,
+    pictureOf: (img: ImageData) => ({ storageId: img.storage_id, src: img.url, messageId: img.message_id, timestamp: img.timestamp }),
+  } : undefined), [isReal, id, conversation?.is_own]);
   // Read through a ref so every bubble keeps one handler as images arrive.
   const allSessionImagesRef = useRef(allSessionImages);
   allSessionImagesRef.current = allSessionImages;
@@ -3329,6 +3381,33 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const toggleFavorite = useInboxStore((s) => s.toggleFavorite);
   const setPrivacy = useInboxStore((s) => s.setPrivacy);
   const setTeamVisibility = useInboxStore((s) => s.setTeamVisibility);
+
+  // How loudly this session reaches the person, and the broader mutes that
+  // cover it: the same reader and writes as the web's Notifications menu.
+  const notify = useSessionNotify((conversation as any) ?? { _id: String(id) });
+  const notifyValue = notify.level === 'default'
+    ? (notify.broad ? 'Muted' : undefined)
+    : NOTIFY_LEVELS.find((l) => l.key === notify.level)?.label;
+  const handleNotifyMenu = useCallback(() => {
+    const store = useInboxStore.getState();
+    const convId = String(conversation?._id ?? id);
+    const items: SheetItem[] = NOTIFY_LEVELS.map((l) => ({
+      label: l.label,
+      detail: l.key === 'default' && notify.broad ? 'Muted by a project, folder or teammate mute' : undefined,
+      selected: notify.level === l.key,
+      onPress: () => store.setSessionNotify(convId, l.key),
+    }));
+    const scope = (key: 'project' | 'folder' | 'teammate', label: string, muted: boolean) => ({
+      label,
+      detail: muted ? 'Muted. Tap to unmute' : 'Mute everything from here',
+      selected: muted,
+      onPress: () => store.updateNotificationSettings(mutePatch(notify, key, !muted)),
+    });
+    if (notify.project) items.push(scope('project', `Project ${notify.project.title}`, notify.project.muted));
+    if (notify.folder) items.push(scope('folder', `Folder ${notify.folder.name}`, notify.folder.muted));
+    if (notify.teammate) items.push(scope('teammate', notify.teammate.name, notify.teammate.muted));
+    showActionSheet('Notifications', items);
+  }, [conversation?._id, id, notify]);
 
   const handleToggleFavorite = useCallback(() => {
     if (!id) return;
@@ -3918,6 +3997,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     [
       { key: 'rename', label: 'Rename', icon: 'edit-3', onPress: () => setRenameVisible(true) },
       { key: 'favorite', label: 'Favorite', icon: 'star', on: !!conversation?.is_favorite, onPress: handleToggleFavorite },
+      ...(notify.me ? [{ key: 'notify', label: 'Notifications', icon: (notifyValue === 'Muted' ? 'bell-off' : 'bell') as 'bell', value: notifyValue, onPress: handleNotifyMenu }] : []),
       ...(moveVerbs.includes('switch') ? [{ key: 'switch', label: 'Switch agent', icon: 'repeat' as const, value: conversation ? agentDisplayName(conversation.agent_type) : undefined, onPress: () => pickAgentFor('switch') }] : []),
       ...(moveVerbs.includes('fork') && isRealConversation ? [{ key: 'fork', label: 'Fork as…', icon: 'git-branch' as const, onPress: () => pickAgentFor('fork') }] : []),
     ],
@@ -4650,8 +4730,6 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                 )}
               </ScrollView>
             </RNView>
-            {/* Under the owners model: the agents this session owns. */}
-            {!hosted && isConvexId(conversation._id) && <SessionAgentsList conversationId={String(conversation._id)} />}
             {/* A station or a run's own session: the whole flow it works in, every station one tap away. */}
             <SessionFlowContext
               conversationId={String(conversation._id)}
@@ -5081,6 +5159,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         initialIndex={galleryIndex}
         visible={galleryVisible}
         onClose={() => setGalleryVisible(false)}
+        comments={galleryComments}
       />
     </ChangesProvider>
     </ProposalBatchContext.Provider>
@@ -5631,6 +5710,36 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
   optionPillTextSelected: {
     color: Theme.green,
     fontWeight: '500',
+  },
+  optionPillPicked: {
+    backgroundColor: Theme.violet + '35',
+    borderColor: Theme.violet,
+  },
+  optionPillTextPicked: {
+    fontWeight: '500',
+  },
+  questionMultiHint: {
+    fontSize: 10,
+    color: Theme.textDim,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  auqSubmit: {
+    alignSelf: 'flex-start',
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+    borderRadius: 999,
+    backgroundColor: Theme.violet,
+    marginBottom: 6,
+  },
+  auqSubmitDisabled: {
+    opacity: 0.4,
+  },
+  auqSubmitText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#fff',
   },
   optionPillCustom: {
     flexDirection: 'row',
