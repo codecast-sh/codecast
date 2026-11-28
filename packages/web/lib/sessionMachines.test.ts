@@ -7,8 +7,10 @@ import {
   defaultSessionMachineId,
   isCloudHost,
   machineChipNote,
+  machineLacksProject,
   machineSelectionAfterCloudToggle,
   machineSelectionAfterPick,
+  routeProjectPick,
   sessionMachineChoices,
   switchReconfigureArgs,
 } from "./sessionMachines";
@@ -264,5 +266,55 @@ describe("a composer switch: park or plain start, and the payload", () => {
     expect(args({ machineOnly: true })).toEqual({ isolated: undefined, target_device_id: "laptop" });
     // No target at all: just the folder.
     expect(args({ targetDeviceId: null })).toEqual({ project_path: "/Users/me/src/app", git_root: "/Users/me/src/app", isolated: undefined });
+  });
+});
+
+describe("routeProjectPick: a project from the person's list runs where it can", () => {
+  const studio = { ...laptop, device_id: "studio", label: "Studio", local_project_roots: ["/Users/me/src/app", "/Users/me/src/video"] };
+  const m1 = { ...laptop, device_id: "m1", label: "m1", local_project_roots: ["/Users/m1/work/app", "/Users/m1/work/site"] };
+  const app = { path: "/Users/me/src/app", checkouts: ["/Users/me/src/app", "/Users/m1/work/app"] };
+  const video = { path: "/Users/me/src/video" };
+  const site = { path: "/Users/m1/work/site" };
+
+  test("the selected machine keeps a project it holds, on its own checkout", () => {
+    expect(routeProjectPick([laptop, m1], app, { selectedDeviceId: "m1" })).toEqual({ deviceId: "m1", path: "/Users/m1/work/app", moved: false });
+    expect(routeProjectPick([laptop, m1], app, { selectedDeviceId: "laptop" })).toEqual({ deviceId: "laptop", path: "/Users/me/src/app", moved: false });
+  });
+
+  test("a cloud host keeps any pick: it clones what it is given", () => {
+    expect(routeProjectPick([laptop, cloud], video, { selectedDeviceId: "cloud" })).toEqual({ deviceId: "cloud", path: "/Users/me/src/video", moved: false });
+  });
+
+  test("a project the selected laptop lacks moves to this window's machine first", () => {
+    expect(routeProjectPick([laptop, studio, m1], site, { selectedDeviceId: "laptop", localDeviceId: "m1" }))
+      .toEqual({ deviceId: "m1", path: "/Users/m1/work/site", moved: true });
+    expect(routeProjectPick([laptop, studio, m1], video, { selectedDeviceId: "m1", localDeviceId: "studio" }))
+      .toEqual({ deviceId: "studio", path: "/Users/me/src/video", moved: true });
+  });
+
+  test("away from the holder's window, the ladder picks among holders (last hand pick first)", () => {
+    const studio2 = { ...studio, device_id: "studio2" };
+    expect(routeProjectPick([laptop, studio, studio2], video, { selectedDeviceId: "laptop", lastPicked: "studio2" }).deviceId).toBe("studio2");
+    expect(routeProjectPick([laptop, studio, studio2], video, { selectedDeviceId: "laptop" }).deviceId).toBe("studio");
+  });
+
+  test("only a cloud host holding it takes it; nobody holding it leaves the pick alone", () => {
+    const hostOnly = { path: "/home/ubuntu/work/app" };
+    const bare = { ...laptop, local_project_roots: ["/Users/me/src/other"] };
+    expect(routeProjectPick([bare, cloud], hostOnly, { selectedDeviceId: "laptop" })).toEqual({ deviceId: "cloud", path: "/home/ubuntu/work/app", moved: true });
+    expect(routeProjectPick([bare, m1], { path: "/Users/x/nowhere" }, { selectedDeviceId: "laptop" })).toEqual({ deviceId: "laptop", path: "/Users/x/nowhere", moved: false });
+  });
+
+  test("a machine that reports no folders is not judged", () => {
+    expect(routeProjectPick([linuxLaptop, studio], video, { selectedDeviceId: "linux-laptop" }).moved).toBe(false);
+  });
+
+  test("the machine row marks machines without the project, never a cloud host", () => {
+    expect(machineLacksProject(m1, video)).toBe(true);
+    expect(machineLacksProject(studio, video)).toBe(false);
+    expect(machineLacksProject(m1, app)).toBe(false);
+    expect(machineLacksProject(cloud, video)).toBe(false);
+    expect(machineLacksProject(linuxLaptop, video)).toBe(false);
+    expect(machineLacksProject(m1, null)).toBe(false);
   });
 });
