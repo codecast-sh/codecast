@@ -69,19 +69,7 @@ export function DayStrip({ counts, days, todayIndex, peak, page, pending }: { co
   const strip = (
     <span data-day-strip data-pending={pending || undefined} className={cn("relative flex items-end", page ? "w-full gap-1.5" : "gap-1 [@container(max-width:40rem)]:gap-[2px]")}>
       {!pending && (
-        <StripTap
-          label="Messages typed, last ten days"
-          card={
-            <ul className="px-3 py-2 text-ui">
-              {counts.map((c, i) => (
-                <li key={days[i]} data-strip-day={days[i]} className="flex items-baseline justify-between gap-6 py-0.5">
-                  <span className={i === todayIndex ? "font-semibold text-sol-text" : "text-sol-text-muted"}>{dayDate(days[i])}</span>
-                  <span className="tabular-nums text-sol-text">{c} {c === 1 ? "message" : "messages"}</span>
-                </li>
-              ))}
-            </ul>
-          }
-        />
+        <StripTap label="Messages typed, last ten days" card={<StripDaysCard counts={counts} days={days} todayIndex={todayIndex} />} />
       )}
       {counts.map((n, i) => {
         const c = pending ? 0 : n;
@@ -130,6 +118,20 @@ export function DayStrip({ counts, days, todayIndex, peak, page, pending }: { co
   );
   // The strip is a registered mark (quiet: each day has its own card), so the legend lists it; a pending one draws no data yet.
   return pending ? strip : <Mark id="priority.ten_days" quiet className={page ? "w-full" : undefined}>{strip}</Mark>;
+}
+
+/** A strip's ten days in one card (StripTap): drawn only once the card opens. */
+function StripDaysCard({ counts, days, todayIndex }: { counts: number[]; days: readonly string[]; todayIndex: number }) {
+  return (
+    <ul className="px-3 py-2 text-ui">
+      {counts.map((c, i) => (
+        <li key={days[i]} data-strip-day={days[i]} className="flex items-baseline justify-between gap-6 py-0.5">
+          <span className={i === todayIndex ? "font-semibold text-sol-text" : "text-sol-text-muted"}>{dayDate(days[i])}</span>
+          <span className="tabular-nums text-sol-text">{c} {c === 1 ? "message" : "messages"}</span>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /** The session language's mark for each state a milestone can show without being an action. */
