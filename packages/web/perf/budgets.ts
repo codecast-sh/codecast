@@ -14,7 +14,7 @@
 import { deepStrictEqual } from "node:assert/strict";
 import type { Report, Workload } from "./harness";
 
-const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen"];
+const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type"];
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
@@ -354,6 +354,56 @@ await test("priorities-push-unseen", "a priorities.list push that changes nothin
       // pushes land ~15 times a minute.
       commits: 1,
       rendered: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0, PrioritiesPage: 0, PrioritiesFeed: 1 },
+    });
+  }
+});
+
+// The filter bar (pl-1154 wave 2): a Filter pick, a sort change and typing a
+// search, each through the real control. A row that stays keeps its element.
+await test("priorities-filter", "picking a person in the Filter menu renders and mounts none of the priorities that stay", async () => {
+  await setup("priorities-filter");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
+      // The pref write (priorities_view.filters); the address rides the router.
+      storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
+      // Mate 1's eight active priorities stay; the other 104 go.
+      priorities: 8, domNodes: 1053,
+      // The list renders for the pref and again for the address (as for a
+      // chip); the eight rows that stay keep every prop.
+      rendered: { PrioritiesView: 2, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+    });
+  }
+});
+
+await test("priorities-sort", "a sort change moves every priority without mounting one", async () => {
+  await setup("priorities-sort");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
+      storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
+      priorities: 112, domNodes: 11526,
+      // Only the viewer's 48 active rows render: their rank stops being a
+      // drag handle (drag needs rank order). Their milestones are memoized
+      // and keep (was 128 MilestoneRow renders, 14.6 ms of React).
+      rendered: { PrioritiesView: 2, PriorityBlock: 48, MilestoneRow: 0, DayStrip: 0 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+    });
+  }
+});
+
+await test("priorities-type", "typing a search writes nothing to the store and renders none of the priorities that stay", async () => {
+  await setup("priorities-type");
+  for (const r of await twice()) {
+    // Commits are left to the A/B comparison: the address write waits for a
+    // 400 ms pause in typing, which a loaded machine can reach between keys.
+    expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
+      storeWrites: 0, keys: [], convexSubscribes: 0,
+      // The 28 active titles holding "broker fix" stay.
+      priorities: 28, domNodes: 3167,
+      // Each key renders the list twice (the box's text, then the deferred
+      // filter); no row that stays renders or mounts.
+      rendered: { PrioritiesView: 20, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
     });
   }
 });

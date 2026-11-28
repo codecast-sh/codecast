@@ -17,7 +17,7 @@ import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = "priorities-load" | "priorities-chip" | "priorities-groupby" | "priorities-compact" | "priorities-heartbeat" | "priorities-heartbeat-linked" | "priorities-stream" | "priorities-clock" | "priorities-clock-inbox" | "priorities-push" | "priorities-push-unseen" | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = "priorities-load" | "priorities-chip" | "priorities-groupby" | "priorities-compact" | "priorities-heartbeat" | "priorities-heartbeat-linked" | "priorities-stream" | "priorities-clock" | "priorities-clock-inbox" | "priorities-push" | "priorities-push-unseen" | "priorities-filter" | "priorities-sort" | "priorities-type" | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -815,6 +815,9 @@ const PRI_UNRELATED = 2000;
 const PRI_SPACES = [`user:${ME}`, ...PRI_TEAMS.map((t) => `team:${t}`)];
 // The chip turned off and on (the second team: its section is mid-page).
 const PRI_CHIP = `team:${PRI_TEAMS[1]}`;
+// The person picked in the Filter menu and the search typed into the box (a quarter of the titles hold it).
+const PRI_PERSON = PRI_MATES[0];
+const PRI_QUERY = "broker fix";
 // Who owns each priority, by workspace: 30 of the viewer's in their own; in
 // each team 10 of the viewer's and 10 of each of the first three teammates'.
 function priorityOwners(): { workspace: string; user_id: string }[] {
@@ -863,7 +866,7 @@ function priorityWorld(realNow: number) {
     // sessions mapped to it alone on the rest (priorityRead listFor).
     const full = active && pos <= 8;
     return {
-      _id: id, short_id: `pri-${i + 1}`, title: `Priority ${i + 1}: ${["cut eval spend", "one ship flow", "priorities for Union", "smooth inbox"][i % 4]}`,
+      _id: id, short_id: `pri-${i + 1}`, title: `Priority ${i + 1}: ${["broker fixes from the intro call", "one ship flow", "priorities for Union", "smooth inbox"][i % 4]}`,
       summary: "Where it stands now, in a line.", status, status_set_by: "pass",
       rank: active ? pos : null, person_pos: null, ai_rank: mine && active ? pos : null, rank_source: mine ? "ai" : null,
       serves: null, steps, counts: { critical_done: steps.filter((s) => s.tier === "critical" && s.done).length, critical_total: 3 },
@@ -915,6 +918,8 @@ async function setupPriorities(mode: Workload): Promise<Bench> {
   const nodes = () => host.querySelectorAll("*").length;
   const withNodes = (r: Report) => { r.counts.priorities = drawn(); r.counts.domNodes = nodes(); return r; };
   const click = async (sel: string) => { await act(async () => { host.querySelector<HTMLElement>(sel)!.click(); }); };
+  // A Filter menu option (the menu draws in a portal, outside the host).
+  const option = (id: string) => host.ownerDocument.querySelector<HTMLElement>(`[data-filter-option="${id}"]`);
   const setView = async (patch: Record<string, unknown>) => {
     await act(async () => { useInboxStore.getState().updateClientUI({ priorities_view: { ...useInboxStore.getState().clientState.ui?.priorities_view, ...patch } } as any); });
   };
@@ -978,6 +983,51 @@ async function setupPriorities(mode: Workload): Promise<Bench> {
         reset: () => settle(),
       };
     }
+    case "priorities-filter": {
+      // The Filter menu stays open between picks; each run picks one person through it, and reset takes them off.
+      await act(async () => { host.querySelector("[data-filter-menu]")!.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+      await until(() => !!option(`person:${PRI_PERSON}`), "the Filter menu to open");
+      await settle();
+      const theirs = world.rows.filter((r) => r.status === "active" && r.user_id === PRI_PERSON).length;
+      return {
+        run: async () => withNodes(await measure(async () => { await act(async () => { option(`person:${PRI_PERSON}`)!.click(); }); await until(() => drawn() === theirs, "only their priorities"); await settle(); })),
+        reset: async () => { await act(async () => { option(`person:${PRI_PERSON}`)!.click(); }); await until(() => drawn() === expected, "every priority back"); await settle(); },
+      };
+    }
+    case "priorities-sort": {
+      // Sort: Recent activity, picked from the open Sort menu; reset puts Rank back and opens the menu again.
+      const openSort = async () => {
+        await act(async () => { host.querySelector("[data-sort-picker]")!.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+        await until(() => !!host.ownerDocument.querySelector("[data-sort-option]"), "the Sort menu to open");
+        await settle();
+      };
+      const pick = async (sort: string) => { await act(async () => { host.ownerDocument.querySelector<HTMLElement>(`[data-sort-option="${sort}"]`)!.click(); }); };
+      await openSort();
+      return {
+        run: async () => withNodes(await measure(async () => { await pick("recent"); await until(() => host.querySelector("[data-sort-picker]")!.textContent === "Sort: Recent activity", "the new sort"); await settle(); })),
+        reset: async () => { await openSort(); await pick("rank"); await until(() => host.querySelector("[data-sort-picker]")!.textContent === "Sort: Rank", "rank again"); await settle(); await openSort(); },
+      };
+    }
+    case "priorities-type": {
+      // "broker fix" typed a key at a time; reset waits out the address write, clears the box and waits out its write too.
+      const box = () => host.querySelector<HTMLInputElement>("[data-priorities-search]")!;
+      const setter = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, "value")!.set!;
+      const key = async (value: string) => {
+        await act(async () => { setter.call(box(), value); box().dispatchEvent(new w.Event("input", { bubbles: true })); });
+        await settle(30);
+      };
+      const matching = world.rows.filter((r) => r.status === "active" && r.title.includes("broker fix")).length;
+      const { SEARCH_ADDRESS_MS } = await import("../hooks/usePriorities");
+      return {
+        run: async () => withNodes(await measure(async () => { for (let i = 1; i <= PRI_QUERY.length; i++) await key(PRI_QUERY.slice(0, i)); await until(() => drawn() === matching, "the matching priorities"); })),
+        reset: async () => {
+          await settle(SEARCH_ADDRESS_MS + 100);
+          await key("");
+          await until(() => drawn() === expected, "every priority back");
+          await settle(SEARCH_ADDRESS_MS + 100);
+        },
+      };
+    }
     case "priorities-push-unseen": {
       // A snapshot in which only a field of row.sessions that nothing on the list draws moved: what a
       // stamp the server adds to a mapped session would push.
@@ -1007,6 +1057,9 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "priorities-clock-inbox": () => setupPriorities("priorities-clock-inbox"),
   "priorities-push": () => setupPriorities("priorities-push"),
   "priorities-push-unseen": () => setupPriorities("priorities-push-unseen"),
+  "priorities-filter": () => setupPriorities("priorities-filter"),
+  "priorities-sort": () => setupPriorities("priorities-sort"),
+  "priorities-type": () => setupPriorities("priorities-type"),
   "palette-open": () => setupPalette("open"),
   "palette-type": () => setupPalette("type"),
   "palette-idle": () => setupPalette("idle"),
