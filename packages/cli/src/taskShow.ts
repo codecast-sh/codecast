@@ -27,6 +27,8 @@ export interface RunRow {
   gate_decision_status?: string;
   fail_reason?: string;
   runner_device?: string;
+  /** The runner machine's name, when the server knows it (an older one sends none). */
+  runner_device_name?: string;
   created_at?: number;
   updated_at: number;
 }
@@ -203,7 +205,7 @@ export function formatRunsTable(runs: RunRow[], now: number = Date.now(), opts: 
     r.task_short_id ?? r.plan_short_id ?? "-",
     r.current_node_label ?? r.current_node_id ?? "-",
     r.gate_decision_short_id ?? "-",
-    ...(opts.long ? [r.runner_device?.slice(0, 12) ?? "-", r._id] : []),
+    ...(opts.long ? [r.runner_device_name ?? r.runner_device?.slice(0, 12) ?? "-", r._id] : []),
   ]);
   const header = ["age", "status", "workflow", "task", "node", "gate", ...(opts.long ? ["machine", "run"] : [])];
   const widths = header.map((h, i) => Math.max(h.length, ...rows.map((row) => row[i].length)));

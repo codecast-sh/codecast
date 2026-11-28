@@ -377,6 +377,23 @@ describe("cast decide show names its task's status now", () => {
     expect(line).toContain("Ship it (done)");
     expect(line).not.toContain("in_review");
   });
+
+  // Polish round 8: a CLI-edit card's "CI files it edits" and the reviewer's question never printed.
+  it("prints the card's context", async () => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      decision: { short_id: "sd-1", kind: "single", options: [{ label: "A" }], status: "pending", context_md: "CI files it edits: .github/workflows/ci.yml\n\nShould CI run it?" },
+    }), { status: 200 })) as unknown as typeof fetch;
+    const out: string[] = [];
+    console.log = (...a: unknown[]) => { out.push(a.join(" ")); };
+    const { Command } = await import("commander");
+    const { registerDecideCommand } = await import("./decideCommand.js");
+    const program = new Command();
+    program.exitOverride();
+    registerDecideCommand(program, { getCliEndpoint: () => ({ siteUrl: SITE, apiToken: "t" }), detectCurrentSessionId: () => "s1" } as any);
+    await program.parseAsync(["node", "cast", "decide", "show", "sd-1"]);
+    expect(out).toContain("  CI files it edits: .github/workflows/ci.yml");
+    expect(out).toContain("  Should CI run it?");
+  });
 });
 
 describe("cast decide ls --answered-since", () => {

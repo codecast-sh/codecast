@@ -2111,7 +2111,8 @@ export const showForCli = query({
     const row = await findDecision(ctx, args.decision_id);
     if (!row) return { error: "Decision not found" };
     if (!(await userMayRead(ctx, auth.userId, row))) return { error: "Unauthorized: not your decision" };
-    return { decision: cliRowShape(row), ...(await decisionContext(ctx, row, auth.userId)) };
+    // The card's context (what it turns on, a CI-edit card's files) is the card itself: one card read in full here.
+    return { decision: { ...cliRowShape(row), context_md: row.context_md }, ...(await decisionContext(ctx, row, auth.userId)) };
   },
 });
 

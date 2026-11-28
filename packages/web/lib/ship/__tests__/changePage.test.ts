@@ -7,6 +7,8 @@ import { deploysHref } from "../../deploys/focus";
 import { BRANCHING_FLOW, UNION_CHANGE_FLOW } from "../journeyFixtures";
 import { appPool, flowBySlug, pushedFlow } from "../../line/flowPool";
 import { replay, end, scenarios } from "./replayReports";
+import { runNodeCounts, runNodeLine, runNodeRows } from "../../workflowRun";
+import { runPath } from "../../line/runReport";
 // The library change flow, parsed with its segments expanded (bun packages/cli/scripts/gen-change-graph-fixture.ts).
 import graph from "./changeGraph.fixture.json";
 
@@ -587,15 +589,48 @@ describe("pl-1077 polish 6: a change someone else merged reads landed; a merge h
     expect(changeHeadline(j, stopped, change, { pr, targets: some, reading: true }).waits).toMatch(/^Live on web/);
   });
 
-  test("H1: the server's healed record reads the same, naming who merged it; Live once completed at Live", () => {
+  test("H1: the server's healed record reads the same, naming who merged it", () => {
     const healed = { ...stopped, merge: { sha: "fec4c95767", outside: true, by: "ashot" }, fail_reason: "Merged by someone else: #349 merged as fec4c95 by ashot; going live." };
     const j = changeJourney(change, healed, live, null, {});
     expect(changeHeadline(j, healed, change, { targets: live })).toMatchObject({ words: "Merged by ashot", waits: "Live on cli, mobile and web" });
     expect(Object.values(states(j))).not.toContain("stopped");
-    const done = { ...healed, status: "completed", current_node_id: "exit", fail_reason: null, node_statuses: [...healed.node_statuses, st("deploy__wait", "completed", 20, { result_preview: "Live: fec4c95 on cli dp-3934." }), st("deploy__live", "completed", 21, { result_preview: '{"exit": "live"}' })] };
-    const jd = changeJourney(change, done, live, null, {});
-    expect(jd.outside).toBeUndefined();
-    expect(changeHeadline(jd, done, change, { targets: live }).words).toMatch(/^Live on/);
+  });
+
+  test("M1: completed at Live by the heal, it still reads merged outside the run: merge done, live from the targets", () => {
+    // ct-102786 as the heal left it (deployCarries.liveRunPatch): its stop's exit gone, Deploy's wait and Live completed,
+    // its refused Merge and an earlier round's Onto main still failed, and nobody recorded who merged it.
+    const done = run({
+      status: "completed", current_node_id: "exit", pr: stopped.pr, ci_verdict: stopped.ci_verdict, review_verdict: stopped.review_verdict,
+      merge: { sha: "fec4c95767", outside: true, at: 100 },
+      node_statuses: [st("onto_main", "failed", 3, { result_preview: "origin's branch is at 98faff16d9, not 2873bf04dc, which this run's stations made: a new round reviews what is there" }), ...ROUND, verdicts("merge", "green", "ship"), st("merge", "failed", 14, { result_preview: "merge is off for this flow; a person turns it on with cast role line --merge on" }), st("deploy__wait", "completed", 200, { result_preview: "Live: fec4c95 on cli dp-3934." }), st("deploy__live", "completed", 200, { result_preview: '{"exit": "live"}' }), st("exit", "completed", 200)],
+    });
+    const j = changeJourney(change, done, live, null, {});
+    expect(j.outside).toEqual({ sha: "fec4c95767" });
+    expect(j.now.kind).toBe("live");
+    const s = states(j);
+    expect(Object.values(s)).not.toContain("stopped");
+    expect([s.merge, s.deploy, s.live]).toEqual(["done", "done", "done"]);
+    expect(changeHeadline(j, done, change, { targets: live })).toEqual({ words: "Merged by someone else", waits: "Live on cli, mobile and web", tone: "ok" });
+    expect(endedStages(j, done, change)).toBe(j.stages);
+    expect(changeAction(j, done, change, { targets: live })).toBeNull();
+    // Its station rows: the stations that failed before the merge read as that merge, never red nor their stale way on.
+    const rows = runNodeRows(done, change);
+    for (const id of ["onto_main", "merge"]) expect(rows.find((r) => r.id === id)).toMatchObject({ status: "completed", outside: "Merged outside the run at fec4c95" });
+    expect(runNodeLine(rows.find((r) => r.id === "merge")!)).toBe("Merged outside the run at fec4c95");
+    expect(runNodeCounts(rows).failed).toBe(0);
+    const steps = runPath(done, change).flatMap((p) => p.steps);
+    // The phone's path: the landing row says it merged, and Onto main reads as the merge too.
+    expect(steps.find((x) => x.id === "ship")).toMatchObject({ state: "done", result: "Merged outside the run at fec4c95" });
+    expect(steps.find((x) => x.id === "onto_main")).toMatchObject({ state: "noted", result: "Merged outside the run at fec4c95" });
+    expect(steps.some((x) => x.state === "failed")).toBe(false);
+    expect(steps.map((x) => x.result).join("\n")).not.toMatch(/turns it on|new round reviews/);
+    // Who merged it, when the server recorded it.
+    const by = { ...done, merge: { ...done.merge, by: "ashot" } };
+    expect(runNodeRows(by, change).find((r) => r.id === "merge")?.outside).toBe("Merged outside the run at fec4c95 by ashot");
+    // A run that merged its own change keeps its failures red.
+    const own = { ...done, merge: { sha: "fec4c95767", at: 100 } };
+    expect(runNodeRows(own, change).find((r) => r.id === "merge")).toMatchObject({ status: "failed" });
+    expect(runNodeRows(own, change).find((r) => r.id === "merge")?.outside).toBeUndefined();
   });
 
   test("H1: a run that landed its own change and then stopped keeps its own reading", () => {

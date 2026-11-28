@@ -96,6 +96,36 @@ test("a station waiting on its session says what it waits on: a person's questio
   expect(formatRunDetail({ ...run, waiting_on_session: null }, new Map(), 60_000)).not.toContain("waiting");
 });
 
+// ct-103008: ct-102786, merged by a person and healed to Live, read "✗ onto_main failed", "✗ merge failed" and never
+// said it was merged outside the run.
+test("a run merged outside it says so, and the stations that failed before that merge read as it", () => {
+  const run: RunListRow = {
+    _id: "r1", status: "completed", current_node_id: "exit", created_at: 0, updated_at: 1,
+    merge: { sha: "fec4c95767c1", outside: true, at: 50_000 },
+    node_statuses: [
+      { node_id: "onto_main", status: "failed", outcome: "failure", started_at: 0, completed_at: 2_000 },
+      { node_id: "merge", status: "failed", outcome: "failure", started_at: 40_000, completed_at: 43_000 },
+      { node_id: "deploy__wait", status: "completed", outcome: "success", started_at: 60_000, completed_at: 60_000 },
+    ],
+  };
+  const out = formatRunDetail(run, new Map(), 60_000);
+  expect(out).toContain("\n  Merged outside the run at fec4c95.\n");
+  expect(out).toMatch(/^ {2}- onto_main\s+merged outside the run at fec4c95, 2s$/m);
+  expect(out).toMatch(/^ {2}- merge\s+merged outside the run at fec4c95, 3s$/m);
+  expect(out).not.toContain("✗");
+  expect(out).toMatch(/✓ deploy__wait/);
+  expect(formatRunDetail({ ...run, merge: { ...(run.merge as object), by: "ashot" } }, new Map(), 60_000)).toContain("Merged outside the run at fec4c95 by ashot.");
+  // A check that failed before the merge is no landing step: a red CI a person merged over stays red.
+  expect(formatRunDetail({ ...run, node_statuses: [{ node_id: "ci", status: "failed", outcome: "failure", started_at: 0, completed_at: 1_000 }, ...run.node_statuses!] }, new Map(), 60_000)).toMatch(/✗ ci\s+failed/);
+  // A station that failed after the merge still failed.
+  const after = formatRunDetail({ ...run, node_statuses: [...run.node_statuses!, { node_id: "retest", status: "failed", outcome: "failure", started_at: 45_000, completed_at: 55_000 }] }, new Map(), 60_000);
+  expect(after).toMatch(/✗ retest\s+failed/);
+  // A run that merged its own change keeps its failures.
+  const own = formatRunDetail({ ...run, merge: { sha: "fec4c95767c1", at: 50_000 } }, new Map(), 60_000);
+  expect(own).toMatch(/✗ merge\s+failed/);
+  expect(own).not.toContain("outside");
+});
+
 // Polish round 3: a gate's outcome read "outcome s", the key a person picked; it reads as the option they chose.
 test("a gate's outcome reads as the option the person picked", () => {
   const run: RunListRow = { _id: "r1", status: "completed", created_at: 0, updated_at: 1, node_statuses: [{ node_id: "decide__decide", status: "completed", outcome: "s", started_at: 0, completed_at: 60_000 }, { node_id: "merge", status: "completed", outcome: "success", started_at: 0, completed_at: 1 }] };

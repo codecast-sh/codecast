@@ -525,6 +525,8 @@ const UNAPPROVED_STEP = "Ran without an approval, so it is not a ship";
 function stepOf(row: RunNodeRow, run: ReportRun, task?: ReportTask | null, opts: PathOpts = {}): ReportStep {
   // A segment's way out the run took and went on from (runNodeRows `route`): where it went, neither passed nor failed.
   if (row.route) return { id: row.id, label: stepLabel(row), state: "noted", result: ROUTE_WORDS, at: row.completed_at ?? row.started_at };
+  // Failed before a person merged the change outside the run (runNodeRows `outside`): that merge, neither failed nor passed.
+  if (row.outside) return { id: row.id, label: stepLabel(row), state: "noted", result: row.outside, at: row.completed_at ?? row.started_at };
   const gate = GATES.has(row.id);
   // The merge step never fails a run (line.cast): a refused merge leaves the
   // change to a person, and the task's blocker comment says what is left.
@@ -673,7 +675,9 @@ export function landingStep(steps: ReadonlyArray<ReportStep>, label: string): Re
   const live = steps.find((s) => s.state === "live" || s.state === "waiting");
   if (live) return { ...base, state: live.state, result: live.state === "live" ? "Merging" : live.result, ...link(live) };
   const merge = by("merge");
-  if (merge?.state === "noted" && merge.result.startsWith("Merged by hand")) return { ...base, state: "done", result: merge.result, ...(merge.note ? { note: merge.note } : {}), ...link(merge) };
+  // A merge someone made by hand or outside the run: the landing is done, whichever landing step carries the words.
+  const mergedBy = steps.find((s) => s.state === "noted" && /^Merged (by hand|outside the run)/.test(s.result));
+  if (mergedBy) return { ...base, state: "done", result: mergedBy.result, ...(mergedBy.note ? { note: mergedBy.note } : {}), ...link(mergedBy) };
   const noted = steps.find((s) => s.state === "noted");
   if (noted) return { ...base, state: "noted", result: NOT_LANDED.test(noted.result) ? noted.result : `Not merged: ${lowerFirst(noted.result)}`, ...(noted.note ? { note: noted.note } : {}), ...link(noted) };
   return { ...base, state: "done", result: "Merged", ...(by("watch") ? { note: lowerFirst(WATCH_WORDS) } : {}), ...link(merge ?? by("ship")) };

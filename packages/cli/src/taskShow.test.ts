@@ -109,6 +109,10 @@ describe("cast task show: runs", () => {
     expect(table).not.toContain("stack");
     expect(table).not.toContain("run123");
     expect(formatRunsTable([failed], now, { long: true })).toMatch(/dev-abc\s+run123/);
+    // The machine by its name when the server knows it, never its hex id.
+    const named = formatRunsTable([{ ...failed, runner_device: "4f9a2c81d0e3b7aa", runner_device_name: "jb-m5-max" }], now, { long: true });
+    expect(named).toMatch(/jb-m5-max\s+run123/);
+    expect(named).not.toContain("4f9a2c81d0e3");
   });
 });
 

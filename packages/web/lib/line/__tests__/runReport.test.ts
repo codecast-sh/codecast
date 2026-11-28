@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { SHIPPED_LINE } from "../shippedLine.generated";
 import { union57382Run, union57467Run } from "./unionLineRuns.fixture";
 import { ct57659Run2, ct57659Run3, ct57659Run5 } from "./ct57659Runs.fixture";
-import { NEVER_STARTED_CAUSE, stationEnd, stopWords } from "../runReport";
+import { NEVER_STARTED_CAUSE, landingStep, stationEnd, stopWords } from "../runReport";
 import { LINE_PHASES, approvalScope, closedDecisionWords, cardName, fileStepLabel, plainStepWords, stepLabel, causeRunEntries, causeWhere, gateAnswer, newestClose, runEnd, runOutcome, runPath, scriptLine, shortDay, stationWords, failCause, stepFailWords, stoppedOnPurpose, type ReportRun } from "../runReport";
 import { lineVersions, projectLineVersions, versionChange } from "../lineVersions";
 
@@ -566,4 +566,10 @@ describe("a station that never got going (ct-58818, ct-59604)", () => {
     expect(failCause(r)).toMatchObject({ key: "budget:prove", label: "Stopped by a spend limit" });
     expect(stopWords(r)).toMatch(/^Stopped at Prove: a spend limit refused its work \(Spend at \$50\.36 of its \$50 limit\)\.$/);
   });
+});
+
+// Round 8 verify: a rebase that failed before a person merged outside the run carried the words, and the landing read "Not merged: …".
+test("a landing whose moot step is not Merge still reads merged outside the run", () => {
+  const row = landingStep([{ id: "rebase", label: "Rebase", state: "noted", result: "Merged outside the run at fec4c95", at: 1 }], "Ship");
+  expect(row).toMatchObject({ state: "done", result: "Merged outside the run at fec4c95" });
 });

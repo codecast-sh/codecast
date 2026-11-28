@@ -37,6 +37,8 @@ function StepMark({ row }: { row: RunNodeRow }) {
   const cls = "w-3.5 h-3.5 flex-shrink-0";
   // The way out a segment took (a card answered Revise): where the run went, neither a pass nor a failure.
   if (row.route) return <CornerDownRight className={`${cls} text-sol-text-dim`} aria-label="route taken" />;
+  // Failed before a person merged the change outside the run: that merge made it moot.
+  if (row.outside) return <Merge className={`${cls} text-sol-text-dim`} aria-label="merged outside the run" />;
   // Ended red and the run carried on past it (Local CI red, the PR opens): never a pass.
   if (row.status === "completed" && isCarriedOutcome(row.outcome)) return <AlertTriangle className={`${cls} text-sol-yellow`} aria-label="red, carried on" />;
   if (row.status === "completed") return <CheckCircle2 className={`${cls} text-sol-green`} aria-label="completed" />;
@@ -118,14 +120,14 @@ function StepRow({ row, now }: { row: RunNodeRow; now: number }) {
   const href = row.session_id ? `/conversation/${row.session_id}` : null;
   // A command's long output (a cut log) reads as how it ended and why, as the run's stage detail says it; the whole of
   // it opens below (never inside a link: a row that opens a session keeps its one line).
-  const raw = row.type === "command" && !href ? (row.status === "running" ? row.activity || row.result_preview : row.result_preview || row.activity) : null;
+  const raw = row.type === "command" && !href && !row.outside ? (row.status === "running" ? row.activity || row.result_preview : row.result_preview || row.activity) : null;
   // A script's JSON result keeps its own reading (scriptLine); a short plain line reads as it is.
   const cut = raw && !raw.trimStart().startsWith("{") ? outputSummary(raw) : null;
   const out = cut?.full ? cut : null;
   const line = out ? out.head : scriptLine(runNodeLine(row));
   const body = (
     <>
-      <span className="mt-0.5 flex-shrink-0" data-step-status={row.route ? "route" : row.status}><StepMark row={row} /></span>
+      <span className="mt-0.5 flex-shrink-0" data-step-status={row.route ? "route" : row.outside ? "outside" : row.status}><StepMark row={row} /></span>
       <TypeIcon className="w-3.5 h-3.5 mt-0.5 flex-shrink-0 text-sol-text-dim/70" />
       <div className="min-w-0 flex-1">
         <div className={`truncate text-xs leading-tight ${

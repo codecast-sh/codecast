@@ -1135,7 +1135,13 @@ export const processReviewThreadEvent = internalMutation({
 // ── Checks and commit statuses ──
 
 type Actor = { actor_login?: string; actor_avatar_url?: string };
-type CheckItem = { entry: CheckEntry; actor: Actor };
+// `sha`: the commit the check ran on, when the delivery names it.
+type CheckItem = { entry: CheckEntry; actor: Actor; sha?: string };
+
+/** A check a newer push superseded: cancelled on a commit that is no longer the PR's head. It failed nothing. One
+ *  cancelled on the head itself (by hand, or a job's timeout) still stands in the way and is said. */
+const superseded = (item: CheckItem, head: string | undefined) =>
+  item.entry.conclusion === "cancelled" && !!item.sha && !!head && item.sha !== head;
 
 /**
  * Fold check results into a pull request and act on what changed.
@@ -1169,7 +1175,7 @@ async function applyChecksToPR(
     else await scheduleMergeStateRefreshes(ctx, [updated._id], CHECK_MERGE_STATE_DELAY_MS);
   }
 
-  const failing = items.filter((i) => isFailingCheck(i.entry));
+  const failing = items.filter((i) => isFailingCheck(i.entry) && !superseded(i, updated.head_sha));
   for (const { entry, actor } of failing) {
     await recordExternalEvent(ctx, {
       source: "github",
@@ -1240,7 +1246,7 @@ async function readCheckRun(
     event: await checkSuiteEvent(ctx, repository, suiteId),
     app: run.app?.slug ?? undefined,
   };
-  return { prs, item: { entry, actor: actorFrom(payload) } };
+  return { prs, item: { entry, actor: actorFrom(payload), sha: run.head_sha ?? undefined } };
 }
 
 /**

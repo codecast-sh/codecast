@@ -169,4 +169,32 @@ describe("WorkflowRunNodes", () => {
       unmount();
     }
   });
+
+  test("ct-103008: a landing station that failed before a person merged the change outside the run reads as that merge; a red check stays red", async () => {
+    const flow = { ...workflow, nodes: [workflow.nodes[0], { id: "ci", label: "CI", type: "command" }, { id: "merge", label: "Merge", type: "command" }, workflow.nodes[5]] };
+    const merged = {
+      _id: "kw4abcdefabcdefabcdefabcdefabcde",
+      status: "completed",
+      current_node_id: "exit",
+      merge: { sha: "fec4c95767", outside: true, by: "ashot", at: now - 50_000 },
+      node_statuses: [
+        { node_id: "ci", status: "failed", outcome: "failure", started_at: now - 70_000, completed_at: now - 69_000, result_preview: "test (ubuntu) failed" },
+        { node_id: "merge", status: "failed", outcome: "failure", started_at: now - 60_000, completed_at: now - 59_000, result_preview: "merge is off for this flow; a person turns it on with cast role line --merge on" },
+      ],
+    };
+    const { container, unmount } = await mount({ run: merged, workflow: flow });
+    try {
+      const row = container.querySelector('[data-step="merge"]')!;
+      expect(row.querySelector('[data-step-status="outside"]')).not.toBeNull();
+      expect(row.querySelector('[aria-label="merged outside the run"]')).not.toBeNull();
+      expect(row.querySelector('[aria-label="failed"]')).toBeNull();
+      expect(row.textContent).toContain("Merged outside the run at fec4c95 by ashot");
+      expect(row.textContent).not.toContain("turns it on");
+      const ci = container.querySelector('[data-step="ci"]')!;
+      expect(ci.querySelector('[data-step-status="outside"]')).toBeNull();
+      expect(ci.querySelector('[aria-label="failed"]')).not.toBeNull();
+    } finally {
+      unmount();
+    }
+  });
 });

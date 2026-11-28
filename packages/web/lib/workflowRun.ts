@@ -3,6 +3,7 @@
 // conversation, the run page, the routines side panel and the inline
 // conversation card. Pure, so the ordering and the counts have one home.
 
+import { failedBeforeOutsideMerge, outsideMergeLine } from "@codecast/shared/contracts/stationOutcome";
 import { stripMarkdown } from "./notificationText";
 
 export type RunNodeStatus = "pending" | "running" | "completed" | "failed";
@@ -52,6 +53,9 @@ export type RunNodeRow = {
   /** A segment's way out the run took and went on from (a card answered Revise): the route, not a failure. Its
    *  status reads completed; the runner writes such an exit failed so the composing flow can route on it. */
   route?: true;
+  /** A station that failed before a person merged the change outside the run (outsideMergeLine): that merge, in words.
+   *  Its status reads completed: the merge made the failure moot. */
+  outside?: string;
 };
 
 export type RunNodeGroup = { title?: string; detail?: string; rows: RunNodeRow[] };
@@ -135,7 +139,15 @@ export function runNodeRows(run: any, workflow?: any | null): RunNodeRow[] {
     const n = known.get(ns.node_id);
     if (n?.type !== "start" && !(n?.type === "exit" && ns.node_id === "exit")) push(ns.node_id, ns.label ?? n?.label ?? nodeWords(ns.node_id), n?.type);
   }
-  return onItsTrack(inRunOrder(asRoutes(oneSegmentRow(rows), statuses, known), statuses), statuses, workflow?.edges);
+  return onItsTrack(inRunOrder(mootByOutsideMerge(asRoutes(oneSegmentRow(rows), statuses, known), run), statuses), statuses, workflow?.edges);
+}
+
+/** The stations that failed before a person merged the change outside the run (its merge refused, a rebase onto main,
+ *  a retest) read as that merge: neither failed nor passed, and never their stale way on. */
+function mootByOutsideMerge(rows: RunNodeRow[], run: any): RunNodeRow[] {
+  const words = outsideMergeLine(run);
+  if (!words) return rows;
+  return rows.map((r) => (failedBeforeOutsideMerge(run, r) ? { ...r, status: "completed" as const, outside: words } : r));
 }
 
 /**
@@ -259,6 +271,7 @@ export function runNodeCounts(rows: RunNodeRow[]): RunNodeCounts {
 /** The row's one line under the title: what it is doing, or what it produced,
  *  as plain text (a result preview is the agent's markdown reply). */
 export function runNodeLine(row: RunNodeRow): string | undefined {
+  if (row.outside) return row.outside;
   const raw = row.status === "running"
     ? row.activity || row.result_preview
     : row.result_preview || row.activity;
