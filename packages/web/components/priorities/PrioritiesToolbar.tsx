@@ -295,7 +295,7 @@ const SearchBox = memo(function SearchBox({ text, set, phone }: { text: string; 
         )}
       />
       {text && (
-        <button type="button" data-search-clear aria-label="Clear search" onClick={() => onText("")} className={cn("absolute right-1.5 flex size-5 items-center justify-center rounded text-sol-text-dim hover:text-sol-text", TOUCH_AREA)}>
+        <button type="button" data-search-clear aria-label="Clear search" onClick={() => onText("")} className={cn(TOUCH_AREA, "absolute right-1.5 flex size-5 items-center justify-center rounded text-sol-text-dim hover:text-sol-text")}>
           <X className="size-3" aria-hidden />
         </button>
       )}
