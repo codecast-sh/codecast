@@ -17,7 +17,7 @@ import { isDaemonManagedRow } from "./lib/liveSessions";
 import { isRegisterOnly } from "./lib/registerOnly";
 import { performListActiveSessions } from "./managedSessionsList";
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
-import { scheduleFedSessionSettle } from "./callChat";
+import { foldFinishedScribe, scheduleFedSessionSettle } from "./callChat";
 import { scheduleSessionWaiters, scheduleWorkerSettle } from "./lib/workerSettleTrigger";
 import { closeSessionRepliesAfterTurn } from "./chatSessionReplies";
 import { onRoundTurnEnded } from "./chatRounds";
@@ -970,7 +970,8 @@ async function applyAgentStatus(ctx: MutationCtx, session: Doc<"managed_sessions
   const activeSettled =
     ACTIVE_AGENT_STATUSES.has(session.agent_status ?? "") && !ACTIVE_AGENT_STATUSES.has(args.agent_status);
   if (turnStampAdvanced || activeSettled) {
-    await scheduleFedSessionSettle(ctx, args.conversation_id);
+    // Fed means the call is still on; past it, a Scribe that finished leaves the inbox.
+    if (!(await scheduleFedSessionSettle(ctx, args.conversation_id))) await foldFinishedScribe(ctx, args.conversation_id, args.agent_status);
     // What people queued for the end of this turn goes in now.
     await releaseQueuedRows(ctx, args.conversation_id);
     // Chat lines this turn read and did not answer stop saying "thinking".

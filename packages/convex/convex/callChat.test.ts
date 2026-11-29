@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
-import { agentLineText, claimRoomRows, list, mirrorAgentTurn, post, postEvent, scheduleFedSessionSettle } from "./callChat";
+import { agentLineText, claimRoomRows, foldFinishedScribe, list, mirrorAgentTurn, post, postEvent, scheduleFedSessionSettle } from "./callChat";
 import { setRoomTranscribeOff } from "./calls";
 import { syncAgentFeeds } from "./transcripts";
 import { makeFakeDb } from "./testDb";
@@ -318,6 +318,54 @@ describe("scheduleFedSessionSettle", () => {
     const unfed = ctxWith({ call_agent_feeds: [] });
     expect(await scheduleFedSessionSettle(unfed, "conv1" as any)).toBe(false);
     expect(unfed._scheduled).toHaveLength(0);
+  });
+});
+
+describe("foldFinishedScribe", () => {
+  const scribeCall = (over: Record<string, unknown> = {}) => transcript({
+    status: "ended",
+    ended_at: 2_000,
+    routes: [{ kind: "session", target: "conv1", mode: "live", sent_seq: 0, added_by: "ua", face: false, role: "scribe" }],
+    ...over,
+  });
+  const world = (conv: Record<string, unknown> = {}, t = scribeCall()) => ctxWith({
+    conversations: [{ ...conversation, ...conv }],
+    transcripts: [t],
+    call_session_links: [{ _id: "l1", transcript_id: "t1", conversation_id: "conv1", added_by: "ua", created_at: 1_000, updated_at: 1_000 }],
+  });
+  const stashed = (c: any) => !!c.db._tables.conversations[0].inbox_stashed_at;
+
+  test("a Scribe whose final pass settled after the call ended leaves the inbox", async () => {
+    const c = world();
+    expect(await foldFinishedScribe(c, "conv1" as any, "idle")).toBe(true);
+    expect(stashed(c)).toBe(true);
+  });
+
+  test("a Scribe that errored, waits on a prompt or has words still queued stays in the inbox", async () => {
+    for (const [conv, status] of [
+      [{}, "stopped"],
+      [{}, "permission_blocked"],
+      [{ session_error: "checkout in use" }, "idle"],
+      [{ has_pending_messages: true }, "idle"],
+    ] as const) {
+      const c = world(conv);
+      expect(await foldFinishedScribe(c, "conv1" as any, status)).toBe(false);
+      expect(stashed(c)).toBe(false);
+    }
+  });
+
+  test("a Scribe in a call still going, or an ordinary agent fed an ended call, is left alone", async () => {
+    const live = world({}, scribeCall({ status: "live", ended_at: undefined }));
+    expect(await foldFinishedScribe(live, "conv1" as any, "idle")).toBe(false);
+    const agent = world({}, scribeCall({ routes: [{ kind: "session", target: "conv1", mode: "live", sent_seq: 0, added_by: "ua" }] }));
+    expect(await foldFinishedScribe(agent, "conv1" as any, "idle")).toBe(false);
+    expect(stashed(live) || stashed(agent)).toBe(false);
+  });
+
+  test("a person's own choice about the row wins: a pinned Scribe stays pinned and out of the fold", async () => {
+    const c = world({ inbox_pinned_at: 1_500 });
+    expect(await foldFinishedScribe(c, "conv1" as any, "idle")).toBe(false);
+    expect(stashed(c)).toBe(false);
   });
 });
 

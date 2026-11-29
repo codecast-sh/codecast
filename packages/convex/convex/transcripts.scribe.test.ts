@@ -10,6 +10,7 @@ import { SCRIBE_CLAIM_TTL_MS, SCRIBE_REMINDER, scribeStatus, SCRIBE_ENDED, scrib
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { internal } from "./_generated/api";
+import { endTranscript } from "./transcripts";
 
 setDefaultTimeout(60_000);
 
@@ -353,6 +354,46 @@ test("a flush racing the stop with the same words: the words arrive once, and th
 test("ordinary flushes never tell Scribe the call ended", async () => {
   expect(scribeChunkHeader({ name: "Scribe", lane: "context", held: false, full: true })).not.toContain(SCRIBE_ENDED);
   expect(scribeChunkHeader({ name: "Scribe", lane: "context", held: false, full: false, ended: true })).toContain(SCRIBE_ENDED);
+});
+
+// Scribe works for the board, not the inbox: the turn that answers the end
+// settles, and its session is stashed unless that turn went wrong.
+async function scribeAfterTheEnd() {
+  const { t, ana, room, anaAgent, as, seat, call } = await seed();
+  const claim = await as(String(ana)).mutation(api.transcriptsScribe.inviteScribe, { room_key: room });
+  await seat(String(ana), String(anaAgent), claim.claim_id);
+  const callId = (await call())._id;
+  await t.run(async (ctx: any) => {
+    await ctx.db.insert("managed_sessions", {
+      session_id: "scribe-ana", conversation_id: anaAgent, user_id: ana, pid: 1, started_at: Date.now(), last_heartbeat: Date.now(),
+      agent_status: "idle", agent_status_updated_at: Date.now(),
+    } as any);
+    await endTranscript(ctx, await ctx.db.get(callId));
+  });
+  await t.action(internal.transcripts.deliverRoutes, { transcript_id: callId, include_after_routes: true, ended: true });
+  // The daemon hands the end to the agent, which starts its final pass.
+  await t.run(async (ctx: any) => {
+    for (const r of await ctx.db.query("pending_messages").collect()) await ctx.db.patch(r._id, { status: "delivered" });
+    await ctx.db.patch(anaAgent, { has_pending_messages: false });
+  });
+  const status = (agent_status: string, client_ts: number) =>
+    as(String(ana)).mutation(api.managedSessions.updateAgentStatus, { conversation_id: anaAgent, agent_status, client_ts });
+  await status("working", Date.now());
+  const scribe = () => t.run(async (ctx: any) => await ctx.db.get(anaAgent));
+  return { status, scribe };
+}
+
+test("a Scribe whose final pass settles cleanly leaves the inbox", async () => {
+  const { status, scribe } = await scribeAfterTheEnd();
+  expect((await scribe()).inbox_stashed_at).toBeUndefined();
+  await status("idle", Date.now() + 1);
+  expect((await scribe()).inbox_stashed_at).toBeNumber();
+});
+
+test("a Scribe whose final pass stopped on an error stays in the inbox", async () => {
+  const { status, scribe } = await scribeAfterTheEnd();
+  await status("stopped", Date.now() + 1);
+  expect((await scribe()).inbox_stashed_at).toBeUndefined();
 });
 
 test("Scribe never gets a face", async () => {

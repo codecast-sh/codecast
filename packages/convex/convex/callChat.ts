@@ -507,3 +507,29 @@ export async function scheduleFedSessionSettle(ctx: any, conversationId: Id<"con
   });
   return true;
 }
+
+/** Scribe works for the board, not the inbox. Once its call has ended, a turn
+ *  that settles cleanly (no error, no prompt open, nothing still queued for
+ *  it, so the final pass is in) stashes the session: out of the inbox, its
+ *  history kept. A Scribe that stops or dies is left in the inbox, and one
+ *  that stalls after the fold comes back by the stall rule (notifications.ts). */
+export async function foldFinishedScribe(ctx: any, conversationId: Id<"conversations">, status: string): Promise<boolean> {
+  if (status === "stopped" || status === "permission_blocked") return false;
+  const links = await ctx.db
+    .query("call_session_links")
+    .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId))
+    .collect();
+  if (links.length === 0) return false;
+  const conv = await ctx.db.get(conversationId);
+  if (!conv || conv.session_error || conv.has_pending_messages) return false;
+  if (conv.inbox_stashed_at || conv.inbox_dismissed_at || conv.inbox_killed_at || conv.inbox_pinned_at) return false;
+  const refs = new Set([String(conv._id), conv.short_id, conv.session_id].filter(Boolean));
+  for (const link of links) {
+    const t = await ctx.db.get(link.transcript_id);
+    if (t?.status !== "ended") continue;
+    if (!t.routes.some((r: any) => r.kind === "session" && r.role === "scribe" && refs.has(r.target))) continue;
+    await ctx.db.patch(conv._id, { inbox_stashed_at: Date.now() });
+    return true;
+  }
+  return false;
+}
