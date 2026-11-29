@@ -296,6 +296,10 @@ export const ChatMessage = memo(function ChatMessage({
 
   const thinking = agentStatus === "thinking" || agentStatus === "streaming";
   const errored = agentStatus === "error";
+  // A thinking/streaming agent row is a placeholder the server tombstones when
+  // the turn ends (closeRow in convex/chatSessionReplies.ts), so a reaction on
+  // it can fail as deleted: offer none until the row settles.
+  const canReact = !!onReact && !thinking;
 
   return (
     <div className={rowClass} data-message-id={message.id} id={`chatmsg-${message.id}`} ref={rowRef}>
@@ -581,7 +585,7 @@ export const ChatMessage = memo(function ChatMessage({
 
       {!message.deletedAt && !editing && (
         <div className={`ch-tools ${menuOpen || pickerOpen ? "ch-tools-open" : ""}`}>
-          {onReact &&
+          {canReact &&
             TOOLBAR_REACTIONS.map((emoji) => (
               <button
                 key={emoji}
@@ -593,7 +597,7 @@ export const ChatMessage = memo(function ChatMessage({
                 {emoji}
               </button>
             ))}
-          {onReact && (
+          {canReact && (
             <button
               type="button"
               className="ch-tool"
