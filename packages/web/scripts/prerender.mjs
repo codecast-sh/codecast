@@ -152,6 +152,14 @@ async function main() {
     console.error("social cards FAILED entirely (every route keeps the default image):", err?.message ?? err);
   }
 
+  // Warm-up pass: figures in markdown pages are React.lazy, and renderToString
+  // draws a lazy component's fallback until its module has loaded once. Render
+  // every route, let those imports settle, then render for real.
+  for (const entry of SEO_ROUTES) {
+    try { render(entry.path); } catch { /* the real pass reports it */ }
+  }
+  await new Promise((resolve) => setTimeout(resolve, 500));
+
   const manifest = [];
   let failed = 0;
   for (const entry of SEO_ROUTES) {

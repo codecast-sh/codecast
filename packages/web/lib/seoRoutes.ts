@@ -207,3 +207,18 @@ export function cardHeading(entry: SeoEntry): string {
 export function cardImagePath(path: string): string {
   return path === "/" ? "/og/index.png" : `/og${path}.png`;
 }
+
+/** Folders whose pages are all registry rows: /blog, /documentation, /compare, /blog/field-manual and the rest. */
+const CONTENT_FOLDERS = new Set(
+  SEO_ROUTES.map((e) => e.path.slice(0, e.path.lastIndexOf("/"))).filter(Boolean),
+);
+
+/**
+ * A path inside one of those folders that no live page answers: a mistyped
+ * slug, a removed page or a draft. The server sends these with a 404.
+ */
+export function isMissingMarketingPage(path: string): boolean {
+  const clean = path.length > 1 ? path.replace(/\/+$/, "") : path;
+  const folder = clean.slice(0, clean.lastIndexOf("/"));
+  return CONTENT_FOLDERS.has(folder) && !seoFor(clean);
+}
