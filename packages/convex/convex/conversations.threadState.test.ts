@@ -194,6 +194,75 @@ describe("setThreadState", () => {
   });
 });
 
+// A Done pin on a session whose plan still has a step it could start is a
+// stall filed as finished (jx76z6r on pl-1143): refused, naming the step.
+describe("setThreadState refuses Done while the bound plan has a ready step", () => {
+  const mine = { user_id: RUNNER, workspace: `user:${RUNNER}` };
+  const step = (shortId: string, over: Record<string, unknown> = {}) => ({
+    _id: `task_${shortId}`, short_id: shortId, title: `Step ${shortId}`, status: "open", priority: "medium",
+    source: "agent", plan_id: "plan_1", created_at: 1, updated_at: 1, ...mine, ...over,
+  });
+  const plan = (status: string, task_ids = ["task_ct-1", "task_ct-2"]) => ({ _id: "plan_1", short_id: "pl-1", title: "Plan", status, task_ids, ...mine });
+
+  async function declare(opts: { plan?: Record<string, unknown>; tasks?: unknown[]; conv?: Record<string, unknown>; status?: string }) {
+    const tables = tablesWith({ active_plan_id: "plan_1", workspace: `user:${RUNNER}`, ...opts.conv });
+    Object.assign(tables, {
+      users: [{ _id: RUNNER, name: "Runner" }],
+      plans: opts.plan ? [opts.plan] : [],
+      tasks: opts.tasks ?? [step("ct-1", { status: "done" }), step("ct-2")],
+      team_memberships: [], task_comments: [], thread_state_events: [],
+    });
+    const db = makeFakeDb(tables);
+    const run = (setThreadState as any)._handler(ctxAs(db, RUNNER), { session: "abc1234", text: "Study 1 shipped", status: opts.status ?? "done" });
+    return { run, row: () => tables.conversations[0] as any };
+  }
+
+  test("a ready step refuses the pin and names it; nothing is written", async () => {
+    const { run, row } = await declare({ plan: plan("active") });
+    const err = await run.catch((e: any) => e);
+    expect(err.data).toMatchObject({ code: "CONFLICT" });
+    expect(err.data.message).toContain(`pl-1 still has ct-2 ready ("Step ct-2")`);
+    expect(err.data.message).toContain("cast task start ct-2");
+    expect(row().thread_state).toBeUndefined();
+  });
+
+  test("a draft plan counts: most plans are worked without being promoted", async () => {
+    const { run } = await declare({ plan: plan("draft") });
+    expect((await run.catch((e: any) => e)).data?.code).toBe("CONFLICT");
+  });
+
+  test("a plan reached through the bound task counts too", async () => {
+    const { run } = await declare({ plan: plan("active"), conv: { active_plan_id: undefined, active_task_id: "task_ct-1" } });
+    expect((await run.catch((e: any) => e)).data?.code).toBe("CONFLICT");
+  });
+
+  test("a paused, finished or abandoned plan lets Done through", async () => {
+    for (const status of ["paused", "done", "abandoned"]) {
+      const { run, row } = await declare({ plan: plan(status) });
+      expect((await run).status).toBe("done");
+      expect(row().thread_state).toBe("Study 1 shipped");
+    }
+  });
+
+  test("no step that could start lets Done through: the rest are finished, dropped or blocked", async () => {
+    const tasks = [step("ct-1", { status: "done" }), step("ct-2", { status: "dropped" }), step("ct-3", { blocked_by: ["ct-4"] }), step("ct-4", { status: "in_progress" })];
+    const { run } = await declare({ plan: plan("active", tasks.map((t) => t._id)), tasks });
+    expect((await run).status).toBe("done");
+  });
+
+  test("a worker's Done goes through: its lead owns the plan", async () => {
+    const { run } = await declare({ plan: plan("active"), conv: { is_subagent: true } });
+    expect((await run).status).toBe("done");
+  });
+
+  test("only Done is checked: blocked and working pins go through", async () => {
+    for (const status of ["blocked", "working", "dormant"]) {
+      const { run } = await declare({ plan: plan("active"), status });
+      expect((await run).status).toBe(status);
+    }
+  });
+});
+
 describe("getThreadState", () => {
   test("returns the state with both counts, so a reader can judge staleness", async () => {
     const tables = tablesWith({ thread_state: "Waiting on CI", thread_state_at: 5, thread_state_msg_count: 3, thread_state_status: "blocked" });

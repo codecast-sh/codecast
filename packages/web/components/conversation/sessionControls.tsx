@@ -38,8 +38,8 @@ import { AgentTypeIcon } from "../AgentTypeIcon";
 import { AgentDefinitionPill, FOOT_PICK, LaunchEffortPill, LaunchModelLabel, LaunchModelPill, ModelEffortRows, useLaunchModel } from "../ModelEffortPicker";
 import { useConvex, useConvexAuth } from "convex/react";
 import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
-import { buildProjectPathOptions, inferHomeDir, resolveCustomPath, displayPath, inferProjectBase, type ProjectPathOption } from "../../lib/utils";
-import { createProjectFolder, useDirListing } from "../../lib/fsBrowse";
+import { buildProjectPathOptions, inferHomeDir, resolveCustomPath, displayPath, inferProjectBase, isExplicitPath, type ProjectPathOption } from "../../lib/utils";
+import { createProjectFolder, useDirListing, useDirSearch } from "../../lib/fsBrowse";
 import { CollabComposer } from "../CollabComposer";
 import { ComposerAttachButton } from "../chat/ComposerAttachButton";
 import { useInboxStore, isConvexId, convBucketMap, type BucketItem, resolveCloudStartFrom } from "../../store/inboxStore";
@@ -355,6 +355,11 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     deviceId: scopedDeviceId,
   });
   const homeDir = diskHome ?? inferredHome;
+  // A bare name (no slash) is also searched for anywhere under home.
+  const foundDirs = useDirSearch(convex, isExplicitPath(filter) || filter.includes("/") ? null : filter, {
+    enabled: picking && !cloudMode,
+    deviceId: scopedDeviceId,
+  });
 
   // While navigating with the keyboard: ALL recent projects (current first —
   // the full fetched list, not just the 6 default chips), or — once the user
@@ -375,6 +380,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
         base: projectBase,
         currentPath,
         listing: diskListing,
+        found: foundDirs,
       });
     }
     // Unfiltered browse opens on EXACTLY the resting row — same chips, same
@@ -390,7 +396,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
       .filter((p) => !shown.has(p.path))
       .map((p) => ({ path: p.path, extra: true }));
     return base.concat(head, rest);
-  }, [filter, dedupedRecents, currentPath, otherProjects, visibleProjects, homeDir, projectBase, showSuggested, diskListing]);
+  }, [filter, dedupedRecents, currentPath, otherProjects, visibleProjects, homeDir, projectBase, showSuggested, diskListing, foundDirs]);
 
   // How many folders the collapsed picker is holding back (rarely-used ones
   // plus the machine's never-used roots) — the expander's count.
@@ -814,6 +820,11 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
                       <span className="truncate">
                         <span className="opacity-60">{p.create ? "create " : "open "}</span>
                         <span className="font-mono">{displayPath(p.path, homeDir)}</span>
+                      </span>
+                    ) : p.found ? (
+                      <span className="truncate">
+                        <span>{p.path.split("/").filter(Boolean).pop()}</span>
+                        <span className="ml-1.5 font-mono opacity-50">{displayPath(p.path.slice(0, p.path.lastIndexOf("/")), homeDir)}</span>
                       </span>
                     ) : (
                       <span>{p.path.split("/").filter(Boolean).pop()}</span>
@@ -1465,9 +1476,10 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
         {slots.below && !hosted && createPortal(
           <>
             {/* The strip tucked under the composer: which machine, what
-                context rides along, and the label. */}
+                context rides along, and the label. Its tint is opaque, so it
+                reads the same over a picture's dark backdrop. */}
             <div className="mx-auto conv-col px-2 sm:px-4">
-              <div className="mx-4 flex flex-wrap items-start gap-x-3 gap-y-1 rounded-b-xl border border-t-0 border-sol-border/50 bg-sol-bg-alt/40 px-3 pt-1.5 pb-1.5">
+              <div className="mx-4 flex flex-wrap items-start gap-x-3 gap-y-1 rounded-b-xl border border-t-0 border-sol-border/50 bg-[color-mix(in_srgb,var(--sol-bg-alt)_40%,var(--sol-bg))] px-3 pt-1.5 pb-1.5">
                 <div ref={setMachineSlot} className="shrink-0 min-w-0 max-w-full" />
                 <ErrorBoundary name="StableContextPicker" level="inline">
                   {/* 10rem is as narrow as the context line gets beside the

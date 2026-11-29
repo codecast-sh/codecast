@@ -9,9 +9,9 @@
 import { v } from "convex/values";
 import { query } from "./functions";
 import { verifyApiToken } from "./apiTokens";
-import { canAccessPlan, canAccessTask, isSameWorkspace, workspaceForResource } from "./lib/access";
+import { canAccessPlan, canAccessTask } from "./lib/access";
 import { findConversationBySessionReference } from "./conversationSessionLookup";
-import { orderFrontier, readyTasks, taskLookups } from "./lib/taskGraph";
+import { nextPlanStep, taskLookups } from "./lib/taskGraph";
 import { boundSessionsOf } from "./lib/taskOwner";
 import { blockersHoldingBack, isActiveTask, isTerminalTaskStatus, RESUME_SUBTASKS_SHOWN, type TaskResumeContext } from "@codecast/shared/tasks";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -140,14 +140,7 @@ async function planOf(
         ? await ctx.db.get(session.active_plan_id)
         : null;
   if (!plan || !(await canAccessPlan(ctx, userId, plan))) return null;
-  const rows = await Promise.all((plan.task_ids ?? []).map((id) => ctx.db.get(id)));
-  const steps: Doc<"tasks">[] = [];
-  for (const t of rows) {
-    if (t && isActiveTask(t) && isSameWorkspace(t, workspaceForResource(plan)) && (await canAccessTask(ctx, userId, t))) steps.push(t);
-  }
-  const readiness = { viewer: String(userId), viewerSession: session ? String(session._id) : null };
-  const ready = (await readyTasks(ctx, steps, readiness)).ready.filter((t) => t._id !== task._id);
-  const next = (await orderFrontier(ctx, ready, Date.now()))[0];
+  const next = await nextPlanStep(ctx, plan, userId, session, task._id);
   return {
     short_id: plan.short_id,
     title: plan.title,

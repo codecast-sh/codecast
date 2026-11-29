@@ -273,6 +273,7 @@ import { machineChipKey, projectAxisLabel, projectAxisNoun, projectChipLabel, wo
 import { pendingJoinRow } from "../lib/teamMachines";
 import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from "./browserTabsView";
 import { projectRootOf } from "../lib/recentProjectPaths";
+import { isNonProjectFolder } from "@codecast/shared/contracts";
 import { cloudPlacementFor, CLOUD_SESSION_SOURCES, isHostedAgentType, type CloudSessionSource } from "@codecast/shared/contracts";
 import { promptTitle } from "@codecast/shared/contracts/assistant";
 
@@ -5281,8 +5282,9 @@ export function resolveComposeProjectPath(opts: {
       ? conversation.projectPath || conversation.gitRoot
       : undefined;
   // The viewed session may run in a worktree; a new session starts from its checkout.
+  // One that ran in the home or ~/.claude passes on no folder (isNonProjectFolder).
   const convPath =
-    rawConvPath && (!machineRoster || pathOnMyMachines(machineRoster, rawConvPath)) ? projectRootOf(rawConvPath) : undefined;
+    rawConvPath && !isNonProjectFolder(rawConvPath, conversation.gitRoot) && (!machineRoster || pathOnMyMachines(machineRoster, rawConvPath)) ? projectRootOf(rawConvPath) : undefined;
   const chipPath = ownCheckoutPath(activeProjectPath, { name: activeProjectFilter, recentProjects, machineRoster });
   const recentPath = recentProjects?.find((p) => !machineRoster || pathOnMyMachines(machineRoster, p.path))?.path;
   return context?.projectPath || context?.gitRoot || teamPath || opts.defaultProject || convPath || chipPath || recentPath || undefined;
@@ -5803,16 +5805,18 @@ export function resolveInboxCompact(ui: { inbox_compact?: boolean; visual_style?
 
 // Resolve the active inbox view mode from client UI state. Shared by the
 // inboxViewMode getter and computeVisualOrder so every consumer agrees on
-// which ordering is on screen. A stored Priorities view in a workspace with
-// Priorities off reads as the grouped view, so nothing sorts or labels by the
-// cached ranks there.
+// which ordering is on screen. With no view chosen, a workspace with
+// Priorities on opens on the Priorities view and every other one on the
+// grouped view. A stored Priorities view in a workspace with Priorities off
+// reads as the grouped view, so nothing sorts or labels by the cached ranks
+// there.
 export type InboxViewModeSource = {
   clientState?: { ui?: { inbox_view_mode?: InboxViewMode; inbox_flat_view?: boolean; active_team_id?: string | null } };
   teams?: readonly unknown[] | null;
 };
 export function resolveInboxViewMode(s: InboxViewModeSource): InboxViewMode {
   const ui = s.clientState?.ui;
-  const mode = ui?.inbox_view_mode ?? (ui?.inbox_flat_view ? "time" : "grouped");
+  const mode = ui?.inbox_view_mode ?? (ui?.inbox_flat_view ? "time" : "priorities");
   if (mode === "priorities" && !workspaceFeatureEnabled((s.teams ?? []) as Parameters<typeof workspaceFeatureEnabled>[0], ui?.active_team_id, "priorities")) return "grouped";
   return mode;
 }
@@ -8325,7 +8329,7 @@ function snapshotInboxViewFromDraft(draft: any): InboxViewSnapshot {
     exclude: !!draft.chipFilterExclude,
     ...(extras.length ? { extras } : {}),
     ...(projectExtras.length ? { projectExtras } : {}),
-    mode: ui.inbox_view_mode ?? (ui.inbox_flat_view ? "time" : "grouped"),
+    mode: resolveInboxViewMode(draft),
   };
 }
 
@@ -11855,7 +11859,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     broadcastGesture({ kind: "forget", ids: [id], ts: Date.now() }, bridgeUserId(this));
   }),
 
-  // Bulk kill ("Kill all" on the Stashed bucket): one action so the patches
+  // Bulk kill ("Kill N" on a hidden bucket): one action so the patches
   // ride a single dispatch and the kill sound plays once, not N times. Scale
   // is the user-curated stash list (tens) — each row NEEDS its own server
   // patch anyway (the per-conversation hide transition is what enqueues the
@@ -11863,7 +11867,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   killSessions: action(function (this: Draft, ids: string[]) {
     if (ids.length === 0) return;
     soundKill();
-    // "Kill all" is ONE user gesture: one timestamp for every row it stamps and
+    // "Kill N" is ONE user gesture: one timestamp for every row it stamps and
     // for the single merged broadcast (the sound plays once for the same reason).
     // Per-row Date.now() drifts across a long sweep, so the message's timestamp
     // matched only the last row — every sibling lock planted for an earlier row

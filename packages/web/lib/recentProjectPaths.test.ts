@@ -94,4 +94,11 @@ describe("recentProjectSessionKey", () => {
     expect(after).toBe(before);
     expect(recentProjectPathsFromSessionKeys([after], "me")[0]?.path).toBe("/repo");
   });
+
+  test("a session in ~/.claude lists no folder unless ~/.claude is a git checkout", () => {
+    const chat = recentProjectSessionKey({ user_id: "me", project_path: "/Users/me/.claude", updated_at: 60_000 });
+    const repo = recentProjectSessionKey({ user_id: "me", project_path: "/Users/me/.claude", git_root: "/Users/me/.claude", updated_at: 60_000 });
+    expect(recentProjectPathsFromSessionKeys([chat], "me")).toEqual([]);
+    expect(recentProjectPathsFromSessionKeys([repo], "me")[0]?.path).toBe("/Users/me/.claude");
+  });
 });
