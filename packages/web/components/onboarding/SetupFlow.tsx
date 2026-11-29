@@ -11,8 +11,10 @@
  *
  * Step 1 writes the team through the store's local-first createTeam and
  * advances in the same tick; later steps target the real id once the server
- * answers and never wait for it to paint. On /start, "Just me for now"
- * skips the team: the person connects their machine and lands in the inbox.
+ * answers and never wait for it to paint. On /start the Team step first asks
+ * whether this is a team at all: "Just me for now" skips the team before
+ * anything is typed, and the person connects their machine and lands in the
+ * inbox; "Start a team" opens the name, icon and color form.
  */
 import { useCallback, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -73,6 +75,9 @@ export function SetupFlow({ mode }: { mode: SetupFlowMode }) {
   const welcome = mode === "welcome";
 
   const [solo, setSolo] = useState(false);
+  // /start only: the person chose a team over "Just me", so the Team step
+  // shows the form. Until then it shows that choice, never a form solo drops.
+  const [teamChosen, setTeamChosen] = useState(!welcome);
   const keys: StepKey[] = solo ? ["team", "agents"] : ["team", "features", "agents", "sharing", "invite"];
   const steps: TeamFlowStep[] = keys.map((k) => ({ key: k, label: STEP_LABELS[k] }));
 
@@ -156,6 +161,7 @@ export function SetupFlow({ mode }: { mode: SetupFlowMode }) {
       // so back returns to the step the user came from.
       if (teamIdPromise.current) setStep(returnTo.current);
       else if (!welcome) router.push("/settings/team");
+      else setTeamChosen(false);
       return;
     }
     if (step === 1) returnTo.current = 1;
@@ -278,24 +284,38 @@ export function SetupFlow({ mode }: { mode: SetupFlowMode }) {
     onBack: goBack,
   };
 
+  if (key === "team" && !teamChosen && !created) {
+    return (
+      <TeamFlowShell
+        {...shell}
+        onBack={undefined}
+        heading="Start your team"
+        description="Chat, calls, tasks and your agents, shared with the people you build with."
+        onSkip={() => { setSolo(true); setStep(1); }}
+        skipLabel="Just me for now"
+        onContinue={() => setTeamChosen(true)}
+        continueLabel="Start a team"
+        enterAdvances
+      >
+        <DomainTeams />
+      </TeamFlowShell>
+    );
+  }
+
   if (key === "team") {
-    const canLeave = created || !welcome || solo;
     return (
       <TeamFlowShell
         {...shell}
         onStepSelect={created && nameValid ? selectStep : undefined}
-        heading={welcome && !created ? "Start your team" : "Name your team"}
-        description={welcome && !created ? "Chat, calls, tasks and your agents, shared with the people you build with." : "Pick a name, an icon and a color. You can change them later."}
-        onBack={canLeave ? goBack : undefined}
-        backLabel={created ? "Back" : "Cancel"}
-        onSkip={welcome && !created ? () => { setSolo(true); setStep(1); } : undefined}
-        skipLabel="Just me for now"
+        heading="Name your team"
+        description="Pick a name, an icon and a color. You can change them later."
+        onBack={goBack}
+        backLabel={created || welcome ? "Back" : "Cancel"}
         formId={NAME_FORM_ID}
         continueLabel={created ? "Save and continue" : "Create team"}
         continueDisabled={!nameValid || !user}
       >
         <form id={NAME_FORM_ID} onSubmit={create} className="space-y-6">
-          {welcome && !created && <DomainTeams />}
           <div>
             <div className="flex items-baseline justify-between">
               <Label htmlFor="teamName" className="text-sol-text">Team name</Label>
