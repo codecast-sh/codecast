@@ -62,6 +62,9 @@ live = "github-status:codecast - web"
 name = "cli"
 when = ["packages/cli/**", "packages/shared/**", "platform/**"]
 unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/*.test.mjs", "**/__tests__/**", "**/__fixtures__/**", "**/*.testkit.ts", "**/Tests/**"]
+# GitHub Actions cuts it today. `scripts/cut-cli-release.sh --runner codecast` cuts it on codecast's own machines
+# (the signing Mac and a Linux CI host, gated on codecast's own CI verdict): switch this line to it once codecast's CI
+# records main's verdicts and the signing certificate is on the signing Mac (pl-1157, ct-103165).
 run = "scripts/cut-cli-release.sh"
 live = "json:https://dl.codecast.sh/latest.json#sourceCommit,version"
 policy = "release"
