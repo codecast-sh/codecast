@@ -7,7 +7,7 @@ name = "codecast-ci"
 # A CI pool host (c7i.4xlarge, 16 vCPU / 32 GB) takes one run at a time; within it, job runners go four at once,
 # each in a checkout of its own, as GitHub gives each job a runner of its own.
 runs_per_host = 1
-parallel_jobs = 4
+parallel_jobs = 16
 
 # Runner setup that needs root on GitHub's image: the pool's host image carries these tools already, and a slot user
 # has no sudo.

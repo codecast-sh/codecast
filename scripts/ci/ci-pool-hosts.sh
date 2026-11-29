@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Codecast's CI pool: the Linux hosts in codecast's AWS account (045275879943, us-west-2) that run codecast's own CI
-# (plan pl-1157). Hosts are found by their tag codecast-role=ci-pool; nothing here touches any other instance.
+# (plan pl-1157). Hosts are found by their tag codecast-role=ci-pool (CI_POOL_ROLE=<role> for an experiment's own
+# hosts); nothing here touches any other instance.
 # The pool controller (packages/convex/convex/ciPool.ts) starts and stops them; this script builds and prepares them.
 #
 #   ci-pool-hosts.sh ls                          the pool: name, id, market, type, state, address
@@ -12,16 +13,25 @@
 #   ci-pool-hosts.sh image <name>                capture a prepared host as the template's image (new hosts boot ready)
 #   ci-pool-hosts.sh ready <name>                seconds since the instance's last start until the host answers ready
 #
-# The layout is the one the generic runner (`cast ci run`, ct-103160) expects, name for name: one run user `ownci-s<slot>` per slot (home wiped by
+# The layout matches Union's own CI hosts (union-mobile outreach/scripts/ci/own-ci-hosts.sh) name for name, so the
+# generic runner (`cast ci run`, ct-103160) runs on both unchanged: one run user `ownci-s<slot>` per slot (home wiped by
 # every run), each slot's network namespace `ownci-netns@<slot>` (its own loopback, the internet through NAT, and of the
 # host only the CI Postgres on 5440), the CI Postgres (16 + pgvector) as cluster `ownci` owned by `owncipg`, git pinned
 # at /opt/ownci/git, bun pinned at /opt/ownci/bun/<version>, the repo's bare mirror at /srv/ownci/mirror.git, and every
 # CI unit in ownci.slice. The `ci` role is /etc/codecast-ci/pool.json beside the EC2 tags.
+#
+# A host type with instance-store NVMe (the template's c6id) runs CI on it: at every boot `ownci-nvme` formats it when it
+# comes up empty (a stop and start always hands back an empty one) and mounts it under /home, so every slot user's home
+# (its checkouts, node_modules, bun cache) lives on it, with ubuntu's own home bound back from the root disk
+# (/var/lib/ownci/ubuntu-home, where the daemon's identity persists). The mirror and the CI Postgres cluster run from
+# NVMe copies of their root-disk seeds; `setup` refreshes those seeds, so an image captured after it boots current. A
+# type without instance storage keeps all of it on the root disk.
 set -euo pipefail
 REGION=us-west-2
 TEMPLATE=codecast-ci-pool
 REPO=codecast-sh/codecast
 KEY="${CI_POOL_KEY:-$HOME/.codecast/ci-pool/id_ed25519}"
+ROLE="${CI_POOL_ROLE:-ci-pool}"
 # Default subnets, one per zone: a stopped spot host keeps its zone, so spreading the pool spreads spot capacity.
 SUBNETS=(subnet-04dc0d1c4446683e1 subnet-0a57b108a26f12c73 subnet-0ef798f1fde9b04ec subnet-0ee4a9aa3da0c338b)
 SG=sg-0bf30f2b739021774
@@ -31,13 +41,13 @@ BUN_VERSION=1.4.4
 # Every other job gets /opt/ownci/node/default (22 too), as GitHub's image puts a current node on every job: a slot
 # user cannot follow /usr/local/bin/node into ubuntu's home, and Ubuntu's own /usr/bin/node 18 has no global crypto.
 NODE_VERSION=22.12.0
-# A run's memory ceiling, all CI units together; the rest is the daemon's and the OS's.
-CI_MEMORY_MAX="${CI_MEMORY_MAX:-26G}"
+# A run's memory ceiling, all CI units together; auto leaves 6 GB of the host to the daemon and the OS.
+CI_MEMORY_MAX="${CI_MEMORY_MAX:-auto}"
 export AWS_PAGER=""
 ec2() { aws ec2 "$@" --region "$REGION" --output json; }
 
 pool_json() {
-  ec2 describe-instances --filters Name=tag:codecast-role,Values=ci-pool Name=instance-state-name,Values=pending,running,stopping,stopped \
+  ec2 describe-instances --filters Name=tag:codecast-role,Values="$ROLE" Name=instance-state-name,Values=pending,running,stopping,stopped \
     | jq '[.Reservations[].Instances[] | {name: ((.Tags // [])[] | select(.Key=="Name") | .Value), id: .InstanceId, type: .InstanceType,
       market: (.InstanceLifecycle // "on-demand"), state: .State.Name, ip: (.PublicIpAddress // ""), zone: .Placement.AvailabilityZone,
       launched: .LaunchTime}] | sort_by(.name)'
@@ -64,7 +74,7 @@ CREDENTIAL_PATHS='.codex/auth.json .grok/auth.json .gemini/oauth_creds.json .gem
 # clone must not share with its source.
 wipe_script() {
   printf 'cd %s || exit 0
-for p in %s; do for f in $p; do [ -e "$f" ] && rm -rf -- "$f" && echo "removed ~/$f"; done; done
+for p in %s; do for f in $p; do [ -e "$f" ] && rm -rf -- "$f" && echo "removed ~/$f"; done; done; true
 ' "$1" "$(echo $CREDENTIAL_PATHS)"
   [ "${2:-}" = key ] && printf 'for f in .codecast/git/id_ed25519 .codecast/git/id_ed25519.pub; do [ -e "$f" ] && rm -f -- "$f" && echo "removed ~/$f"; done
 '
@@ -102,6 +112,7 @@ apt_get() { sudo -E apt-get -o Dpkg::Options::=--force-confold "$@" >/dev/null; 
 # One run at a time per 24 GB, as on Union's hosts (checkSlot.ts); a 32 GB host has one slot.
 SLOTS=$(( $(awk '/MemTotal/{print $2}' /proc/meminfo) / (24*1024*1024) )); [ "$SLOTS" -lt 1 ] && SLOTS=1
 SLOT_IDS=$(seq 0 $((SLOTS - 1)))
+[ "$CI_MEMORY_MAX" = auto ] && CI_MEMORY_MAX="$(( $(awk '/MemTotal/{print $2}' /proc/meminfo) / 1024 / 1024 - 6 ))G"
 
 need=""
 for p in build-essential curl jq unzip tmux xvfb sqlite3 git rsync iptables util-linux libcurl4-openssl-dev libexpat1-dev zlib1g-dev libssl-dev \
@@ -112,6 +123,8 @@ if [ -n "$need" ]; then
   # The package's own 16/main is not wanted: CI's cluster is `ownci` on 5440, nothing listens on 5432.
   if [ "$had_main" = 0 ] && pg_lsclusters -h | awk '$1==16 && $2=="main"' | grep -q .; then sudo pg_dropcluster --stop 16 main; fi
 fi
+# GitHub's image has no sshfs, and cli tests expect its absence; provisioning installs it (register purges it again).
+dpkg -s sshfs >/dev/null 2>&1 && apt_get purge -y -qq sshfs
 # Ubuntu empties /tmp at boot unless told otherwise; a stopped and started CI host keeps its /tmp for 30 days.
 echo 'd /tmp 1777 root root 30d' | sudo tee /etc/tmpfiles.d/tmp.conf >/dev/null
 
@@ -246,6 +259,7 @@ sudo sed -i "s|^#\?max_connections.*|max_connections = $(( 100 * SLOTS + 3 ))|" 
 sudo mkdir -p /etc/systemd/system/postgresql@16-ownci.service.d
 {
   echo '[Unit]'
+  echo 'After=ownci-nvme.service'
   for s in $SLOT_IDS; do echo "After=ownci-netns@$s.service"; echo "Wants=ownci-netns@$s.service"; done
   printf '%s\n' '[Service]' 'PIDFile=/run/ownci-pg/16-ownci.pid' 'ProtectHome=yes' 'PrivateTmp=yes' 'NoNewPrivileges=yes' \
     'InaccessiblePaths=-/run/postgresql' 'ProtectSystem=strict' \
@@ -294,7 +308,65 @@ echo 'd /run/codecast-ci 1777 root root -' | sudo tee /etc/tmpfiles.d/codecast-c
 sudo systemctl daemon-reload
 sudo systemctl enable -q --now codecast-ci-idle.timer
 
-echo "git $(/opt/ownci/git/bin/git version | cut -d' ' -f3); bun $(/opt/ownci/bun/$BUN_VERSION/bin/bun --version); node $(/opt/ownci/node/22/bin/node --version); userns $(sysctl -n kernel.apparmor_restrict_unprivileged_userns); sudo -n $(sudo -n true && echo ok); slots $SLOTS; pg $(sudo -u owncipg psql -h /run/ownci-pg -p 5440 -d postgres -Atc 'show server_version' 2>&1); vector $(awk -F"'" '/default_version/{print $2}' /usr/share/postgresql/16/extension/vector.control); netns $(ip netns list | grep -c ownci-s); slice $(systemctl show -p MemoryMax --value ownci.slice); mirror $(git -C /srv/ownci/mirror.git rev-parse --short main)"
+# Instance-store NVMe under everything CI writes (see the header). The unit runs before cloud-init and every login, so
+# nothing writes ubuntu's home before it is bound back; whatever fails, ubuntu's home is bound (the trap), so a host
+# never comes up without its ssh keys.
+sudo tee /usr/local/sbin/ownci-nvme >/dev/null <<'SCRIPT'
+#!/bin/bash
+# ownci-nvme: at boot, the instance-store NVMe (when the type has one) under /home, the mirror and the CI Postgres.
+set -euo pipefail
+M=/mnt/ownci; UBUNTU_HOME=/var/lib/ownci/ubuntu-home
+bind_ubuntu() { [ -d $UBUNTU_HOME ] || return 0; mkdir -p /home/ubuntu; mountpoint -q /home/ubuntu || mount --bind $UBUNTU_HOME /home/ubuntu; }
+trap bind_ubuntu EXIT
+disk=""
+# Only a type with instance storage (c6id, c8id, m5d, i4i...) waits for its disk to appear.
+if [[ "$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null)" =~ ^([a-z]+[0-9]+[a-z]*d[a-z]*|i[0-9][a-z]*)\. ]]; then
+  for _ in $(seq 60); do
+    for b in /sys/block/nvme*n1; do grep -q "Instance Storage" "$b/device/model" 2>/dev/null && { disk=/dev/${b##*/}; break; }; done
+    [ -n "$disk" ] && break; sleep 0.5
+  done
+fi
+[ -n "$disk" ] || exit 0
+mkdir -p $M
+if ! mountpoint -q $M; then
+  [ "$(blkid -o value -s LABEL "$disk" 2>/dev/null)" = ownci ] || mkfs.ext4 -q -F -L ownci -m 0 -E lazy_itable_init=1,lazy_journal_init=1,nodiscard "$disk"
+  mount -o noatime "$disk" $M
+fi
+install -d -m 755 $M/home
+mountpoint -q /home || mount --bind $M/home /home
+bind_ubuntu
+getent passwd | awk -F: '$1 ~ /^ownci-s[0-9]+$/ {print $1, $6}' | while read -r u h; do [ -d "$h" ] || install -d -m 700 -o "$u" -g "$u" "$h"; done
+for d in /srv/ownci/mirror.git /var/lib/postgresql/16/ownci; do
+  [ -d "$d" ] && ! mountpoint -q "$d" || continue
+  [ -d "$M$d" ] || { mkdir -p "$(dirname "$M$d")"; rm -rf "$M$d.tmp"; cp -a "$d" "$M$d.tmp"; mv "$M$d.tmp" "$M$d"; }
+  mount --bind "$M$d" "$d"
+done
+SCRIPT
+sudo chmod 755 /usr/local/sbin/ownci-nvme
+printf '%s\n' '[Unit]' 'Description=Codecast CI: instance-store NVMe under /home, the mirror and the CI Postgres' 'DefaultDependencies=no' \
+  'After=systemd-remount-fs.service' 'Before=local-fs.target cloud-init-local.service postgresql@16-ownci.service shutdown.target' \
+  'Conflicts=shutdown.target' '[Service]' 'Type=oneshot' 'RemainAfterExit=yes' 'ExecStart=/usr/local/sbin/ownci-nvme' '[Install]' 'WantedBy=local-fs.target' \
+  | sudo tee /etc/systemd/system/ownci-nvme.service >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl enable -q ownci-nvme.service
+if [ ! -d /var/lib/ownci/ubuntu-home ]; then
+  # Once per host: ubuntu's home moves to the root disk's own path (a rename: open files and working directories
+  # follow it), then the layout comes up under a stopped CI Postgres.
+  sudo systemctl stop postgresql@16-ownci
+  sudo mkdir -p /var/lib/ownci && sudo mv /home/ubuntu /var/lib/ownci/ubuntu-home
+  sudo systemctl start ownci-nvme.service || { sudo mkdir -p /home/ubuntu; mountpoint -q /home/ubuntu || sudo mount --bind /var/lib/ownci/ubuntu-home /home/ubuntu; exit 1; }
+  sudo systemctl start postgresql@16-ownci
+elif mountpoint -q /srv/ownci/mirror.git; then
+  # The seeds on the root disk, seen through a bind of / (no submounts), take what setup just wrote to the NVMe copies.
+  sudo mkdir -p /run/ownci-root && { mountpoint -q /run/ownci-root || sudo mount --bind / /run/ownci-root; }
+  sudo rsync -a --delete /srv/ownci/mirror.git/ /run/ownci-root/srv/ownci/mirror.git/
+  sudo systemctl stop postgresql@16-ownci
+  sudo rsync -a --delete /var/lib/postgresql/16/ownci/ /run/ownci-root/var/lib/postgresql/16/ownci/
+  sudo systemctl start postgresql@16-ownci
+  sudo umount /run/ownci-root
+fi
+
+echo "git $(/opt/ownci/git/bin/git version | cut -d' ' -f3); bun $(/opt/ownci/bun/$BUN_VERSION/bin/bun --version); node $(/opt/ownci/node/22/bin/node --version); userns $(sysctl -n kernel.apparmor_restrict_unprivileged_userns); sudo -n $(sudo -n true && echo ok); slots $SLOTS; pg $(sudo -u owncipg psql -h /run/ownci-pg -p 5440 -d postgres -Atc 'show server_version' 2>&1); vector $(awk -F"'" '/default_version/{print $2}' /usr/share/postgresql/16/extension/vector.control); netns $(ip netns list | grep -c ownci-s); slice $(systemctl show -p MemoryMax --value ownci.slice); mirror $(git -C /srv/ownci/mirror.git rev-parse --short main); nvme $(findmnt -no SOURCE /home | grep -q nvme && findmnt -no SIZE /mnt/ownci || echo none)"
 EOF
   } | on "$n"
 }
@@ -317,11 +389,14 @@ register() {
 
 image() {
   local n=$1 id ami; id=$(field_of "$n" id)
-  # The snapshot must not carry a login: wipe the source first (its git key stays; it is still that host's).
+  # The snapshot must not carry a login: wipe the source first (its git key stays; it is still that host's). The daemon
+  # is stopped across the wipe and the snapshot, or it syncs the account pool back before the snapshot is taken.
+  ssh "${ssh_opts[@]}" "ubuntu@$(ip_of "$n")" 'sudo systemctl stop codecast-daemon 2>/dev/null || true'
   clean "$n"
   ami=$(ec2 create-image --instance-id "$id" --no-reboot --name "codecast-ci-pool-$(date -u +%Y%m%d-%H%M)" --description "codecast CI pool host image from $n" \
     --tag-specifications 'ResourceType=image,Tags=[{Key=codecast-role,Value=ci-pool}]' 'ResourceType=snapshot,Tags=[{Key=codecast-role,Value=ci-pool}]' | jq -r .ImageId)
   echo "capturing $ami from $n"
+  ssh "${ssh_opts[@]}" "ubuntu@$(ip_of "$n")" 'sudo systemctl start codecast-daemon 2>/dev/null || true'
   aws ec2 wait image-available --region "$REGION" --image-ids "$ami"
   # A clone of a codecast host makes itself its own machine at first boot (hosts/image.ts cloneResetUserData): new
   # machine id, no daemon identity, no credentials of the source. `register` then makes it a device of its own.
