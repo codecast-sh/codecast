@@ -3,7 +3,7 @@ import { awaitingOkIds } from "../lib/decisionQueue";
 import { hostedComposerWords, hostedLastExchange, type HostedLast } from "../lib/hostedComposer";
 import { HostedStatusLine } from "./conversation/HostedStatusLine";
 import { useIsHostedConversation } from "../hooks/useConversationAgentType";
-import { useAllowanceOut } from "./simple/usePlanFigures";
+import { useSendHold } from "../hooks/useSendHold";
 import { useContext, useLayoutEffect, useRef, useState, useMemo, useCallback, memo, Suspense, type ReactElement } from "react";
 import { RevealInBandCtx } from "../lib/revealHost";
 import { useMountEffect } from "../hooks/useMountEffect";
@@ -50,7 +50,7 @@ import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { HandoffPicker, useOwnersFromStore } from "./OwnersBadge";
 import { ComposerOwnerStrip } from "./conversation/ComposerOwnerStrip";
 import { usePendingMessageStatus } from "../hooks/useSyncPendingPermissions";
-import { useInboxStore, isConvexId, stubNeedsFolder, convHasPendingSend, viewerCommandsSession, type OptimisticImage } from "../store/inboxStore";
+import { useInboxStore, isConvexId, convHasPendingSend, viewerCommandsSession, type OptimisticImage } from "../store/inboxStore";
 import { useChangedState } from "../hooks/useChangedState";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
 import { windowOrgTree } from "../store/orgSlice";
@@ -372,14 +372,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // Any other file dropped, pasted or picked is uploaded and reaches the agent
   // as a path on its own machine (hooks/useFileAttach).
   const fileAttach = useFileAttach();
-  // A hosted conversation whose month is used up says so at rest and holds
-  // Send, rather than letting a message travel only to come back refused.
-  const allowanceOut = useAllowanceOut(hostedConversation);
-  // A new session with no folder can't be created, so Send is held (the text
-  // stays in the box) until a folder is picked above. A gated send (a role,
-  // the hosted assistant) or a workflow launch goes elsewhere and needs none.
-  const folderHeld = useInboxStore((s) => !onGateSend && !onWorkflowLaunch && stubNeedsFolder(conversationId, s.sessions[conversationId] ?? s.conversations[conversationId]));
-  const sendHeldReason = allowanceOut ?? (folderHeld ? "Pick a folder first" : null);
+  // A hosted conversation whose month is used up, or a new session with no folder,
+  // holds Send rather than letting a message travel only to come back refused.
+  const { allowanceOut, sendHeldReason } = useSendHold(hostedConversation, conversationId, !onGateSend && !onWorkflowLaunch);
   // A pending decision row waits on the person (awaitingOkIds, the one home
   // the inbox and the card read too): the composer points at the card only
   // while there is one, and clears with the optimistic answer.
@@ -1816,10 +1811,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     e.preventDefault();
     // Every send (Send and stash, fork, the review panel's) waits for a recording's last words, then runs as pressed.
     if (dictation.running()) return new Promise((sent) => dictation.finishThen(() => sent(handleSubmitRef.current?.(e, forkTail))));
-    if (sendHeldReason) {
-      submitRefusedRef.current = true;
-      return false;
-    }
+    if (sendHeldReason) { submitRefusedRef.current = true; return false; }
     submitRefusedRef.current = false;
     setAcTrigger(null);
     // In compose mode, read content from the TipTap editor
