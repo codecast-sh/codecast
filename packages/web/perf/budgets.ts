@@ -264,12 +264,12 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
       // The pref write (clientState.ui.priorities_view).
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
       // Clear all, the line saying what narrows the page and the foot saying
-      // what it hides join while a workspace is hidden (was 8,400 before the filter bar).
-      priorities: 80, domNodes: 8438,
+      // what it hides join while a workspace is hidden, and the off chip's × (was 8,400 before the filter bar).
+      priorities: 80, domNodes: 8441,
       // The 80 rows still shown keep every prop (was 80 renders: the link
       // lookups changed whenever the set of shown sessions did). The list
       // renders for the pref write and again for the address (the hidden
-      // workspaces ride /priorities?ws=…; react-router lands its replace in a
+      // workspaces ride /priorities?hide=…; react-router lands its replace in a
       // transition of its own; in the app's tabs both are store writes).
       rendered: { PrioritiesView: 2, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
     });

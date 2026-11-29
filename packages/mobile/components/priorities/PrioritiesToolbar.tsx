@@ -4,7 +4,7 @@
 // each a 44pt icon; Sort and Group by off their default are filled and
 // dotted. Row two, when the page holds more than one workspace or anything
 // narrows it: a chip per workspace (they are the workspace facet: filled
-// when shown; dashed, unfilled, struck through and eye-off when turned off),
+// when shown; dashed, unfilled, struck through, eye-off and an × when off),
 // then a pill per filter that is on (square, filled in the text colour, with
 // its ×), in one sideways scroller under edge fades, Clear all pinned after
 // it. Which controls show is web's lib/prioritySections pageControls; the
@@ -62,7 +62,7 @@ export function OwnerFace({ row, size = 18 }: { row: Pick<PriorityRow, 'owner' |
 
 const FADE = 24;
 
-export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, counts, people, trailing }: {
+export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, off, counts, people, trailing }: {
   controls: PageControls;
   view: PrioritiesViewPrefs;
   /** The grouping the list draws (lib/prioritySections effectiveGroupBy). */
@@ -70,6 +70,8 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   onChange: (patch: PrioritiesViewPatch) => void;
   /** The filters (hooks/usePriorityList usePriorityFiltersState): the chips are the workspace facet. */
   filtering: PriorityFiltersState;
+  /** The workspaces the list hides (web lib/priorityFilters effectiveHidden): none on a one-workspace page. */
+  off: readonly string[];
   /** Each option's faceted count (web lib/priorityFilters facetCounts). */
   counts: FacetCounts;
   /** Everyone with a priority on the page, the viewer first. */
@@ -80,7 +82,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const Theme = useTheme();
   const { filters, hidden, sort, set } = filtering;
   const [filterOpen, setFilterOpen] = useState(false);
-  const narrowed = hasFilters({ ...filters, q: filtering.text }) || controls.workspaces.some((w) => hidden.includes(w.key));
+  const narrowed = hasFilters({ ...filters, q: filtering.text }) || controls.workspaces.some((w) => off.includes(w.key));
   const pills = filterPills(filters, people);
   const on = filtersOn(filters);
   const pickGroupBy = () => showActionSheet('Group by', groupBySheet(controls.groupByOptions, groupBy, (g) => onChange({ group_by: g })));
@@ -197,7 +199,7 @@ function ClearAll({ onPress, testID }: { onPress: () => void; testID: string }) 
   );
 }
 
-/** A workspace chip. Turned off it narrows the page, so it reads as off without colour: a dashed edge, no fill, an eye struck out and its name struck through. */
+/** A workspace chip. Turned off it narrows the page, so it reads as off without colour: a dashed edge, no fill, an eye struck out, its name struck through and an × (the press shows it again). */
 function WorkspaceChip({ workspace, name, on, onToggle }: { workspace: string; name: string; on: boolean; onToggle: () => void }) {
   const Theme = useTheme();
   return (
@@ -213,6 +215,7 @@ function WorkspaceChip({ workspace, name, on, onToggle }: { workspace: string; n
       <RNView style={[styles.chip, on ? styles.chipOn : styles.chipOff]}>
         {on ? <WorkspaceMark workspace={workspace} size={12} /> : <Feather name="eye-off" size={12} color={Theme.textMuted} />}
         <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1} style={[styles.chipText, !on && styles.chipTextOff]}>{name}</RNText>
+        {!on && <Feather name="x" size={13} color={Theme.text} testID={`priorities-chip-x-${workspace}`} />}
       </RNView>
     </TouchableOpacity>
   );
@@ -361,7 +364,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   searchIcon: { marginLeft: 10 },
   // 16pt text: the phone never zooms on focus, and it reads at a glance.
   searchInput: { flex: 1, minWidth: 0, height: 44, paddingHorizontal: 8, fontSize: 16, color: Theme.text },
-  searchClear: { width: 36, height: 44, alignItems: 'center', justifyContent: 'center' },
+  searchClear: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   icon: { width: 44, height: 44, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   badge: { position: 'absolute', top: 4, right: 3, minWidth: 16, height: 16, borderRadius: 8, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center', backgroundColor: Theme.cyan },
   badgeText: { fontSize: 10, fontWeight: '700', color: Theme.bg, fontVariant: ['tabular-nums'] },
