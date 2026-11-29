@@ -1,0 +1,208 @@
+// The runner end to end on this machine (LocalExecutor, no sandbox): a fixture repository whose ci.yml uses what
+// codecast's and Union's do (needs, job outputs feeding an `if:`, a matrix, a local composite action, event and
+// matrix conditions, a darwin job, a secret, verify reading needs.*.result), run for a push and for a pull request.
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { parseCiConfig, type CiConfig } from "@codecast/shared/contracts/ciConfig";
+import { LocalExecutor, sh } from "./executor.js";
+import { Masker, maskForms, mask } from "./mask.js";
+import { jobHash, parseCommandFile, runCommit, runConclusion, runnerName } from "./run.js";
+
+const tmp = mkdtempSync(path.join(os.tmpdir(), "castci-test-"));
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+
+const CI_YML = `
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request: { branches: [main] }
+env:
+  TOP: top
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      go: \${{ steps.g.outputs.go }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: g
+        run: echo "go=true" >> "$GITHUB_OUTPUT"
+  work:
+    needs: gate
+    if: needs.gate.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        n: [1, 2]
+    name: work (\${{ matrix.n }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/hello
+        with:
+          who: \${{ matrix.n }}
+      - name: Env and secret
+        run: test "$TOP" = top && test "$FROM_ACTION" = "hi-\${{ matrix.n }}" && echo "secret=$TOKEN" && echo "b64=$(printf %s "$TOKEN" | base64)"
+        env:
+          TOKEN: \${{ secrets.TOKEN }}
+      - name: Install tmux
+        run: exit 9
+      - name: Fail on two
+        if: matrix.n == 2
+        run: exit 3
+      - name: After a failure
+        run: echo should-not-run
+  pr-only:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "$(git rev-parse HEAD~1)" = "$BASE"
+        env:
+          BASE: \${{ github.event.pull_request.base.sha }}
+  mac:
+    runs-on: macos-15
+    steps:
+      - run: "true"
+  verify:
+    needs: [gate, work]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: '[ "\${{ needs.work.result }}" = failure ] && [ "\${{ needs.gate.result }}" = success ]'
+`;
+
+const ACTION = `
+name: hello
+inputs:
+  who:
+    default: nobody
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "FROM_ACTION=hi-\${{ inputs.who }}" >> "$GITHUB_ENV"
+`;
+
+const SECRET = "s3cr3t-value-for-the-test";
+
+function fixture(): { dir: string; base: string; head: string } {
+  const dir = path.join(tmp, "repo");
+  mkdirSync(path.join(dir, ".github", "workflows"), { recursive: true });
+  mkdirSync(path.join(dir, ".github", "actions", "hello"), { recursive: true });
+  const g = (...a: string[]) => {
+    const r = sh("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a]);
+    if (r.code !== 0) throw new Error(r.err);
+    return r.out;
+  };
+  g("init", "-q", "-b", "main");
+  writeFileSync(path.join(dir, "README.md"), "x\n");
+  g("add", ".");
+  g("commit", "-qm", "base");
+  const base = g("rev-parse", "HEAD");
+  writeFileSync(path.join(dir, ".github", "workflows", "ci.yml"), CI_YML);
+  writeFileSync(path.join(dir, ".github", "actions", "hello", "action.yml"), ACTION);
+  g("add", ".");
+  g("commit", "-qm", "ci");
+  return { dir, base, head: g("rev-parse", "HEAD") };
+}
+
+const config = (): CiConfig => {
+  const p = parseCiConfig({ repository: "o/fixture", secrets: { TOKEN: { jobs: ["work"] } }, skip_steps: { "Install tmux": "the host has it" }, parallel_jobs: 2 });
+  if ("problems" in p) throw new Error(p.problems.join("; "));
+  return p.config;
+};
+
+async function run(event: "push" | "pull_request", f: ReturnType<typeof fixture>) {
+  const masker = new Masker();
+  masker.add("TOKEN", SECRET);
+  const out = path.join(tmp, `out-${event}`);
+  const r = await runCommit({
+    repository: "o/fixture", sha: f.head, event, ...(event === "pull_request" ? { base: f.base, headRef: "feature" } : {}),
+    source: path.join(f.dir, ".git"), out, id: `${f.head.slice(0, 12)}-${event === "push" ? "a1" : "b2"}`, host: "test-host", lane: "linux",
+    config: config(), secrets: { TOKEN: SECRET }, executor: new LocalExecutor(config(), path.join(tmp, `home-${event}`)), masker,
+  });
+  return { r, out };
+}
+
+describe("a commit's CI, run from its own ci.yml", () => {
+  const f = fixture();
+
+  test("a push runs the lane's jobs in needs order, with outputs, matrix, composite actions and verify", async () => {
+    // The PR job has no base on a push, so give the push its own fixture's first parent as before.
+    const { r, out } = await run("push", f);
+    if (!r.triggered) throw new Error(r.why);
+    const v = r.verdict;
+    expect(v.jobs.map((j) => [j.name, j.conclusion])).toEqual([
+      ["gate", "success"],
+      ["work.1", "success"],
+      ["work.2", "failure"],
+      ["pr-only", "skipped"],
+      ["verify", "success"],
+    ]);
+    expect(v.status).toBe("completed");
+    expect(v.conclusion).toBe("failure");
+    expect(v.jobs.find((j) => j.name === "work.2")!.note).toBe("Fail on two: failed");
+    const log = readFileSync(path.join(out, "jobs", "work.1.log"), "utf-8");
+    expect(log).toContain("secret=***");
+    expect(log).not.toContain(SECRET);
+    expect(log).not.toContain(Buffer.from(SECRET).toString("base64").slice(4, 20));
+    expect(log).toContain("Install tmux: left out (the host has it)");
+    expect(readFileSync(path.join(out, "jobs", "work.2.log"), "utf-8")).not.toContain("should-not-run");
+    // The darwin job belongs to the darwin lane's verdict, not this one.
+    expect(v.jobs.some((j) => j.name === "mac")).toBe(false);
+    expect(JSON.parse(readFileSync(path.join(out, "verdict.json"), "utf-8")).conclusion).toBe("failure");
+  }, 60_000);
+
+  test("a pull request runs on the merge of the head onto the base, and runs its PR-only job", async () => {
+    const { r } = await run("pull_request", f);
+    if (!r.triggered) throw new Error(r.why);
+    expect(r.verdict.kind).toBe("landing");
+    expect(r.verdict.jobs.find((j) => j.name === "pr-only")!.conclusion).toBe("success");
+  }, 60_000);
+});
+
+describe("the pieces", () => {
+  test("GITHUB_OUTPUT and GITHUB_ENV files, heredocs included", () => {
+    expect(parseCommandFile("a=1\nb<<EOF\nx\ny\nEOF\nc=z=w\n")).toEqual({ a: "1", b: "x\ny", c: "z=w" });
+  });
+
+  test("a counted job failing only because a need was infra makes the run infra, never red", () => {
+    const j = (job: string, conclusion: any, counts = true) => ({ job, name: job, counts, conclusion, seconds: 0, failing: [] });
+    expect(runConclusion([j("a", "infra"), j("verify", "failure")], (job) => job === "verify")).toBe("infra");
+    expect(runConclusion([j("a", "failure"), j("verify", "failure")], () => false)).toBe("failure");
+    expect(runConclusion([j("a", "failure", false), j("verify", "success")], () => false)).toBe("success");
+  });
+
+  test("verdict job names keep the contract's characters", () => {
+    expect(runnerName("test-cli", { part: "1/3" }, true)).toBe("test-cli.1-3");
+    expect(runnerName("typecheck", { key: "web", programs: "web" }, true)).toBe("typecheck.web-web");
+    expect(runnerName("lint", {}, false)).toBe("lint");
+  });
+
+  test("a secret is masked in its parts and encodings", () => {
+    const url = "postgresql://role:pa55word-xyz@127.0.0.1:5440/db?sslmode=disable";
+    const forms = maskForms({ DATABASE_URL: url, KEY: SECRET });
+    expect(mask(`u=${url} pw=pa55word-xyz enc=${encodeURIComponent(SECRET)} hex=${Buffer.from(SECRET).toString("hex")}`, forms)).toBe("u=*** pw=*** enc=*** hex=***");
+    expect(maskForms({ REGION: "us-west-2" }, (n) => n === "REGION")).toEqual([]);
+  });
+
+  test("a mirrored job's hash is Union's: its definition with keys sorted", () => {
+    expect(jobHash({ b: 1, a: { d: 2, c: 3 } })).toBe(jobHash({ a: { c: 3, d: 2 }, b: 1 }));
+    expect(jobHash({ a: 1 })).toMatch(/^[0-9a-f]{12}$/);
+  });
+});
+
+describe("what a run will not trust from the commit", () => {
+  test("a job id outside GitHub's rule (one that could reach outside the log directory) is refused", async () => {
+    const { badJobIds } = await import("./run.js");
+    expect(badJobIds(["test", "test-web", "_x", "a_b-2"])).toEqual([]);
+    expect(badJobIds(["../etc/passwd", "a/b", "1job", "", "x y"])).toEqual(["../etc/passwd", "a/b", "1job", "", "x y"]);
+  });
+
+  test("checkout config that would make the runner's git run a command is found", async () => {
+    const { plantedGitConfig } = await import("./executor.js");
+    expect(plantedGitConfig(["core.repositoryformatversion", "core.bare", "remote.origin.url", "remote.origin.fetch", "extensions.worktreeconfig"])).toEqual([]);
+    expect(plantedGitConfig(["core.fsmonitor", "filter.x.smudge", "diff.y.textconv", "alias.st", "include.path", "includeIf.gitdir:/x.path", "credential.helper", "core.sshCommand"]).length).toBe(8);
+  });
+});
