@@ -48,6 +48,13 @@
   display: none;
 }
 
+/* The title keeps at least half of line 1 (up to 9rem), as Classic's compact
+   row does (globals.css): the reason and rank after it truncate first, so a
+   long priority title never starves the session's own. */
+[data-mc] [data-mc-line1] > [data-sv-title] {
+  min-width: min(50%, 9rem);
+}
+
 /* The compact list (clientState.ui.inbox_compact, and the Dormant section,
    which always wears it): one line per session. The state's mark takes the
    lead slot, its reason (when it has one) and, in the Priorities view, its

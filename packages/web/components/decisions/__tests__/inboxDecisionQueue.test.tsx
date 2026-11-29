@@ -108,4 +108,20 @@ describe("the inbox panel's Decisions section is the stepper's queue", () => {
     expect(cards.map((c) => c.getAttribute("data-session-id"))).toEqual([CONV_B]);
     expect(cards[0].closest(".inbox-peek")).not.toBeNull();
   });
+
+  // A long priority title beside the session's on one line left the session's a single letter.
+  test("the priority chip sits on the chip row under the asks, never on the title's line", async () => {
+    const CONV_C = "convcccccccccccccccccccccccccccc";
+    const session = { _id: CONV_C, title: "A session title that should keep its line", project_path: "/x/codecast" } as any;
+    const place = { rank: 3, step: 0, workspace: null, shortId: "pri-3", title: "A long priority title that used to take the line" };
+    await act(async () => root.render(
+      <MemoryRouter><InboxDecisionQueue collapsed={false} onToggle={() => {}} extraSessions={[session]} onSelectSession={() => {}} priorityPlaceOf={() => place} /></MemoryRouter>,
+    ));
+    const card = container.querySelector<HTMLElement>(`[data-session-id="${CONV_C}"]`)!;
+    const chip = card.querySelector("[data-priority-rank='3']")!;
+    const titleLine = card.firstElementChild!;
+    expect(titleLine.textContent).toContain("A session title that should keep its line");
+    expect(titleLine.contains(chip)).toBe(false);
+    expect(chip.closest("[data-decision-queue-chips]")).not.toBeNull();
+  });
 });

@@ -263,11 +263,13 @@ function QueueCard({ id, lit, row, title, where, flow, href, onSelect, showAgent
       <span className="min-w-0 flex-1 truncate text-body font-medium text-sol-text">{title}</span>
     </>
   );
-  const chips = (where || workProject || flow) && (
-    <span className="flex min-w-0 shrink items-center gap-1" data-decision-queue-chips>
-      {(where || workProject) && <ModernProjectChip project={where?.project ?? "unknown"} label={null} directory={where?.directory} workProject={workProject || undefined} className="shrink-[10] min-w-[3rem]" />}
+  // Under the asks, as the session card's third line: the title keeps the whole first line.
+  const chips = (rank || where || workProject || flow) && (
+    <div className="mt-1.5 flex min-w-0 items-center gap-1 overflow-hidden pl-7" data-decision-queue-chips>
+      {rank && <PriorityRankChip rank={rank} />}
+      {(where || workProject) && <ModernProjectChip project={where?.project ?? "unknown"} label={null} directory={where?.directory} workProject={workProject || undefined} className="shrink-[1000] min-w-[3rem]" />}
       {flow && <QueueFlowChip runId={flow.runId} name={flow.name} />}
-    </span>
+    </div>
   );
   const headClass = "flex min-w-0 flex-1 items-center gap-2 text-left no-underline";
   return (
@@ -281,11 +283,9 @@ function QueueCard({ id, lit, row, title, where, flow, href, onSelect, showAgent
         {href
           ? <Link href={href} className={headClass}>{head}</Link>
           : <button type="button" onClick={onSelect} className={headClass}>{head}</button>}
-        {/* Beside the head, not in it: the chip is a link of its own. */}
-        {rank && <PriorityRankChip rank={rank} />}
-        {chips}
       </div>
       {children && <div className="mt-1">{children}</div>}
+      {chips}
     </div>
   );
 }
