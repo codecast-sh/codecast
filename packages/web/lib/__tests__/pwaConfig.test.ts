@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import type { OutputBundle, OutputChunk } from "rollup";
+import type { Rolldown } from "vite";
 import { readFileSync } from "node:fs";
 import { APP_SHELL_GLOB_IGNORES, APP_SHELL_GLOB_PATTERNS, NAVIGATION_ROUTE, SHELL_DENYLIST } from "../../vite.pwa";
 import { appShellFiles, precacheScope } from "../../plugins/precacheScope";
+
+type OutputBundle = Rolldown.OutputBundle;
+type OutputChunk = Rolldown.OutputChunk;
 
 describe("offline app shell precache", () => {
   test("keeps executable shell assets and excludes content media", () => {
