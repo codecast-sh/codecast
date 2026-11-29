@@ -15096,7 +15096,7 @@ org
   .description("Move a role, a person or a session under another role or person")
   .argument("<subject>", "A role (or-N or @handle), a person (@handle, name, or me), or a session (id or short id)")
   .requiredOption("--to <target>", "A role (or-N or @handle) or a person (name, id, or me). For a role or a person, a comma list sets everyone it reports to, all equal (the first is where the chart draws it); for a person, none clears it")
-  .option("--note <text>", stdinText("A line the agent reads with the move, after \"You now report to X\""))
+  .option("--note <text>", stdinText("A line the agent reads with the move, after the one that says who moved it and where its questions go now"))
   .option("--team <name|id>", "Team workspace (default: the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (subject: string, options: any) => {

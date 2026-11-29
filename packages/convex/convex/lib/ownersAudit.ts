@@ -7,7 +7,7 @@
 //
 // A change no person made (a binding filed it, its parent session ended, a
 // migration) names the session's runner as the actor and says what made it
-// in `via` (`binding`, `parent_ended`, `migration`): an authority row always
+// in `via` (`binding`, `parent_ended`, `migration:<name>`): an authority row always
 // names a person or a key. The owners a session is born with (its starter's
 // row, a spawned peer's owners, a new seat's) are not a change and write no row.
 //
@@ -192,10 +192,11 @@ export async function withOwnersAudit<T>(
   });
 }
 
-/** Reads a loop over many sessions shares: user docs (their starters), and
- *  whether each team runs the owners model, each read once. */
-export function sharedOwnersReads(ctx: Ctx): { read: Read; ownersModel: (row: any) => Promise<boolean> } {
-  const docs = new Map<string, Promise<any>>();
+/** Reads a loop over many sessions shares: docs it reads by id (their
+ *  starters, a takeover's acting person), and whether each team runs the
+ *  owners model, each read once. `seed` holds docs the caller already has. */
+export function sharedOwnersReads(ctx: Ctx, seed: any[] = []): { read: Read; ownersModel: (row: any) => Promise<boolean> } {
+  const docs = new Map<string, Promise<any>>(seed.map((d) => [String(d._id), Promise.resolve(d)]));
   const models = new Map<string, Promise<boolean>>();
   const read: Read = (id) => docs.get(String(id)) ?? docs.set(String(id), ctx.db.get(id)).get(String(id))!;
   const ownersModel = (row: any) => {

@@ -252,6 +252,50 @@ describe("review round: the owner writes a role's life and a parent's end make",
   });
 });
 
+describe("review round: migrations that change owners are recorded", () => {
+  test("releasing a binding's hold takes the role off, runner as actor", async () => {
+    const s = await seed();
+    const role = await s.t.run((ctx) => performCreateRole(ctx as any, s.alex, { name: "Engineering", handle: "eng", team_id: s.acme }));
+    await s.t.run((ctx) => ctx.db.patch(s.work, { org_role_id: role._id, org_role_hold: "bound" } as any));
+    const { releaseBindingHoldsPage } = await import("./lib/roleStartedBackfill");
+    const res = await s.t.run((ctx) => releaseBindingHoldsPage(ctx as any, { team_id: String(s.acme), dryRun: false }));
+    expect(res.released).toBe(1);
+    const row = ((await s.audit()) as any[]).find((r) => r.detail.via === "migration:releaseBindingHolds");
+    expect(row.actor_user_id).toBe(s.alex);
+    expect(row.detail.before.role).toBe(String(role._id));
+    expect(row.detail.after.role).toBeUndefined();
+  });
+
+  test("the seat backfill putting a seat's owners right", async () => {
+    const s = await seed();
+    const role = await s.t.run((ctx) => performCreateRole(ctx as any, s.alex, { name: "Engineering", handle: "eng", team_id: s.acme }));
+    const { performProvisionRole } = await import("./orgRoles");
+    await s.t.run((ctx) => performProvisionRole(ctx as any, s.alex, { role_id: String(role._id), adopt_conversation_id: String(s.lead) }));
+    // A seat whose owner rows drifted from the role's line.
+    await s.t.run(async (ctx) => { for (const r of await ctx.db.query("session_owners").collect()) if (String(r.conversation_id) === String(s.lead)) await ctx.db.delete(r._id); });
+    const { internal } = await import("./_generated/api");
+    const out: any = await s.t.mutation((internal as any).migrations.stampStandingSeats, { dryRun: false });
+    expect(out.stamped).toBeGreaterThan(0);
+    const row = ((await s.audit()) as any[]).find((r) => r.detail.via === "migration:stampStandingSeats");
+    expect(String(row.conversation_id)).toBe(String(s.lead));
+    expect(row.detail.after.people.length).toBeGreaterThan(0);
+  });
+
+  test("the fork repair taking a mislinked handoff parent off", async () => {
+    const s = await seed();
+    const fork = await s.t.run(async (ctx) => {
+      await ctx.db.insert("messages", { conversation_id: s.lead, message_uuid: "m-1", role: "user", content: "hi", timestamp: 1 } as any);
+      return ctx.db.insert("conversations", { user_id: s.alex, team_id: s.acme, status: "active", started_at: 2, updated_at: 2, message_count: 1, agent_type: "claude_code", is_private: false, team_visibility: "full", title: "Fork", session_id: "sess-fork", short_id: "jxfork1", forked_from: s.lead, parent_conversation_id: s.lead, parent_message_uuid: "plan-handoff" } as any);
+    });
+    const { internal } = await import("./_generated/api");
+    await s.t.mutation((internal as any).forkHandoffRepair.restoreFork, { conversation_id: fork, fork_point_uuid: "m-1", dry: false });
+    const row = ((await s.audit()) as any[]).find((r) => r.detail.via === "migration:restoreFork");
+    expect(row.actor_user_id).toBe(s.alex);
+    expect(row.detail.before.parent).toBe(String(s.lead));
+    expect(row.detail.after.parent).toBeUndefined();
+  });
+});
+
 // Who owns it, the implicit starter included: an undo writes the starter's
 // row back where the original had none.
 const ownersOfSnapshot = (snap: any): string[] => (snap.people.length ? snap.people : snap.implicit ? [snap.implicit] : []);

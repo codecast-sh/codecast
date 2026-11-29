@@ -6,6 +6,7 @@
 // so the source drew it as "Continued in" and lost its branch chip.
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./functions";
+import { withOwnersAudit } from "./lib/ownersAudit";
 
 /** Every fork marked as a plan handoff: a real handoff is never a fork. */
 export const listMislinkedForks = internalQuery({
@@ -55,7 +56,10 @@ export const restoreFork = internalMutation({
       .first();
     if (!point) throw new Error("Fork point is not a message of the fork's source");
     const before = { parent_conversation_id: fork.parent_conversation_id ?? null, parent_message_uuid: fork.parent_message_uuid };
-    if (!dry) await ctx.db.patch(conversation_id, { parent_conversation_id: undefined, parent_message_uuid: fork_point_uuid });
+    // The handoff link was its parent: an owners change no person made (lib/ownersAudit).
+    if (!dry) {
+      await withOwnersAudit(ctx, fork, { user_id: fork.user_id }, "migration:restoreFork", () => ctx.db.patch(conversation_id, { parent_conversation_id: undefined, parent_message_uuid: fork_point_uuid }), { rowsUnchanged: true });
+    }
     return { dry, before, after: { parent_conversation_id: null, parent_message_uuid: fork_point_uuid } };
   },
 });

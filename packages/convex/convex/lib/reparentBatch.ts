@@ -4,7 +4,7 @@
 import type { Id } from "../_generated/dataModel";
 import { requireRole, userCanAdminRole } from "./orgAccess";
 import { findOwnableConversation } from "./sessionTell";
-import { ownersModelOn } from "../sessionOwners";
+import { sharedOwnersReads } from "./ownersAudit";
 
 // The takeover moves up to 100 sessions in one transaction, and each used to
 // resolve the same role, the same admin check, the same acting person and the
@@ -22,19 +22,7 @@ export type ReparentBatch = {
 
 export async function prepareReparentBatch(ctx: { db: any }, authUserId: Id<"users">, roleRef: string, fromSession?: string): Promise<ReparentBatch> {
   const role = await requireRole(ctx, authUserId, roleRef, "access");
-  const docs = new Map<string, Promise<any>>();
-  const read = (id: any): Promise<any> => {
-    const key = String(id);
-    const cached = docs.get(key);
-    if (cached) return cached;
-    const doc: Promise<any> = ctx.db.get(id);
-    docs.set(key, doc);
-    return doc;
-  };
-  docs.set(String(role._id), Promise.resolve(role));
-  const models = new Map<string, Promise<boolean>>();
-  const modelKey = (c: any) => (c.team_id ? `team:${c.team_id}` : `user:${c.user_id}`);
-  const ownersModel = (c: any) => models.get(modelKey(c)) ?? models.set(modelKey(c), ownersModelOn(ctx, c)).get(modelKey(c))!;
+  const { read, ownersModel } = sharedOwnersReads(ctx, [role]);
   const fromRef = fromSession?.trim();
   return {
     role,

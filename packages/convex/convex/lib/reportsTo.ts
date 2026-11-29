@@ -116,7 +116,7 @@ export const reportsToKey = (r: ReportsTo | null): string => !r ? "" : r.kind ==
 // ── Telling the session (sessionOwnership's reparent core) ───────────────────
 
 // Moves no person made: Codecast signs the line the session reads.
-const CODECAST_VIAS = new Set(["binding", "migration"]);
+const byCodecast = (via: string) => via === "binding" || via.startsWith("migration");
 
 // Who owns it, as one comparable key: the people (the implicit starter
 // included) or the team.
@@ -171,7 +171,7 @@ export async function tellOwnersMove(
   const { after } = m;
   const peopleMoved = after?.kind === "user" && ownersKey(m.ownersBefore) !== ownersKey(m.ownersAfter);
   if (!after || (reportsToKey(after) === reportsToKey(m.before) && !peopleMoved)) return told;
-  const by: ChangeBy = CODECAST_VIAS.has(m.via) ? { kind: "codecast" }
+  const by: ChangeBy = byCodecast(m.via) ? { kind: "codecast" }
     : m.sender ? { kind: "session", short_id: m.sender.short_id ?? String(m.sender._id).slice(0, 7), runner: personName(m.actor), self: String(m.sender._id) === String(conversation._id) }
     : { kind: "person", id: String(authUserId), name: personName(m.actor) };
   const line = reportsToLine(after, { note: m.note, handoff: m.handoff, by, move: await ownersMoveOf(m.read, m.ownersBefore, m.ownersAfter) });
