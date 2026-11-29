@@ -55,6 +55,11 @@ describe("cast audit lines", () => {
     expect(line).toBe(`now  team_member_added  by ${ALEX.slice(0, 8)}  team team1  {"role":"admin"}`);
   });
 
+  test("in a terminal the time is dim and the kind cyan, as the old printer drew them", () => {
+    const line = auditLine({ kind: "team_member_added", created_at: 1, actor_user_id: ALEX, labels }, { when: () => "now", paint: { dim: "<d>", cyan: "<c>", reset: "</>" } });
+    expect(line.startsWith("<d>now</>  <c>team_member_added</>  by Alexander Green")).toBe(true);
+  });
+
   test("--help names every kind, the owner changes among them", () => {
     expect(AUDIT_KINDS).toContain("session_owners_changed");
     expect(AUDIT_KINDS).toContain("session_wait_passed_up");

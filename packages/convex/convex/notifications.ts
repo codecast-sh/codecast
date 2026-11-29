@@ -24,7 +24,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
-import { doorOf } from "./lib/ownersAudit";
+import { doorOf, sharedOwnersReads, withOwnersAudit } from "./lib/ownersAudit";
 import { canAccessConversation, canAccessDoc, canAccessPlan, canAccessTask } from "./lib/access";
 import { checkConversationAccess, teamReadLevel } from "./privacy";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -1163,12 +1163,17 @@ export async function performReleaseDeadParentChildren(
   let released = 0;
   let rechecked = 0;
   const now = Date.now();
+  const shared = sharedOwnersReads(ctx);
   for (const child of page.page) {
     if (child.inbox_killed_at || child.status !== "active" || !(await ownersModelOnMemo(ctx, child))) continue;
     const waiting = standingWait(child);
     if (!waiting && !(await processAlive(ctx, child, now))) continue;
     if (child.parent_released_at == null) {
-      await ctx.db.patch(child._id, { parent_released_at: args.released_at });
+      // Its parent no longer owns it: an owners change no person made, so its
+      // runner is the actor and `parent_ended` says why (lib/ownersAudit).
+      await withOwnersAudit(ctx, child, { user_id: child.user_id }, "parent_ended", () => ctx.db.patch(child._id, { parent_released_at: args.released_at }), {
+        rowsUnchanged: true, ownersModel: true, read: shared.read,
+      });
       released++;
     }
     if (waiting) {

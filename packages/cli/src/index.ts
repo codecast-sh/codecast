@@ -10570,7 +10570,7 @@ program
       return;
     }
     const { auditLine } = await import("./auditView.js");
-    for (const r of rows) console.log(auditLine(r, { when: formatRelativeTime }));
+    for (const r of rows) console.log(auditLine(r, { when: formatRelativeTime, paint: c }));
   });
 
 program

@@ -5,6 +5,12 @@
 // its owners before and after. A change that leaves them as they were writes
 // nothing.
 //
+// A change no person made (a binding filed it, its parent session ended, a
+// migration) names the session's runner as the actor and says what made it
+// in `via` (`binding`, `parent_ended`, `migration`): an authority row always
+// names a person or a key. The owners a session is born with (its starter's
+// row, a spawned peer's owners, a new seat's) are not a change and write no row.
+//
 // A gesture can reach the reparent core more than once for one session (an
 // org undo puts rows back, then reparents): the outermost audit on a session
 // is the one that records, so a gesture is one row. `ownersAuditMark` and
@@ -139,9 +145,11 @@ export async function beginOwnersAudit(ctx: Ctx, row: any, opts: { ownersModel?:
   const key = String(row._id);
   const outer = !set.has(key);
   set.add(key);
-  const before = await ownersSnapshot(ctx, row, { ownersModel, read: opts.read, ownerRefs: opts.ownerRefs });
+  const ownerRefs = opts.ownerRefs ?? await ownerRefsOf(ctx, row._id);
+  const before = await ownersSnapshot(ctx, row, { ownersModel, read: opts.read, ownerRefs });
   return {
     before,
+    ownerRefs,
     async end(actor: OwnersActor, via: string, known: { row?: any; ownerRefs?: string[] } = {}): Promise<{ after: OwnersSnapshot; row: any }> {
       const fresh = known.row ?? (await ctx.db.get(row._id)) ?? row;
       const after = await ownersSnapshot(ctx, fresh, { ownersModel, read: opts.read, ownerRefs: known.ownerRefs });
@@ -164,12 +172,35 @@ export async function ownersAuditScope<T>(ctx: object, run: () => Promise<T>): P
   }
 }
 
-/** Run a write to one session's owners as one audited change. */
-export async function withOwnersAudit<T>(ctx: Ctx, row: any, actor: OwnersActor, via: string, run: () => Promise<T>): Promise<T> {
+/** Run a write to one session's owners as one audited change. A write that
+ *  touches only the row (its role, its parent) says `rowsUnchanged`, and the
+ *  owner rows are read once; `ownersModel` and `read` let a loop over many
+ *  sessions resolve what they share once. */
+export async function withOwnersAudit<T>(
+  ctx: Ctx,
+  row: any,
+  actor: OwnersActor,
+  via: string,
+  run: () => Promise<T>,
+  opts: { rowsUnchanged?: boolean; ownersModel?: boolean; read?: Read } = {},
+): Promise<T> {
   return ownersAuditScope(ctx, async () => {
-    const audit = await beginOwnersAudit(ctx, row);
+    const audit = await beginOwnersAudit(ctx, row, { ownersModel: opts.ownersModel, read: opts.read });
     const result = await run();
-    await audit.end(actor, via);
+    await audit.end(actor, via, opts.rowsUnchanged ? { ownerRefs: audit.ownerRefs } : {});
     return result;
   });
+}
+
+/** Reads a loop over many sessions shares: user docs (their starters), and
+ *  whether each team runs the owners model, each read once. */
+export function sharedOwnersReads(ctx: Ctx): { read: Read; ownersModel: (row: any) => Promise<boolean> } {
+  const docs = new Map<string, Promise<any>>();
+  const models = new Map<string, Promise<boolean>>();
+  const read: Read = (id) => docs.get(String(id)) ?? docs.set(String(id), ctx.db.get(id)).get(String(id))!;
+  const ownersModel = (row: any) => {
+    const key = row.team_id ? `team:${row.team_id}` : `user:${row.user_id}`;
+    return models.get(key) ?? models.set(key, ownersModelOn(ctx, row)).get(key)!;
+  };
+  return { read, ownersModel };
 }

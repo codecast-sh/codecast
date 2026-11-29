@@ -53,7 +53,7 @@ import { isFencedPendingMessage } from "./executionBindings";
 import { byQueueOrder, queueOrder } from "./lib/sessionQueue";
 import { standingReportsToFields } from "./lib/standingSeat";
 import { stampSeatOwners } from "./sessionOwners";
-import { doorArgs, withOwnersAudit } from "./lib/ownersAudit";
+import { doorArgs, sharedOwnersReads, withOwnersAudit } from "./lib/ownersAudit";
 import { enqueueKillAndResume, performSetThreadState, resolveRestartTarget } from "./conversations";
 import { performReparentSessionToDevice } from "./devices";
 import { ACTIVE_AGENT_STATUSES, isBootstrapPrompt, normalizeThreadState, parseThreadStateStatus } from "@codecast/shared/contracts";
@@ -764,8 +764,12 @@ async function performRetireRoleCore(ctx: any, userId: Id<"users">, args: Retire
     .collect();
   // An open decision follows its session (S28): the retired role leaves the
   // route, and the card goes to the people who now answer for the session.
+  // The role coming off is an owners change of each (lib/ownersAudit).
+  const shared = sharedOwnersReads(ctx);
   for (const conv of filed) {
-    await ctx.db.patch(conv._id, { org_role_id: undefined, org_role_hold: undefined });
+    await withOwnersAudit(ctx, conv, { user_id: userId }, "role_retired", () => ctx.db.patch(conv._id, { org_role_id: undefined, org_role_hold: undefined }), {
+      rowsUnchanged: true, read: shared.read, ownersModel: await shared.ownersModel(conv),
+    });
     await reroutePendingDecisionsForConversation(ctx, conv._id, now);
   }
   // Child roles re-home to the retired role's own parent, the way its sessions
@@ -1327,7 +1331,7 @@ async function performProvisionRoleCore(
     model: args.model,
     agent_type: agentType as any,
     target_device_id: args.target_device_id,
-    role: { _id: role._id, bootstrap, adopt, announce: adopt ? args.announce : undefined },
+    role: { _id: role._id, bootstrap, adopt, announce: adopt ? args.announce : undefined, actor: userId },
   });
   patch.anchor_id = provisioned.anchor_id;
   await ctx.db.patch(role._id, patch);

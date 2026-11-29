@@ -10,6 +10,7 @@ import { getUserOrToken } from "./lib/auth";
 import { canAccessConversation, heldKeysFor } from "./lib/access";
 import { AUTHORITY_EVENT_KINDS } from "./lib/authorityEvents";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { personName } from "./lib/sessionTell";
 
 const kindValidator = v.union(...AUTHORITY_EVENT_KINDS.map((k) => v.literal(k)));
 
@@ -98,7 +99,7 @@ async function labelsFor(ctx: any, rows: any[]): Promise<Map<string, string>> {
     if (!table) continue;
     const doc: any = await ctx.db.get(id);
     if (!doc) continue;
-    const label = table === "users" ? doc.name || doc.github_username || doc.email?.split("@")[0]
+    const label = table === "users" ? personName(doc)
       : table === "conversations" ? doc.short_id ?? String(doc._id).slice(0, 7)
       : table === "org_roles" ? `@${doc.handle}`
       : doc.name;

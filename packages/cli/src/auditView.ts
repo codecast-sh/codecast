@@ -26,7 +26,9 @@ type Row = Record<string, any> & { kind: string; created_at: number; labels?: Re
 
 const short = (id: unknown) => String(id).slice(0, 8);
 
-export function auditLine(r: Row, opts: { when: (ts: number) => string }): string {
+/** `paint`: the terminal's colors, the time dim and the kind cyan. */
+export function auditLine(r: Row, opts: { when: (ts: number) => string; paint?: { dim: string; cyan: string; reset: string } }): string {
+  const p = opts.paint ?? { dim: "", cyan: "", reset: "" };
   const name = (id: unknown) => (id ? r.labels?.[String(id)] ?? short(id) : "");
   const through = [r.actor_conversation_id && `from session ${name(r.actor_conversation_id)}`, r.actor_token_id && `token ${name(r.actor_token_id)}`].filter(Boolean);
   const actor = r.actor_key_id ? `key ${short(r.actor_key_id)}` : `${name(r.actor_user_id)}${through.length ? ` (${through.join(", ")})` : ""}`;
@@ -41,7 +43,7 @@ export function auditLine(r: Row, opts: { when: (ts: number) => string }): strin
   const change = owners ? `owners ${ownersText(r.detail?.before, name)} → ${ownersText(r.detail?.after, name)}`
     : r.kind === "session_wait_passed_up" ? `answered by ${answeredBy(r.detail?.before?.answered_by, name)} → ${answeredBy(r.detail?.after?.answered_by, name)}`
     : r.detail?.after ? JSON.stringify(r.detail.after) : "";
-  return [opts.when(r.created_at), r.kind, `by ${actor}`, subject, change, r.detail?.via && `via ${r.detail.via}`].filter(Boolean).join("  ");
+  return [`${p.dim}${opts.when(r.created_at)}${p.reset}`, `${p.cyan}${r.kind}${p.reset}`, `by ${actor}`, subject, change, r.detail?.via && `via ${r.detail.via}`].filter(Boolean).join("  ");
 }
 
 // One owners snapshot (convex lib/ownersAudit OwnersSnapshot) as names.

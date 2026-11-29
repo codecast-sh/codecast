@@ -194,6 +194,64 @@ describe("the owner writes outside the reparent core are audited too", () => {
   });
 });
 
+describe("review round: the owner writes a role's life and a parent's end make", () => {
+  test("retiring a role takes it off its sessions, one row each", async () => {
+    const s = await seed();
+    const role = await s.t.run((ctx) => performCreateRole(ctx as any, s.alex, { name: "Engineering", handle: "eng", team_id: s.acme }));
+    await s.t.mutation(api.sessionOwnership.addSessionOwner, { session_id: "jxwork1", owner: "@eng", api_token: s.api_token });
+    const { performRetireRole } = await import("./orgRoles");
+    await s.t.run((ctx) => performRetireRole(ctx as any, s.alex, { role_id: String(role._id), fall_back: false }));
+    const row = ((await s.audit()) as any[]).find((r) => r.detail.via === "role_retired");
+    expect(row.actor_user_id).toBe(s.alex);
+    expect(String(row.conversation_id)).toBe(String(s.work));
+    expect(row.detail.before.role).toBe(String(role._id));
+    expect(row.detail.after.role).toBeUndefined();
+    expect(row.role_id).toBe(String(role._id));
+  });
+
+  test("seating a role in an existing session records its new role and owners", async () => {
+    const s = await seed();
+    const role = await s.t.run((ctx) => performCreateRole(ctx as any, s.alex, { name: "Engineering", handle: "eng", team_id: s.acme }));
+    const { performProvisionRole } = await import("./orgRoles");
+    await s.t.run((ctx) => performProvisionRole(ctx as any, s.alex, { role_id: String(role._id), adopt_conversation_id: String(s.lead) }));
+    const rows = ((await s.audit()) as any[]).filter((r) => r.detail.via === "seat_adopted");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].actor_user_id).toBe(s.alex);
+    expect(String(rows[0].conversation_id)).toBe(String(s.lead));
+    expect(rows[0].detail.before).toEqual({ people: [], implicit: String(s.alex) });
+  });
+
+  test("a parent that ended releases its children: the runner is the actor and `parent_ended` says why", async () => {
+    const s = await seed();
+    await s.t.mutation(api.sessionOwnership.applyOwnersChange, { session_id: "jxwork1", adopt_parent: "jxlead1", api_token: s.api_token });
+    await s.t.run(async (ctx) => {
+      await ctx.db.insert("managed_sessions", { conversation_id: s.work, session_id: "sess-work", user_id: s.alex, last_heartbeat: Date.now(), agent_status: "working" } as any);
+    });
+    const { performReleaseDeadParentChildren } = await import("./notifications");
+    const res = await s.t.run((ctx) => performReleaseDeadParentChildren(ctx as any, { parent_id: String(s.lead), released_at: Date.now() }));
+    expect(res.released).toBe(1);
+    const row = ((await s.audit()) as any[]).find((r) => r.detail.via === "parent_ended");
+    expect(row.actor_user_id).toBe(s.alex);
+    expect(row.detail.before.parent).toBe(String(s.lead));
+    expect(row.detail.after.parent).toBeUndefined();
+  });
+
+  test("a send that claims a session names the session it came from and the token", async () => {
+    const s = await seed();
+    const botRun = await s.t.run(async (ctx) => {
+      const bot = await ctx.db.insert("users", { name: "Shared box", email: "bot@x.co", is_bot: true } as any);
+      await ctx.db.insert("team_memberships", { user_id: bot, team_id: s.littlebird, role: "member", joined_at: 1, visibility: "full" } as any);
+      return ctx.db.insert("conversations", { user_id: bot, team_id: s.littlebird, status: "active", started_at: 1, updated_at: Date.now(), message_count: 1, agent_type: "claude_code", is_private: false, team_visibility: "full", auto_shared: true, title: "Unclaimed", session_id: "sess-bot", short_id: "jxbotrn" } as any);
+    });
+    await s.t.mutation(api.pendingMessages.sendSessionMessage, { to: "jxbotrn", from: "sess-agent", body: "picking this up", api_token: s.api_token });
+    const [row] = ((await s.audit()) as any[]).filter((r) => String(r.conversation_id) === String(botRun));
+    expect(row.actor_user_id).toBe(s.alex);
+    expect(row.actor_conversation_id).toBe(s.agent);
+    expect(row.actor_token_id).toBe(s.token);
+    expect(row.detail.via).toBe("send");
+  });
+});
+
 // Who owns it, the implicit starter included: an undo writes the starter's
 // row back where the original had none.
 const ownersOfSnapshot = (snap: any): string[] => (snap.people.length ? snap.people : snap.implicit ? [snap.implicit] : []);
