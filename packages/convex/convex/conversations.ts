@@ -26,7 +26,7 @@ import { applyHideTransition, cascadeHideToNestedChildren } from "./cleanup";
 import { paginationOptsValidator } from "convex/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { AgentStatus, ThreadStateStatus } from "@codecast/shared/contracts";
-import { PATCHABLE_CONVERSATION_FIELDS, forkSeedClientId, pinHideFields, closeReturnsOnDone, isCompactionSummaryMessage } from "@codecast/shared/contracts";
+import { PATCHABLE_CONVERSATION_FIELDS, forkSeedClientId, pinHideFields, closeReturnsOnDone, isCompactionSummaryMessage, openToolBlocker } from "@codecast/shared/contracts";
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionCharacter";
 import { isHotRow, splitRows } from "@codecast/shared/contracts/inboxSplit";
@@ -8595,6 +8595,11 @@ export async function stampInboxViewerFields(
   }
 }
 
+/** A conversation's open tool blocker as the inbox row carries it, else null. */
+function toolBlockerRowField(conv: { tool_blocker?: { tool: string; at: number }; last_person_turn_at?: number }): { tool: string; at: number } | null {
+  return openToolBlocker(conv) ? conv.tool_blocker! : null;
+}
+
 async function enrichInboxSessionRow(
   ctx: any,
   conv: any,
@@ -8925,6 +8930,9 @@ async function enrichInboxSessionRow(
     pending_api_error_kind: conv.pending_api_error_kind ?? null,
     pending_api_error_at: conv.pending_api_error_at ?? null,
     hosted_stop: conv.hosted_stop ?? null,
+    // The setup this session still waits on (contracts openToolBlocker): sent
+    // only while open, so a person's next send clears it on every client.
+    tool_blocker: toolBlockerRowField(conv),
     // Size and last model call: what restarting it would cost (restart bar).
     ...wakeFieldsOf(conv),
     implementation_session: implementationSession,
@@ -9180,6 +9188,9 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     pending_api_error_kind: child.pending_api_error_kind ?? null,
     pending_api_error_at: child.pending_api_error_at ?? null,
     hosted_stop: child.hosted_stop ?? null,
+    // The setup this session still waits on (contracts openToolBlocker): sent
+    // only while open, so a person's next send clears it on every client.
+    tool_blocker: toolBlockerRowField(child),
     // Size and last model call: what restarting it would cost (restart bar).
     ...wakeFieldsOf(child),
     // Same parent-link fields as the top-level scan (subagentLinkFields), so the

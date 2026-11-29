@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { flatViewSessions, type InboxSession } from '@codecast/web/store/inboxStore';
-import { flatAllItems } from './inboxListItems';
+import { flatAllItems, sectionItems, type InboxListItem } from './inboxListItems';
 
 const NOW = 1_700_000_000_000;
 const id = (tag: string) => tag.padEnd(32, '0');
@@ -55,5 +55,23 @@ describe("the phone's flat All run", () => {
 
   test('collapsed, the run is its header alone', () => {
     expect(flatAllItems(flat, subsByParent, { collapsed: true, meId: 'me' }).map((item) => item.kind)).toEqual(['header']);
+  });
+});
+
+describe("a section's lead cards", () => {
+  const card: InboxListItem = { kind: 'node', key: 'blocker:browser:mac', node: null };
+  const row = (id: string) => ({ _id: id }) as InboxSession;
+
+  test('draw under the heading, above the rows', () => {
+    const items = sectionItems('Needs You', [row('a')], { key: 'needs', collapsed: false, count: 2, lead: [card] });
+    expect(items.map((i) => i.key)).toEqual(['h:needs', 'blocker:browser:mac', 'needs:a']);
+  });
+
+  test('keep the section when every session sits inside a card', () => {
+    expect(sectionItems('Needs You', [], { key: 'needs', collapsed: false, count: 1, lead: [card] }).map((i) => i.key)).toEqual(['h:needs', 'blocker:browser:mac']);
+  });
+
+  test('fold away with the section', () => {
+    expect(sectionItems('Needs You', [row('a')], { key: 'needs', collapsed: true, lead: [card] }).map((i) => i.key)).toEqual(['h:needs']);
   });
 });

@@ -33,7 +33,7 @@ import { useKillWithReview } from "../hooks/useKillWithReview";
 import { actedBlockedConversations, skippedBlockedWorkers, blockedHeadlineCause, LOGIN_FLOW_STALE_MS, runsOwnFleet, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { contextShareOf, formatShare, formatTokens, restartPlan, restartReloadsContext } from "@codecast/convex/convex/wakeCost";
-import { isClosedSession } from "@codecast/shared/contracts";
+import { groupSharedBlockers, isClosedSession } from "@codecast/shared/contracts";
 import { contextWindowTokens, restartShareOfRemaining, formatCountdown } from "@codecast/shared/contracts";
 import { USER_RESTS, describeDecision, pendingProposal, type UserRest } from "@codecast/shared/contracts";
 import { sessionLiveAt } from "../lib/liveness";
@@ -73,6 +73,7 @@ import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown, Globe } from "lucide-react";
 import { InboxViewPicker } from "./InboxViewPicker";
 import { BlockedLaneRow } from "./BlockedLaneRow";
+import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
 import { blockedLanes, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
 import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
@@ -2086,7 +2087,10 @@ function SessionListPanelImpl({
   const byPriority = useCallback((rows: InboxSession[]) => (sortPlaceOf ? sortByPriority(rows, sortPlaceOf) : rows), [sortPlaceOf]);
   const statusPinned = filteredPinned;
   const statusNew = useMemo(() => byPriority(filteredNew), [byPriority, filteredNew]);
-  const statusNeedsInput = useMemo(() => byPriority(filteredNeedsInput), [byPriority, filteredNeedsInput]);
+  // Sessions stuck on the same machine's setup (the Chrome extension, the Mac
+  // grants) are one thing to do: one card each, its sessions inside it.
+  const allNeedsInput = useMemo(() => byPriority(filteredNeedsInput), [byPriority, filteredNeedsInput]);
+  const { groups: sharedBlockers, rest: statusNeedsInput } = useMemo(() => groupSharedBlockers(allNeedsInput), [allNeedsInput]);
   const statusStopped = useMemo(() => byPriority(filteredStopped), [byPriority, filteredStopped]);
   const statusDone = useMemo(() => byPriority(filteredDone), [byPriority, filteredDone]);
   const statusDormant = useMemo(() => byPriority(filteredDormant), [byPriority, filteredDormant]);
@@ -2963,10 +2967,12 @@ function SessionListPanelImpl({
       // A status section: it always shows its first SECTION_CARD_FLOOR cards,
       // even when the sections above it spent the global budget.
       floor?: boolean;
+      // Cards drawn above the section's rows (Needs You's shared blocker cards).
+      lead?: React.ReactNode;
     },
   ) => {
     const isDropTarget = !!opts?.onDropSession;
-    if (items.length === 0 && !(isDropTarget && sessionDragActive)) return null;
+    if (items.length === 0 && !opts?.lead && !(isDropTarget && sessionDragActive)) return null;
     const key = opts?.key ?? label.toLowerCase().replace(/\s+/g, "_");
     const collapsed = !!s.collapsedSections[key];
     const hostsActive = (i: InboxSession) => i._id === activeSessionId
@@ -3027,6 +3033,7 @@ function SessionListPanelImpl({
           nameLabel={opts?.nameLabel}
           hideCount={opts?.nameLabel}
         />
+        {!collapsed && opts?.lead}
         {(!collapsed || peek.length > 0) && (() => {
           const sectionCap = sectionLimits[key] ?? SECTION_RENDER_CAP;
           // Take from the shared global budget (consumed in render order, so the
@@ -3649,7 +3656,16 @@ function SessionListPanelImpl({
             user's rest verdict (setSessionRest), the same stamp the context
             menu and the dormant chord write. Working is not a target — nobody
             can file a row as "the agent is producing". */}
-        {renderSection("Needs You", statusNeedsInput, "text-sol-yellow", undefined, undefined, { key: "needs_input", floor: true, count: countOf(statusNeedsInput, needsInput, "needsInput"), onDropSession: dropSessionOnRest.needs_input })}
+        {renderSection("Needs You", statusNeedsInput, "text-sol-yellow", undefined, undefined, {
+          key: "needs_input",
+          floor: true,
+          // Each shared blocker card counts once, in place of its sessions.
+          count: (countOf(allNeedsInput, needsInput, "needsInput") ?? allNeedsInput.length) - (allNeedsInput.length - statusNeedsInput.length) + sharedBlockers.length,
+          onDropSession: dropSessionOnRest.needs_input,
+          lead: sharedBlockers.length > 0 && sharedBlockers.map((group) => (
+            <SharedBlockerCard key={group.key} group={group} activeSessionId={activeSessionId} onOpen={handleSelect} />
+          )),
+        })}
         {renderSection(STOPPED_SECTION.label, statusStopped, "text-sol-red", undefined, undefined, {
           key: "hosted_stopped",
           floor: true,

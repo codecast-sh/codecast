@@ -900,6 +900,10 @@ export type InboxSession = {
   // When the block landed (the newest banner message's timestamp) — renders
   // the ticking "Xm ago" on the blocked-sessions banner and its rows.
   pending_api_error_at?: number | null;
+  // The setup the agent hit that only a person can do (the Chrome extension,
+  // the macOS grants), sent only while open: Needs You files every session
+  // open on the same machine's setup under one card (groupSharedBlockers).
+  tool_blocker?: { tool: string; at: number } | null;
   /** A hosted conversation whose last turn ended on a stop notice: the
    *  notice's kind (conversations.hosted_stop). lib/hostedNotice hostedStopOf. */
   hosted_stop?: string | null;
@@ -3776,6 +3780,10 @@ export function sessionStructuralSig(s: InboxSession): string {
     // write stamps a new timestamp), the same trick thread_state_at uses.
     s.open_comment_threads || 0,
     s.last_comment_at || 0,
+    // The setup the agent hit (shared blocker cards in Needs You). Written
+    // when a command fails for it and cleared by a person's send, never on
+    // heartbeats.
+    s.tool_blocker ? `${s.tool_blocker.tool}:${s.tool_blocker.at}` : "",
   ].join("\x1f");
 }
 
