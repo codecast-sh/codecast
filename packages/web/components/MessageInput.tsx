@@ -50,7 +50,7 @@ import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { HandoffPicker, useOwnersFromStore } from "./OwnersBadge";
 import { ComposerOwnerStrip } from "./conversation/ComposerOwnerStrip";
 import { usePendingMessageStatus } from "../hooks/useSyncPendingPermissions";
-import { useInboxStore, isConvexId, convHasPendingSend, viewerCommandsSession, type OptimisticImage } from "../store/inboxStore";
+import { useInboxStore, isConvexId, stubNeedsFolder, convHasPendingSend, viewerCommandsSession, type OptimisticImage } from "../store/inboxStore";
 import { useChangedState } from "../hooks/useChangedState";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
 import { windowOrgTree } from "../store/orgSlice";
@@ -375,6 +375,11 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // A hosted conversation whose month is used up says so at rest and holds
   // Send, rather than letting a message travel only to come back refused.
   const allowanceOut = useAllowanceOut(hostedConversation);
+  // A new session with no folder can't be created, so Send is held (the text
+  // stays in the box) until a folder is picked above. A gated send (a role,
+  // the hosted assistant) or a workflow launch goes elsewhere and needs none.
+  const folderHeld = useInboxStore((s) => !onGateSend && !onWorkflowLaunch && stubNeedsFolder(conversationId, s.sessions[conversationId] ?? s.conversations[conversationId]));
+  const sendHeldReason = allowanceOut ?? (folderHeld ? "Pick a folder first" : null);
   // A pending decision row waits on the person (awaitingOkIds, the one home
   // the inbox and the card read too): the composer points at the card only
   // while there is one, and clears with the optimistic answer.
@@ -1811,7 +1816,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     e.preventDefault();
     // Every send (Send and stash, fork, the review panel's) waits for a recording's last words, then runs as pressed.
     if (dictation.running()) return new Promise((sent) => dictation.finishThen(() => sent(handleSubmitRef.current?.(e, forkTail))));
-    if (allowanceOut) return false;
+    if (sendHeldReason) {
+      submitRefusedRef.current = true;
+      return false;
+    }
     submitRefusedRef.current = false;
     setAcTrigger(null);
     // In compose mode, read content from the TipTap editor
@@ -2637,7 +2645,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // ordinary keystroke) costs one number comparison here.
   const typedLength = maxLength != null && message.length > maxLength ? message.trim().length : 0;
   const overLimit = maxLength != null && typedLength > maxLength;
-  const canSubmit = (hasContent || reviewCount > 0) && !allowanceOut && !overLimit;
+  const canSubmit = (hasContent || reviewCount > 0) && !sendHeldReason && !overLimit;
   // When the send is carried entirely by attached quotes, tint the button cyan to
   // match the tray so it reads as "this sends the quotes".
   const quotesOnlySend = !hasContent && reviewCount > 0;
@@ -2664,7 +2672,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     onQueue: queueFromComposer,
     wrap: (button: ReactElement) => <ShortcutTooltip label="Send when this turn ends" accel={QUEUE_CHORD} side="top">{button}</ShortcutTooltip>,
   } : undefined;
-  const sendButton = <>{overLimit && <span data-cc-over-limit role="status" title="Too long to send" className="text-meta tabular-nums text-sol-red whitespace-nowrap">{typedLength.toLocaleString()} / {maxLength!.toLocaleString()}</span>}<ComposerSendButton canSubmit={canSubmit} bare={bareComposer} quotesOnly={quotesOnlySend} title={allowanceOut ?? undefined} label={batchWords.button ?? undefined} stop={hostedStop ?? sessionStop} stopAndSend={stopAndSend} queueSend={queueSend} tip={(button, words, accel) => <ShortcutTooltip label={words} accel={accel} side="top">{button}</ShortcutTooltip>} /></>;
+  const sendButton = <>{overLimit && <span data-cc-over-limit role="status" title="Too long to send" className="text-meta tabular-nums text-sol-red whitespace-nowrap">{typedLength.toLocaleString()} / {maxLength!.toLocaleString()}</span>}<ComposerSendButton canSubmit={canSubmit} bare={bareComposer} quotesOnly={quotesOnlySend} title={sendHeldReason ?? undefined} label={batchWords.button ?? undefined} stop={hostedStop ?? sessionStop} stopAndSend={stopAndSend} queueSend={queueSend} tip={(button, words, accel) => <ShortcutTooltip label={words} accel={accel} side="top">{button}</ShortcutTooltip>} /></>;
   // Expand, stash, hand off and fork: beside the text, or in the surface's foot
   // row next to send when it brings one.
   const rowActions = (

@@ -346,6 +346,14 @@ import type { PalettePick } from "../lib/palettePick";
 import type { TourRun } from "../tours/types";
 export { isConvexId };
 
+/** A session not created on the server yet that has no folder to run in.
+ *  Its create is refused (ensureSessionCreated), so the composer holds the
+ *  send until a folder is picked. Forks inherit the parent's folder, and the
+ *  hosted assistant has none by design. */
+export function stubNeedsFolder(id: string, row: { project_path?: string | null; git_root?: string | null; agent_type?: string | null; forked_from?: unknown } | undefined): boolean {
+  return !!row && !isConvexId(id) && !row.forked_from && !row.project_path && !row.git_root && !isHostedAgentType(row.agent_type ?? undefined);
+}
+
 // Canonical entity-derivation helpers live in lib/liveEntities. Re-exported here
 // so existing call sites that import from the store keep working.
 export { resolveAssigneeInfo, resolveSessionAuthor, computePlanProgress, mergeLiveTasks } from "../lib/liveEntities";
@@ -14851,7 +14859,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // automatic heal-on-load already filters pathless stubs out, so this only
     // gates the user-triggered awaitConvexId retry.
     // A hosted assistant conversation has no folder by design.
-    if (!stub.project_path && !stub.git_root && !isHostedAgentType(stub.agent_type)) {
+    if (stubNeedsFolder(id, stub)) {
       return Promise.reject(new Error("Pick a folder for this session before sending"));
     }
     // Route through createSessionFromStub (not a bare createSession) so the live
