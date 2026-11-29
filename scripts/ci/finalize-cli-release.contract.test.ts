@@ -369,3 +369,34 @@ jq -r "$filter" "$FIXTURES/$f"
       .toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
   }, 60_000);
 });
+
+describe("the release on codecast's own machines (vars.CLI_RELEASE_RUNNER == 'codecast')", () => {
+  const CODECAST_GATE = "Check codecast's CI verdict on the source commit";
+
+  test("GitHub's verify gate is GitHub's alone, and codecast's verdict gates codecast's run", () => {
+    expect(step("Wait for CI on the source commit").if).toBe("${{ vars.CLI_RELEASE_RUNNER != 'codecast' }}");
+    expect(step(CODECAST_GATE).if).toBe("${{ vars.CLI_RELEASE_RUNNER == 'codecast' }}");
+    expect(step(CODECAST_GATE).env.CI_VERDICT).toBe("${{ inputs.ci_verdict }}");
+    expect(step(CODECAST_GATE).run).toContain("bun scripts/ci/release-ci-verdict.ts");
+  });
+
+  test("codecast's gate comes before the first public write, as GitHub's does", () => {
+    expect(at(CODECAST_GATE)).toBeLessThan(at("Stage immutable release objects"));
+    expect(at("Wait for CI on the source commit")).toBeLessThan(at("Stage immutable release objects"));
+  });
+
+  test("a dry run writes nothing: every step that stages, tags or publishes is skipped", () => {
+    const writes = ["Wait for all five mutable staging objects", "Download and validate the builder artifacts", "Stage immutable release objects", "Verify immutable public release bytes", "Revalidate main and atomically publish version commit and tag", "Create or verify GitHub release", "Verify the release is still a draft", "Verify every required release asset is present", PUBLISH, LATEST_JSON, "Sign latest.json", "Verify the exact public manifest and referenced bytes", "Refresh legacy stable aliases"];
+    for (const name of writes) expect(step(name).if, name).toBe("${{ !inputs.dry_run }}");
+    // Every step after the validation is either one of those, the rebuild, or a gate.
+    const free = new Set(["Validate immutable release identity and source", "Build exact non-macOS fallbacks while signed artifacts upload", "Require byte-identical non-macOS rebuilds", "Wait for CI on the source commit", CODECAST_GATE]);
+    for (const s of steps.filter((x) => x.run && !free.has(x.name))) expect(writes, s.name).toContain(s.name);
+  });
+
+  test("a dry run proves the non-macOS bytes by rebuilding them", () => {
+    const req = step("Require byte-identical non-macOS rebuilds");
+    expect(req.if).toBe("${{ inputs.dry_run }}");
+    expect(at(req.name)).toBeGreaterThan(at("Build exact non-macOS fallbacks while signed artifacts upload"));
+    for (const a of ["codecast-linux-arm64", "codecast-linux-x64", "codecast-windows-x64.exe"]) expect(req.run).toContain(a);
+  });
+});

@@ -13,6 +13,12 @@ name: Cut signed CLI release
 #
 # Not covered here: npm publish and the Homebrew tap. Those remain laptop-only
 # mirrors in packages/cli/scripts/deploy.sh.
+#
+# The same workflow runs on codecast's own machines (`cast ci run --workflow`,
+# started by scripts/cut-cli-release.sh with vars.CLI_RELEASE_RUNNER=codecast,
+# .codecast/release/cut.toml): on a Mac that is not a throwaway VM. There the
+# driver, not this job, starts finalize, and every keychain change below is
+# undone when the job ends.
 
 on:
   workflow_dispatch:
@@ -126,6 +132,9 @@ jobs:
           cert="$RUNNER_TEMP/codecast-sign.p12"
           printf '%s' "$CERT_P12_BASE64" | base64 --decode > "$cert"
 
+          # A Mac that outlives the job (codecast's signing Mac) gets its search
+          # list back when the keychain is removed.
+          security list-keychains -d user | tr -d '"' | xargs > "$RUNNER_TEMP/keychains-before"
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 5400 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
@@ -162,6 +171,10 @@ jobs:
         run: |
           if [[ -n "${SIGN_KEYCHAIN:-}" && -f "$SIGN_KEYCHAIN" ]]; then
             security delete-keychain "$SIGN_KEYCHAIN"
+          fi
+          if [[ -s "$RUNNER_TEMP/keychains-before" ]]; then
+            # shellcheck disable=SC2046
+            security list-keychains -d user -s $(cat "$RUNNER_TEMP/keychains-before")
           fi
 
       - name: Verify the signatures and embedded version
@@ -210,6 +223,10 @@ jobs:
           cd packages/cli
           bun test src/browser/appIdentity.test.ts src/browser/appIdentity.native.test.ts --timeout 30000
           browser_keychain="$RUNNER_TEMP/browser-test.keychain-db"
+          # The test swaps the user's default keychain and search list; a Mac
+          # that outlives the job gets both back in the removal step.
+          security default-keychain -d user | tr -d '" ' > "$RUNNER_TEMP/default-keychain-before"
+          security list-keychains -d user | tr -d '"' | xargs > "$RUNNER_TEMP/browser-keychains-before"
           security create-keychain -p '' "$browser_keychain"
           security unlock-keychain -p '' "$browser_keychain"
           security default-keychain -d user -s "$browser_keychain"
@@ -268,6 +285,13 @@ jobs:
         if: always()
         shell: bash
         run: |
+          if [[ -s "$RUNNER_TEMP/default-keychain-before" ]]; then
+            security default-keychain -d user -s "$(cat "$RUNNER_TEMP/default-keychain-before")"
+          fi
+          if [[ -s "$RUNNER_TEMP/browser-keychains-before" ]]; then
+            # shellcheck disable=SC2046
+            security list-keychains -d user -s $(cat "$RUNNER_TEMP/browser-keychains-before")
+          fi
           if [[ -f "$RUNNER_TEMP/browser-test.keychain-db" ]]; then
             security delete-keychain "$RUNNER_TEMP/browser-test.keychain-db"
           fi
@@ -351,6 +375,8 @@ jobs:
           # cutoff second.
           uploaded_after=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           echo "UPLOADED_AFTER=$uploaded_after" >> "$GITHUB_ENV"
+          # Finalize's input when codecast's driver starts it (it reads the job's kept files).
+          echo "$uploaded_after" > "$RUNNER_TEMP/uploaded-after"
           sleep 2
           cd packages/web/binaries
           for artifact in \
@@ -365,8 +391,10 @@ jobs:
               --no-progress
           done
 
+      # On codecast's machines the driver starts finalize itself, once this job
+      # is green, from the manifest and upload time the job kept.
       - name: Dispatch the finalize workflow
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run && vars.CLI_RELEASE_RUNNER != 'codecast' }}
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
