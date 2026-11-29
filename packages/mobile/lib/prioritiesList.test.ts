@@ -7,7 +7,9 @@ import { buildModels, lastDays, milestonesByState, sessionRowMark, sessionRowSta
 import { milestoneStartHref, type PriorityWrites } from '@codecast/web/lib/priorities';
 import { parseComposeLink } from '@codecast/web/lib/composeLink';
 import { buildSections, itemRows, pageControls, sectionItems } from '@codecast/web/lib/prioritySections';
+import { DEFAULT_FILTERS, facetCounts, kindsOfModels, peopleOf } from '@codecast/web/lib/priorityFilters';
 import {
+  CLEAR_ALL_FILTERS, filterSheetSections, filtersOn, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
   age, connectedOf, dayBar, dayLabel, groupBySheet, milestoneMark, toggleHidden, workflowRef, milestoneMenu, milestoneSections, moveToItems, priorityMenu, sectionRuns, sessionLabel, sessionMenu, sessionTargets, startCompose,
 } from './prioritiesList';
 import { linkedCreateArgs, openCompose, useCompose } from './compose';
@@ -440,5 +442,88 @@ describe('the list across workspaces', () => {
     });
     expect(milestoneMark(ms(theirs, 's2'))).toEqual({ kind: 'quiet', status: 'dormant', label: 'Sleeping' });
     expect(milestoneMark(ms(theirs, 's4')).kind).toBe('start');
+  });
+});
+
+describe('filters and sort (the pref is the truth on the phone)', () => {
+  const p = (short_id: string, workspace: string, user: 'me' | 'ashot', over: Record<string, unknown> = {}) =>
+    row({ _id: short_id, short_id, title: short_id, workspace, user_id: user, owner: user === 'me' ? 'Jason' : 'Ashot', mine: user === 'me', ...over });
+  const rows = [
+    p('c-me-1', 'team:codecast', 'me', { plan: PLAN }),
+    p('c-me-2', 'team:codecast', 'me', { steps: [step('s1', 'All done', { done: true })], links: [link('s1')] }),
+    p('c-me-done', 'team:codecast', 'me', { status: 'done', done_at: NOW }),
+    p('c-ash-1', 'team:codecast', 'ashot'),
+    p('u-ash-1', 'team:union', 'ashot', { steps: [step('s1', 'Quiet one')], links: [link('s1')] }),
+  ];
+  const workspaces = [{ key: 'team:codecast', name: 'Codecast', count: 3 }, { key: 'team:union', name: 'Union', count: 1 }];
+  const kindsOf = kindsOfModels(buildModels(rows, undefined, () => undefined, lastDays(10, NOW)));
+  const sheet = (filters = DEFAULT_FILTERS, hidden: string[] = []) => filterSheetSections({ counts: facetCounts(rows, filters, hidden, kindsOf), filters, hidden, people: peopleOf(rows), workspaces, showWorkspaces: true });
+  const said = (sections: ReturnType<typeof sheet>) => Object.fromEntries(sections.map((s) => [s.title, s.rows.map((r) => `${r.label}${r.checked ? ' ✓' : ''} ${r.count}`)]));
+
+  it('reads the pref with defaults: unknown values dropped, never a search text', () => {
+    expect(viewOfPref(undefined)).toEqual({ filters: DEFAULT_FILTERS, sort: 'rank', hidden: [] });
+    expect(viewOfPref({ filters: { people: ['me', 3], statuses: ['done', 'bogus'], critical: true, q: 'stale' }, sort: 'recent', hidden: ['team:union'], compact: true }))
+      .toEqual({ filters: { ...DEFAULT_FILTERS, people: ['me'], statuses: ['done'], critical: true }, sort: 'recent', hidden: ['team:union'] });
+    expect(viewOfPref({ sort: 'sideways' }).sort).toBe('rank');
+  });
+
+  it('a change replaces only the facets it names and keeps the rest of the bag; the search text is never written', () => {
+    const current = { group_by: 'workspace', compact: true, collapsed: ['ws:team:x'], filters: { people: ['me'], statuses: [], milestones: [], critical: false, plan: false }, sort: 'newest', hidden: ['team:union'] };
+    const opened = viewOfPref(current);
+    expect(prefAfter(current, opened, { milestones: ['needs_you'] })).toEqual({
+      ...current,
+      filters: { people: ['me'], statuses: [], milestones: ['needs_you'], critical: false, plan: false },
+    });
+    expect(prefAfter(current, opened, { q: 'flag' })).toBeNull();
+    const written = prefAfter(current, opened, { q: 'flag', sort: 'rank' })!;
+    expect(written.sort).toBe('rank');
+    expect(written.filters).not.toHaveProperty('q');
+    expect(prefAfter(current, opened, CLEAR_ALL_FILTERS)).toEqual({ ...current, filters: { people: [], statuses: [], milestones: [], critical: false, plan: false }, hidden: [] });
+  });
+
+  it('the sheet lists every facet with faceted counts', () => {
+    expect(said(sheet())).toEqual({
+      Person: ['You 2', 'Ashot 2'],
+      Workspace: ['Codecast ✓ 3', 'Union ✓ 1'],
+      Status: ['Active 4', 'Done 1', 'Set aside 0', 'Quiet 0'],
+      Milestones: ['Needs you 0', 'Working 2', 'Sleeping 2', 'Idle 0', 'Nobody on it 3'],
+      More: ['Open critical milestones 3', 'Has a plan 1'],
+    });
+  });
+
+  it("an option's count ignores its own facet, follows the others, and a person with none is left out unless picked", () => {
+    const union = sheet({ ...DEFAULT_FILTERS, plan: true }, ['team:union']);
+    expect(said(union).Person).toEqual(['You 1']);
+    expect(said(union).Workspace).toEqual(['Codecast ✓ 1', 'Union 0']);
+    expect(said(sheet({ ...DEFAULT_FILTERS, people: ['ashot'], plan: true })).Person).toEqual(['You 1', 'Ashot ✓ 0']);
+  });
+
+  it("a row's press is the change it names", () => {
+    const s = sheet({ ...DEFAULT_FILTERS, statuses: ['done'] }, ['team:union']);
+    const press = (title: string, label: string) => s.find((x) => x.title === title)!.rows.find((r) => r.label === label)!.patch;
+    expect(press('Status', 'Done')).toEqual({ statuses: [] });
+    expect(press('Status', 'Quiet')).toEqual({ statuses: ['done', 'quiet'] });
+    expect(press('Workspace', 'Union')).toEqual({ hidden: [] });
+    expect(press('More', 'Has a plan')).toEqual({ plan: true });
+  });
+
+  it('the Filter badge counts facets that are on, the search text and workspaces aside', () => {
+    expect(filtersOn({ ...DEFAULT_FILTERS, q: 'x' })).toBe(0);
+    expect(filtersOn({ ...DEFAULT_FILTERS, people: ['a', 'b'], critical: true })).toBe(3);
+  });
+
+  it('Sort offers the five sorts, the current one checked, and a press on it changes nothing', () => {
+    const chosen: string[] = [];
+    const items = sortSheet('recent', (x) => chosen.push(x));
+    expect(items.map((i) => `${i.label}${i.selected ? ' ✓' : ''}`)).toEqual(['Rank', 'Recent activity ✓', 'Needs you first', 'Most open critical', 'Newest']);
+    items[1].onPress();
+    items[4].onPress();
+    expect(chosen).toEqual(['newest']);
+  });
+
+  it('the foot says what is hidden, and how many of those need you', () => {
+    expect(hiddenByFiltersText(12, 0)).toEqual({ hidden: '12 more hidden by filters', needsYou: null });
+    expect(hiddenByFiltersText(3, 1, false)).toEqual({ hidden: '3 hidden by filters', needsYou: '1 needs you' });
+    expect(hiddenByFiltersText(3, 2).needsYou).toBe('2 need you');
   });
 });
