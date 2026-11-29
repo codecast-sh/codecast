@@ -49,7 +49,7 @@ beforeAll(async () => {
     Object.defineProperty(globalThis, key, { value: (dom.window as any)[key], configurable: true, writable: true });
   }
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-  (globalThis as any).requestAnimationFrame = (cb: any) => setTimeout(() => cb(Date.now()), 16);
+  (globalThis as any).requestAnimationFrame = (cb: any) => setTimeout(() => cb(performance.now()), 16);
   (globalThis as any).cancelAnimationFrame = (id: any) => clearTimeout(id);
   (dom.window as any).HTMLElement.prototype.scrollIntoView = () => {};
   React = await import("react");
@@ -444,10 +444,14 @@ test("while the rest of a long recording is read, the notice shows how far, and 
   expect(document.querySelector(".rp-past-cut .rp-rest")!.textContent).toBe("reading now");
   // The rest lands past the asked time: the notice goes and the clock moves there, playing.
   const more = [...events, { t: 3_700_000, type: "click", label: "Save", selector: "button" }];
+  const playedAt = performance.now();
   React.act(() => root.render(React.createElement(Player, { ...props, events: more, replay: { ...cutRow, captured_ms: 3_700_000, import_rest: { ...reading, next_blob: 150 } } })));
   await flush();
   expect(document.querySelector(".rp-past-cut")).toBeNull();
-  expect(document.querySelector("[role='slider']")!.getAttribute("aria-valuenow")).toBe("3600000");
+  // Playing at 1x from the asked time: no further on than the time that has passed since (a loaded runner's frames).
+  const at = Number(document.querySelector("[role='slider']")!.getAttribute("aria-valuenow"));
+  expect(at).toBeGreaterThanOrEqual(3_600_000);
+  expect(at).toBeLessThanOrEqual(3_600_000 + Math.ceil(performance.now() - playedAt));
   expect(document.querySelector(".rp-play")!.getAttribute("aria-label")).toBe("Pause");
   React.act(() => root.unmount());
 });

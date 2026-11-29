@@ -10,7 +10,8 @@ import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { OWN_LINKED, TEAMMATE_ALL_CAP, TEAMMATE_LINKED, TEAMMATE_PRIORITIES_CAP, TEAMMATE_TOTAL_CAP, listFor, showFor } from "./priorityRead";
 import { sessionPriorityReader } from "./lib/sessionPriority";
-import { ACCESS_SESSIONS_READ, ACCESS_SESSIONS_WIDE, ACCESS_WIDEN_BUDGET } from "./lib/priorityAccess";
+import { ACCESS_SESSIONS_READ, ACCESS_SESSIONS_WIDE, ACCESS_WIDEN_BUDGET, readerFor } from "./lib/priorityAccess";
+import { isSessionOwner } from "./sessionOwners";
 import type { Id } from "./_generated/dataModel";
 
 setDefaultTimeout(180_000);
@@ -657,4 +658,47 @@ test("the viewer's own full links go round the workspaces by rank: every workspa
   }
   expect(Math.max(...full.map((r: any) => r.rank))).toBe(deepest);
   expect(full.filter((r: any) => r.rank === deepest)).toHaveLength(OWN_LINKED - 3 * (deepest - 1));
+});
+
+test("team-owned teammate sessions cost one read each to judge as the viewer's, with the same answer as isSessionOwner", async () => {
+  const t = convexTest(schema, allModules);
+  const { ada, convs } = await t.run(async (ctx: any) => {
+    const ada = await ctx.db.insert("users", { name: "Ada" });
+    const bea = await ctx.db.insert("users", { name: "Bea" });
+    const acme = await ctx.db.insert("teams", { name: "Acme", created_at: NOW });
+    const beta = await ctx.db.insert("teams", { name: "Beta", created_at: NOW });
+    for (const u of [ada, bea]) await ctx.db.insert("team_memberships", { user_id: u, team_id: acme, role: "member", joined_at: 1 });
+    await ctx.db.insert("team_memberships", { user_id: bea, team_id: beta, role: "member", joined_at: 1 });
+    const convs: Id<"conversations">[] = [];
+    for (let i = 0; i < 60; i++) {
+      // Bea's private sessions: Acme owns a third (Ada's team), Beta a third (not hers), none the rest.
+      const owner = i % 3 === 0 ? acme : i % 3 === 1 ? beta : null;
+      const sid = `jx7t${i}`;
+      const c = await ctx.db.insert("conversations", {
+        user_id: bea, team_id: acme, agent_type: "claude_code", session_id: sid, short_id: sid, title: sid,
+        started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, status: "active",
+        ...(owner ? { team_owner_team_id: owner } : {}),
+      });
+      if (owner) await ctx.db.insert("session_team_owners", { conversation_id: c, team_id: owner, added_by: bea, added_at: NOW });
+      convs.push(c);
+    }
+    return { ada, convs };
+  });
+  const { answers, expected, calls } = await t.run(async (ctx: any) => {
+    const counted = counting(ctx);
+    const r = await readerFor(counted.ctx, ada);
+    const docs = await Promise.all(convs.map((id) => ctx.db.get(id)));
+    const answers: boolean[] = [];
+    for (const c of docs) answers.push(await r.listed(c));
+    for (const c of docs) await r.owns(c);
+    const calls = counted.calls();
+    const expected: boolean[] = [];
+    const old = counting(ctx);
+    for (const c of docs) expected.push(await isSessionOwner(old.ctx, c._id, ada, c));
+    return { answers, expected, calls };
+  });
+  expect(answers).toEqual(expected);
+  expect(answers.filter(Boolean).length).toBe(20);
+  // A handful once (memberships, the viewer's owner rows, the viewer), then one session_team_owners read per team-owned session.
+  expect(calls).toBeLessThanOrEqual(5 + 40);
 });

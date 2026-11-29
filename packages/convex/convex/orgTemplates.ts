@@ -187,7 +187,7 @@ export type UpsertInstanceArgs = {
   /** The workspace the caller pinned; the project decides it, so a different one is refused. */
   team_id?: Id<"teams">;
   instance_key: string; instance: string; template_id: string; version: string; digest: string; project_id: Id<"projects">;
-  role_id?: Id<"org_roles">; host?: { machine: string; dir: string }; phase?: "awaiting_host" | "ready" | "upgrading" | "retired"; update_policy?: "manual" | "canary" | "stable";
+  role_id?: Id<"org_roles">; host?: { machine: string; dir: string; device_id?: string }; phase?: "awaiting_host" | "ready" | "upgrading" | "retired"; update_policy?: "manual" | "canary" | "stable";
   config?: Record<string, string>; bindings?: Record<string, { host: string; path_hash: string; bound_at: number }>; ledgers?: Record<string, { taskId: string; shortId: string }>;
   routines?: Record<string, { triggerId?: string; external?: boolean; retired?: boolean }>;
   /** Each setup item's title, price and how-to guide with the instance's values filled in, rendered by the host at bind. */
@@ -719,7 +719,7 @@ export const requestBind = mutation({
 export const upsertInstance = mutation({
   args: {
     api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), instance_key: v.string(), instance: v.string(), template_id: v.string(), version: v.string(), digest: v.string(), project_id: v.id("projects"),
-    role_id: v.optional(v.id("org_roles")), host: v.optional(v.object({ machine: v.string(), dir: v.string() })),
+    role_id: v.optional(v.id("org_roles")), host: v.optional(v.object({ machine: v.string(), dir: v.string(), device_id: v.optional(v.string()) })),
     phase: v.optional(v.union(v.literal("awaiting_host"), v.literal("ready"), v.literal("upgrading"), v.literal("retired"))),
     update_policy: v.optional(v.union(v.literal("manual"), v.literal("canary"), v.literal("stable"))),
     config: v.optional(v.record(v.string(), v.string())),
