@@ -12,6 +12,21 @@ import { FigureStyles, Stage, t } from "../figureKit";
  * `context` chunk at most every CONTEXT_MIN_GAP_MS = 60 s otherwise), and what
  * it is told lives in packages/shared/contracts/transcriptChunk.ts
  * (huddleBoardNote, HUDDLE_PASS).
+ *
+ * The board in the film and the screenshot is a real Codecast board
+ * (doc s97f181thpadv0jdetk5a8ew0s8jx8ky, personal workspace), built on
+ * 2026-11-24 by an agent session through `cast board apply`, `cast board page`
+ * and `cast board connect`, the commands a huddle agent runs, and captured
+ * one write at a time in Chrome with packages/web/scripts/app-element-shot.ts.
+ * The agent's cursor label is the session's short title, as it is in a real
+ * huddle. The call around the board in the film (faces, room chat, outro
+ * card) is drawn in HyperFrames and the conversation is scripted; the film's
+ * source is in the session that wrote this post (jx71r4a). The numbers from
+ * our own call are from cl-240 (Nov 24): its board doc
+ * s973n3v5c7jxkqwqax950v80ah8jt4xc and `cast call cl-240`. Mechanics were
+ * checked against convex/callStage.ts, convex/transcripts.ts
+ * (CONTEXT_MIN_GAP_MS), packages/shared/contracts/stagePins.ts
+ * (STAGE_PIN_LIMIT) and packages/shared/contracts/transcriptChunk.ts.
  */
 
 export { FigureStyles };
@@ -283,5 +298,25 @@ export function LifeFigure() {
         <rect x={612} y={158} width={32} height={6} rx={1.5} fill={STICKY.blue} className="bj-pop" style={t(4.1)} />
       </svg>
     </Stage>
+  );
+}
+
+const DIR = "/blog/a-board-on-every-call";
+
+/** The 55-second huddle film that opens the post. */
+export function BoardFilm() {
+  return (
+    <video
+      src={`${DIR}/call-board.mp4`}
+      poster={`${DIR}/poster.jpg`}
+      className="w-full h-auto block"
+      autoPlay
+      muted
+      loop
+      playsInline
+      controls
+      preload="metadata"
+      aria-label="A Codecast huddle with Priya, Theo, Maya and an agent named Juniper. Juniper joins and puts the call's board on the stage. As the three talk about whether search is fast enough for Thursday's launch, notes appear on the board in frames: the launch, why search is slow, a chart of search latency the agent published, the options, what was decided, who does what, and two open questions. When the call ends, the board stays with the call."
+    />
   );
 }
