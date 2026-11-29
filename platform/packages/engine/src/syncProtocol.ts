@@ -138,6 +138,12 @@ export function applySyncTable<T extends { _id: string }>(
     preserveFields?: string[];
     pruneAbsentScope?: (record: T) => boolean;
     optionalClearFields?: ReadonlySet<string>;
+    // A row this push carries lifts its own exclude tombstone, whatever planted
+    // it: the server listing a row means the viewer may read it again (a room
+    // rejoined after a local leave). The row then lands through the ordinary
+    // merge, field locks included. Without it a delta table's tombstone never
+    // clears, since absence there is not deletion.
+    incomingLiftsExcludes?: boolean;
   },
 ): { table: Record<string, T>; pending: Record<string, PendingEntry> } {
   // Copy-on-write: most pushes change no pending entry (heartbeat re-sends,
@@ -160,6 +166,7 @@ export function applySyncTable<T extends { _id: string }>(
   const preserveFields = opts?.preserveFields;
   const pruneAbsentScope = opts?.pruneAbsentScope;
   const optionalClearFields = opts?.optionalClearFields;
+  const incomingLiftsExcludes = !!opts?.incomingLiftsExcludes;
 
   // ONE pass over pending, partitioned into O(1)-consumable shapes. The naive
   // shape rebuilt Object.entries(newPending) and string-scanned the WHOLE
@@ -178,6 +185,7 @@ export function applySyncTable<T extends { _id: string }>(
     // an exclude or include names the whole rest, and a field lock splits at
     // its LAST colon.
     if (entry.type === "exclude") {
+      if (incomingLiftsExcludes && incomingMap.has(rest)) { delete mutPending()[key]; continue; }
       // A prune's exclude yields only to a later complete answer for the same
       // scope that carries the row: the same kind of word that planted it, and
       // newer. A plain overlay may be stale and must not resurrect a deletion.
