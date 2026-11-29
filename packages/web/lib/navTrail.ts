@@ -15,9 +15,12 @@
 // Classic and Minimal read it only to close an item (hooks/useNavTrail
 // useNavClose), and draw no Back control of their own.
 
-import { placeKey, placeOf } from "./navPlace";
+import { isConvexId } from "@codecast/shared/entities";
+import { placeKey, placeOf, placeSessionId } from "./navPlace";
 
-export type TrailEntry = { path: string; title?: string; ts: number };
+/** `blank`: a new session's blank opened under a real id (New Session reused
+ *  an empty server session); one on a local stub id is known by its path. */
+export type TrailEntry = { path: string; title?: string; ts: number; blank?: true };
 
 /** How the place on screen changed: a move, a browser history step (back or
  *  forward), the back control's own step along the trail, or its step up to
@@ -39,6 +42,16 @@ function depth(path: string): number {
   return placeKey(path).split("?")[0].split("/").filter(Boolean).length;
 }
 
+/** A new session's blank, still on its local stub id (a real id is a Convex id). */
+function isStubPlace(path: string): boolean {
+  const sid = placeSessionId(path);
+  return !!sid && !isConvexId(sid);
+}
+
+function isBlank(entry: TrailEntry): boolean {
+  return !!entry.blank || isStubPlace(entry.path);
+}
+
 /** Two detail pages of one list (two tasks, two sessions of the inbox). */
 function siblings(a: string, b: string): boolean {
   if (placeKey(a) === placeKey(b)) return false;
@@ -57,11 +70,11 @@ function siblings(a: string, b: string): boolean {
  * - The next item of the list the person came from: replace the entry.
  * - Anything else: push.
  */
-export function stepTrail(trail: readonly TrailEntry[], path: string, move: TrailMove, now: number, title?: string): TrailEntry[] {
+export function stepTrail(trail: readonly TrailEntry[], path: string, move: TrailMove, now: number, title?: string, { keptBlank = false, toBlank = false } = {}): TrailEntry[] {
   const key = placeKey(path);
   const n = trail.length;
   const top = trail[n - 1];
-  const entry: TrailEntry = { path, title: title ?? undefined, ts: now };
+  const entry: TrailEntry = toBlank ? { path, title: title ?? undefined, ts: now, blank: true } : { path, title: title ?? undefined, ts: now };
   if (top && placeKey(top.path) === key) {
     if (top.path === path && (title === undefined || top.title === title)) return trail as TrailEntry[];
     return [...trail.slice(0, n - 1), { ...top, path, title: title ?? top.title, ts: top.ts }];
@@ -79,7 +92,18 @@ export function stepTrail(trail: readonly TrailEntry[], path: string, move: Trai
     return [...trail.slice(0, n - 2), { ...trail[n - 2], path, title: title ?? trail[n - 2].title }];
   }
   if (move === "up" && top) return [...trail.slice(0, n - 1), entry];
-  if (top && n >= 2 && siblings(top.path, path) && placeKey(trail[n - 2].path) === placeKey(parentHref(path)!)) {
+  // A new session is a place you went, not the next row of the inbox: it
+  // stacks. Its stub entry then gives way to whatever follows (its server id
+  // once created, or the next place when it was left empty and unsent), so
+  // the trail never leads back to a blank that no longer exists. A blank the
+  // person typed into or sent (`keptBlank`) stays, as its draft card does.
+  // Back to where an empty blank was opened from is the step back. A blank
+  // New Session reused under a real id (`toBlank`) is one the same way.
+  if (top && isBlank(top) && !keptBlank) {
+    if (n >= 2 && placeKey(trail[n - 2].path) === key) return [...trail.slice(0, n - 2), { ...trail[n - 2], path, title: title ?? trail[n - 2].title }];
+    return [...trail.slice(0, n - 1), entry];
+  }
+  if (top && n >= 2 && !toBlank && !isStubPlace(path) && siblings(top.path, path) && placeKey(trail[n - 2].path) === placeKey(parentHref(path)!)) {
     return [...trail.slice(0, n - 1), entry];
   }
   const next = [...trail, entry];
@@ -143,11 +167,13 @@ export function trailOf(scope: string): readonly TrailEntry[] {
 }
 
 /** Record that `scope` now shows `path`. `live` names the scopes that still
- *  exist (the open app tabs), so a closed tab's trail is dropped. */
-export function recordTrail(scope: string, path: string, move: TrailMove, title?: string, live?: readonly string[]): void {
+ *  exist (the open app tabs), so a closed tab's trail is dropped.
+ *  `blank`: the blank being left holds a draft or was sent, the place shown
+ *  is a blank (stepTrail). */
+export function recordTrail(scope: string, path: string, move: TrailMove, title?: string, live?: readonly string[], blank: { keptBlank?: boolean; toBlank?: boolean } = {}): void {
   const all = trails();
   const cur = all[scope] ?? [];
-  const next = stepTrail(cur, path, move, Date.now(), title);
+  const next = stepTrail(cur, path, move, Date.now(), title, blank);
   const stale = live ? Object.keys(all).filter((k) => k !== scope && !live.includes(k)) : [];
   if (next === cur && stale.length === 0) return;
   const out: Trails = { ...all, [scope]: next };
