@@ -157,13 +157,15 @@ export function usePriorityFiltersState(): PriorityFiltersState {
   const q = useDeferredValue(text);
   const filters = useMemo(() => (q === opened.filters.q ? opened.filters : { ...opened.filters, q }), [opened.filters, q]);
 
-  const latest = useRef({ opened, text, address, pathname, router });
-  latest.current = { opened, text, address, pathname, router };
+  const latest = useRef({ opened, text, address, pathname, router, fromAddress });
+  latest.current = { opened, text, address, pathname, router, fromAddress };
   const writeAddress = useCallback((f: PriorityFilters, sort: PrioritySort, hidden: readonly string[]) => {
-    const { address, pathname, router } = latest.current;
+    const { address, pathname, router, fromAddress } = latest.current;
     const params = new URLSearchParams(address);
     for (const k of FILTER_PARAMS) params.delete(k);
     for (const [k, v] of filterParams(f, sort, hidden)) params.set(k, v);
+    // A view the address names stays named while a bare address would reopen remembered hidden workspaces mid-visit.
+    if (fromAddress && !namesFilters(params) && useInboxStore.getState().clientState.ui?.priorities_view?.hidden?.length) params.set("hide", "");
     const next = params.toString();
     seenQ.current = f.q;
     if (next !== address) router.replace(pathname + (next ? `?${next}` : ""), { scroll: false });
