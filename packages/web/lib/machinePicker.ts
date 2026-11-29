@@ -81,11 +81,11 @@ const preferOpenable = (list: MachineCandidate[], p?: string | null): MachineCan
  * The three decisions the new-session machine row makes, resolved together
  * because they have to agree.
  *
- * `stampDeviceId === scopeProjectsToDeviceId` is the invariant: the pick now wins
- * rung 1 of deviceRouting outright, so the folder list MUST be that machine's
- * checkouts. The unscoped recents query is a union across every online local, and
- * offering it alongside a forced target let a session be stamped to a machine
- * that couldn't cd into the folder the user chose from it.
+ * `stampDeviceId === scopeProjectsToDeviceId` is the invariant: the pick wins
+ * rung 1 of deviceRouting outright, so what the pill shows is what gets
+ * stamped, and the folder browse a machine's daemon answers (typed paths) is
+ * that machine's. The project LIST is the person's across every machine;
+ * picking one the machine lacks moves the pill (routeProjectPick).
  *
  * `existingStamp` is the LAST rung, and it exists because the roster is not
  * reliably present: `useDevices()` is `useQuery(...) ?? []`, so it reads empty on
@@ -165,32 +165,64 @@ export const repoName = (path: string): string =>
 
 /**
  * One entry per repo NAME. The same project checked out on two machines
- * (~/src/codecast here, /Users/m1/work/codecast on m1) is one project, not two
- * — the machine picker decides which concrete path a session gets, and the
- * daemon remaps by repo name on whichever machine actually serves. Within a
- * name group, keep the current path if it's there, else the variant the routed
- * machine can open, else the highest-ranked one (input order is score order).
+ * (~/src/codecast here, /Users/m1/work/codecast on m1) is one project, not two:
+ * the list is the person's, the same whichever machine is selected, and the
+ * pick resolves to the concrete checkout of the machine it runs on
+ * (projectCheckoutOn). Within a name group the current path stands for it if
+ * it is there, else the highest-ranked one (input order is score order); every
+ * other variant joins its `checkouts`, so no machine's path is lost.
  */
-export function dedupeProjectsByRepoName<T extends { path: string }>(
+export function dedupeProjectsByRepoName<T extends { path: string; checkouts?: string[] }>(
   projects: T[],
-  routedDevice?: Pick<MachineCandidate, "local_project_roots"> | null,
   currentPath?: string | null,
 ): T[] {
-  const byName = new Map<string, T>();
-  const order: string[] = [];
-  const rank = (p: T): number =>
-    p.path === currentPath ? 2 : routedDevice && deviceSeesPath(routedDevice, p.path) ? 1 : 0;
+  const groups = new Map<string, T[]>();
   for (const p of projects) {
-    const name = repoName(p.path);
-    const prev = byName.get(name);
-    if (!prev) {
-      byName.set(name, p);
-      order.push(name);
-    } else if (rank(p) > rank(prev)) {
-      byName.set(name, p);
-    }
+    const name = repoName(p.path).toLowerCase();
+    const group = groups.get(name);
+    if (group) group.push(p);
+    else groups.set(name, [p]);
   }
-  return order.length === projects.length ? projects : order.map((n) => byName.get(n)!);
+  if (groups.size === projects.length) return projects;
+  return Array.from(groups.values(), (group) => {
+    if (group.length === 1) return group[0];
+    const head = group.find((p) => p.path === currentPath) ?? group[0];
+    const checkouts = [...new Set([head.path, ...group.flatMap((p) => [p.path, ...(p.checkouts ?? [])])])];
+    return { ...head, checkouts };
+  });
+}
+
+/**
+ * A chosen folder as a project of the person's list: the folder itself, with
+ * the checkouts of the listed project of the same name on other machines, so
+ * the machine row can say which machines hold it. Null with no folder.
+ */
+export function projectOfPath(
+  path: string | null | undefined,
+  projects: ReadonlyArray<{ path: string; checkouts?: string[] }>,
+): { path: string; checkouts?: string[] } | null {
+  const p = path?.trim();
+  if (!p) return null;
+  const name = repoName(p).toLowerCase();
+  const row = projects.find((r) => repoName(r.path).toLowerCase() === name);
+  return { path: p, checkouts: row ? [row.path, ...(row.checkouts ?? [])] : undefined };
+}
+
+/**
+ * Where a listed project lives on one machine: the variant of it that machine
+ * holds (the row's own path or one of its other machines' checkouts), else a
+ * project folder of the machine named after it, else null. Undefined when the
+ * machine reports no project folders at all, so nothing is known either way.
+ */
+export function projectCheckoutOn(
+  d: Pick<MachineCandidate, "local_project_roots">,
+  project: { path: string; checkouts?: string[] },
+): string | null | undefined {
+  if (!d.local_project_roots?.length) return undefined;
+  const held = [project.path, ...(project.checkouts ?? [])].find((p) => deviceSeesPath(d, p));
+  if (held) return held;
+  const name = repoName(project.path).toLowerCase();
+  return d.local_project_roots.find((r) => repoName(r).toLowerCase() === name) ?? null;
 }
 
 export type MachineIntentOpts = {
@@ -308,37 +340,35 @@ export function defaultMachineId(
   return stable(devices.filter((d) => d.is_remote && d.online));
 }
 
-/**
- * The folder list to show while the machine-scoped recents query is in flight.
- *
- * Falling back to the raw union is unsafe (it offers folders the target machine
- * lacks, and the stamp would send the session to a machine that can't cd there),
- * but painting nothing is a visible flicker: the chip row opened empty and the
- * folders popped in a beat later. The union filtered by that machine's OWN
- * local_project_roots is exactly the predicate the server applies, computed from
- * the device roster already in memory — safe AND instant.
- *
- * Ladder: live scoped answer → that machine's cached answer → the union narrowed
- * to that machine → nothing (roster hasn't loaded, so we can't narrow safely).
- */
-export function resolveScopedProjects<T extends { path: string }>(opts: {
-  scopedDeviceId: string | null | undefined;
-  scoped: T[] | undefined;
-  cached: T[] | undefined;
-  union: T[];
-  routedDevice?: Pick<MachineCandidate, "local_project_roots"> | null;
-}): T[] {
-  const { scopedDeviceId, scoped, cached, union, routedDevice } = opts;
-  if (!scopedDeviceId) return union;
-  if (scoped) return scoped;
-  if (cached?.length) return cached;
-  if (!routedDevice?.local_project_roots?.length) return [];
-  return union.filter((p) => deviceSeesPath(routedDevice, p.path));
-}
-
 /** The pick a new-session picker starts from when it mounts: a machine chosen
  *  on purpose for a blank stub (its launcher, or an earlier chip click), never
  *  the default the picker stamped, which keeps following the ladder. */
 export function initialMachinePick(row?: { owner_device_id?: string | null; picked_device_id?: string | null }): string | null {
   return row?.owner_device_id ? null : (row?.picked_device_id ?? null);
+}
+
+/**
+ * Where a session stranded on a dead machine can move with one click, or null
+ * when it is not stranded. Stranded means its owner is offline and cannot be
+ * woken (a laptop or remote Mac gone dark; a sleeping cloud host boots on use,
+ * so its sessions wait for the wake instead). Only an online local is offered:
+ * the move restamps the owner and resumes there (devices.reassignToDevice),
+ * which needs no step on the dead source, while a move to a remote runs on the
+ * source daemon. Prefers the machine this window runs on, then one holding the
+ * checkout, then the latest heartbeat. Sessions never move on their own
+ * (sd-213); this is the click that decision leaves to a person.
+ */
+export function strandedMoveTarget<T extends MachineCandidate>(
+  devices: T[],
+  opts: { ownerDeviceId: string | null | undefined; localDeviceId: string | null; projectPath?: string | null },
+): T | null {
+  const owner = opts.ownerDeviceId ? devices.find((d) => d.device_id === opts.ownerDeviceId) : undefined;
+  if (!owner || owner.online || deviceWakesOnUse(owner)) return null;
+  const fit = devices.filter((d) => d.online && !d.is_remote && d.device_id !== owner.device_id && !isReservedDevice(d));
+  const holds = (d: T) => !!opts.projectPath && deviceServesPath(d, [opts.projectPath]);
+  fit.sort((a, b) =>
+    Number(b.device_id === opts.localDeviceId) - Number(a.device_id === opts.localDeviceId)
+    || Number(holds(b)) - Number(holds(a))
+    || b.last_seen - a.last_seen);
+  return fit[0] ?? null;
 }

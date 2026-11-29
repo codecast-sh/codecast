@@ -57,6 +57,8 @@ import {
 import { shouldRejoinAfterDisconnect, shouldYieldCallOnDisconnect } from "./callHandoff";
 import { track as trackEvent } from "../analytics";
 import { bindCallCursors } from "./callCursors";
+import { attachAudio, audioElementCount, clearAudio, detachAudio, playRoomAudio, rebuildRoomAudio, startAudioWatch } from "./remoteAudio";
+import { announceScreenShare } from "./shareBanner";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
 import { getMicLevel, startLevelMeter, stopLevelMeter } from "./localMicLevel";
 import { peekOsPermissions, permissionHint, refreshOsPermissions } from "../osPermissions";
@@ -85,8 +87,6 @@ let callGen = 0;
 // The room a PERSON joined on purpose (JoinOpts.intent), if any. Auto-scribe
 // reads it: a walkie's background seat never transcribes.
 let deliberateRoomKey: string | null = null;
-let audioHost: HTMLElement | null = null;
-const audioEls = new Map<string, HTMLMediaElement>();
 
 // React binds the live Convex client here (useCallSync); everything below
 // no-ops politely until it has.
@@ -127,16 +127,6 @@ export function bindWalkieUpgrade(fn: (roomKey: string) => boolean): void {
 
 function setCall(patch: Parameters<ReturnType<typeof useInboxStore.getState>["setCallState"]>[0]) {
   useInboxStore.getState().setCallState(patch);
-}
-
-function ensureAudioHost(): HTMLElement {
-  if (!audioHost) {
-    audioHost = document.createElement("div");
-    audioHost.style.display = "none";
-    audioHost.dataset.role = "huddle-audio";
-    document.body.appendChild(audioHost);
-  }
-  return audioHost;
 }
 
 let tilesSnapshot: ParticipantTile[] = [];
@@ -192,7 +182,9 @@ async function controlJoin(roomKey: string, opts?: { walkieJoin?: boolean; priva
     // Only ever true, never false: the stamp says a conversation started here
     // and nothing takes that back but leaving.
     ...(opts?.walkieJoin || walkieJoinedSeat === roomKey ? { walkie_join: true } : {}),
-    ...(opts?.private ? { private: true } : {}),
+    // Either choice is sent when one was made: absent lets the server pick
+    // the room's default (private for a people room).
+    ...(opts?.private !== undefined ? { private: opts.private } : {}),
     ...(opts?.intent === "deliberate" ? { deliberate: true } : {}),
   });
 }
@@ -240,27 +232,6 @@ function stopHeartbeat() {
   heartbeatTimer = null;
 }
 
-function attachAudio(track: RemoteTrack, participantId: string) {
-  if (track.kind !== Track.Kind.Audio) return;
-  // Idempotent: the prewarm sweep below and the TrackSubscribed listener can
-  // both reach the same track, and a second element would play the voice twice.
-  if (audioEls.has(`${participantId}:${track.sid}`)) return;
-  const el = track.attach();
-  el.dataset.participant = participantId;
-  ensureAudioHost().appendChild(el);
-  audioEls.set(`${participantId}:${track.sid}`, el);
-}
-
-function detachAudio(track: RemoteTrack, participantId: string) {
-  const key = `${participantId}:${track.sid}`;
-  const el = audioEls.get(key);
-  track.detach().forEach((e) => e.remove());
-  if (el) {
-    el.remove();
-    audioEls.delete(key);
-  }
-}
-
 /** Is this LiveKit identity (a user id, per `mintAccessToken`) a live seat in
  *  the room's occupancy as the store holds it? Prewarm rows never reach the
  *  store: `getRoomOccupancy` projects `liveMembers`, which drops them. */
@@ -297,8 +268,7 @@ function teardownMedia() {
   stopHeartbeat();
   stopSeatSoundWatch();
   stopLevelMeter();
-  for (const el of audioEls.values()) el.remove();
-  audioEls.clear();
+  clearAudio();
   if (room) {
     room.removeAllListeners();
     void room.disconnect();
@@ -600,6 +570,17 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     // different event from unsubscribe and must also clear the tile — without
     // this a stopped share leaves a dead hero on the stage.
     r.on(RoomEvent.TrackUnpublished, () => rebuildTiles());
+    // The browser refused to play an element until the person interacts
+    // (autoplay). LiveKit reports it here; the stage offers Turn on sound, and
+    // the next click anywhere in the window unblocks it too.
+    r.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+      if (self === room) setCall({ audioBlocked: !self.canPlaybackAudio });
+    });
+    // A teammate starting a share is worth a system banner (lib/calls/shareBanner).
+    r.on(RoomEvent.TrackPublished, (pub, participant: RemoteParticipant) => {
+      if (self !== room || pub.source !== Track.Source.ScreenShare) return;
+      announceScreenShare({ roomKey, identity: participant.identity, name: participant.name, trackSid: pub.trackSid });
+    });
     // Teammates' pointers over a screen share, on the data channel.
     bindCallCursors(r);
     r.on(RoomEvent.TrackMuted, rebuildTiles);
@@ -750,7 +731,8 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     if (seatError) throw seatError;
     if (superseded(r)) return;
     startLevelMeter(room);
-    setCall({ phase: "connected", reconnecting: false });
+    setCall({ phase: "connected", reconnecting: false, audioBlocked: !r.canPlaybackAudio });
+    startAudioWatch(() => room);
     if (!rejoin) soundCallJoin();
     startHeartbeat(roomKey);
     rebuildTiles();
@@ -1142,7 +1124,21 @@ export function getRoom(): Room | null {
  *  test that pins that case, and for a console checking the same thing by
  *  hand. */
 export function getAudioElementCount(): number {
-  return audioEls.size;
+  return audioElementCount();
+}
+
+/** Unblock the room's sound after the browser held it (autoplay). Must run
+ *  inside a user gesture to work. */
+export async function startCallAudio(): Promise<void> {
+  if (voiceHostElsewhere() && !room && (await sendVoiceCommand("startCallAudio"))) return;
+  await playRoomAudio(room);
+}
+
+/** Rebuild every voice's element: the person's own fix for a voice they
+ *  cannot hear. */
+export async function repairCallAudio(): Promise<void> {
+  if (voiceHostElsewhere() && !room && (await sendVoiceCommand("repairCallAudio"))) return;
+  await rebuildRoomAudio(room);
 }
 
 /** The attach path itself, for the test that proves it is idempotent — a track
@@ -1614,6 +1610,10 @@ export async function runCallCommand(cmd: string, args: unknown[]): Promise<void
     case "setNoiseCancellation":
       if (room) await syncRoomNoiseCancellation(room, !!a[0]);
       return;
+    case "startCallAudio":
+      return startCallAudio();
+    case "repairCallAudio":
+      return repairCallAudio();
     case "startHuddle":
       return a[0] && typeof a[0] === "object" ? startHuddleHere(a[0]) : undefined;
     case "acceptInvite":
