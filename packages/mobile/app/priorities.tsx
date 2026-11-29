@@ -32,7 +32,7 @@ import { linkedPrRefs, linkedSessionIds, usePriorityLiveStates, usePriorityLooku
 import { LIST_DAYS, buildModels, lastDays, localDayKey, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { nextPassLabel, pastBadge } from '@codecast/web/lib/priorities';
 import { buildSections, pageControls, sectionItems, visibleCount, type SectionItem } from '@codecast/web/lib/prioritySections';
-import { facetCounts, hasFilters, hiddenByFilters, kindsOfModels, narrowedBy, pageRows, peopleOf, type MilestoneFacet } from '@codecast/web/lib/priorityFilters';
+import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, narrowedBy, pageRows, peopleOf, type MilestoneFacet } from '@codecast/web/lib/priorityFilters';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { PriorityFiltersProvider, usePriorityFiltersState, usePriorityList, usePrioritiesView } from '@/hooks/usePriorityList';
 import { CLEAR_ALL_FILTERS, hiddenByFiltersText } from '@/lib/prioritiesList';
@@ -122,7 +122,9 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
   // Sections read the kinds only when a milestone filter or Needs you first asks, so a live mark moving re-lays nothing else.
   const sectionKinds = filters.milestones.length || sort === 'needs_you' ? kindsOf : undefined;
   const counts = useMemo(() => facetCounts(rows, filters, hidden, kindsOf), [rows, filters, hidden, kindsOf]);
-  const narrowed = hasFilters(filters) || pageWorkspaces.some((w) => hidden.includes(w));
+  // A one-workspace page never hides it (web lib/priorityFilters effectiveHidden), so it never reads as narrowed by it.
+  const off = useMemo(() => effectiveHidden(rows, hidden), [rows, hidden]);
+  const narrowed = hasFilters(filters) || pageWorkspaces.some((w) => off.includes(w));
   const controls = useMemo(() => pageControls(rows, { ...opts, workspaceCounts: narrowed ? counts.workspaces : undefined }), [rows, opts, narrowed, counts.workspaces]);
   const sections = useMemo(() => buildSections(rows, { ...opts, groupBy: view.groupBy, filters, sort, kindsOf: sectionKinds }), [rows, opts, view.groupBy, filters, sort, sectionKinds]);
   const items = useMemo(() => sectionItems(sections, { headings: controls.showSectionHeadings, people: controls.showGroupBy }), [sections, controls]);
@@ -163,12 +165,12 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
     <PriorityFiltersProvider value={filtering}>
       <PrioritiesHeader count={narrowed ? `${counts.listed} of ${counts.total}` : listed} />
       <ScrollView style={objectStyles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" testID="priorities-screen">
-        <PrioritiesToolbar controls={controls} view={view} groupBy={sections.groupBy} onChange={setView} filtering={filtering} counts={counts} people={people} />
+        <PrioritiesToolbar controls={controls} view={view} groupBy={sections.groupBy} onChange={setView} filtering={filtering} off={off} counts={counts} people={people} />
         {narrowed && (
           <FilterSummary
             listed={counts.listed}
             total={counts.total}
-            what={narrowedBy(filters, people, controls.workspaces.filter((w) => hidden.includes(w.key)).map((w) => w.name))}
+            what={narrowedBy(filters, people, controls.workspaces.filter((w) => off.includes(w.key)).map((w) => w.name))}
             onClear={clearAll}
           />
         )}

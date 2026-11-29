@@ -435,8 +435,29 @@ test("a filter that is on never looks like a chip that is merely there: filled, 
     expect(chipOff.className).toContain("border-dashed");
     expect(chipOff.className).toContain("line-through");
     expect(chipOff.getAttribute("aria-pressed")).toBe("false");
+    // Turned off, it carries an × as a pill does; pressing it shows the workspace again.
+    expect(chipOff.querySelector("[data-chip-x]")).not.toBeNull();
+    expect(chipOn.querySelector("[data-chip-x]")).toBeNull();
+    await press(chipOff);
+    expect(params()).toEqual({ person: "user-sam" });
+    expect(c.querySelector(`[data-workspace-chip="${AARD}"]`)!.getAttribute("aria-pressed")).toBe("true");
+    expect(c.querySelector(`[data-workspace-chip="${AARD}"] [data-chip-x]`)).toBeNull();
   } finally {
     await p.unmount();
   }
 }, 60_000);
 
+test("a one-workspace page whose workspace is remembered as hidden shows it and is not narrowed", async () => {
+  setPref({ hidden: [TEAM] });
+  const p = await page("/priorities", { rows: ROWS.filter((r) => r.workspace !== AARD) });
+  const c = p.container;
+  try {
+    expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5"]);
+    expect(counted).toBeNull();
+    expect(c.querySelector("[data-filter-summary]")).toBeNull();
+    expect(c.querySelector("[data-clear-filters]")).toBeNull();
+    expect(c.querySelector("[data-hidden-foot]")).toBeNull();
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
