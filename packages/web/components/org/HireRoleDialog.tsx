@@ -316,11 +316,11 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 function ScopeOption({ checked, onToggle, tone, label, sub }: { checked: boolean; onToggle: () => void; tone: "blue" | "magenta"; label: string; sub: string }) {
   const color = tone === "blue" ? "var(--sol-blue)" : "var(--sol-magenta)";
   return (
-    <button type="button" onClick={onToggle} className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-sol-bg-highlight/70">
+    <button type="button" aria-pressed={checked} onClick={onToggle} className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-sol-bg-highlight/70" style={checked ? { background: `color-mix(in srgb, ${color} 14%, transparent)` } : undefined}>
       <span className="w-3.5 h-3.5 rounded-[4px] border inline-flex items-center justify-center shrink-0" style={{ borderColor: checked ? color : "color-mix(in srgb, var(--sol-border) 60%, transparent)", background: checked ? color : "transparent" }}>
         {checked && <span className="w-1.5 h-1.5 rounded-[1px]" style={{ background: "var(--sol-bg)" }} />}
       </span>
-      <span className="flex-1 min-w-0 truncate text-[12.5px]" style={{ color: "var(--sol-text)" }}>{label}</span>
+      <span className="flex-1 min-w-0 truncate text-[12.5px]" style={{ color: "var(--sol-text)", fontWeight: checked ? 600 : undefined }}>{label}</span>
       <span className="text-meta shrink-0" style={{ color }}>{sub}</span>
     </button>
   );
