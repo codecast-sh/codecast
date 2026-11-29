@@ -7,7 +7,7 @@ import { launchedHeadless } from "@codecast/shared/contracts/closeCascade";
 import { wakeFieldsOf } from "./wakeCost";
 import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSessionClassifier";
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { enqueueStartSession, resolveOwnerDevice } from "./devices";
 import { fleetRowFields, outcomeOfDeclaration, subagentEnded } from "./subagentFleet";
 import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
@@ -116,7 +116,7 @@ import {
   PRIVATE_LOCK,
 } from "./privacy";
 import { currentMembershipVisibility, effectiveMembershipVisibility } from "./teamVisibility";
-import { activeTeamMembershipFor, canAccessConversation } from "./lib/access";
+import { activeTeamMembershipFor, canAccessConversation, canAccessPlan } from "./lib/access";
 import { linkedPullRequestNumbers } from "./lib/prSessions";
 import { resolveSearchSelf, searchParentId, selfFamilyTest } from "./lib/searchSelf";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
@@ -171,6 +171,7 @@ import { formatSlugAsTitle, generateShareToken, isNonEmptyMessage } from "./lib/
 import { inheritLink, mappedMilestone, sessionEvidence, unnamedMilestone, type ServesOutcome } from "./lib/priorityLinks";
 import { pinsAskForPass, prioritiesOn, prioritiesPossibleFor, sessionActivity } from "./lib/priorityPassSchedule";
 import { askClassifier } from "./lib/priorityClassifierHook";
+import { nextPlanStep } from "./lib/taskGraph";
 import { parseServesHint } from "@codecast/shared/contracts/priorities";
 export { generateShareToken, isNonEmptyMessage };
 
@@ -12597,6 +12598,7 @@ export const setThreadState = mutation({
     }
 
     const status = parseThreadStateStatus(args.status) ?? "working";
+    if (status === "done") await refuseDoneWithPlanStepReady(ctx, conv, userId);
     // Only the session's runner speaks for its milestone: a co-owner's pin names none, closes none and is told of none.
     const runner = String(conv.user_id) === String(userId);
     const { at, resurfaced, serves_outcome } = await performSetThreadState(ctx, conv, text, status, threadStateResultOf(args.result), runner ? serves : undefined);
@@ -12619,6 +12621,36 @@ export const setThreadState = mutation({
     };
   },
 });
+
+/** Plan statuses that mean the work goes on. A plan is born a draft and most
+ *  are worked without ever being promoted, so a draft counts; a person stops
+ *  one by pausing, finishing or abandoning it. */
+const LIVE_PLAN = new Set(["draft", "active"]);
+
+/**
+ * A Done pin from a session whose plan still has a step it could start is a
+ * stall filed as finished (jx76z6r stopped on pl-1143 with Study 2 ready and
+ * the person's "take it all in whatever order"). Refused, naming the step:
+ * the agent starts it, or asks with a decision card and declares blocked.
+ * Workers and machine sessions are left alone, since their lead or their run
+ * owns the plan.
+ */
+async function refuseDoneWithPlanStepReady(ctx: MutationCtx, conv: Doc<"conversations">, userId: Id<"users">): Promise<void> {
+  if (!pinsAskForPass(conv)) return;
+  const task = !conv.active_plan_id && conv.active_task_id ? await ctx.db.get(conv.active_task_id) : null;
+  const planId = conv.active_plan_id ?? task?.plan_id;
+  const plan = planId ? await ctx.db.get(planId) : null;
+  if (!plan || !LIVE_PLAN.has(plan.status) || !(await canAccessPlan(ctx, userId, plan))) return;
+  const next = await nextPlanStep(ctx, plan, userId, conv);
+  if (!next) return;
+  throw new ConvexError({
+    code: "CONFLICT",
+    message:
+      `${plan.short_id} still has ${next.short_id} ready ("${next.title}"), so this session isn't done. ` +
+      `Start it (cast task start ${next.short_id}), or, if a person must choose first, ask with cast decide and declare --status blocked. ` +
+      `If the person stopped this plan, record that: cast plan pause ${plan.short_id}.`,
+  });
+}
 
 // Read side of the same field (cast state / cast state show <session>). Same
 // access rule as the write: a session you run or own.

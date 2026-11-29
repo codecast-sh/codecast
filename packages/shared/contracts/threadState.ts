@@ -34,10 +34,10 @@ export const THREAD_STATE_NUDGE_MSGS = 20;
  * and the agent's own declaration beats any classifier reading its prose. */
 export const THREAD_STATE_RECRUIT_MSGS = 40;
 
-/** Time is the weaker signal — a thread parked overnight on a CI run has not
- * changed, so the clock only takes over when the thread is quiet for long. */
+/** Time is the weaker signal: it ages a state, never makes it stale. A quiet
+ * thread has not moved, so its pin is still its last word (a done session's
+ * summary days later); only the thread running past it makes it stale. */
 export const THREAD_STATE_AGING_MS = 12 * 60 * 60 * 1000;
-export const THREAD_STATE_STALE_MS = 48 * 60 * 60 * 1000;
 
 export type ThreadStateFreshness = "fresh" | "aging" | "stale";
 
@@ -215,7 +215,6 @@ export function threadStateFreshness(
 
   let freshness: ThreadStateFreshness = "fresh";
   if (messagesSince != null && messagesSince >= THREAD_STATE_STALE_MSGS) freshness = "stale";
-  else if (ageMs != null && ageMs >= THREAD_STATE_STALE_MS) freshness = "stale";
   else if (messagesSince != null && messagesSince >= THREAD_STATE_AGING_MSGS) freshness = "aging";
   else if (ageMs != null && ageMs >= THREAD_STATE_AGING_MS) freshness = "aging";
 
