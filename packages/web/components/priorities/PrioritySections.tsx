@@ -1,7 +1,8 @@
 // /priorities' sections as lib/prioritySections sectionItems lays them out,
 // one flat keyed list: a heading per workspace or person, a subheading per
-// person or workspace inside it, each group's priorities, and "Done and set
-// aside n" as each group's last row. Faces, workspace icons and ranks share the rank column;
+// person or workspace inside it, each group's priorities, and "Set aside and
+// quiet n" as each group's last row (completed ones are the timeline's,
+// CompletedTimeline). Faces, workspace icons and ranks share the rank column;
 // every heading and priority title starts at the text edge after it
 // (lib/priorityList RANK_COLUMN, TEXT_EDGE). Each heading folds to one line
 // (its count, a person's milestone counts, and a summary of what it folds);
@@ -95,7 +96,7 @@ function Heading({ mark, name, count, top, gap, level, layout, folded, onFold, s
   );
 }
 
-/** A group's done and set-aside priorities, folded, starting at the title edge (past the face column in Workspace grouping). */
+/** A group's set-aside and quiet priorities, folded, starting at the title edge (past the face column in Workspace grouping). */
 function PastFold({ rows, block, layout, face, group, open, onToggle }: { rows: PriorityRow[]; block: BlockOf; layout: ListLayout; face?: boolean; group: string; open: boolean; onToggle: () => void }) {
   return (
     // Not a priority: the list counts its rows, the fold's own list counts what it holds.
@@ -108,7 +109,7 @@ function PastFold({ rows, block, layout, face, group, open, onToggle }: { rows: 
           onClick={onToggle}
           className={cn("-ml-1 inline-flex min-h-6 items-center gap-1 rounded px-1 hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:min-h-11", LABEL)}
         >
-          Done and set aside <span className="font-normal tabular-nums">{rows.length}</span>
+          Set aside and quiet <span className="font-normal tabular-nums">{rows.length}</span>
           <ChevronRight className={cn("size-3 transition-transform", open && "rotate-90")} aria-hidden />
         </button>
       </div>
@@ -151,7 +152,7 @@ export function PrioritySections({ items, face, block, layout, folded, onFold, s
   activeCounts: ReadonlyMap<string, number>;
   /** A count pressed: the list narrows to that person and state. */
   onPickCount: (uid: string, kind: StateCountKind) => void;
-  /** The "Done and set aside" folds open, by their item key. */
+  /** The "Set aside and quiet" folds open, by their item key. */
   openPast: ReadonlySet<string>;
   onTogglePast: (key: string) => void;
   /** The keyboard focus's key (usePriorityFocus). */

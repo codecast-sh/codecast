@@ -1,14 +1,15 @@
 // The /priorities keyboard focus (web): which stop j/k have landed on
-// (lib/priorityNav focusStops over the list's flat items), and what the
+// (lib/priorityNav focusStops over the list's flat items, then the Completed
+// timeline's entries, timelineStops), and what the
 // page's keys do there (usePriorityKeys). The focus is virtual: the page marks
 // the focused element with `data-kb-focus` and DOM focus never moves onto a
 // control, so a control that holds DOM focus keeps its own Enter. A walk
 // takes DOM focus off a control in the page (a button clicked a moment ago),
 // so Enter then acts on the stop the walk reached, not on that control.
 import { useLayoutEffect, useMemo, useState, type RefObject } from "react";
-import type { StartTask } from "../../lib/priorities";
+import type { PriorityRow, StartTask } from "../../lib/priorities";
 import type { PriorityModel } from "../../lib/priorityList";
-import { focusAction, focusStops, listedMilestones, moveFocus, resolveFocus, type FocusAction, type FocusStop } from "../../lib/priorityNav";
+import { focusAction, focusStops, listedMilestones, moveFocus, resolveFocus, timelineMilestones, timelineStops, type FocusAction, type FocusStop, type TimelineFolds } from "../../lib/priorityNav";
 import type { SectionItem } from "../../lib/prioritySections";
 import { usePriorityKeys } from "./usePriorityKeys";
 
@@ -21,6 +22,9 @@ export type PriorityFocusOptions = {
   models: ReadonlyMap<string, PriorityModel>;
   /** The past folds open, by their item key: their rows are stops. */
   openPast: ReadonlySet<string>;
+  /** The Completed timeline's entries in page order and which of their milestone lists are open: stops after the sections'. */
+  timeline: readonly PriorityRow[];
+  timelineFolds: TimelineFolds;
   /** The page is the active pane (useTabActive): the keys answer only then. */
   active: boolean;
   /** The page's root element: the focused element and the search box are looked up inside it. */
@@ -47,10 +51,13 @@ function releaseControl(root: HTMLElement | null) {
 const stopsSig = (stops: readonly FocusStop[]) => stops.map((s) => `${s.key} ${s.under.join(" ")}`).join("\n");
 
 export function usePriorityFocus(opts: PriorityFocusOptions): { focused: string | null } {
-  const { items, folded, compact, models, openPast } = opts;
+  const { items, folded, compact, models, openPast, timeline, timelineFolds } = opts;
   const stops = useMemo(
-    () => focusStops(items, { folded, compact, milestonesOf: (row) => { const m = models.get(row.short_id); return m ? listedMilestones(m) : []; }, openPast }),
-    [items, folded, compact, models, openPast],
+    () => [
+      ...focusStops(items, { folded, compact, milestonesOf: (row) => { const m = models.get(row.short_id); return m ? listedMilestones(m) : []; }, openPast }),
+      ...timelineStops(timeline, { compact, milestonesOf: (row) => { const m = models.get(row.short_id); return m ? timelineMilestones(m, timelineFolds) : []; } }),
+    ],
+    [items, folded, compact, models, openPast, timeline, timelineFolds],
   );
 
   // The focus and the stops it was resolved against, by content (`sig`). When
