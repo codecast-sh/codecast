@@ -150,13 +150,26 @@ describe("walkie: the sender's claim about the other person", () => {
     // The whole bug in one line: I am in the room because I am the one talking
     // into it. A roster of exactly me is nobody listening.
     const out = senderHearing([seat(ME)], ME, them());
-    expect(out.state).toBe("away");
-    expect(out.text).toBe("Jordan is away, so they get the message");
+    expect(out.state).toBe("unheard");
+    expect(out.text).toBe("Jordan isn't listening live, so they get the message");
   });
 
-  it("says away when the room is empty, and never calls it a failure", () => {
+  it("says away only when their presence or their own status says so", () => {
+    // No seat says they are not listening, nothing about where they are. An
+    // active teammate read "away" beside their own "Active now".
+    for (const presence of ["active", "idle", undefined]) {
+      expect(senderHearing([seat(ME)], ME, them({ presence })).state).toBe("unheard");
+    }
+    for (const over of [{ presence: "away" }, { presence: "offline" }, { status: "away", presence: "active" }]) {
+      const out = senderHearing([seat(ME)], ME, them(over));
+      expect(out.state).toBe("away");
+      expect(out.text).toBe("Jordan is away, so they get the message");
+    }
+  });
+
+  it("says they get it later when the room is empty, and never calls it a failure", () => {
     const out = senderHearing([], ME, them());
-    expect(out.state).toBe("away");
+    expect(out.state).toBe("unheard");
     // The message still arrives. The sentence has to carry that, or a person
     // stops talking when there was no reason to.
     expect(out.text).toContain("they get the message");
@@ -181,7 +194,7 @@ describe("walkie: the sender's claim about the other person", () => {
   it("ignores a seat that belongs to somebody else entirely", () => {
     // A group room, or a third person who wandered in. The claim names one
     // person, so it is answered by that person's seat and no other.
-    expect(senderHearing([seat("user_third")], ME, them()).state).toBe("away");
+    expect(senderHearing([seat("user_third")], ME, them()).state).toBe("unheard");
     // With nobody named — a room the description could not resolve — any seat
     // that is not mine is somebody listening.
     expect(senderHearing([seat("user_third")], ME, { name: "The room" }).state).toBe("hears");
@@ -191,7 +204,7 @@ describe("walkie: the sender's claim about the other person", () => {
     // A roster read before currentUser has landed, in a room that named
     // nobody: my own seat is indistinguishable from theirs, and this is the
     // one claim that must never be guessed.
-    expect(senderHearing([seat(ME)], undefined, { name: "Jordan" }).state).toBe("away");
+    expect(senderHearing([seat(ME)], undefined, { name: "Jordan" }).state).toBe("unheard");
   });
 });
 
@@ -313,9 +326,14 @@ describe("walkie: the sender's claim, derived from the store", () => {
     expect(out.text).toBe("Jordan Lee hears you");
   });
 
-  it("says away for a room holding nobody but me", () => {
+  it("says unheard for a room holding nobody but me, and away off the teammate's presence", () => {
     const s = store({ callOccupancy: { [ROOM]: [{ user_id: ME }] } });
-    expect(senderHearingFrom(s, ROOM, NOW).state).toBe("away");
+    expect(senderHearingFrom(s, ROOM, NOW).state).toBe("unheard");
+    const gone = store({
+      callOccupancy: { [ROOM]: [{ user_id: ME }] },
+      teamMembers: [{ _id: THEM, name: "Jordan Lee", presence_state: "away" }],
+    });
+    expect(senderHearingFrom(gone, ROOM, NOW).state).toBe("away");
   });
 
   it("reads the door off the teammate's own row, snooze included", () => {
@@ -332,12 +350,12 @@ describe("walkie: the sender's claim, derived from the store", () => {
       teamMembers: [{ _id: THEM, name: "Jordan Lee", walkie_snoozed_until: NOW + 60_000 }],
     });
     expect(senderHearingFrom(snoozed, ROOM, NOW).state).toBe("busy");
-    // And the hour running out puts them back to merely away.
-    expect(senderHearingFrom(snoozed, ROOM, NOW + 120_000).state).toBe("away");
+    // And the hour running out puts them back to merely not listening.
+    expect(senderHearingFrom(snoozed, ROOM, NOW + 120_000).state).toBe("unheard");
   });
 
   it("renames live: the sentence follows the roster, not the burst", () => {
-    const renamed = store({ teamMembers: [{ _id: THEM, name: "Jordan L." }] });
+    const renamed = store({ teamMembers: [{ _id: THEM, name: "Jordan L.", presence_state: "away" }] });
     expect(senderHearingFrom(renamed, ROOM, NOW).text).toBe("Jordan L. is away, so they get the message");
   });
 });
