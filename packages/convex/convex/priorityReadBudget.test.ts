@@ -73,7 +73,7 @@ const DENSE_BUDGET = 3_500;
  * TEAMMATE_PRIORITIES_CAP light priorities in each (one listed session, no
  * milestones), as recently active as Ada's of the same rank.
  */
-async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates = 0) {
+async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates = 0, beaOwns = 0, teamShared = false) {
   const t = convexTest(schema, allModules);
   const ids = await t.run(async (ctx: any) => {
     const ada = await ctx.db.insert("users", { name: "Ada" });
@@ -85,12 +85,17 @@ async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates = 0) {
       teams.push(team);
     }
     let n = 0;
-    const conv = (owner: Id<"users">, team: Id<"teams">, fields: Record<string, unknown> = {}) => {
+    const conv = async (owner: Id<"users">, team: Id<"teams">, fields: Record<string, unknown> = {}) => {
       const sid = `jx7c${n++}`;
-      return ctx.db.insert("conversations", {
+      // teamShared: every session not Bea's is shared with its team (session_team_owners), as a team's own sessions are.
+      const shared = teamShared && owner !== bea;
+      const id = await ctx.db.insert("conversations", {
         user_id: owner, team_id: team, agent_type: "claude_code", session_id: sid, short_id: sid, title: sid,
-        started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active", ...fields,
+        started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active",
+        ...(shared ? { team_owner_team_id: team } : {}), ...fields,
       });
+      if (shared) await ctx.db.insert("session_team_owners", { conversation_id: id, team_id: team, added_by: owner, added_at: NOW });
+      return id;
     };
     // Four milestones, each naming a task with two sessions, and five mapped sessions.
     const priority = async (owner: Id<"users">, team: Id<"teams">, rank: number) => {
@@ -126,6 +131,8 @@ async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates = 0) {
       }
     }
     for (let rank = 1; rank <= OWN; rank++) await priority(bea, teams[0], rank);
+    // Sessions teammates shared with Bea (session_owners), none on a priority.
+    for (let o = 0; o < beaOwns; o++) await ctx.db.insert("session_owners", { conversation_id: await conv(ada, teams[0]), user_id: bea, added_by: ada, added_at: NOW });
     const late = await priority(ada, teams[0], perTeam + 1);
     await ctx.db.patch(late, { last_active_at: NOW + 10 });
     await conv(ada, teams[0], { priority_id: late, priority_step_key: "s3", thread_state_status: "blocked", thread_state_at: NOW, last_turn_at: NOW - 1000, updated_at: NOW + 1 });
@@ -212,6 +219,25 @@ test("many team workspaces share one teammate budget, each keeping its share, so
   expect(perWorkspace.size).toBe(teams.length);
   for (const n of perWorkspace.values()) expect(n).toBeGreaterThanOrEqual(Math.floor(TEAMMATE_TOTAL_CAP / teams.length));
   expect(list.priorities.filter((r: any) => r.mine)).toHaveLength(OWN);
+});
+
+// eg-5753: prod failed priorities:list with "Too many reads in a single function execution (limit: 4096)" in
+// sessionOwnerRow ← isSessionOwner ← linksFor. Telling whether each linked session is the viewer's (linkReads().mine)
+// pays reads per session: a team's session asks session_owners, the team's owner rows, the viewer, their membership
+// and triage; and past VIEWER_OWNED_READ co-owned sessions every session asks session_owners.
+test("sessions shared with a team cost the list no reads per linked session to tell whether they are the viewer's: it stays under the read cap (eg-5753)", async () => {
+  const { list, calls, docs } = await (await world(TEAMMATE_PRIORITIES_CAP, ["Acme", "Beta"], 0, 0, true)).listed();
+  console.log(`priority list, team-shared sessions: ${calls} db calls, ${docs} documents for ${list.priorities.length} rows`);
+  expect(calls).toBeLessThan(DOCS_CAP);
+  expect(docs).toBeLessThan(DOCS_CAP);
+});
+
+test("a viewer who co-owns many sessions costs the list no read per linked session (eg-5753)", async () => {
+  const few = await (await world(TEAMMATE_PRIORITIES_CAP, ["Acme", "Beta"], 0, 0)).listed();
+  const many = await (await world(TEAMMATE_PRIORITIES_CAP, ["Acme", "Beta"], 0, 600)).listed();
+  console.log(`priority list: viewer co-owns 0 → ${few.calls} calls, ${few.docs} docs; co-owns 600 → ${many.calls} calls, ${many.docs} docs`);
+  // Owning more sessions adds a bounded read, never one per session the list links.
+  expect(many.calls - few.calls).toBeLessThan(50);
 });
 
 /**
