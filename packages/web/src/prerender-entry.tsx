@@ -34,29 +34,7 @@ import Changelog from "@/app/(marketing)/changelog/page";
 import Pricing from "@/app/(marketing)/pricing/page";
 import Download from "@/app/(marketing)/download/page";
 import BlogIndex from "@/app/(marketing)/blog/page";
-import BlogGitBlame from "@/app/(marketing)/blog/git-blame-for-ai-agents/page";
-import BlogAgentInbox from "@/app/(marketing)/blog/an-inbox-for-your-agents/page";
-import BlogTeamMemory from "@/app/(marketing)/blog/your-agents-forget-your-team-does-not/page";
-import BlogTriggers from "@/app/(marketing)/blog/this-post-wrote-itself/page";
-import BlogPublish from "@/app/(marketing)/blog/a-url-for-everything-your-agent-makes/page";
-import BlogAgentsTalk from "@/app/(marketing)/blog/agents-that-talk-to-each-other/page";
-import BlogPullRequests from "@/app/(marketing)/blog/the-pull-request-that-knows-its-sessions/page";
-import BlogTeamSees from "@/app/(marketing)/blog/what-your-team-sees/page";
-import BlogWorktrees from "@/app/(marketing)/blog/one-repository-twenty-checkouts/page";
-import BlogTurns from "@/app/(marketing)/blog/the-tree-at-the-end-of-every-turn/page";
-import BlogUndo from "@/app/(marketing)/blog/undo-with-a-history/page";
-import BlogClaudeSessions from "@/app/(marketing)/blog/claude-code-sessions/page";
-import BlogAgentsTogether from "@/app/(marketing)/blog/claude-code-cursor-codex/page";
-import BlogFromYourPhone from "@/app/(marketing)/blog/claude-code-from-your-phone/page";
-import BlogOwnChrome from "@/app/(marketing)/blog/agents-in-your-own-chrome/page";
-import BlogSoftwareFactory from "@/app/(marketing)/blog/the-software-factory/page";
-import BlogBoardOnEveryCall from "@/app/(marketing)/blog/a-board-on-every-call/page";
-import BlogHistoryOnDayOne from "@/app/(marketing)/blog/claude-code-history-on-day-one/page";
-import BlogChartReply from "@/app/(marketing)/blog/the-chart-in-the-reply/page";
-import BlogQuestions from "@/app/(marketing)/blog/the-questions-your-agents-save-for-you/page";
-import BlogTaskPage from "@/app/(marketing)/blog/the-task-your-agent-reports-to/page";
-import BlogCloud from "@/app/(marketing)/blog/codecast-in-the-cloud/page";
-import BlogJumps from "@/app/(marketing)/blog/fewer-bigger-jumps/page";
+import BlogPost from "@/app/(marketing)/blog/PostPage";
 import BlogFieldManual from "@/app/(marketing)/blog/field-manual/page";
 import BlogFieldManualChapter from "@/app/(marketing)/blog/field-manual/ChapterPage";
 import CompareIndex from "@/app/(marketing)/compare/page";
@@ -115,31 +93,9 @@ export function render(path: string): string {
             <Route path="pricing" element={<Pricing />} />
             <Route path="download" element={<Download />} />
             <Route path="blog" element={<BlogIndex />} />
-            <Route path="blog/git-blame-for-ai-agents" element={<BlogGitBlame />} />
-            <Route path="blog/an-inbox-for-your-agents" element={<BlogAgentInbox />} />
-            <Route path="blog/your-agents-forget-your-team-does-not" element={<BlogTeamMemory />} />
-            <Route path="blog/this-post-wrote-itself" element={<BlogTriggers />} />
-            <Route path="blog/a-url-for-everything-your-agent-makes" element={<BlogPublish />} />
-            <Route path="blog/agents-that-talk-to-each-other" element={<BlogAgentsTalk />} />
-            <Route path="blog/the-pull-request-that-knows-its-sessions" element={<BlogPullRequests />} />
-            <Route path="blog/what-your-team-sees" element={<BlogTeamSees />} />
-            <Route path="blog/one-repository-twenty-checkouts" element={<BlogWorktrees />} />
-            <Route path="blog/the-tree-at-the-end-of-every-turn" element={<BlogTurns />} />
-            <Route path="blog/undo-with-a-history" element={<BlogUndo />} />
-            <Route path="blog/claude-code-sessions" element={<BlogClaudeSessions />} />
-            <Route path="blog/claude-code-cursor-codex" element={<BlogAgentsTogether />} />
-            <Route path="blog/agents-in-your-own-chrome" element={<BlogOwnChrome />} />
-            <Route path="blog/the-software-factory" element={<BlogSoftwareFactory />} />
-            <Route path="blog/a-board-on-every-call" element={<BlogBoardOnEveryCall />} />
-            <Route path="blog/claude-code-history-on-day-one" element={<BlogHistoryOnDayOne />} />
-            <Route path="blog/claude-code-from-your-phone" element={<BlogFromYourPhone />} />
-            <Route path="blog/the-chart-in-the-reply" element={<BlogChartReply />} />
-            <Route path="blog/the-questions-your-agents-save-for-you" element={<BlogQuestions />} />
-            <Route path="blog/the-task-your-agent-reports-to" element={<BlogTaskPage />} />
-            <Route path="blog/codecast-in-the-cloud" element={<BlogCloud />} />
-            <Route path="blog/fewer-bigger-jumps" element={<BlogJumps />} />
             <Route path="blog/field-manual" element={<BlogFieldManual />} />
             <Route path="blog/field-manual/:chapter" element={<BlogFieldManualChapter />} />
+            <Route path="blog/:slug" element={<BlogPost />} />
             <Route path="compare" element={<CompareIndex />} />
             <Route path="compare/:slug" element={<Compare />} />
             <Route path="setup/:tool" element={<AgentSetup />} />

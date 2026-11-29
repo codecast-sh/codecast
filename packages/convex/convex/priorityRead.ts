@@ -9,8 +9,6 @@ import { rankSourceOf } from "@codecast/shared/contracts/priorities";
 import { FEATURE, TEAMMATE_SESSIONS, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { activeGroup, positionOf, positionsOf } from "./lib/priorityGroup";
 import { passTiming } from "./priorityPassSweep";
-import { isSessionOwner } from "./sessionOwners";
-import { mayBeTeamOwned } from "./lib/viewerTriage";
 import { rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
 import { isSettleVerdictCurrent } from "@codecast/shared/contracts";
 import { attributePlans, isClosedSession, isWorkflowSession, orderSessions, type PlanFacts } from "@codecast/shared/contracts/priorityDerive";
@@ -54,8 +52,6 @@ const SHOW_SESSIONS = 200;
 const LINK_MAPPED_READ = 10;
 const LINK_TASK_SESSIONS = 2;
 const LINK_STEP_SESSIONS = 6;
-/** The most of the viewer's co-owned sessions a list reads in one go to tell which linked sessions are theirs. */
-const VIEWER_OWNED_READ = 500;
 /** A linked session's last activity, to the 10 minutes: a heartbeat or a streamed message re-runs the list but leaves its answer as it was. */
 const LINK_ACTIVE_ROUND_MS = 10 * 60_000;
 /** The most of today's unassigned sessions a history names. */
@@ -259,18 +255,6 @@ function linkReads(ctx: Ctx, r: Reader): LinkReads {
     };
   };
   const listed = byConv((c) => r.listed(c));
-  // The sessions the viewer co-owns, in one read when they are few, so a teammate's sessions cost no read each; past VIEWER_OWNED_READ, one read per session.
-  let owned: Promise<Set<string> | null> | undefined;
-  const ownedIds = () => (owned ??= ctx.db.query("session_owners").withIndex("by_user", (q: any) => q.eq("user_id", r.viewer)).take(VIEWER_OWNED_READ + 1)
-    .then((rows: Doc<"session_owners">[]) => (rows.length > VIEWER_OWNED_READ ? null : new Set(rows.map((o) => String(o.conversation_id))))));
-  const mine = byConv(async (c) => {
-    const viewer = String(r.viewer);
-    if (String(c.user_id) === viewer || String(c.owner_user_id ?? "") === viewer) return true;
-    const ids = await ownedIds();
-    if (ids?.has(String(c._id))) return true;
-    // A team's share is a row of the team's (sessionOwnerRow): only a session a team may own needs that read.
-    return (!ids || mayBeTeamOwned(c)) && isSessionOwner(ctx, c._id, r.viewer, c);
-  });
   const convs = memo(async (ref): Promise<Doc<"conversations"> | null> => {
     const id = ctx.db.normalizeId("conversations", ref);
     return id ? await ctx.db.get(id) : await ctx.db.query("conversations").withIndex("by_short_id", (q: any) => q.eq("short_id", ref)).first();
@@ -290,7 +274,7 @@ function linkReads(ctx: Ctx, r: Reader): LinkReads {
       return { ...planFactsOf(plan), current: plan.current_session_id ? String(plan.current_session_id) : null };
     }),
     listed,
-    mine,
+    mine: r.owns,
     // Corrections are their owner's alone: no one else learns one is waiting.
     pending: async (p) => {
       if (!isOwner(r.viewer, p)) return new Set();

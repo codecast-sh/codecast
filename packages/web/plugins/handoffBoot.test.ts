@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { OutputBundle, OutputChunk } from "rollup";
+import type { Rolldown } from "vite";
 import { bootChunkUrls, preBootCall } from "./handoffBoot";
+
+type OutputBundle = Rolldown.OutputBundle;
+type OutputChunk = Rolldown.OutputChunk;
 
 const chunk = (fileName: string, props: Partial<OutputChunk> & { css?: string[] } = {}): OutputChunk => {
   const { css = [], ...rest } = props;
@@ -67,6 +70,24 @@ describe("boot preloads", () => {
     expect(flows?.urls).toEqual(["/flows.js", "/editor.js"]);
     expect(flows?.css).toEqual(["/assets/flows.css"]);
     expect(new RegExp(flows!.path, flows!.flags).test("/inbox")).toBe(false);
+  });
+
+  test("finds boot and the early routes when their imports sit in a chunk the entry loads statically", () => {
+    // Rolldown gives src/earlyRoutes.ts, which the entry shares with boot, a
+    // chunk of its own; the routes' dynamic imports then hang off that chunk.
+    const entry = chunk("main.js", { isEntry: true, imports: ["earlyRoutes.js"], dynamicImports: ["boot.js"] });
+    const bundle: OutputBundle = {
+      "main.js": entry,
+      "earlyRoutes.js": chunk("earlyRoutes.js", { dynamicImports: ["flows.js"] }),
+      "boot.js": chunk("boot.js", { modules: mod("/web/src/boot.tsx"), imports: ["earlyRoutes.js", "vendor.js"] }),
+      "flows.js": chunk("flows.js", { modules: mod("/web/app/flows/page.tsx"), imports: ["vendor.js", "editor.js"] }),
+      "vendor.js": chunk("vendor.js"),
+      "editor.js": chunk("editor.js"),
+    };
+    const preload = bootChunkUrls(bundle, entry, "/");
+    expect(preload.app).toEqual(["/boot.js", "/earlyRoutes.js", "/vendor.js"]);
+    const flows = preload.routes.find((r) => new RegExp(r.path, r.flags).test("/flows"));
+    expect(flows?.urls).toEqual(["/flows.js", "/editor.js"]);
   });
 
   test("the inline call is valid script that preloads the route only on its path", () => {
