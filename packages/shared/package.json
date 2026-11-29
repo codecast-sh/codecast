@@ -65,6 +65,7 @@
     "./contracts/lineChat": "./contracts/lineChat.ts",
     "./contracts/shipPlan": "./contracts/shipPlan.ts",
     "./contracts/assistant": "./contracts/assistant.ts",
+    "./contracts/authorityEvents": "./contracts/authorityEvents.ts",
     "./contracts/modelOptions": "./contracts/modelOptions.ts",
     "./contracts/ingest": "./contracts/ingest.ts",
     "./contracts/metricMonitor": "./contracts/metricMonitor.ts",

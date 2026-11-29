@@ -23,6 +23,8 @@ import { enqueuePush, readMissedSince } from "./pushRouter";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
+import { recordAuthorityEvent } from "./lib/authorityEvents";
+import { doorOf, sharedOwnersReads, withOwnersAudit } from "./lib/ownersAudit";
 import { canAccessConversation, canAccessDoc, canAccessPlan, canAccessTask } from "./lib/access";
 import { checkConversationAccess, teamReadLevel } from "./privacy";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -1161,12 +1163,17 @@ export async function performReleaseDeadParentChildren(
   let released = 0;
   let rechecked = 0;
   const now = Date.now();
+  const shared = sharedOwnersReads(ctx);
   for (const child of page.page) {
     if (child.inbox_killed_at || child.status !== "active" || !(await ownersModelOnMemo(ctx, child))) continue;
     const waiting = standingWait(child);
     if (!waiting && !(await processAlive(ctx, child, now))) continue;
     if (child.parent_released_at == null) {
-      await ctx.db.patch(child._id, { parent_released_at: args.released_at });
+      // Its parent no longer owns it: an owners change no person made, so its
+      // runner is the actor and `parent_ended` says why (lib/ownersAudit).
+      await withOwnersAudit(ctx, child, { user_id: child.user_id }, "parent_ended", () => ctx.db.patch(child._id, { parent_released_at: args.released_at }), {
+        rowsUnchanged: true, ownersModel: true, read: shared.read,
+      });
       released++;
     }
     if (waiting) {
@@ -1220,7 +1227,7 @@ export const releaseDeadParentChildren = internalMutation({
 // agent owns it: without one its waits already reach its people.
 // Only the agent owner itself (the owning session, or the role's own standing
 // session, named by from_session) or a person who owns the session may.
-export async function performPassWaitUp(ctx: any, userId: Id<"users">, session: string, fromSession?: string): Promise<{ short_id: string }> {
+export async function performPassWaitUp(ctx: any, userId: Id<"users">, session: string, fromSession?: string, opts: { tokenId?: Id<"api_tokens"> } = {}): Promise<{ short_id: string }> {
   const readable = async (c: any) => (await checkConversationAccess(ctx, userId, c)) !== "denied";
   const conv = await findConversationByAnyRefWhere(ctx, session, readable);
   if (!conv) throw new Error(`No session found for "${session}"`);
@@ -1235,7 +1242,19 @@ export async function performPassWaitUp(ctx: any, userId: Id<"users">, session: 
     ? String(sender._id) === model.agent.id
     : String(sender.standing_role_id ?? "") === model.agent.id);
   if (!isAgent && !personOwner) throw new Error("Only its agent owner, from its own session, or a person who owns it can pass its wait up");
-  if (!model.reachedPeople) await escalateWait(ctx, conv);
+  if (!model.reachedPeople) {
+    await escalateWait(ctx, conv);
+    // Who answers the session changed hands: an authority event, as an
+    // owners change is (lib/ownersAudit).
+    await recordAuthorityEvent(ctx, {
+      kind: "session_wait_passed_up",
+      actor_user_id: userId,
+      ...(sender ? { actor_conversation_id: sender._id } : {}),
+      ...(opts.tokenId ? { actor_token_id: opts.tokenId } : {}),
+      conversation: conv,
+      detail: { before: { answered_by: { kind: model.agent.kind, id: String(model.agent.id) } }, after: { answered_by: "people" }, via: `${doorOf(opts.tokenId)}:pass_up` },
+    });
+  }
   await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
   return { short_id: conv.short_id ?? String(conv._id).slice(0, 7) };
 }
@@ -1243,9 +1262,10 @@ export async function performPassWaitUp(ctx: any, userId: Id<"users">, session: 
 export const passWaitUp = mutation({
   args: { session: v.string(), from_session: v.optional(v.string()), api_token: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const userId = args.api_token ? (await verifyApiToken(ctx, args.api_token, false))?.userId : await getAuthUserId(ctx);
+    const token = args.api_token ? await verifyApiToken(ctx, args.api_token, false) : null;
+    const userId = args.api_token ? token?.userId : await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    return performPassWaitUp(ctx, userId as Id<"users">, args.session, args.from_session);
+    return performPassWaitUp(ctx, userId as Id<"users">, args.session, args.from_session, { tokenId: token?.tokenId as Id<"api_tokens"> | undefined });
   },
 });
 

@@ -87,7 +87,7 @@ export async function releaseFolderHeld(ctx: { db: any; scheduler?: any }, args:
       await withOrgChange(ctx, role.host_user_id, { kind: "scope", subject: roleSubject(role), door: "cli", gesture: "command" }, async () => {
         for (const c of slice) {
           const starter = c.owner_user_id ?? c.user_id;
-          await performReparentSession(ctx, starter, { session_id: String(c._id), target: { kind: "user", user_id: starter, mode: "add" }, note: `Folders decide nothing now: this session was under @${role.handle} only because of the folder it runs in.` });
+          await performReparentSession(ctx, starter, { session_id: String(c._id), target: { kind: "user", user_id: starter, mode: "add" }, via: "migration:folderHeld", note: `Folders decide nothing now: this session was under @${role.handle} only because of the folder it runs in.` });
           released++;
         }
       });

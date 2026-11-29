@@ -14,6 +14,7 @@ import { setTaskStatus } from "./orgInit";
 import { outsideKeptArea, scopeIds } from "./lib/orgScope";
 import { cliDocWriter, writeDocBody } from "./lib/docBody";
 import { noteOrgChange, openOrgBatch, openBatchId, sessionParent, withOrgChange, type OrgWrite } from "./lib/orgChangeLog";
+import { withOwnersAudit } from "./lib/ownersAudit";
 import { canonical, dependentBatches, invertRow, type OrgLogEntry, type OrgLogRow, type OrgUndoPreview } from "@codecast/shared/contracts/orgChange";
 
 type Ctx = { db: any; auth?: any };
@@ -307,7 +308,16 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
   return { original, target, preview, steps };
 }
 
+// A session's owners an undo puts back are one audited change (lib/ownersAudit),
+// whichever of the writes below makes it.
 async function restoreWrite(ctx: Ctx, userId: Id<"users">, w: OrgWrite) {
+  if (w.table !== "conversations") return restoreWriteCore(ctx, userId, w);
+  const current = await ctx.db.get(w.id);
+  if (!current) return restoreWriteCore(ctx, userId, w);
+  return withOwnersAudit(ctx, current, { user_id: userId }, "org_undo", () => restoreWriteCore(ctx, userId, w));
+}
+
+async function restoreWriteCore(ctx: Ctx, userId: Id<"users">, w: OrgWrite) {
   const current = await ctx.db.get(w.id);
   // A row logged before a role's charter moved to its doc (lib/roleCharter) may name the old field: it is never written back.
   const { owner_user_ids: owners, owner_rows: ownerRows, ...patch } = patchOf(w.before);
@@ -323,7 +333,7 @@ async function restoreWrite(ctx: Ctx, userId: Id<"users">, w: OrgWrite) {
   }
   if (w.table === "conversations" && "org_role_id" in patch) {
     const owners = (await sessionParent(ctx, current)).owner_user_ids;
-    await performReparentSession(ctx, userId, { session_id: w.id, target: patch.org_role_id ? { kind: "role", role_id: patch.org_role_id } : { kind: "user", owners: (await sessionParent(ctx, current)).owner_user_ids.length ? (await sessionParent(ctx, current)).owner_user_ids : [String(current.owner_user_id ?? current.user_id)] } });
+    await performReparentSession(ctx, userId, { session_id: w.id, via: "org_undo", target: patch.org_role_id ? { kind: "role", role_id: patch.org_role_id } : { kind: "user", owners: (await sessionParent(ctx, current)).owner_user_ids.length ? (await sessionParent(ctx, current)).owner_user_ids : [String(current.owner_user_id ?? current.user_id)] } });
     if (!owners.length) {
       for (const id of (await sessionParent(ctx, current)).owner_user_ids) await removeSessionOwnerRow(ctx, current._id, id as Id<"users">);
       await syncPrimaryOwnerCache(ctx, current._id);
@@ -372,15 +382,18 @@ export async function performUndo(ctx: Ctx, userId: Id<"users">, args: { batch: 
   if (!plan.steps.length) throw new Error("Nothing can be restored: the records changed after this entry");
   openOrgBatch(ctx, { door: "history", gesture: redo ? "redo" : "undo", undoes: plan.target._id });
   for (const step of plan.steps) {
-    await withOrgChange(ctx, userId, { kind: step.inverse.kind, subject: step.row.subject, undoes: step.row._id as Id<"org_changes"> }, async () => {
+    // A session's step is one owners change, however many writes put it back.
+    const subjectRow = step.row.subject?.type === "session" ? await ctx.db.get(step.row.subject.id) : null;
+    const audited = <T>(run: () => Promise<T>): Promise<T> => (subjectRow ? withOwnersAudit(ctx, subjectRow, { user_id: userId }, "org_undo", run) : run());
+    await withOrgChange(ctx, userId, { kind: step.inverse.kind, subject: step.row.subject, undoes: step.row._id as Id<"org_changes"> }, () => audited(async () => {
       for (const w of [...step.writes].reverse()) await restoreWrite(ctx, userId, w);
       if (step.parent) {
         const c = await ctx.db.get(step.row.subject.id);
-        await performReparentSession(ctx, userId, { session_id: c._id, target: { kind: "user", owners: step.parent.owner_user_ids, mode: "set" } });
-        if (step.parent.org_role_id) await performReparentSession(ctx, userId, { session_id: c._id, target: { kind: "role", role_id: step.parent.org_role_id } });
+        await performReparentSession(ctx, userId, { session_id: c._id, via: "org_undo", target: { kind: "user", owners: step.parent.owner_user_ids, mode: "set" } });
+        if (step.parent.org_role_id) await performReparentSession(ctx, userId, { session_id: c._id, via: "org_undo", target: { kind: "role", role_id: step.parent.org_role_id } });
       }
       await noteOrgChange(ctx, userId, { workspace: step.row.workspace, team_id: plan.target.team_id }, { kind: step.inverse.kind, subject: step.inverse.subject, before: step.inverse.before, after: step.inverse.after, effects: step.inverse.effects, labels: step.inverse.labels });
-    });
+    }));
   }
   const batch = openBatchId(ctx)!;
   for (const id of new Set(plan.steps.map((s) => s.row.batch))) await ctx.db.patch(id, { undone_by: { batch, user_id: userId, at: Date.now() } });

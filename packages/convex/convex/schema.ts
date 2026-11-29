@@ -6102,18 +6102,24 @@ export default defineSchema({
       v.literal("team_read_key_minted"),
       v.literal("team_read_key_revoked"),
       v.literal("team_read_key_used"),
+      v.literal("session_owners_changed"),
+      v.literal("session_wait_passed_up"),
     ),
     // One of the two: the person who acted, or the team read key that was used.
     actor_user_id: v.optional(v.id("users")),
     actor_key_id: v.optional(v.id("team_read_keys")),
     actor_conversation_id: v.optional(v.id("conversations")),
+    // The API token the person acted through (the CLI, a script), when not a
+    // signed-in app window.
+    actor_token_id: v.optional(v.id("api_tokens")),
     conversation_id: v.optional(v.id("conversations")),
     team_id: v.optional(v.id("teams")),
     target_user_id: v.optional(v.id("users")),
     role_id: v.optional(v.string()),
     share_table: v.optional(v.string()),
     share_token_hash: v.optional(v.string()),
-    detail: v.object({ before: v.optional(v.any()), after: v.optional(v.any()) }),
+    // `via`: the door the change came through (`cli:own`, `app:reparent`, `binding`).
+    detail: v.object({ before: v.optional(v.any()), after: v.optional(v.any()), via: v.optional(v.string()) }),
     workspace: v.string(),
     created_at: v.number(),
   })

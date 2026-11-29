@@ -2,12 +2,15 @@
 // reads the events they caused, the events filed in a workspace they hold
 // (their own, and every team they belong to: a team's membership, role and
 // proposal events carry `team:<id>`), and, when asking about one session, the
-// events on a conversation they can access.
+// events on a conversation they can access. Each row comes back with the
+// names of the people, sessions, roles, teams and token it mentions.
 import { v } from "convex/values";
 import { query } from "./functions";
 import { getUserOrToken } from "./lib/auth";
-import { heldKeysFor, requireAccessibleConversation, resolveSessionConversation } from "./lib/access";
+import { canAccessConversation, heldKeysFor } from "./lib/access";
 import { AUTHORITY_EVENT_KINDS } from "./lib/authorityEvents";
+import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { personName } from "./lib/sessionTell";
 
 const kindValidator = v.union(...AUTHORITY_EVENT_KINDS.map((k) => v.literal(k)));
 
@@ -48,10 +51,10 @@ export const list = query({
 
     let rows: any[];
     if (args.session) {
-      const direct = ctx.db.normalizeId("conversations", args.session);
-      const conv = direct
-        ? await requireAccessibleConversation(ctx, userId, direct)
-        : await resolveSessionConversation(ctx, userId, args.session);
+      // Any ref a person holds: a short id (`cast audit --session jx7c6zk`),
+      // a session id, a conversation id. A short id two conversations share
+      // resolves to the one the reader can open.
+      const conv = await findConversationByAnyRefWhere(ctx, args.session, (c) => canAccessConversation(ctx, userId, c));
       if (!conv) throw new Error("Session not found");
       rows = await take("by_conversation_created", "conversation_id", conv._id);
     } else {
@@ -63,9 +66,44 @@ export const list = query({
       const seen = new Set<string>();
       rows = sets.flat().filter((r) => !seen.has(String(r._id)) && seen.add(String(r._id)));
     }
-    return rows
+    const out = rows
       .filter((r) => !args.kind || r.kind === args.kind)
       .sort((a, b) => b.created_at - a.created_at)
       .slice(0, limit);
+    const labels = await labelsFor(ctx, out);
+    return out.map((r) => ({ ...r, labels: Object.fromEntries(idsOf(r).filter((id) => labels.has(id)).map((id) => [id, labels.get(id)!])) }));
   },
 });
+
+// The ids a row names: who acted and through what, what it was about, and
+// the owners an owners change moved between.
+function idsOf(r: any): string[] {
+  const ids = [r.actor_user_id, r.actor_conversation_id, r.actor_token_id, r.conversation_id, r.target_user_id, r.role_id, r.team_id];
+  if (r.kind === "session_owners_changed") {
+    for (const s of [r.detail?.before, r.detail?.after]) {
+      if (!s || typeof s !== "object") continue;
+      ids.push(...(Array.isArray(s.people) ? s.people : []), s.implicit, s.team, s.role, s.parent);
+    }
+  }
+  if (r.kind === "session_wait_passed_up") ids.push(r.detail?.before?.answered_by?.id);
+  return [...new Set(ids.filter((id): id is string => typeof id === "string" && id.length > 0).map(String))];
+}
+
+// A name for each id, read once: a person's display name, a session's short
+// id (never its title, which the reader may not be able to open), a role's
+// @handle, a team's name, a token's own name (the machine it was minted on).
+async function labelsFor(ctx: any, rows: any[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const id of new Set(rows.flatMap(idsOf))) {
+    const table = (["users", "conversations", "org_roles", "teams", "api_tokens"] as const).find((t) => ctx.db.normalizeId(t, id));
+    if (!table) continue;
+    const doc: any = await ctx.db.get(id);
+    if (!doc) continue;
+    const label = table === "users" ? personName(doc)
+      : table === "conversations" ? doc.short_id ?? String(doc._id).slice(0, 7)
+      : table === "org_roles" ? `@${doc.handle}`
+      : doc.name;
+    if (label) out.set(id, String(label));
+  }
+  return out;
+}

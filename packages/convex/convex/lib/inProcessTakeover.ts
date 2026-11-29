@@ -13,6 +13,7 @@ import { wakeCost, wakeFieldsOf } from "../wakeCost";
 import { ownersModelOn, sessionOwnerFactsOf } from "../sessionOwners";
 import { writeOwnersChange } from "./ownersChange";
 import { personName } from "./sessionTell";
+import { withOwnersAudit } from "./ownersAudit";
 
 const shortIdOf = (c: any): string => c.short_id ?? String(c._id).slice(0, 7);
 
@@ -73,23 +74,27 @@ export async function tellParentOfTakeover(ctx: { db: any }, senderId: Id<"users
  * when the sender takes it. Off the model the release is the stamp. A later
  * message finds the parent released and changes nothing.
  */
-export async function takeOverInProcessChild(ctx: { db: any }, senderId: Id<"users">, conversation: any, opts: { person: boolean }): Promise<void> {
+export async function takeOverInProcessChild(ctx: { db: any }, senderId: Id<"users">, conversation: any, opts: { person: boolean; fromConversationId?: Id<"conversations">; tokenId?: Id<"api_tokens"> }): Promise<void> {
   if (!runsInParentProcess(conversation)) return;
   const row = await ctx.db.get(conversation._id);
   if (!row?.parent_conversation_id || row.parent_released_at != null) return;
   // Who took it over, when a person did: named in the parent's line.
   let taker: Id<"users"> | null = opts.person ? senderId : null;
-  if (await ownersModelOn(ctx, row)) {
-    const facts = await sessionOwnerFactsOf(ctx, row);
-    const at = { actor: String(senderId), now: Date.now() };
-    const release: OwnersChange = { releaseParent: true };
-    const takeOver = opts.person && mayEditOwners(facts, String(senderId));
-    if (!takeOver) taker = null;
-    const change = takeOver || ownersLeftRefusal(facts, release, at) ? { takeOver: true } : release;
-    await writeOwnersChange(ctx, senderId, row, change, { checkEdit: takeOver, hold: "filed" });
-  } else {
-    await ctx.db.patch(row._id, { parent_released_at: Date.now() });
-  }
+  // The release (or take-over) is an owners change: one audited row.
+  const actor = { user_id: senderId, ...(opts.fromConversationId ? { conversation_id: opts.fromConversationId } : {}), ...(opts.tokenId ? { token_id: opts.tokenId } : {}) };
+  await withOwnersAudit(ctx, row, actor, "message", async () => {
+    if (await ownersModelOn(ctx, row)) {
+      const facts = await sessionOwnerFactsOf(ctx, row);
+      const at = { actor: String(senderId), now: Date.now() };
+      const release: OwnersChange = { releaseParent: true };
+      const takeOver = opts.person && mayEditOwners(facts, String(senderId));
+      if (!takeOver) taker = null;
+      const change = takeOver || ownersLeftRefusal(facts, release, at) ? { takeOver: true } : release;
+      await writeOwnersChange(ctx, senderId, row, change, { checkEdit: takeOver, hold: "filed" });
+    } else {
+      await ctx.db.patch(row._id, { parent_released_at: Date.now() });
+    }
+  });
   await tellParentOfTakeover(ctx, senderId, row, taker ? { took: taker } : null);
 }
 

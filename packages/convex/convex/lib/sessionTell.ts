@@ -74,15 +74,17 @@ export async function tellSession(
   batch?: { actor: any; sender: any | null },
   // `keepsWait`: the line leaves the session's pinned wait standing. A line
   // from a person otherwise answers it (enqueuePendingMessage), and a move
-  // that hands the wait to a new owner must not.
-  opts: { keepsWait?: boolean } = {},
+  // that hands the wait to a new owner must not. `name` signs the line in
+  // place of the acting person's (Codecast, for a move no person made);
+  // `intent: "inform"` marks a line that asks nothing of the agent.
+  opts: { keepsWait?: boolean; name?: string; intent?: "inform" } = {},
 ): Promise<"told" | "deferred"> {
   const actor = batch ? batch.actor : await ctx.db.get(authUserId);
   const fromRef = fromSession?.trim();
   const sender = batch ? batch.sender : fromRef ? await findOwnableConversation(ctx, authUserId, fromRef) : null;
   const fromShortId = sender ? (sender.short_id ?? sender._id.toString().slice(0, 7)) : "unknown";
   return sayIntoSession(ctx, authUserId, conversation, {
-    content: formatSessionMessage(fromShortId, body, { name: personName(actor) }),
+    content: formatSessionMessage(fromShortId, body, { name: opts.name ?? personName(actor), ...(opts.intent ? { intent: opts.intent } : {}) }),
     client_id: `reparent:${conversation._id}:${moveKey}:${Date.now()}`,
     sender,
     human: !sender && !opts.keepsWait,

@@ -1,6 +1,7 @@
 // One page of ownerMigrations:backfillRoleStarted (the comment there says what
 // it stamps and why): one role's sessions, judged by the shared actsForRole.
 import { actsForRole } from "@codecast/shared/contracts/sessionOwners";
+import { sharedOwnersReads, withOwnersAudit } from "./ownersAudit";
 
 // Whether a session is a role's start, judged by who started it, never by its
 // hold: the session that spawned it (`spawned_by_conversation_id`, or for a
@@ -73,11 +74,17 @@ export async function releaseBindingHoldsPage(
   const page = await ctx.db.query("conversations").withIndex("by_org_role", (q: any) => q.eq("org_role_id", role._id))
     .paginate({ cursor: args.cursor ?? null, numItems: args.numItems ?? 100 });
   const sessions: string[] = [];
+  const shared = sharedOwnersReads(ctx);
   for (const c of page.page as any[]) {
     if (c.org_role_hold !== "bound" || c.role_started || c.standing_role_id || c.anchor_id) continue;
     if (c.status !== "active" || c.inbox_killed_at) continue;
     sessions.push(c.short_id ?? String(c._id).slice(0, 7));
-    if (!dryRun) await ctx.db.patch(c._id, { org_role_id: undefined, org_role_hold: undefined });
+    // The role coming off is an owners change no person made (lib/ownersAudit).
+    if (!dryRun) {
+      await withOwnersAudit(ctx, c, { user_id: c.user_id }, "migration:releaseBindingHolds", () => ctx.db.patch(c._id, { org_role_id: undefined, org_role_hold: undefined }), {
+        rowsUnchanged: true, read: shared.read, ownersModel: await shared.ownersModel(c),
+      });
+    }
   }
   const next = !page.isDone
     ? { roleIndex, cursor: page.continueCursor as string }

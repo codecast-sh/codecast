@@ -16,6 +16,7 @@ import { flagPriorityRewrite } from "./prioritySessionCount";
 import { roleDropForVisibility } from "./sessionTell";
 import { recomputeWorkspaceForConversation } from "./access";
 import { recordAuthorityEvent } from "./authorityEvents";
+import { withOwnersAudit } from "./ownersAudit";
 import { invalidateForConversation } from "./changesDirty";
 import { restampDecisionTeams } from "./decisionTeam";
 import { rerouteEscalatedWait } from "./inboxOwners";
@@ -62,7 +63,11 @@ export async function patchConversationVisibility(
     if (Object.keys(updates).length === 0) return 0;
   }
   const drop = await roleDropForVisibility(ctx, { ...conversation, ...updates });
-  await ctx.db.patch(conversation._id, drop ? { ...updates, ...drop.patch } : updates);
+  const write = () => ctx.db.patch(conversation._id, drop ? { ...updates, ...drop.patch } : updates);
+  // The role coming off with the team's sight of it is an owners change.
+  const row = drop ? await ctx.db.get(conversation._id) : null;
+  if (row) await withOwnersAudit(ctx, row, { user_id: actor }, "visibility", write);
+  else await write();
   if (drop) await drop.tell();
   await flagPriorityRewrite(ctx, conversation as { priority_id?: Id<"priorities"> });
   const after = { ...conversation, ...updates };

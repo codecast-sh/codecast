@@ -49,7 +49,7 @@ export async function applyFileSession(ctx: Ctx, userId: Id<"users">, boundary: 
     const role = (await rolesInBoundary(ctx, boundary)).find((r) => r.handle === to.handle);
     if (!role) throw new Error(`No live role @${to.handle} in this workspace`);
     if (String(conv.org_role_id ?? "") === String(role._id)) return { status: "applied", note: `${named} already reports to @${role.handle}` };
-    await performReparentSession(ctx as any, userId, { session_id: String(conv._id), target: { kind: "role", role_id: role._id } as any });
+    await performReparentSession(ctx as any, userId, { session_id: String(conv._id), target: { kind: "role", role_id: role._id } as any, via: "org_change" });
     return { status: "applied", note: `${named} now reports to @${role.handle}` };
   }
   rememberOrgRecord(ctx, conv);

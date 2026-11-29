@@ -4,7 +4,7 @@ import { roleRunner } from "./lib/seatPlace";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { Id } from "./_generated/dataModel";
-import { getAuthenticatedUserId } from "./pendingMessages";
+import { getAuthenticatedActor, getAuthenticatedUserId } from "./pendingMessages";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { buildShareUpdate, checkConversationAccess } from "./privacy";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
@@ -36,8 +36,11 @@ import { holdChangeFor, type HoldChange } from "./lib/orgOwnership";
 import { resolveActor } from "./lib/actor";
 import { reroutePendingDecisionsForConversation } from "./sessionDecisions";
 import { movedFields } from "@codecast/shared/contracts/orgChange";
-import { findOwnableConversation, personName, roleMayHoldSession, tellSession } from "./lib/sessionTell";
-import { reportsToKey, reportsToLine, reportsToOf, type ReportsTo } from "./lib/reportsTo";
+import { findOwnableConversation, personName, roleMayHoldSession } from "./lib/sessionTell";
+import { reportsToLine, reportsToOf, tellOwnersMove, type ReportsTo } from "./lib/reportsTo";
+import { beginOwnersAudit, doorArgs, ownersAuditScope } from "./lib/ownersAudit";
+import { prepareReparentBatch, type ReparentBatch } from "./lib/reparentBatch";
+export { prepareReparentBatch, type ReparentBatch };
 import { notPriorityCard } from "./lib/priorityCardAccess";
 import { tellParentIfReleased } from "./lib/inProcessTakeover";
 export { reportsToLine, type ReportsTo, personName, roleMayHoldSession };
@@ -226,63 +229,27 @@ async function unhide(ctx: { db: any }, conversation: any): Promise<void> {
   if (Object.keys(hidden).length > 0) await ctx.db.patch(conversation._id, hidden);
 }
 
-// What many reparents to ONE role resolve once (the takeover moves up to 100
-// sessions in one transaction, and each used to resolve the same role, the
-// same admin check, the same acting person and the same sender again: 16
-// reads a session). `read` memoizes user and role docs, which no reparent
-// writes; conversations are never read through it. `ownersModel` is
-// ownersModelOn read once per team (or runner) for the batch.
-export type ReparentBatch = {
-  role: any;
-  canReshape: boolean;
-  actor: any;
-  sender: any | null;
-  read: (id: any) => Promise<any>;
-  ownersModel: (conversation: any) => Promise<boolean>;
-};
-
-export async function prepareReparentBatch(ctx: { db: any }, authUserId: Id<"users">, roleRef: string, fromSession?: string): Promise<ReparentBatch> {
-  const role = await requireRole(ctx, authUserId, roleRef, "access");
-  const docs = new Map<string, Promise<any>>();
-  const read = (id: any): Promise<any> => {
-    const key = String(id);
-    const cached = docs.get(key);
-    if (cached) return cached;
-    const doc: Promise<any> = ctx.db.get(id);
-    docs.set(key, doc);
-    return doc;
-  };
-  docs.set(String(role._id), Promise.resolve(role));
-  const models = new Map<string, Promise<boolean>>();
-  const modelKey = (c: any) => (c.team_id ? `team:${c.team_id}` : `user:${c.user_id}`);
-  const ownersModel = (c: any) => models.get(modelKey(c)) ?? models.set(modelKey(c), ownersModelOn(ctx, c)).get(modelKey(c))!;
-  const fromRef = fromSession?.trim();
-  return {
-    role,
-    canReshape: await userCanAdminRole(ctx, authUserId, role),
-    actor: await read(authUserId),
-    sender: fromRef ? await findOwnableConversation(ctx, authUserId, fromRef) : null,
-    read,
-    ownersModel,
-  };
-}
+// `via` names the door for the audit row and the line (`cli:own`, `app:reparent`,
+// `binding`; absent, the org log's door), `token_id` the API token the person used.
+export type ReparentSessionArgs = { session_id: string; target: ReparentSessionTarget; note?: string; handoff?: string; from_session?: string } & Door;
+type Door = { via?: string; token_id?: Id<"api_tokens"> };
 
 export async function performReparentSession(
   ctx: { db: any },
   authUserId: Id<"users">,
-  args: { session_id: string; target: ReparentSessionTarget; note?: string; handoff?: string; from_session?: string },
+  args: ReparentSessionArgs,
   // The batch form: the prepared role target, and the session's row as the
   // caller read it in this same transaction. The access rule below is the
   // same one; only the lookups that would answer the same thing are skipped.
   known?: { batch: ReparentBatch; row: any },
 ): Promise<ReparentSessionResult> {
-  return withOrgChange(ctx, authUserId, { kind: "session", door: args.from_session ? "cli" : "chart", gesture: args.from_session ? "command" : "drag" }, () => reparentSessionCore(ctx, authUserId, args, known));
+  return ownersAuditScope(ctx, () => withOrgChange(ctx, authUserId, { kind: "session", door: args.from_session ? "cli" : "chart", gesture: args.from_session ? "command" : "drag" }, () => reparentSessionCore(ctx, authUserId, args, known)));
 }
 
 async function reparentSessionCore(
   ctx: { db: any },
   authUserId: Id<"users">,
-  args: { session_id: string; target: ReparentSessionTarget; note?: string; handoff?: string; from_session?: string },
+  args: ReparentSessionArgs,
   known?: { batch: ReparentBatch; row: any },
 ): Promise<ReparentSessionResult> {
   const note = args.note?.trim() || undefined;
@@ -326,6 +293,14 @@ async function reparentSessionCore(
   const shortId = conversation.short_id ?? conversation._id.toString().slice(0, 7);
   const before = await reportsToOf(ctx, conversation._id, conversation.org_role_id, { read: known?.batch.read, row: conversation, ownersModel });
   const parentBefore = await sessionParent(ctx, conversation);
+  // Who acted, for the audit row and the line: the person, and the session
+  // they acted from when an agent did it.
+  const read = known?.batch.read ?? ((id: any) => ctx.db.get(id));
+  const actorDoc = known ? known.batch.actor : await read(authUserId);
+  const fromRef = args.from_session?.trim();
+  const sender = known ? known.batch.sender : fromRef ? await findOwnableConversation(ctx, authUserId, fromRef) : null;
+  const via = args.via ?? (args.from_session ? "cli" : "chart");
+  const audit = await beginOwnersAudit(ctx, conversation, { ownersModel, read: known?.batch.read, ownerRefs: parentBefore.owner_user_ids });
 
   const added: Id<"users">[] = [];
   const removed: Id<"users">[] = [];
@@ -478,12 +453,14 @@ async function reparentSessionCore(
     throw new Error(teamFeatureOffMessage("session_owners"));
   }
 
+  // A role move writes only the row's role pointer, and off the owners model
+  // no owner row: what it ended as is known without reading (a takeover
+  // moves a hundred sessions in one transaction).
+  const roleOnly = args.target.kind === "role";
+  const actor = { user_id: authUserId, ...(sender ? { conversation_id: sender._id } : {}), ...(args.token_id ? { token_id: args.token_id } : {}) };
+  const { after: ownersAfter } = await audit.end(actor, via, roleOnly ? { row: { ...conversation, org_role_id: roleId }, ...(ownersModel ? {} : { ownerRefs: parentBefore.owner_user_ids }) } : {});
   const after = await reportsToOf(ctx, conversation._id, roleId, { read: known?.batch.read, ownersModel });
-  const told: { sessions: number; roles: number; deferred?: number } = { sessions: 0, roles: 0 };
-  if (after && reportsToKey(after) !== reportsToKey(before)) {
-    const how = await tellSession(ctx, authUserId, conversation, reportsToLine(after, { note, handoff }), args.from_session, reportsToKey(after), known?.batch, { keepsWait: adopted });
-    if (how === "deferred") told.deferred = 1; else told.sessions = 1;
-  }
+  const told = await tellOwnersMove(ctx, authUserId, conversation, { before, after, ownersBefore: audit.before, ownersAfter, via, actor: actorDoc, sender, read, note, handoff, fromSession: args.from_session, keepsWait: adopted });
   // Open questions follow the new owners. Without this, asked_user_ids and
   // decision_inbox stay on the runner / role parent and the card never leaves
   // their question stack.
@@ -491,7 +468,9 @@ async function reparentSessionCore(
   // The org log (org-staffing.md S21): where the session was and where it is
   // now. Inside a takeover this folds into the row of the change that caused
   // it; on its own (the chart, the ownership menu) it is a row.
-  const parentAfter = targetRole ? { ...parentBefore, org_role_id: String(targetRole._id) } : await sessionParent(ctx, { _id: conversation._id, org_role_id: roleId });
+  // The audit already read the owner rows as they ended (sessionParent's shape).
+  const parentAfter = targetRole ? { ...parentBefore, org_role_id: String(targetRole._id) }
+    : { owner_user_ids: [...ownersAfter.people, ...(ownersAfter.team ? [`team:${ownersAfter.team}`] : [])], ...(roleId ? { org_role_id: String(roleId) } : {}) };
   await noteOrgChange(ctx, authUserId, targetRole ? whereOfRole(targetRole) : whereOfSession(conversation), {
     kind: "session",
     subject: sessionSubject(conversation),
@@ -596,6 +575,7 @@ async function rehomeSessions(
       target: { kind: "role", role_id: role._id.toString(), hold: opts.by_rule ? "bound" : "filed" },
       note: opts.note,
       from_session: opts.from_session,
+      via: "role_takeover",
     }, { batch: batch!, row: c });
     result.told.sessions += moved.told.sessions;
     result.told.deferred += moved.told.deferred ?? 0;
@@ -623,9 +603,9 @@ async function rehomeSessions(
 export async function performSetSessionOwners(
   ctx: { db: any },
   authUserId: Id<"users">,
-  args: { session_id: string; owners: string[]; note?: string; from_session?: string },
+  args: { session_id: string; owners: string[]; note?: string; from_session?: string } & Door,
 ): Promise<ReparentSessionResult> {
-  return performReparentSession(ctx, authUserId, { session_id: args.session_id, target: { kind: "user", owners: args.owners, mode: "set" }, handoff: args.note, from_session: args.from_session });
+  return performReparentSession(ctx, authUserId, { session_id: args.session_id, target: { kind: "user", owners: args.owners, mode: "set" }, handoff: args.note, from_session: args.from_session, via: args.via, token_id: args.token_id });
 }
 
 // Add ONE owner without disturbing the others (`cast own`). An `@role` makes
@@ -633,12 +613,12 @@ export async function performSetSessionOwners(
 export async function performAddSessionOwner(
   ctx: { db: any },
   authUserId: Id<"users">,
-  args: { session_id: string; owner: string; note?: string; from_session?: string },
+  args: { session_id: string; owner: string; note?: string; from_session?: string } & Door,
 ): Promise<ReparentSessionResult> {
   const target: ReparentSessionTarget = args.owner.trim().startsWith("@")
     ? { kind: "owners", role: args.owner.trim() }
     : { kind: "user", owners: [args.owner], mode: "add" };
-  return performReparentSession(ctx, authUserId, { session_id: args.session_id, target, handoff: args.note, from_session: args.from_session });
+  return performReparentSession(ctx, authUserId, { session_id: args.session_id, target, handoff: args.note, from_session: args.from_session, via: args.via, token_id: args.token_id });
 }
 
 // Remove ONE owner, leaving the rest (`cast disown`; defaults to self). Under
@@ -649,7 +629,7 @@ export const PARENT_OWNER_REF = "parent";
 export async function performRemoveSessionOwner(
   ctx: { db: any },
   authUserId: Id<"users">,
-  args: { session_id: string; owner: string; from_session?: string },
+  args: { session_id: string; owner: string; from_session?: string } & Door,
 ): Promise<ReparentSessionResult> {
   const ref = args.owner.trim();
   let target: ReparentSessionTarget = { kind: "user", owners: [args.owner], mode: "remove" };
@@ -666,7 +646,7 @@ export async function performRemoveSessionOwner(
       target = { kind: "owners", release_parent: true };
     }
   }
-  return performReparentSession(ctx, authUserId, { session_id: args.session_id, target, from_session: args.from_session });
+  return performReparentSession(ctx, authUserId, { session_id: args.session_id, target, from_session: args.from_session, via: args.via, token_id: args.token_id });
 }
 
 // The owners Save, `cast own --take-over` and Take it over under the
@@ -676,10 +656,10 @@ export async function performRemoveSessionOwner(
 export async function performApplyOwnersChange(
   ctx: { db: any },
   authUserId: Id<"users">,
-  args: { session_id: string; add?: string[]; remove?: string[]; restore?: OwnerRowSnapshot[]; role?: string | null; release_parent?: boolean; restore_parent?: boolean; take_over?: boolean; adopt_parent?: string; detach_parent?: boolean; note?: string; from_session?: string },
+  args: { session_id: string; add?: string[]; remove?: string[]; restore?: OwnerRowSnapshot[]; role?: string | null; release_parent?: boolean; restore_parent?: boolean; take_over?: boolean; adopt_parent?: string; detach_parent?: boolean; note?: string; from_session?: string } & Door,
 ): Promise<ReparentSessionResult> {
-  const { session_id, note, from_session, ...change } = args;
-  return performReparentSession(ctx, authUserId, { session_id, target: { kind: "owners", ...change }, handoff: note, from_session });
+  const { session_id, note, from_session, via, token_id, ...change } = args;
+  return performReparentSession(ctx, authUserId, { session_id, target: { kind: "owners", ...change }, handoff: note, from_session, via, token_id });
 }
 
 // Back-compat single-owner form: `owner` REPLACES the whole set; null disowns
@@ -687,12 +667,13 @@ export async function performApplyOwnersChange(
 export async function performSetSessionOwner(
   ctx: { db: any },
   authUserId: Id<"users">,
-  args: { session_id: string; owner: string | null }
+  args: { session_id: string; owner: string | null } & Door
 ): Promise<{ ok: true; short_id: string; owner: OwnerInfo | null }> {
   const ownerRef = args.owner?.trim() ?? null;
   const result = await performSetSessionOwners(ctx, authUserId, {
     session_id: args.session_id,
     owners: ownerRef ? [ownerRef] : [],
+    via: args.via, token_id: args.token_id,
   });
   return { ok: true, short_id: result.short_id, owner: result.owners[0] ?? null };
 }
@@ -702,10 +683,11 @@ export async function performSetSessionOwner(
 // the piece that turns a silent reassignment into an actual handoff. Claiming a
 // session for yourself never notifies you (notifySessionAssigned skips the actor).
 
-async function requireAuth(ctx: any, apiToken?: string): Promise<Id<"users">> {
-  const authUserId = await getAuthenticatedUserId(ctx, apiToken);
-  if (!authUserId) throw new Error("Authentication failed: invalid token or session");
-  return authUserId;
+// The caller and the API token they came through (none from an app window).
+async function requireActor(ctx: any, apiToken?: string): Promise<{ userId: Id<"users">; tokenId?: Id<"api_tokens"> }> {
+  const actor = await getAuthenticatedActor(ctx, apiToken);
+  if (!actor) throw new Error("Authentication failed: invalid token or session");
+  return actor;
 }
 
 // Any session ref: short_id (jx…), Claude session UUID, or conversation _id.
@@ -721,11 +703,12 @@ export const setSessionOwner = mutation({
     api_token: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const authUserId = await requireAuth(ctx, args.api_token);
+    const { userId: authUserId, tokenId } = await requireActor(ctx, args.api_token);
     const ownerRef = args.owner?.trim() ?? null;
     const result = await performSetSessionOwners(ctx, authUserId, {
       session_id: args.session_id,
       owners: ownerRef ? [ownerRef] : [],
+      ...doorArgs(tokenId, "set"),
     });
     await notifySessionAssigned(ctx, result.conversation_id, [...result.added, ...result.shared_with], authUserId);
     await notifySessionOwnershipChanged(ctx, result.conversation_id, result, authUserId);
@@ -743,12 +726,13 @@ export const setSessionOwners = mutation({
     api_token: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const authUserId = await requireAuth(ctx, args.api_token);
+    const { userId: authUserId, tokenId } = await requireActor(ctx, args.api_token);
     const result = await performSetSessionOwners(ctx, authUserId, {
       session_id: args.session_id,
       owners: args.owners,
       note: args.note?.trim() || undefined,
       from_session: args.from_session,
+      ...doorArgs(tokenId, "set"),
     });
     await notifySessionAssigned(ctx, result.conversation_id, [...result.added, ...result.shared_with], authUserId, args.note?.trim());
     await notifySessionOwnershipChanged(ctx, result.conversation_id, result, authUserId);
@@ -766,12 +750,13 @@ export const addSessionOwner = mutation({
     api_token: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const authUserId = await requireAuth(ctx, args.api_token);
+    const { userId: authUserId, tokenId } = await requireActor(ctx, args.api_token);
     const result = await performAddSessionOwner(ctx, authUserId, {
       session_id: args.session_id,
       owner: args.owner?.trim() || "me",
       note: args.note?.trim() || undefined,
       from_session: args.from_session,
+      ...doorArgs(tokenId, "own"),
     });
     await notifySessionAssigned(ctx, result.conversation_id, [...result.added, ...result.shared_with], authUserId, args.note?.trim());
     await notifySessionOwnershipChanged(ctx, result.conversation_id, result, authUserId);
@@ -785,7 +770,7 @@ export const addSessionOwner = mutation({
 export const ackSessionAssignment = mutation({
   args: { session_id: SESSION_REF, api_token: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const authUserId = await requireAuth(ctx, args.api_token);
+    const { userId: authUserId } = await requireActor(ctx, args.api_token);
     const conversation = await findOwnableConversation(ctx, authUserId, args.session_id);
     if (!conversation) return { ok: false as const };
     const row = await ctx.db
@@ -807,11 +792,12 @@ export const removeSessionOwner = mutation({
     api_token: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const authUserId = await requireAuth(ctx, args.api_token);
+    const { userId: authUserId, tokenId } = await requireActor(ctx, args.api_token);
     const result = await performRemoveSessionOwner(ctx, authUserId, {
       session_id: args.session_id,
       owner: args.owner?.trim() || "me",
       from_session: args.from_session,
+      ...doorArgs(tokenId, "disown"),
     });
     await notifySessionOwnershipChanged(ctx, result.conversation_id, result, authUserId);
     return result;
@@ -848,8 +834,12 @@ export const applyOwnersChange = mutation({
   },
   handler: async (ctx, args) => {
     const { api_token, ...rest } = args;
-    const authUserId = await requireAuth(ctx, api_token);
-    const result = await performApplyOwnersChange(ctx, authUserId, { ...rest, note: rest.note?.trim() || undefined });
+    const { userId: authUserId, tokenId } = await requireActor(ctx, api_token);
+    const result = await performApplyOwnersChange(ctx, authUserId, {
+      ...rest,
+      note: rest.note?.trim() || undefined,
+      ...doorArgs(tokenId, rest.take_over ? "take_over" : "owners"),
+    });
     await notifySessionAssigned(ctx, result.conversation_id, result.added, authUserId, rest.note?.trim());
     await notifySessionOwnershipChanged(ctx, result.conversation_id, result, authUserId);
     return result;
@@ -1133,10 +1123,10 @@ export async function applyHoldChange(ctx: { db: any; scheduler?: any }, convers
   if (change.kind === "release") {
     // Under the owner model a person target keeps the role, so the release names the role coming off.
     const target: ReparentSessionTarget = model ? { kind: "owners", role: null } : { kind: "user", user_id: actor, mode: "add" };
-    await performReparentSession(ctx, actor, { session_id: String(c._id), target, note: `Its work is no longer in @${change.from.handle ?? "the role"}'s area.` });
+    await performReparentSession(ctx, actor, { session_id: String(c._id), target, via: "binding", note: `Its work is no longer in @${change.from.handle ?? "the role"}'s area.` });
     return { change: "release", role: change.from.handle };
   }
-  await performReparentSession(ctx, actor, { session_id: String(c._id), target: { kind: "role", role_id: String(change.role._id), hold: "bound" }, note: BOUND_NOTE });
+  await performReparentSession(ctx, actor, { session_id: String(c._id), target: { kind: "role", role_id: String(change.role._id), hold: "bound" }, via: "binding", note: BOUND_NOTE });
   return { change: change.kind, role: change.role.handle };
 }
 

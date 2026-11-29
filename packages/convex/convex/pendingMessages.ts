@@ -21,6 +21,7 @@ import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conve
 import { checkConversationAccess, standsWithRunner } from "./privacy";
 import { hasGrantedSendAccess } from "./collab";
 import { ackAssignmentOnEngage, addSessionOwnerRow, conversationHasHumanStarter, listSessionOwnerIds, listSessionPartyIds, syncPrimaryOwnerCache } from "./sessionOwners";
+import { withOwnersAudit } from "./lib/ownersAudit";
 import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
@@ -107,15 +108,24 @@ export async function getAuthenticatedUserId(
   ctx: { db: any },
   apiToken?: string
 ): Promise<Id<"users"> | null> {
+  return (await getAuthenticatedActor(ctx, apiToken))?.userId ?? null;
+}
+
+/** Who is calling, and through which API token when it is not a signed-in
+ *  app window (the CLI, a script): what an audit row names as the actor. */
+export async function getAuthenticatedActor(
+  ctx: { db: any },
+  apiToken?: string
+): Promise<{ userId: Id<"users">; tokenId?: Id<"api_tokens"> } | null> {
   const sessionUserId = await getAuthUserId(ctx as any);
   if (sessionUserId) {
-    return sessionUserId;
+    return { userId: sessionUserId };
   }
 
   if (apiToken) {
     const result = await verifyApiToken(ctx, apiToken);
     if (result) {
-      return result.userId;
+      return { userId: result.userId as Id<"users">, tokenId: result.tokenId as Id<"api_tokens"> };
     }
   }
 
@@ -488,6 +498,9 @@ export async function enqueuePendingMessage(
     // better than the origin says (an answered approval). Ignored for every
     // other conversation.
     wake_cause?: WakeCause;
+    // The API token the sender came through: named in the audit of an owners
+    // change this message makes (an in-process child taken over). Not stored.
+    actor_token_id?: Id<"api_tokens">;
   }
 ): Promise<Id<"pending_messages">> {
   // Every producer reaches this point, not only the ones that check
@@ -556,7 +569,7 @@ export async function enqueuePendingMessage(
   // it over: delivering it resumes the child as its own process once the
   // parent's copy has stopped (lib/inProcessTakeover). A held note waits.
   if (!(fields.hold || (fields.defer && !conversation.standing_role_id))) {
-    await takeOverInProcessChild(ctx, fromUserId, conversation, { person: fields.human === true });
+    await takeOverInProcessChild(ctx, fromUserId, conversation, { person: fields.human === true, fromConversationId: fields.from_conversation_id, tokenId: fields.actor_token_id });
   }
 
   // A screen recording rides this send: from now on it is sent, and kept.
@@ -1000,7 +1013,8 @@ export async function performSessionSend(
   // `target`: a session the caller already resolved and checked (a role's
   // standing session behind `cast role wake`); it skips the `to` lookup.
   // `name`: what a send from no session reads as (the daemon's checkout sweep); a session or another person names itself.
-  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; wake?: boolean; queue?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any }
+  // `token_id`: the API token the sender came through, for the audit of a send that claims the session.
+  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; wake?: boolean; queue?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any; token_id?: Id<"api_tokens"> }
 ): Promise<{
   // null when the send waits as a suggestion for the owner (suggestion_id).
   message_id: Id<"pending_messages"> | null;
@@ -1117,8 +1131,12 @@ export async function performSessionSend(
       !target.owner_user_id &&
       !(await conversationHasHumanStarter(ctx, target))
     ) {
-      await addSessionOwnerRow(ctx, target._id, authUserId, authUserId);
-      await syncPrimaryOwnerCache(ctx, target._id);
+      // The sender now owns it: an owners change, audited as one.
+      const actor = { user_id: authUserId, ...(ownSender ? { conversation_id: ownSender._id } : {}), ...(args.token_id ? { token_id: args.token_id } : {}) };
+      await withOwnersAudit(ctx, target, actor, "send", async () => {
+        await addSessionOwnerRow(ctx, target._id, authUserId, authUserId);
+        await syncPrimaryOwnerCache(ctx, target._id);
+      });
       autoOwned = true;
     }
   }
@@ -1184,6 +1202,7 @@ export async function performSessionSend(
     // The failure-feedback channel: the stuck-message cron tells this session when the send sits
     // undelivered (planStuckSendNotify decides which waits are worth saying).
     from_conversation_id: fromConversationId,
+    actor_token_id: args.token_id,
     // No sender session means a person typed this (a link collaborator's
     // composer, a detached `cast send`). A raw send is the model/effort
     // picker's slash command, a gesture rather than a message.
@@ -1285,11 +1304,11 @@ export const sendSessionMessage = mutation({
     intent: v.optional(v.union(v.literal("request"), v.literal("inform"), v.literal("done"))),
   },
   handler: async (ctx, args) => {
-    const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
-    if (!authUserId) {
+    const actor = await getAuthenticatedActor(ctx, args.api_token);
+    if (!actor) {
       throw new Error("Authentication failed: invalid token or session");
     }
-    return await performSessionSend(ctx, authUserId, args);
+    return await performSessionSend(ctx, actor.userId, { ...args, token_id: actor.tokenId });
   },
 });
 

@@ -6,6 +6,7 @@ import { commitRecordedBy } from "./githubWebhooks";
 import { repositoryOfCheckout } from "./users";
 import { standingReportsToFields } from "./lib/standingSeat";
 import { listSessionOwnerIds, stampSeatOwners } from "./sessionOwners";
+import { withOwnersAudit } from "./lib/ownersAudit";
 import { backfillProjectCountsPage, resetProjectCounts } from "./lib/projectTaskCounts";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { dropLegacyEntry, legacyLines, managersMap } from "./orgPeople";
@@ -438,9 +439,12 @@ export const stampStandingSeats = internalMutation({
       if (String(standing.org_role_id ?? "") === String(org_role_id ?? "") && ownersRight) continue;
       out.push({ role: role.handle, standing: standing.short_id ?? String(standing._id), from: `${standing.org_role_id ? String(standing.org_role_id) : "person"} owners=${owners.join(",") || "none"}`, to: `${org_role_id ? String(org_role_id) : "person"} owners=${bosses.join(",") || "none"}` });
       if (!dryRun) {
-        await ctx.db.patch(standing._id, { org_role_id });
-        // Written as the boss's own row, so the backfill hands nobody a ping.
-        await stampSeatOwners(ctx, standing._id, role, (bosses[0] as any) ?? role.host_user_id);
+        // The seat's role and owners move: an owners change no person made.
+        await withOwnersAudit(ctx, standing, { user_id: standing.user_id }, "migration:stampStandingSeats", async () => {
+          await ctx.db.patch(standing._id, { org_role_id });
+          // Written as the boss's own row, so the backfill hands nobody a ping.
+          await stampSeatOwners(ctx, standing._id, role, (bosses[0] as any) ?? role.host_user_id);
+        });
       }
     }
     return { dryRun, roles: roles.length, stamped: out.length, changes: out };

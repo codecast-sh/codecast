@@ -239,6 +239,7 @@ import {
 } from "./vault/vaultCli.js";
 import { buildMatcher, contextWindow, matchingLines, resolveLineRange } from "./textView.js";
 import { resolveOwnTarget } from "./ownTarget.js";
+import { auditKindsHelp } from "./auditView.js";
 import { resolveCurrentConversationId } from "./linkResolve.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { readLocalConversationMap } from "./localConversationMap.js";
@@ -10532,15 +10533,20 @@ program
     "List authority events, newest first: permissions answered, share links minted,\n" +
     "revoked and redeemed, visibility moved, org trust/caps/authority set, proposals\n" +
     "accepted, team members added, removed or re-roled, team read keys minted, used\n" +
-    "and revoked. One append only record, written in the same transaction as the\n" +
-    "change.\n\n" +
+    "and revoked, a session's owners changed (a person added or removed, a role set,\n" +
+    "a take-over, its parent session, from the CLI, the owners menu or the org chart)\n" +
+    "and a wait passed up. One append only record, written in the same transaction\n" +
+    "as the change. Each line names who acted, and the session or API token they\n" +
+    "acted through.\n\n" +
+    "Kinds (--kind):\n" + auditKindsHelp() + "\n\n" +
     "Examples:\n" +
     "  cast audit                          # What you caused and your workspaces' events\n" +
     "  cast audit --kind share_link_minted # One kind\n" +
     "  cast audit --session jx7c6zk        # Events on one session\n" +
+    "  cast audit --kind session_owners_changed --session jx7c6zk   # Who changed its owners\n" +
     "  cast audit -s 7d --json"
   )
-  .option("--kind <kind>", "One event kind")
+  .option("--kind <kind>", "One event kind (listed above)")
   .option("--session <id>", "A session (id, session id or short id)")
   .option("-s, --since <window>", "Only events since: 24h, 7d, 2w")
   .option("-n, --limit <n>", "How many to list", "50")
@@ -10563,15 +10569,8 @@ program
       console.log("No authority events.");
       return;
     }
-    const subject = (r: any) =>
-      [r.conversation_id && `session ${String(r.conversation_id).slice(0, 8)}`, r.team_id && `team ${String(r.team_id).slice(0, 8)}`,
-       r.target_user_id && `user ${String(r.target_user_id).slice(0, 8)}`, r.role_id && `role ${String(r.role_id).slice(0, 8)}`]
-        .filter(Boolean).join(" ");
-    for (const r of rows) {
-      const change = r.detail?.after ? ` ${c.dim}${JSON.stringify(r.detail.after)}${c.reset}` : "";
-      const actor = r.actor_key_id ? `key ${String(r.actor_key_id).slice(0, 8)}` : String(r.actor_user_id).slice(0, 8);
-      console.log(`${c.dim}${formatRelativeTime(r.created_at)}${c.reset}  ${c.cyan}${r.kind}${c.reset}  by ${actor}  ${subject(r)}${change}`);
-    }
+    const { auditLine } = await import("./auditView.js");
+    for (const r of rows) console.log(auditLine(r, { when: formatRelativeTime, paint: c }));
   });
 
 program
@@ -15097,7 +15096,7 @@ org
   .description("Move a role, a person or a session under another role or person")
   .argument("<subject>", "A role (or-N or @handle), a person (@handle, name, or me), or a session (id or short id)")
   .requiredOption("--to <target>", "A role (or-N or @handle) or a person (name, id, or me). For a role or a person, a comma list sets everyone it reports to, all equal (the first is where the chart draws it); for a person, none clears it")
-  .option("--note <text>", stdinText("A line the agent reads with the move, after \"You now report to X\""))
+  .option("--note <text>", stdinText("A line the agent reads with the move, after the one that says who moved it and where its questions go now"))
   .option("--team <name|id>", "Team workspace (default: the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (subject: string, options: any) => {
