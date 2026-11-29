@@ -15,6 +15,7 @@ import {
   defaultIsServerId,
 } from "./middleware";
 import { deriveRegistryMaps } from "./registry";
+import { freezeTable } from "./freeze";
 import type { OutboxEntry, PlatformConfig } from "./types";
 import { OUTBOX_OWNER_LOCK_PREFIX, type LockManagerLike } from "./outboxOwner";
 
@@ -159,6 +160,13 @@ function makeHarness(opts?: {
       localOnly: sync(function (this: any, id: string) {
         this.items[id] = { _id: id, local: true };
       }),
+      // A copy of a collection made through the draft holds a child draft per row.
+      freezeCopyThroughDraft: sync(function (this: any) {
+        this.items = Object.freeze({ ...this.items });
+      }),
+      freezeTableCopyThroughDraft: sync(function (this: any) {
+        this.items = freezeTable({ ...this.items });
+      }),
       _handleReceiptRejection: sync(function (this: any, _action: string, localResult: any) {
         this.rolledBack.push(localResult?.stubId);
         delete this.items[localResult?.stubId];
@@ -202,6 +210,25 @@ function makeHarness(opts?: {
     },
   };
 }
+
+describe("frozen values that hold a draft", () => {
+  it("refuses the commit outside production, naming the action and the rows", () => {
+    const h = makeHarness();
+    h.state.localOnly("a");
+    const before = h.state.items;
+    expect(() => h.state.freezeCopyThroughDraft()).toThrow(/freezeCopyThroughDraft committed a revoked draft at items\.a/);
+    // Nothing landed: the store still holds the readable rows.
+    expect(h.state.items).toBe(before);
+    expect(h.state.items.a.local).toBe(true);
+  });
+
+  it("commits readable rows when the copy goes through freezeTable", () => {
+    const h = makeHarness();
+    h.state.localOnly("a");
+    h.state.freezeTableCopyThroughDraft();
+    expect(h.state.items.a).toEqual({ _id: "a", local: true });
+  });
+});
 
 describe("groupPatchesByTable", () => {
   it("maps a collection field write onto its server table", () => {

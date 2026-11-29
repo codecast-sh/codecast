@@ -150,7 +150,6 @@ export function HuddlesSection({ pad }: { pad?: string }) {
   const choice = picked ?? activeTeam ?? "personal";
   const workspace = choice === "personal" ? (me ? `user:${me}` : null) : `team:${choice}`;
   const workspaceName = choice === "personal" ? "Personal" : teams.find((t) => t._id === choice)?.name ?? "this workspace";
-  const boardView = useHuddleSetting("huddleBoardView", workspace);
   const autoScribe = useHuddleSetting("huddleAutoScribe", workspace);
   if (!workspace) return null;
   return (
@@ -184,9 +183,6 @@ export function HuddlesSection({ pad }: { pad?: string }) {
       icon={SquareKanban}
       description="Yours, for every huddle in this workspace."
     >
-      <SettingsRow label="Open huddles on the board" description="The board takes the stage when you join." className={pad}>
-        <Switch checked={boardView} onCheckedChange={(v) => setHuddleSettings(workspace, { huddleBoardView: v })} aria-label="Open huddles on the board" />
-      </SettingsRow>
       <SettingsRow label="Invite Scribe to every huddle" description="One Scribe per call." className={pad}>
         {/* An agent on the person's account in every huddle: on goes through the review, off is one press. */}
         <ConsequentialSwitch

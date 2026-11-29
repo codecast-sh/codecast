@@ -217,6 +217,7 @@ export const DATA_SCOPE = {
   // Calls and live rooms span teams by product design: a huddle, a knock or a
   // recording is the viewer's wherever it started.
   callRooms: "viewer",
+  callConfig: "viewer",
   callStagePins: "entity",
   // The viewer's own sessions' tabs, on every machine.
   browserTabs: "viewer",
