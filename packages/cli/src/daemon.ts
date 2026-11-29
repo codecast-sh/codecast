@@ -477,6 +477,7 @@ import { blankCodexRecoveryParams, buildLaunchArgs, claudeSessionIdArgs, getConf
 import type { AgentClientId, AgentDefinitionSpec, CloudSessionSource, HeartbeatTeamPolicy, AgentPaneReadiness, AgentStatus, DeviceSnippetSettings, LivenessVerdict, MachineSettingValues, OpenTaskReport, PaneTerminalModes, ResourceProcess, StableLaunchPrefs } from "@codecast/shared/contracts";
 import { planGatedSnippets } from "./gatedSnippets";
 import { readThreadStateStamp } from "./threadStateStamp.js";
+import { compactionVerdict, noteCompactionStatus, spendCompactionVerdict } from "./idleCompactionVerdict.js";
 import { supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
@@ -2000,8 +2001,8 @@ const turnStartedAt = new Map<string, number>();
 // stamp that was written later in real time.
 export function markTurnStarted(sessionId: string, ts: number): void {
   if (ts > (turnStartedAt.get(sessionId) ?? 0)) turnStartedAt.set(sessionId, ts);
-  // The previous turn's completion stamp names a turn that is over; this turn
-  // mints its own at its Stop.
+  spendCompactionVerdict(sessionId, ts);
+  // The previous turn's completion stamp names a turn that is over; this turn mints its own at its Stop.
   turnCompletedAtBySession.delete(sessionId);
 }
 
@@ -17259,7 +17260,7 @@ export function resolveTurnEndStatus(sessionId: string, transcript?: SessionFile
   // boot time when neither exists: needs-input stays the safe side.
   const turnStart = turnStartedAt.get(sessionId)
     ?? (tail !== null ? transcriptTailTurnStartTs(tail, sessionId) ?? undefined : undefined);
-  const declared = declaredSettleVerdict(sessionId, Date.now(), turnStart);
+  const declared = declaredSettleVerdict(sessionId, Date.now(), turnStart) ?? compactionVerdict(sessionId);
   const openTasks = claude ? verifiedOpenTasks(file!.path, sessionId) : [];
   // Every settle publishes what it checked — an empty list included, so the
   // server's open_tasks never outlives the tasks. Picked up by the very next
@@ -32952,9 +32953,8 @@ async function main(): Promise<void> {
 
       // Post-compaction recovery: track compaction events and detect dropped messages.
       // CC sometimes goes idle after compacting instead of continuing the user's turn.
-      if (data.status === "compacting") {
-        recentCompactionTs.set(sessionId, Date.now());
-      }
+      if (data.status === "compacting") recentCompactionTs.set(sessionId, Date.now());
+      noteCompactionStatus(sessionId, data.status, lastSentAgentStatus.get(sessionId)); // the status before publishHookStatus moves it
       // Cancel pending recovery if session becomes active again
       if (data.status !== "idle" && data.status !== "compacting") {
         const recoveryTimer = postCompactionRecoveryTimers.get(sessionId);

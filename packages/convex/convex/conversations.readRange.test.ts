@@ -159,7 +159,7 @@ describe("the read steps against the real queries", () => {
   };
   const token = "r".repeat(64);
 
-  async function seed(rows: Array<{ content?: string; image?: number }>) {
+  async function seed(rows: Array<{ content?: string; image?: number; role?: string; subtype?: string }>) {
     const t = convexTest(schema, modules);
     const conversation_id = await t.run(async (ctx) => {
       const user = await ctx.db.insert("users", { name: "Reader" } as any);
@@ -170,7 +170,8 @@ describe("the read steps against the real queries", () => {
       for (const [i, row] of rows.entries()) {
         await ctx.db.insert("messages", {
           conversation_id: conv,
-          role: i % 2 ? "assistant" : "user",
+          role: row.role ?? (i % 2 ? "assistant" : "user"),
+          ...(row.subtype ? { subtype: row.subtype } : {}),
           content: row.content ?? "",
           timestamp: 1000 + i,
           ...(row.image ? { images: [{ media_type: "image/png", data: "x".repeat(row.image) }] } : {}),
@@ -223,6 +224,39 @@ describe("the read steps against the real queries", () => {
     expect(result.messages.map((m: any) => m.content)).toEqual(["line 8", "line 9"]);
     expect(lines(result)).toEqual([-2, -1]);
     expect(scans).toHaveLength(1);
+  });
+
+  // jx77x58, 2026-11-28: an idle compaction wrote three rows after the
+  // session's final answer, so `cast read -n 3` showed only the compaction.
+  test("a tail read steps over a compaction at the end and says where it is", async () => {
+    const rows = [
+      { content: "ship it", role: "user" },
+      { content: "# Deploy rehearsal: SHIP", role: "assistant" },
+      { content: "Conversation compacted", role: "system", subtype: "compact_boundary" },
+      { content: "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary: …", role: "user" },
+      { content: "Compacted while idle, before the prompt cache expired · turn off with \"idleCompaction\": false in settings.json", role: "system", subtype: "informational" },
+    ];
+    const { steps, conversation_id } = await seed(rows);
+    const result = await readConversationRange(steps, { api_token: token, conversation_id, tail: 1 });
+    expect(result.messages.map((m: any) => m.content)).toEqual(["# Deploy rehearsal: SHIP"]);
+    expect(lines(result)).toEqual([2]);
+    expect(result.skipped_compaction).toBe(3);
+    // The compaction itself is still a plain range away.
+    const after = await readConversationRange(steps, { api_token: token, conversation_id, start_line: 3 });
+    expect(after.messages).toHaveLength(3);
+  });
+
+  test("a compaction followed by a turn is part of the history, not skipped", async () => {
+    const rows = [
+      { content: "Conversation compacted", role: "system", subtype: "compact_boundary" },
+      { content: "This session is being continued from a previous conversation that ran out of context.", role: "user" },
+      { content: "next step", role: "user" },
+      { content: "done", role: "assistant" },
+    ];
+    const { steps, conversation_id } = await seed(rows);
+    const result = await readConversationRange(steps, { api_token: token, conversation_id, tail: 2 });
+    expect(result.messages.map((m: any) => m.content)).toEqual(["next step", "done"]);
+    expect(result.skipped_compaction).toBeUndefined();
   });
 
   // Agents looped `cast read <id> <n> --full | grep` over dozens of lines to

@@ -1,4 +1,4 @@
-import { endedEscalationPatch, isHostedAgentType } from "@codecast/shared/contracts";
+import { endedEscalationPatch, isCompactionSummaryMessage, isHostedAgentType } from "@codecast/shared/contracts";
 import { isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { listSessionPartyIds } from "./sessionOwners";
@@ -1299,7 +1299,7 @@ export const addMessage = mutation({
     Object.assign(convPatch, turnOpenerPatch(conversation, opener, turnKind ? msgTimestamp : null));
     Object.assign(convPatch, personTurnAnswersPinPatch(conversation, turnKind === "person" ? msgTimestamp : null));
     Object.assign(convPatch, personTurnStampPatch(conversation, turnKind === "person" ? msgTimestamp : null));
-    if (args.role === "user" && contentToStore?.trim()) {
+    if (args.role === "user" && contentToStore?.trim() && !isCompactionSummaryMessage(contentToStore)) {
       convPatch.last_message_preview = redactSecrets(contentToStore).replace(/\u001b\[\d+m/g, "").replace(/\[Image[:\s][^\]]*\]/gi, "").trim().slice(0, 200);
       convPatch.last_user_message_at = msgTimestamp;
     } else if (args.role === "user") {
@@ -1932,7 +1932,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     await materializeConversationImages(ctx, args.conversation_id, messageId, msgTimestamp, contentToStore, images);
     if (msg.role === "assistant") await markAnsweredReviewNotes(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp });
     if (msg.role === "assistant") await relayDecisionReply(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp, subtype: msg.subtype });
-    if (msg.role === "user") lastUserContentStored = contentToStore;
+    if (msg.role === "user" && !isCompactionSummaryMessage(contentToStore)) lastUserContentStored = contentToStore;
   }
 
   // Each row's usage, and whether this batch is its first write (inserted, or
@@ -2038,12 +2038,14 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     Object.assign(convPatch, personTurnStampPatch(conversation, lastPersonTurnAt));
     const userMsgs = args.messages.filter((m) => m.role === "user");
     if (userMsgs.length > 0) {
-      const lastUserMsg = userMsgs[userMsgs.length - 1];
+      // A compaction's summary is no one's message: the card keeps the last
+      // real prompt rather than "This session is being continued…".
+      const lastUserMsg = userMsgs.filter((m) => !isCompactionSummaryMessage(m.content)).at(-1);
       const lastUserTs = userMsgs.reduce((max, m) => Math.max(max, m.timestamp || 0), 0);
       if (lastUserTs > 0) {
         convPatch.last_user_message_at = lastUserTs;
       }
-      const previewSrc = lastUserContentStored || lastUserMsg.content;
+      const previewSrc = lastUserContentStored || lastUserMsg?.content;
       const preview = clipText(redactSecrets(previewSrc || "").replace(/\u001b\[\d+m/g, "").replace(/\[Image[:\s][^\]]*\]/gi, "").trim(), 200);
       if (preview) {
         convPatch.last_message_preview = preview;

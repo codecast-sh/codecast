@@ -790,7 +790,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, limit, offset, start_time, end_time, query, project_path, member_name, mine_only, live_only, state, label, all_teams } = body;
+      const { api_token, limit, offset, start_time, end_time, query, project_path, member_name, mine_only, live_only, state, label, all_teams, inbox_cards } = body;
 
       if (!api_token) {
         return new Response(JSON.stringify({ error: "Missing api_token" }), {
@@ -822,6 +822,7 @@ http.route({
         state,
         label,
         all_teams: all_teams === true ? true : undefined,
+        inbox_cards: inbox_cards === true ? true : undefined,
       });
 
       if (result.error) {

@@ -552,6 +552,13 @@ describe("formatReadResult fits a page an agent can read whole", () => {
     expect(out).toContain("the last 5 of about 9000 lines, counted back from the end; earlier: cast read jx7abcd -10:-6");
   });
 
+  test("a tail read that stepped over a trailing compaction says where it is", () => {
+    const out = strip(formatReadResult({ conversation: { ...conversation, message_count: 179 }, messages: [said(175, "a"), said(176, "SHIP")], skipped_compaction: 3 }));
+    expect(out).toContain("lines 175-176 of 179; then a compaction: cast read jx7abcd 177:179; earlier: cast read jx7abcd 155:174");
+    const back = strip(formatReadResult({ conversation: { ...conversation, message_count: 9000, message_count_exact: false }, messages: [said(-4, "SHIP")], skipped_compaction: 3 }));
+    expect(back).toContain("line -4 of about 9000; then a compaction: cast read jx7abcd -3:");
+  });
+
   test("a grep read counts its matches and pages on from the last one", () => {
     const out = strip(formatReadResult({ conversation, messages: [said(4, "retry cap"), said(31, "retry cap")], grep: { matches: 2, searched: 900, more: true } }, { grep: "retry cap" }));
     expect(out).toContain('2+ messages contain "retry cap"; more: cast read jx7abcd 32: --grep "retry cap"');

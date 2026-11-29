@@ -29,6 +29,8 @@ export interface ReadResult {
   target_line?: number;
   /** A --grep read: how many messages matched, how many lines were searched, and whether more matches follow. */
   grep?: { matches: number; searched?: number; more?: boolean };
+  /** A tail read stepped over this many rows of a compaction after the last line shown. */
+  skipped_compaction?: number;
 }
 
 /** The shortest prefix of `id`, at least a short id long, that no id in
@@ -191,6 +193,16 @@ function readFooter(result: ReadResult, id: string, grep?: string): string | nul
   if (shown.length === 0) return null;
   const first = shown[0];
   const last = shown[shown.length - 1];
+  const skipped = result.skipped_compaction ?? 0;
+  if (skipped > 0) {
+    // The rows after the answer are a compaction's (boundary, summary, notice).
+    const parts = [`${first === last ? `line ${first}` : `lines ${first}-${last}`} of ${about}${total}`];
+    parts.push(last < 0
+      ? `then a compaction: cast read ${id} ${last + 1}:`
+      : `then a compaction: cast read ${id} ${last + 1}:${last + skipped}`);
+    if (first > 1) parts.push(`earlier: cast read ${id} ${Math.max(1, first - 20)}:${first - 1}`);
+    return parts.join("; ");
+  }
   if (last < 0) {
     const back = -first;
     const span = back + last + 1;
