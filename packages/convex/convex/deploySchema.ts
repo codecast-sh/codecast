@@ -129,7 +129,56 @@ export const deployTables = {
     started_at: v.number(),
     updated_at: v.number(),
   })
-    .index("by_repository_sha", ["repository", "sha"]),
+    .index("by_repository_sha", ["repository", "sha"])
+    // The CI pool's queue read (ciPool.demand): a repository's rows touched recently.
+    .index("by_repository_updated", ["repository", "updated_at"]),
+
+  // Who runs our own CI for a commit (ct-103161): one row per repository, sha, lane (linux, or darwin for the
+  // macOS slot) and event (a main push and a pull request head are separate runs, even of one sha). Every host in the repository's CI pool watches main and claims each new sha here: a claim is one
+  // insert-or-take-over (ciLeases.claim), held while its run heartbeats at least every 2 minutes. A run whose host
+  // died stops heartbeating, its lease expires, and the next host to claim takes it over. A row nobody has claimed
+  // yet (`queued`) is demand: the pool controller wakes a host for it.
+  ci_leases: defineTable({
+    workspace: v.string(),
+    team_id: v.optional(v.id("teams")),
+    repository: v.string(),
+    sha: v.string(),
+    lane: v.union(v.literal("linux"), v.literal("darwin")),
+    // push: a commit on main; pull_request: a landing candidate (its branch in `landing`).
+    event: v.union(v.literal("push"), v.literal("pull_request")),
+    landing: v.optional(v.string()),
+    // A push's previous head, so the run diffs what GitHub's push event would.
+    before: v.optional(v.string()),
+    status: v.union(v.literal("queued"), v.literal("running"), v.literal("done")),
+    // The holder: the host's name in verdicts (its EC2 Name tag) and the run it started.
+    host: v.optional(v.string()),
+    run_id: v.optional(v.string()),
+    claimed_at: v.optional(v.number()),
+    heartbeat_at: v.optional(v.number()),
+    // How many times the sha was claimed: above 1, a host died (or gave it back) mid-run.
+    attempts: v.number(),
+    // The previous holder a takeover replaced, and why.
+    taken_from: v.optional(v.object({ host: v.string(), run_id: v.optional(v.string()), heartbeat_at: v.number() })),
+    conclusion: v.optional(v.string()),
+    queued_at: v.number(),
+    updated_at: v.number(),
+  })
+    .index("by_repository_sha_lane", ["repository", "sha", "lane"])
+    .index("by_repository_lane_status", ["repository", "lane", "status", "queued_at"]),
+
+  // A repository's CI pool as codecast knows it (ct-103161): which branch it watches and which lanes (linux, darwin)
+  // its hosts run. Each pool host's daemon tick registers it hourly; GitHub's push and pull_request webhooks queue
+  // ci_leases rows only for a repository with a row here, so a pool whose hosts are all asleep still gets its queue.
+  ci_pools: defineTable({
+    workspace: v.string(),
+    team_id: v.optional(v.id("teams")),
+    repository: v.string(),
+    branch: v.string(),
+    lanes: v.array(v.union(v.literal("linux"), v.literal("darwin"))),
+    last_host: v.string(),
+    registered_at: v.number(),
+    updated_at: v.number(),
+  }).index("by_repository", ["repository"]),
 
   // A repository's production paused (deploys.md DP17): nothing is sent to its targets while one stands, except
   // the rollback that paused it. Who paused and why, and what ends it: a commit green on main (a rollback's
