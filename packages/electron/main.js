@@ -1285,14 +1285,12 @@ const CALL_FLOAT_SEED = { width: 80, height: 80 };
 // the way of most windows' content, indented enough to clear a menu bar.
 const CALL_FLOAT_INSET = 28;
 // Every floating window follows the person between desktops with these
-// options, and NEVER with `visibleOnFullScreen`. On macOS that flag makes
-// Electron call app.dock.hide() on every application — it turns the whole
-// process into a background helper (LSUIElement), which deactivates the app:
-// the main window lost focus and the dock icon vanished each time the faces
-// or the strip appeared over the work. What the flag buys is showing over
-// ANOTHER app's full-screen space, and that is not worth the app losing the
-// keyboard to its own overlay. `skipTransformProcessType` is the documented
-// way to keep the process what it is.
+// options, and never without `skipTransformProcessType`. Without it, on macOS
+// the call turns the whole process into a background helper (LSUIElement)
+// and back, which deactivates the app: the main window lost focus and the
+// dock icon vanished each time the faces or the strip appeared over the work.
+// A window that must also show over a full-screen space (the palette, a
+// panel) adds `visibleOnFullScreen: true` to these options, keeping the skip.
 const WORKSPACES_OPTS = { visibleOnFullScreen: false, skipTransformProcessType: true };
 
 let callWindow = null;
