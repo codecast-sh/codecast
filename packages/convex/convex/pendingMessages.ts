@@ -21,6 +21,7 @@ import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conve
 import { checkConversationAccess, standsWithRunner } from "./privacy";
 import { hasGrantedSendAccess } from "./collab";
 import { ackAssignmentOnEngage, addSessionOwnerRow, conversationHasHumanStarter, listSessionOwnerIds, listSessionPartyIds, syncPrimaryOwnerCache } from "./sessionOwners";
+import { withOwnersAudit } from "./lib/ownersAudit";
 import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
@@ -107,15 +108,24 @@ export async function getAuthenticatedUserId(
   ctx: { db: any },
   apiToken?: string
 ): Promise<Id<"users"> | null> {
+  return (await getAuthenticatedActor(ctx, apiToken))?.userId ?? null;
+}
+
+/** Who is calling, and through which API token when it is not a signed-in
+ *  app window (the CLI, a script): what an audit row names as the actor. */
+export async function getAuthenticatedActor(
+  ctx: { db: any },
+  apiToken?: string
+): Promise<{ userId: Id<"users">; tokenId?: Id<"api_tokens"> } | null> {
   const sessionUserId = await getAuthUserId(ctx as any);
   if (sessionUserId) {
-    return sessionUserId;
+    return { userId: sessionUserId };
   }
 
   if (apiToken) {
     const result = await verifyApiToken(ctx, apiToken);
     if (result) {
-      return result.userId;
+      return { userId: result.userId as Id<"users">, tokenId: result.tokenId as Id<"api_tokens"> };
     }
   }
 
@@ -1117,8 +1127,11 @@ export async function performSessionSend(
       !target.owner_user_id &&
       !(await conversationHasHumanStarter(ctx, target))
     ) {
-      await addSessionOwnerRow(ctx, target._id, authUserId, authUserId);
-      await syncPrimaryOwnerCache(ctx, target._id);
+      // The sender now owns it: an owners change, audited as one.
+      await withOwnersAudit(ctx, target, { user_id: authUserId }, "send", async () => {
+        await addSessionOwnerRow(ctx, target._id, authUserId, authUserId);
+        await syncPrimaryOwnerCache(ctx, target._id);
+      });
       autoOwned = true;
     }
   }

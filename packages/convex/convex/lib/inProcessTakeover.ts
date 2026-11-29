@@ -13,6 +13,7 @@ import { wakeCost, wakeFieldsOf } from "../wakeCost";
 import { ownersModelOn, sessionOwnerFactsOf } from "../sessionOwners";
 import { writeOwnersChange } from "./ownersChange";
 import { personName } from "./sessionTell";
+import { withOwnersAudit } from "./ownersAudit";
 
 const shortIdOf = (c: any): string => c.short_id ?? String(c._id).slice(0, 7);
 
@@ -79,17 +80,20 @@ export async function takeOverInProcessChild(ctx: { db: any }, senderId: Id<"use
   if (!row?.parent_conversation_id || row.parent_released_at != null) return;
   // Who took it over, when a person did: named in the parent's line.
   let taker: Id<"users"> | null = opts.person ? senderId : null;
-  if (await ownersModelOn(ctx, row)) {
-    const facts = await sessionOwnerFactsOf(ctx, row);
-    const at = { actor: String(senderId), now: Date.now() };
-    const release: OwnersChange = { releaseParent: true };
-    const takeOver = opts.person && mayEditOwners(facts, String(senderId));
-    if (!takeOver) taker = null;
-    const change = takeOver || ownersLeftRefusal(facts, release, at) ? { takeOver: true } : release;
-    await writeOwnersChange(ctx, senderId, row, change, { checkEdit: takeOver, hold: "filed" });
-  } else {
-    await ctx.db.patch(row._id, { parent_released_at: Date.now() });
-  }
+  // The release (or take-over) is an owners change: one audited row.
+  await withOwnersAudit(ctx, row, { user_id: senderId }, "message", async () => {
+    if (await ownersModelOn(ctx, row)) {
+      const facts = await sessionOwnerFactsOf(ctx, row);
+      const at = { actor: String(senderId), now: Date.now() };
+      const release: OwnersChange = { releaseParent: true };
+      const takeOver = opts.person && mayEditOwners(facts, String(senderId));
+      if (!takeOver) taker = null;
+      const change = takeOver || ownersLeftRefusal(facts, release, at) ? { takeOver: true } : release;
+      await writeOwnersChange(ctx, senderId, row, change, { checkEdit: takeOver, hold: "filed" });
+    } else {
+      await ctx.db.patch(row._id, { parent_released_at: Date.now() });
+    }
+  });
   await tellParentOfTakeover(ctx, senderId, row, taker ? { took: taker } : null);
 }
 

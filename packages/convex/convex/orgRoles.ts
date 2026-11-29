@@ -18,7 +18,7 @@ import { cleanCharacterName } from "@codecast/shared/contracts/sessionCharacter"
 import { v } from "convex/values";
 import { requireWorkspaceFeature } from "./lib/teamFeatureGuard";
 import { Id } from "./_generated/dataModel";
-import { getAuthenticatedUserId } from "./pendingMessages";
+import { getAuthenticatedActor, getAuthenticatedUserId } from "./pendingMessages";
 import { nextShortId } from "./counters";
 import { HEAD_OF_PEOPLE_HANDLE, isHeadOfPeopleRole, headOfPeopleIn, liveRolesByHandle, requireRole, resolveRoleRef, rolesInBoundary, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
 import { performRehomeSessions, performReparentSession, personName, roleMayHoldSession } from "./sessionOwnership";
@@ -53,6 +53,7 @@ import { isFencedPendingMessage } from "./executionBindings";
 import { byQueueOrder, queueOrder } from "./lib/sessionQueue";
 import { standingReportsToFields } from "./lib/standingSeat";
 import { stampSeatOwners } from "./sessionOwners";
+import { doorArgs, withOwnersAudit } from "./lib/ownersAudit";
 import { enqueueKillAndResume, performSetThreadState, resolveRestartTarget } from "./conversations";
 import { performReparentSessionToDevice } from "./devices";
 import { ACTIVE_AGENT_STATUSES, isBootstrapPrompt, normalizeThreadState, parseThreadStateStatus } from "@codecast/shared/contracts";
@@ -1187,8 +1188,12 @@ export const reparentSession = mutation({
     from_session: v.optional(v.string()),
   },
   handler: async (ctx, { api_token, conversation_id, ...args }) => {
-    const authUserId = await requireCaller(ctx, api_token);
-    const result = await performReparentSession(ctx, authUserId, { session_id: conversation_id, ...args });
+    const actor = await getAuthenticatedActor(ctx, api_token);
+    if (!actor) throw new Error("Authentication failed: invalid token or session");
+    const authUserId = actor.userId;
+    // The chart's drag and the owners menu of a team without the session
+    // owners feature: each click lands here (web useOwners.toggle).
+    const result = await performReparentSession(ctx, authUserId, { session_id: conversation_id, ...args, ...doorArgs(actor.tokenId, "reparent") });
     // The ownership menu now reaches the core through here (org-staffing.md
     // S11), so this path must notify the assignee exactly as addSessionOwner
     // did: the "assigned to you" push and inbox row, and the ownership-changed
@@ -1800,10 +1805,13 @@ export async function stampStandingReportsTo(ctx: Ctx, role: any, actor?: Id<"us
   const standing = await standingConversationOf(ctx, role);
   if (!standing) return false;
   const { org_role_id } = standingReportsToFields(role);
-  const moved = String(standing.org_role_id ?? "") !== String(org_role_id ?? "");
-  if (moved) await ctx.db.patch(standing._id, { org_role_id });
-  const owners = await stampSeatOwners(ctx, standing._id, role, actor ?? role.host_user_id);
-  return moved || owners;
+  // The seat's owners follow the role: one audited owners change.
+  return withOwnersAudit(ctx, standing, { user_id: actor ?? role.host_user_id }, "role_moved", async () => {
+    const moved = String(standing.org_role_id ?? "") !== String(org_role_id ?? "");
+    if (moved) await ctx.db.patch(standing._id, { org_role_id });
+    const owners = await stampSeatOwners(ctx, standing._id, role, actor ?? role.host_user_id);
+    return moved || owners;
+  });
 }
 
 // pause — flush holds; hands get one interrupt; the spawn path refuses new
