@@ -135,9 +135,9 @@ function IosSection() {
 function ChromeSection() {
   const openSettingsModal = useInboxStore((s) => s.openSettingsModal);
   return (
-    <SettingsSection title="Chrome extension" icon={Chrome}>
+    <SettingsSection title="Browser extension" icon={Chrome}>
       <SettingsLinkRow
-        label="Let agents use your Chrome"
+        label="Let agents use your Chrome, Brave or Edge"
         description="Agents open their own tabs in your browser, signed in as you. Install and pair it under Integrations"
         onClick={() => openSettingsModal("integrations")}
       />

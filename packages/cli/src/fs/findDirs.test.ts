@@ -1,0 +1,44 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { findDirs, resetFindDirs } from "./findDirs";
+
+let home: string;
+
+beforeEach(() => {
+  resetFindDirs();
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "finddirs-"));
+  for (const d of [
+    "code/legislative-red-team/.git",
+    "code/legislative-red-team-demo",
+    "notes/old/legislative-red-team",
+    "Library/legislative-cache",
+    ".hidden/legislative",
+    "a/b/c/d/legislative-too-deep",
+  ]) fs.mkdirSync(path.join(home, d), { recursive: true });
+});
+
+afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
+
+test("finds a folder by name anywhere a few levels under home, exact repos first", async () => {
+  const found = await findDirs("legislative-red-team", home);
+  expect(found.map((d) => path.relative(home, d.path))).toEqual([
+    "code/legislative-red-team",
+    "notes/old/legislative-red-team",
+    "code/legislative-red-team-demo",
+  ]);
+  expect(found[0].repo).toBe(true);
+});
+
+test("skips Library, dot folders and folders deeper than four levels", async () => {
+  const names = (await findDirs("legislative", home)).map((d) => d.name);
+  expect(names).not.toContain("legislative-cache");
+  expect(names).not.toContain("legislative");
+  expect(names).not.toContain("legislative-too-deep");
+});
+
+test("a path or empty text is not a name search", async () => {
+  expect(await findDirs("code/legislative", home)).toEqual([]);
+  expect(await findDirs("  ", home)).toEqual([]);
+});

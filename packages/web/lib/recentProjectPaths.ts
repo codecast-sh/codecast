@@ -1,4 +1,4 @@
-import { worktreeOfPath } from "@codecast/shared/contracts";
+import { isNonProjectFolder, worktreeOfPath } from "@codecast/shared/contracts";
 
 export type RecentProjectPath = {
   path: string;
@@ -28,9 +28,10 @@ type ProjectSession = {
 // recent ordering without making the always-mounted picker re-render on each
 // per-second working-session heartbeat.
 export function recentProjectSessionKey(session: ProjectSession): string {
+  const path = session.project_path || session.git_root || "";
   return JSON.stringify([
     session.user_id ?? "",
-    session.project_path || session.git_root || "",
+    isNonProjectFolder(path, session.git_root) ? "" : path,
     Math.floor((session.updated_at ?? 0) / 60_000),
   ]);
 }
