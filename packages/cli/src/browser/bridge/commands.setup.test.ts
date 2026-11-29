@@ -11,10 +11,10 @@ let lastFragment: { keys: string[]; tokenIsState: boolean } | null = null;
 const ONE_PROFILE = {
   known: true,
   all: [
-    { dir: "Default", name: "Personal", email: null, lastUsed: true },
-    { dir: "Profile 2", name: "Work", email: "a@work.com", lastUsed: false },
+    { browser: "chrome", dir: "Default", name: "Personal", email: null, lastUsed: true },
+    { browser: "chrome", dir: "Profile 2", name: "Work", email: "a@work.com", lastUsed: false },
   ],
-  withExtension: [{ dir: "Profile 2", name: "Work", email: "a@work.com", lastUsed: false }],
+  withExtension: [{ browser: "chrome", dir: "Profile 2", name: "Work", email: "a@work.com", lastUsed: false }],
 };
 
 /**
@@ -37,7 +37,9 @@ async function setup(args: string[], connected = false, profiles: unknown = ONE_
     const chrome = await import(${modulePath("realChrome.ts")});
     mock.module(${modulePath("realChrome.ts")}, () => ({
       ...chrome,
-      openInRealChrome: (url, profileArgs = []) => {
+      openInRealChrome: (url, profile = null) => {
+        const profileArgs = profile?.dir ? ["--profile-directory=" + profile.dir] : [];
+        if (profile && profile.browser !== "chrome") console.log("OPENED_IN=" + profile.browser);
         console.log("OPENED_EXTENSION_ID=" + new URL(url).host);
         console.log("OPENED_URL=" + url.split("#")[0] + " PROFILE_ARGS=" + JSON.stringify(profileArgs));
         const frag = new URLSearchParams(url.split("#")[1] ?? "");
@@ -119,7 +121,7 @@ test("successful pairing reports connection without falling back to install inst
 test("pairing opens in the profile that has the extension, not Chrome's last-used one", async () => {
   const out = await setup([], true);
   expect(out).toContain(`OPENED_URL=chrome-extension://${BRIDGE_EXTENSION_ID}/options.html PROFILE_ARGS=["--profile-directory=Profile 2"]`);
-  expect(out).toContain(`default Chrome profile: "Work" (a@work.com, Profile 2)`);
+  expect(out).toContain(`default profile: "Work" (a@work.com, Profile 2)`);
   expect(lastState?.profile).toBe("Profile 2");
 });
 
@@ -127,7 +129,7 @@ test("with no profile holding the extension, setup opens the setup page for this
   const out = await setup([], false, { ...ONE_PROFILE, withExtension: [] });
   expect(out).not.toContain("OPENED_URL=chrome-extension://");
   expect(out).toMatch(/OPENED_URL=https:\/\/[^ ]+\/setup\/browser\?device=[0-9a-f]+ PROFILE_ARGS=\["--profile-directory=Default"\]/);
-  expect(out).toContain("not installed in any Chrome profile");
+  expect(out).toContain("not installed in any Chrome, Brave or Edge profile");
 });
 
 test("--profile naming a profile without the extension sends that profile to the setup page", async () => {
@@ -171,4 +173,14 @@ test("the pairing page opened in Chrome carries the code and the legacy token; t
   const out = await setup([], true);
   expect(lastFragment).toEqual({ keys: ["code", "token", "port"], tokenIsState: true });
   expect(out).not.toMatch(/[a-f0-9]{64}|#token=/);
+});
+
+test("the extension only in Brave: the pairing opens in Brave's profile, and the pin names Brave", async () => {
+  const brave = { browser: "brave", dir: "Default", name: "Jamie", email: null, lastUsed: true };
+  const profiles = { known: true, all: [{ browser: "chrome", dir: "Default", name: "Personal", email: null, lastUsed: true }, brave], withExtension: [brave] };
+  const out = await setup([], true, profiles);
+  expect(out).toContain("OPENED_IN=brave");
+  expect(out).toContain(`PROFILE_ARGS=["--profile-directory=Default"]`);
+  expect(out).toContain(`default profile: "Jamie" (Brave, Default)`);
+  expect(lastState?.profile).toBe("brave:Default");
 });

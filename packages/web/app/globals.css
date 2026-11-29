@@ -7923,6 +7923,8 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   .modern-style [data-cc-composer-stack="dock"] { --cc-col-px: 16px; }
 }
 .modern-style [data-cc-composer-frame="dock"] { padding-bottom: 32px; }
+/* No status line, no room held for one. */
+.modern-style [data-cc-composer-frame="dock"]:has(> [data-cc-composer-stack] > [data-cc-composer-meta] > p:empty) { padding-bottom: 12px; }
 .modern-style [data-cc-composer-stack="dock"] > :is(form, [data-cc-composer-meta]) {
   max-width: var(--conv-col-w, 56rem);
 }

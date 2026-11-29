@@ -21,11 +21,11 @@ import {
   reloadExtension, revokeHostClient, rotateBridgeToken, runBridgeHost, stopBridgeHost, waitForExtension, waitForPairedProfile, writeBridgeState, type BridgeHostStatus, type BridgeState,
 } from "./host.js";
 import { findProfile, mintPairingCode, PAIRING_CODE_TTL_MS, readPairing, revokeAllProfiles, revokeProfile } from "./pairing.js";
-import { describeProfile, extensionProfiles, matchProfile, pickBridgeProfile, unconnectedLastUsed, type ExtensionProfiles } from "./chromeProfiles.js";
-import type { RealProfile } from "../profile.js";
+import { describeProfile, extensionProfiles, matchProfile, pickBridgeProfile, profileRef, unconnectedLastUsed, type BrowserProfile, type ExtensionProfiles } from "./chromeProfiles.js";
+import { CHROMIUM_BROWSERS } from "../chromiumBrowsers.js";
 import { BRIDGE_EXTENSION_ID, BRIDGE_STORE_URL, bridgePairingUrl } from "./protocol.js";
 import { connectRealBridge, hostBrowserChoice, hostChromeExtension, hostOwnsBrowser, isRealMode, requireRealBridge, setStickyTarget, stickyTarget } from "./real.js";
-import { CHROME_LAUNCHER_NAME, installChromeLauncher, openInRealChrome, REAL_CHROME_LAUNCH_ARGS, restartRealChrome, settlePairingPage } from "./realChrome.js";
+import { bridgeBrowser, bridgeLaunchTarget, installChromeLauncher, openInRealChrome, REAL_CHROME_LAUNCH_ARGS, restartRealChrome, settlePairingPage } from "./realChrome.js";
 import { ownedDesktopPane, PANE_HOW_TO } from "../desktopPane.js";
 import { agentSetupPageLink } from "../../agentSetupPage.js";
 
@@ -137,10 +137,10 @@ async function rotateAndStopHost(): Promise<{ next: BridgeState; stopped: boolea
 }
 
 /** The profile lines `setup` and `status` share: which profile agents use, and where else the extension is. */
-function printProfileLines(found: ExtensionProfiles, chosen: RealProfile | null, pinned: boolean): void {
+function printProfileLines(found: ExtensionProfiles, chosen: BrowserProfile | null, pinned: boolean): void {
   if (!found.known || !chosen) return;
-  console.log(`  default Chrome profile: ${fmt.highlight(describeProfile(chosen))}`);
-  const others = found.withExtension.filter((p) => p.dir !== chosen.dir);
+  console.log(`  default profile: ${fmt.highlight(describeProfile(chosen))}`);
+  const others = found.withExtension.filter((p) => profileRef(p) !== profileRef(chosen));
   if (!others.length) return;
   console.log(fmt.muted(`  also installed in ${others.map(describeProfile).join(", ")}${pinned ? "; new sessions use the profile above unless they pass --browser <id>" : ""}`));
   console.log(fmt.muted(pinned
@@ -223,23 +223,23 @@ export function registerBridgeCommands(br: Command, deps: BridgeCommandDeps): vo
     .description("Start the bridge host and pair a Chrome profile: opens the extension's options in Chrome with a one-time code filled in. The profile paired last is the one new sessions use")
     .option("--json", "Machine-readable output (does not open Chrome)")
     .option("--show-code", "Print a one-time pairing code and the pairing URL, for entering into the extension by hand")
-    .option("--profile <name>", "The Chrome profile to pair and make the default, by name, email or directory (default: the one paired before, else the last used one with the extension)")
+    .option("--profile <name>", "The Chrome, Brave or Edge profile to pair and make the default, by name, email or directory (brave:Default, edge:Profile 1 for a browser other than Chrome; default: the one paired before, else the last used one with the extension)")
     .action(async (o: { json?: boolean; showCode?: boolean; profile?: string }) => {
       const config = ensureBridgeConfig();
       // Which profile gets the pairing. Chrome opens a URL in its last-used
       // profile unless told otherwise, and the extension's page in a profile
       // without the extension is `chrome-extension://invalid`.
       let found = extensionProfiles();
-      let chosen: RealProfile | null = null;
+      let chosen: BrowserProfile | null = null;
       if (o.profile) {
-        if (!found.known) die("Chrome's profile list could not be read on this machine, so --profile cannot be matched.");
+        if (!found.known) die("No browser's profile list could be read on this machine (Chrome, Brave or Edge), so --profile cannot be matched.");
         const match = matchProfile(found.all, o.profile);
-        if (!match) die(`no Chrome profile matches "${o.profile}"`, `profiles: ${found.all.map(describeProfile).join(", ")}`);
+        if (!match) die(`no browser profile matches "${o.profile}"`, `profiles: ${found.all.map(describeProfile).join(", ")}`);
         chosen = match;
       } else {
         chosen = pickBridgeProfile(found, config.profile);
       }
-      const installedInChosen = !!chosen && found.withExtension.some((p) => p.dir === chosen!.dir);
+      const installedInChosen = !!chosen && found.withExtension.some((p) => profileRef(p) === profileRef(chosen!));
       if (found.known && !installedInChosen && !o.json) {
         // Nothing to pair with: the extension's page would only be an error.
         // The setup page, in the profile that should get it, explains what
@@ -247,9 +247,9 @@ export function registerBridgeCommands(br: Command, deps: BridgeCommandDeps): vo
         // then waits for the install and goes straight on to pairing.
         const where = chosen ?? found.all.find((p) => p.lastUsed) ?? found.all[0];
         const page = agentSetupPageLink("browser");
-        const opened = openInRealChrome(page, where ? [`--profile-directory=${where.dir}`] : []);
-        console.log(`${WARN} Codecast is not installed in ${chosen ? `Chrome profile ${describeProfile(chosen)}` : "any Chrome profile"}`);
-        console.log(`  ${opened ? "Opened" : "Open"} ${fmt.highlight(page)}${opened && where ? ` in ${describeProfile(where)}` : ""} and click ${fmt.highlight("Add to Chrome")}`);
+        const opened = openInRealChrome(page, where ?? null);
+        console.log(`${WARN} Codecast is not installed in ${chosen ? `profile ${describeProfile(chosen)}` : "any Chrome, Brave or Edge profile"}`);
+        console.log(`  ${opened ? "Opened" : "Open"} ${fmt.highlight(page)}${opened && where ? ` in ${describeProfile(where)}` : ""} and add Codecast from the Chrome Web Store`);
         if (found.withExtension.length) console.log(fmt.muted(`  installed in: ${found.withExtension.map(describeProfile).join(", ")}`));
         const rerun = o.profile ? `cast browser extension setup --profile "${o.profile}"` : "cast browser extension setup";
         if (!(process.stdin.isTTY && process.stdout.isTTY)) {
@@ -261,13 +261,13 @@ export function registerBridgeCommands(br: Command, deps: BridgeCommandDeps): vo
         while (Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 2_000));
           found = extensionProfiles();
-          const landed = found.withExtension.find((p) => (where ? p.dir === where.dir : true));
+          const landed = found.withExtension.find((p) => (where ? profileRef(p) === profileRef(where) : true));
           if (landed) {
             chosen = landed;
             break;
           }
         }
-        if (!chosen || !found.withExtension.some((p) => p.dir === chosen!.dir)) {
+        if (!chosen || !found.withExtension.some((p) => profileRef(p) === profileRef(chosen!))) {
           console.log(`${WARN} no install seen in ${INSTALL_WAIT_MS / 60_000} minutes. Install it, then run ${fmt.highlight(rerun)} again.`);
           return;
         }
@@ -284,25 +284,25 @@ export function registerBridgeCommands(br: Command, deps: BridgeCommandDeps): vo
       // sessions open their tabs in. A chosen profile that is already
       // connected only needs that pin.
       const before = await bridgeStatus(state).catch(() => null);
-      const isLive = (p: RealProfile | null) => !!p && !!before?.profiles?.some((l) => l.dir === p.dir);
+      const isLive = (p: BrowserProfile | null) => !!p && !!before?.profiles?.some((l) => l.dir === profileRef(p));
       // Asked without a name while the default is already connected, setup
       // means the profile the person is in: Chrome's last-used one, when it
       // has the extension and is not connected yet. This is how the setup
       // page's Pair button reaches a second profile.
       if (!o.profile && isLive(chosen)) chosen = unconnectedLastUsed(found, isLive) ?? chosen;
-      const live = chosen ? before?.profiles?.find((p) => p.dir === chosen!.dir) : undefined;
+      const live = chosen ? before?.profiles?.find((p) => p.dir === profileRef(chosen!)) : undefined;
       if (live && !o.showCode && !o.json) {
-        writeBridgeState({ ...(readBridgeState() ?? state), profile: chosen!.dir });
+        writeBridgeState({ ...(readBridgeState() ?? state), profile: profileRef(chosen!) });
         console.log(`${OK} ${fmt.highlight(live.id)} is paired and connected; new sessions use it by default`);
         printProfileLines(found, chosen, true);
         return;
       }
-      const code = mintPairingCode(chosen ? { dir: chosen.dir, name: chosen.name } : null);
+      const code = mintPairingCode(chosen ? { dir: profileRef(chosen), name: chosen.name } : null);
       const url = bridgePairingUrl({ code, port: state.port });
       if (o.json) {
         console.log(JSON.stringify({
           port: state.port, tokenFile: bridgeStatePath(), extensionId: BRIDGE_EXTENSION_ID, storeUrl: BRIDGE_STORE_URL,
-          ...(found.known ? { profile: installedInChosen ? chosen!.dir : null, profilesWithExtension: found.withExtension.map((p) => p.dir) } : {}),
+          ...(found.known ? { profile: installedInChosen ? profileRef(chosen!) : null, profilesWithExtension: found.withExtension.map(profileRef) } : {}),
           ...(o.showCode ? { code, url, expiresInSeconds: PAIRING_CODE_TTL_MS / 1000 } : {}),
         }));
         return;
@@ -319,16 +319,16 @@ export function registerBridgeCommands(br: Command, deps: BridgeCommandDeps): vo
       printProfileLines(found, chosen, true);
       const known = new Set((before?.profiles ?? []).map((p) => `${p.id}:${p.connectedAt}`));
       // The page opened in Chrome also carries the shared token for an extension from before codes (protocol.ts bridgePairingUrl); what is printed never does.
-      const opened = !o.showCode && openInRealChrome(bridgePairingUrl({ code, port: state.port, legacyToken: state.token }), chosen ? [`--profile-directory=${chosen.dir}`] : []);
+      const opened = !o.showCode && openInRealChrome(bridgePairingUrl({ code, port: state.port, legacyToken: state.token }), chosen ?? bridgeLaunchTarget());
       if (opened) {
-        console.log(fmt.muted("  opened the pairing in your Chrome; it asks for one click there. Waiting for the profile to connect…"));
-        const paired = await waitForPairedProfile(state, PAIRING_WAIT_MS, (p) => (chosen ? p.dir === chosen.dir : !known.has(`${p.id}:${p.connectedAt}`))).catch((err) => {
+        console.log(fmt.muted(`  opened the pairing in your ${CHROMIUM_BROWSERS[chosen?.browser ?? "chrome"].name}; it asks for one click there. Waiting for the profile to connect…`));
+        const paired = await waitForPairedProfile(state, PAIRING_WAIT_MS, (p) => (chosen ? p.dir === profileRef(chosen) : !known.has(`${p.id}:${p.connectedAt}`))).catch((err) => {
           settlePairingPage(false);
           throw err;
         });
         settlePairingPage(!!paired);
         if (paired) {
-          if (chosen) writeBridgeState({ ...(readBridgeState() ?? state), profile: chosen.dir });
+          if (chosen) writeBridgeState({ ...(readBridgeState() ?? state), profile: profileRef(chosen) });
           console.log(`${OK} paired ${fmt.highlight(paired.id)}${paired.version ? ` (v${paired.version}, protocol ${paired.protocol})` : ""}; new sessions use it by default`);
           console.log(fmt.muted("  sessions use your Chrome by default; no separate browser is started"));
           return;
@@ -377,7 +377,7 @@ export function registerBridgeCommands(br: Command, deps: BridgeCommandDeps): vo
         // Reads Chrome's profile prefs from disk: no Chrome launch, nothing on screen.
         const profiles = extensionProfiles();
         const installed = connected || (profiles.known ? profiles.withExtension.length > 0 : undefined);
-        console.log(JSON.stringify({ ...(installed !== undefined ? { installed } : {}), paired, connected, chrome_running: !!realChromePid(), ...(detail ? { detail } : {}) }));
+        console.log(JSON.stringify({ ...(installed !== undefined ? { installed } : {}), paired, connected, chrome_running: !!realChromePid(undefined, bridgeBrowser()), ...(detail ? { detail } : {}) }));
         return;
       }
       if (printLaptopBrowser()) return;
@@ -408,14 +408,15 @@ export function registerBridgeCommands(br: Command, deps: BridgeCommandDeps): vo
       console.log(`${OK} host up on 127.0.0.1:${state.port}${bridge.started ? " (started just now; its log is " + bridgeHostLogPath() + ")" : ""}`);
       const unstamped = unstampedHostLine(s, readBridgeState()?.hostPid);
       if (unstamped) console.log(unstamped);
-      const chrome = realChromePid();
-      console.log(chrome ? `${OK} Chrome running (pid ${chrome})` : `${WARN} Chrome is not running on the default profile`);
+      const browserName = CHROMIUM_BROWSERS[bridgeBrowser()].name;
+      const chrome = realChromePid(undefined, bridgeBrowser());
+      console.log(chrome ? `${OK} ${browserName} running (pid ${chrome})` : `${WARN} ${browserName} is not running on the default profile`);
       if (s.extensionConnected) {
         console.log(connectedLine(s));
         printConnectedProfiles(s);
         const found = extensionProfiles();
         const chosen = pickBridgeProfile(found, state.profile);
-        printProfileLines(found, chosen, !!chosen && chosen.dir === state.profile);
+        printProfileLines(found, chosen, !!chosen && profileRef(chosen) === state.profile);
       } else if (state.extensionSeenAt) {
         console.log(`${WARN} extension not connected — it was paired before, so check Chrome is running with the extension enabled (reload it at chrome://extensions), or re-run \`cast browser extension setup\``);
       } else {
@@ -524,25 +525,26 @@ export function registerBridgeCommands(br: Command, deps: BridgeCommandDeps): vo
   // so this must exist on whichever driver is registered.
   const chrome = br
     .command("chrome")
-    .description("The human's Chrome as a process: restart it with the switches that keep agent tabs and the extension at normal priority and drop the debugging bar, or install a Dock launcher that always passes them");
+    .description("The human's Chrome (or Brave or Edge, whichever holds the paired profile) as a process: restart it with the switches that keep agent tabs and the extension at normal priority and drop the debugging bar, or install a Dock launcher that always passes them");
 
   chrome
     .command("restart")
     .description(`Quit Chrome gracefully (tabs restore) and start it with ${REAL_CHROME_LAUNCH_ARGS.join(" ")}; the switches last until Chrome next quits`)
     .action(async () => {
       const r = await restartRealChrome({ note: (line) => console.log(fmt.muted(`  ${line}`)) });
-      if (!r.restarted) die(r.reason ?? "Chrome did not restart");
-      console.log(`${OK} Chrome restarted (pid ${r.pid}) with ${REAL_CHROME_LAUNCH_ARGS.join(" ")}`);
+      if (!r.restarted) die(r.reason ?? "the browser did not restart");
+      console.log(`${OK} ${CHROMIUM_BROWSERS[bridgeBrowser()].name} restarted (pid ${r.pid}) with ${REAL_CHROME_LAUNCH_ARGS.join(" ")}`);
       console.log(fmt.muted("  the extension reconnects on its own; `cast browser extension status` shows it"));
     });
 
   chrome
     .command("launcher")
-    .description(`Install "${CHROME_LAUNCHER_NAME}.app" in ~/Applications: opens Chrome with the switches, for the Dock`)
+    .description(`Install "<browser> for Codecast.app" in ~/Applications: opens the paired browser (Chrome, Brave or Edge) with the switches, for the Dock`)
     .action(() => {
+      const name = CHROMIUM_BROWSERS[bridgeBrowser()].name;
       const r = installChromeLauncher();
-      console.log(`${OK} installed ${r.app}${r.iconCopied ? "" : " (Chrome's icon was not found; the launcher has none)"}`);
-      console.log(fmt.muted("  drag it to the Dock in place of Chrome; it opens the real Chrome with the switches when Chrome is not running"));
+      console.log(`${OK} installed ${r.app}${r.iconCopied ? "" : ` (${name}'s icon was not found; the launcher has none)`}`);
+      console.log(fmt.muted(`  drag it to the Dock in place of ${name}; it opens the real ${name} with the switches when ${name} is not running`));
     });
 
   br.command("bridge-host", { hidden: true })

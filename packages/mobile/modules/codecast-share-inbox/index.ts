@@ -1,10 +1,10 @@
-// JS face of the share inbox (ios/CodecastShareInboxModule.swift).
+// JS face of the share inbox (ios/CodecastShareInboxModule.swift and
+// android/.../CodecastShareInboxModule.kt).
 //
 // `requireOptionalNativeModule` so a JS bundle that ships over the air to a
 // binary built before the module existed has no share inbox instead of
 // crashing at import (see the guarded-native-require rule).
 
-import { Platform } from 'react-native';
 import { requireOptionalNativeModule } from 'expo';
 
 type NativeModule = {
@@ -13,5 +13,4 @@ type NativeModule = {
   takeAll(): string[];
 };
 
-export const shareInboxNative: NativeModule | null =
-  Platform.OS === 'ios' ? requireOptionalNativeModule<NativeModule>('CodecastShareInbox') : null;
+export const shareInboxNative = requireOptionalNativeModule<NativeModule>('CodecastShareInbox');

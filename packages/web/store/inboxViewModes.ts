@@ -17,8 +17,8 @@ export function inboxViewModes({ hasPriorities, hasLabels, hasPlans, orgLenses, 
   hasBrowser?: boolean;
 }): InboxViewMode[] {
   return [
-    "grouped",
     ...(hasPriorities ? ["priorities" as const] : []),
+    "grouped",
     "recent", "time",
     ...(hasLabels ? ["bucket" as const] : []),
     ...(hasPlans ? ["plan" as const] : []),
