@@ -147,6 +147,13 @@ export type ShortcutAction =
   | 'changes.filter'
   | 'changes.copyLink'
   | 'changes.escape'
+  | 'priorities.next'
+  | 'priorities.prev'
+  | 'priorities.open'
+  | 'priorities.resume'
+  | 'priorities.start'
+  | 'priorities.search'
+  | 'priorities.escape'
   | 'task.status'
   | 'task.priority'
   | 'task.labels'
@@ -560,6 +567,20 @@ export const SHORTCUTS: ShortcutDef[] = [
   { key: '/', action: 'changes.filter', when: 'changes', noRepeat: true, description: 'Filter stories' },
   { key: 'c', action: 'changes.copyLink', when: 'changes', noRepeat: true, description: 'Copy a link to the story' },
   { key: 'escape', action: 'changes.escape', when: 'changes', skipInputCheck: true, description: 'Clear the filter text and leave the field, else close the open change, then clear filters' },
+  // /priorities (components/priorities/usePriorityKeys). The page activates
+  // the context while it is the active pane, and its handlers decline while a
+  // menu is open. The walk takes the arrows as well as j/k (a focused rank
+  // handle keeps its own); Enter leaves a focused control its own. Escape
+  // clears the focus, never from a field: the search box's Escape is its own.
+  { key: 'j', action: 'priorities.next', when: 'priorities', description: 'Next priority or milestone' },
+  { key: 'arrowdown', action: 'priorities.next', when: 'priorities', description: 'Next priority or milestone' },
+  { key: 'k', action: 'priorities.prev', when: 'priorities', description: 'Previous priority or milestone' },
+  { key: 'arrowup', action: 'priorities.prev', when: 'priorities', description: 'Previous priority or milestone' },
+  { key: 'enter', action: 'priorities.open', when: 'priorities', noRepeat: true, description: "Open the priority, resume the milestone's session or open it in place, unfold the heading" },
+  { key: 'o', action: 'priorities.resume', when: 'priorities', noRepeat: true, description: "Resume the milestone's live session" },
+  { key: 's', action: 'priorities.start', when: 'priorities', noRepeat: true, description: 'Start a session on the milestone' },
+  { key: '/', action: 'priorities.search', when: 'priorities', noRepeat: true, description: 'Search priorities' },
+  { key: 'escape', action: 'priorities.escape', when: 'priorities', description: 'Clear the focus' },
   // The Evals area (components/evals, spec 4). Its walks use the list
   // context (j/k/Enter); these are the verbs an Evals view adds. Each page
   // activates the context while it is the active pane.
