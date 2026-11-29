@@ -1575,6 +1575,11 @@ export function SendMessageBlock({ tool, agentNameToChildMap }: { tool: ToolCall
   const summary = parsedInput.summary;
   const content = parsedInput.content;
   const childId = recipient && agentNameToChildMap?.[recipient];
+  // A subagent addressed by its raw agent id shows its name: the map lists a
+  // child's names before its id, so its first key is the name.
+  const recipientLabel = childId
+    ? Object.keys(agentNameToChildMap!).find(k => agentNameToChildMap![k] === childId) ?? recipient
+    : recipient;
 
   const isShutdown = type === "shutdown_request";
   const isBroadcast = type === "broadcast";
@@ -1600,9 +1605,9 @@ export function SendMessageBlock({ tool, agentNameToChildMap }: { tool: ToolCall
           <>
             {recipient && (
               childId ? (
-                <Link href={`/conversation/${childId}`} className="text-meta px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/20 font-mono hover:bg-amber-500/25 hover:text-amber-300 transition-colors" onClick={e => e.stopPropagation()}>@{recipient}</Link>
+                <Link href={`/conversation/${childId}`} title={recipientLabel !== recipient ? recipient : undefined} className="text-meta px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/20 font-mono hover:bg-amber-500/25 hover:text-amber-300 transition-colors" onClick={e => e.stopPropagation()}>@{recipientLabel}</Link>
               ) : (
-                <span className="text-meta px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/20 font-mono">@{recipient}</span>
+                <span className="text-meta px-1 py-0.5 text-sol-text-muted font-mono">@{recipient}</span>
               )
             )}
             {isBroadcast && <span data-cc-row-tag className="text-meta px-1 py-0.5 rounded bg-orange-500/15 text-orange-400 font-mono">all</span>}

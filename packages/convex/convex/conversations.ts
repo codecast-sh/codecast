@@ -1334,6 +1334,17 @@ async function findChildConversations(
     }
   }
 
+  // A SendMessage may address a subagent by its raw agent id instead of its
+  // name; that id lives only in the child's session_id (`agent-<id>`). These
+  // entries go after every name, so a reader that labels a child by its first
+  // key shows the name.
+  for (const child of subagentChildren) {
+    const agentId = typeof child.session_id === "string" && child.session_id.startsWith("agent-")
+      ? child.session_id.slice("agent-".length)
+      : "";
+    if (agentId && !(agentId in agentNameMap)) agentNameMap[agentId] = child._id as string;
+  }
+
   return { children, map, agentNameEntries: Object.entries(agentNameMap) };
 }
 
