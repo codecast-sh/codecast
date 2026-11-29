@@ -42,7 +42,7 @@ const WORKLOAD: Record<string, string> = {
   // Typing "sync review" into it, a key at a time.
   "type into the command palette": "palette-type",
   // /priorities over 150 priorities in four workspaces with 300 linked
-  // sessions beside 2,000 unrelated ones (harness setupPriorities).
+  // sessions beside 2,000 unrelated ones (prioritiesHarness setupPriorities).
   "load priorities": "priorities-load",
   "priorities chip toggle": "priorities-chip",
   "priorities group by switch": "priorities-groupby",

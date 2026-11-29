@@ -410,6 +410,13 @@ function FilterMenu({ filtering, counts, people, workspaces, showWorkspaces, onT
   );
 }
 
+/**
+ * Runs a pick after the menu's own close has committed, in a task of its own. On close, Radix Presence reads the menu's
+ * computed style in a layout effect; in the same commit as a reordered list that read forced the whole page's layout
+ * (10-14 ms, inside one task with the reorder and both replay recorders' mutation work).
+ */
+const afterMenuCloses = (pick: () => void) => { setTimeout(pick, 0); };
+
 /** Sort, a field like Group by. */
 function SortPicker({ value, onChange, phone }: { value: PrioritySort; onChange: (s: PrioritySort) => void; phone: boolean }) {
   return (
@@ -425,7 +432,7 @@ function SortPicker({ value, onChange, phone }: { value: PrioritySort; onChange:
       <DropdownMenuContent align="start" className="min-w-48">
         <DropdownMenuLabel className={SECTION_LABEL}>Sort</DropdownMenuLabel>
         {SORTS.map((s) => (
-          <DropdownMenuItem key={s} data-sort-option={s} onSelect={() => onChange(s)} className="text-xs [@media(pointer:coarse)]:min-h-11">
+          <DropdownMenuItem key={s} data-sort-option={s} onSelect={() => afterMenuCloses(() => onChange(s))} className="text-xs [@media(pointer:coarse)]:min-h-11">
             <span className="flex-1 whitespace-nowrap">{SORT_LABEL[s]}</span>
             {s === value && <Check className="size-3 text-sol-cyan" aria-hidden />}
           </DropdownMenuItem>
@@ -451,7 +458,7 @@ function GroupByPicker({ value, options, onChange, phone }: { value: GroupBy; op
       <DropdownMenuContent align="end" className="min-w-48">
         <DropdownMenuLabel className={SECTION_LABEL}>Group by</DropdownMenuLabel>
         {options.map((g) => (
-          <DropdownMenuItem key={g} data-group-by-option={g} onSelect={() => onChange(g)} className="text-xs [@media(pointer:coarse)]:min-h-11">
+          <DropdownMenuItem key={g} data-group-by-option={g} onSelect={() => afterMenuCloses(() => onChange(g))} className="text-xs [@media(pointer:coarse)]:min-h-11">
             <span className="flex-1 whitespace-nowrap">{GROUP_BY_LABEL[g]}</span>
             {g === value && <Check className="size-3 text-sol-cyan" aria-hidden />}
           </DropdownMenuItem>

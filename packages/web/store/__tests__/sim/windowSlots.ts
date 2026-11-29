@@ -81,6 +81,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/inboxStore.ts:SESSIONS_STRIP_FIELD_SET": CONSTANT,
   "store/inboxStore.ts:INBOX_FACT_FIELD_SET": CONSTANT,
   "store/inboxStore.ts:SYNC_ACTIVITY_FIELDS": CONSTANT,
+  "store/wakeSig.ts:PAGE_LOCAL_UI_KEYS": CONSTANT,
   "store/inboxStore.ts:EMPTY_PENDING_SEND_IDS": CONSTANT,
   "store/liveArtifactsSlice.ts:ROW_META": CONSTANT,
   "store/inboxStore.ts:PER_DEVICE_UI_KEYS": CONSTANT,
