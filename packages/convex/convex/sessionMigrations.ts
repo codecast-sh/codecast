@@ -48,6 +48,8 @@ import { verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { enqueueTargetedResume, findPullableConversation, performMoveSessionToDevice, performReassignToDevice } from "./devices";
+import { templateHostOf } from "./lib/templateHost";
+export { templateHostOf };
 import { findSharedCheckoutOccupant } from "./cloudPlacement";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { resolveLabelConvIds } from "./buckets";
@@ -55,7 +57,7 @@ import { isDaemonManagedRow, listLiveManagedSessions } from "./lib/liveSessions"
 import { DAEMON_COMMAND_TTL_MS, isClosedSession } from "@codecast/shared/contracts";
 import { invalidBringPaths } from "@codecast/shared/contracts/moveRehearsal";
 import {
-  type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
+  type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, type TemplateHost, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
 } from "./lib/sessionMigrationPlan";
 // planMigration is the one planning rule; resourceOffload plans its offloads through it from here.
 export { planMigration };
@@ -176,10 +178,13 @@ export function heldReason(c: { _id: string; session_id?: string; is_subagent?: 
   return null;
 }
 
-export async function annotateHeld<T extends { _id: string; workflow_run_id?: string; parent_conversation_id?: string }>(ctx: { db: any }, userId: Id<"users">, convs: T[]): Promise<Array<T & { held: string | null }>> {
+export async function annotateHeld<T extends { _id: string; workflow_run_id?: string; parent_conversation_id?: string; standing_role_id?: string }>(ctx: { db: any }, userId: Id<"users">, convs: T[]): Promise<Array<T & { held: string | null; template_host: TemplateHost | null }>> {
   const facts = await movabilityFacts(ctx, userId, convs);
-  return convs.map((c) => ({ ...c, held: heldReason(c as any, facts) }));
+  const out: Array<T & { held: string | null; template_host: TemplateHost | null }> = [];
+  for (const c of convs) out.push({ ...c, held: heldReason(c as any, facts), template_host: await templateHostOf(ctx, c) });
+  return out;
 }
+
 
 /**
  * The live, movable-in-principle sessions of a user, by owner device: every

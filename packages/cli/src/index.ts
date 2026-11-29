@@ -15647,7 +15647,7 @@ chat
   .command("search")
   .description("Search your team's chat")
   .argument("<query>", "What to look for")
-  .option("--channel <id>", "Limit to one channel")
+  .option("--channel <#name|@handle|id>", "Limit to one channel")
   .option("--team <name|id>", "Team to search (default: your active team)")
   .option("-n, --limit <n>", "How many hits (default 20)")
   .option("--json", "Machine-readable output")
@@ -15658,7 +15658,7 @@ chat
     await requireWorkspaceFeature(ws, "chat");
     const result = await chatReadPost("/cli/chat/search", {
       q: query,
-      channel_id: options.channel,
+      channel_id: options.channel ? await resolveChatChannelId(options.channel, workspaceArgs(ws).team_id) : undefined,
       ...workspaceArgs(ws),
       limit: options.limit ? parseInt(options.limit, 10) : 20,
     });
@@ -21310,6 +21310,12 @@ plan
     await new Promise(() => {});
   });
 
+// Task ids of the live `impl-<task>` tmux sessions `cast plan orchestrate` runs.
+function liveImplTaskIds(): string[] {
+  const out = tmuxRun(["list-sessions", "-F", "#{session_name}"]).stdout;
+  return out.split("\n").map((name) => name.match(/^impl-(ct-\w+)$/)?.[1]).filter((id): id is string => !!id);
+}
+
 plan
   .command("status")
   .description("Show plan health: progress, active agents, blocked tasks, timing")
@@ -21373,25 +21379,14 @@ plan
       console.log(`  ${c.dim}Est remaining:${c.reset} ${hrs > 0 ? `${hrs}h ` : ""}${mins}m`);
     }
 
-    // Check for active tmux agent sessions
-    const agentListScript = path.join(os.homedir(), ".claude", "scripts", "agent-list.sh");
-    try {
-      const sr = spawnSync(agentListScript, [], { encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] });
-      if (sr.status === 0 && sr.stdout?.trim()) {
-        const agents = sr.stdout.trim().split("\n").filter((l: string) => l.includes("impl-ct-"));
-        if (agents.length > 0) {
-          console.log(`\n  ${c.bold}Active agents:${c.reset}`);
-          for (const a of agents) {
-            const match = a.match(/impl-(ct-\w+)/);
-            if (match) {
-              const taskId = match[1];
-              const task = tasks.find((t: any) => t.short_id === taskId);
-              console.log(`  ${c.green}*${c.reset} ${c.cyan}${taskId}${c.reset} ${task ? inlineForeignText(task.title) : ""}`);
-            }
-          }
-        }
+    const agentTaskIds = liveImplTaskIds();
+    if (agentTaskIds.length > 0) {
+      console.log(`\n  ${c.bold}Active agents:${c.reset}`);
+      for (const taskId of agentTaskIds) {
+        const task = tasks.find((t: any) => t.short_id === taskId);
+        console.log(`  ${c.green}*${c.reset} ${c.cyan}${taskId}${c.reset} ${task ? inlineForeignText(task.title) : ""}`);
       }
-    } catch {}
+    }
 
     if (withConcerns.length > 0) {
       console.log(`\n  ${c.bold}Concerns:${c.reset}`);
@@ -21554,21 +21549,10 @@ plan
     if (!plan) { console.error("Plan not found"); process.exit(1); }
 
     const tasks = plan.tasks || [];
-    const agentStatusScript = path.join(os.homedir(), ".claude", "scripts", "agent-status.sh");
-    const agentListScript = path.join(os.homedir(), ".claude", "scripts", "agent-list.sh");
-
-    let tmuxSessions: string[] = [];
-    try {
-      const sr = spawnSync(agentListScript, [], { encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] });
-      if (sr.status === 0 && sr.stdout?.trim()) {
-        tmuxSessions = sr.stdout.trim().split("\n");
-      }
-    } catch {}
-
-    const agentSessions = tmuxSessions.filter((s: string) => s.includes("impl-ct-"));
+    const agentTaskIds = liveImplTaskIds();
     console.log(`\n  ${c.bold}${plan.title}${c.reset} ${c.dim}(${planId})${c.reset}\n`);
 
-    if (agentSessions.length === 0) {
+    if (agentTaskIds.length === 0) {
       console.log(fmt.muted("  No active agents."));
       const inProg = tasks.filter((t: any) => t.status === "in_progress");
       if (inProg.length > 0) {
@@ -21578,18 +21562,14 @@ plan
         }
       }
     } else {
-      console.log(`  ${c.green}${agentSessions.length}${c.reset} active agents:\n`);
-      for (const session of agentSessions) {
-        const match = session.match(/impl-(ct-\w+)/);
-        if (!match) continue;
-        const taskId = match[1];
+      console.log(`  ${c.green}${agentTaskIds.length}${c.reset} active agents:\n`);
+      for (const taskId of agentTaskIds) {
         const task = tasks.find((t: any) => t.short_id === taskId);
         const sessionName = `impl-${taskId}`;
 
         let status = "working";
         try {
-          const sr = spawnSync(agentStatusScript, [sessionName], { encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"], timeout: 5000 });
-          const out = (sr.stdout || "").trim();
+          const out = tmuxRun(["capture-pane", "-p", "-J", "-t", sessionName, "-S", "-100"], { timeout: 5000 }).stdout.trim();
           if (out.includes("DONE")) status = "done";
           else if (out.includes("BLOCKED")) status = "blocked";
           else if (out.includes("NEEDS_CONTEXT")) status = "needs_context";
