@@ -170,7 +170,7 @@ const SearchField = memo(function SearchField({ text, set }: { text: string; set
       <TextInput
         value={text}
         onChangeText={(q) => set({ q })}
-        placeholder="Filter priorities"
+        placeholder="Search"
         placeholderTextColor={Theme.textDim}
         accessibilityLabel="Filter priorities"
         autoCapitalize="none"
@@ -300,7 +300,7 @@ function FilterSheet({ visible, onClose, filtering, counts, people, workspaces, 
           <RNText style={styles.doneText}>Done</RNText>
         </TouchableOpacity>
       </RNView>
-      <ScrollView style={{ maxHeight: height * 0.65 }} testID="priorities-filter-sheet">
+      <ScrollView style={{ maxHeight: height * 0.65 }} contentContainerStyle={styles.sheetBody} testID="priorities-filter-sheet">
         {sections.map((s) => (
           <RNView key={s.title} style={styles.sheetSection}>
             <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.sheetLabel}>{s.title.toUpperCase()}</RNText>
@@ -386,6 +386,8 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   sheetTitle: { flex: 1, fontSize: 16, fontWeight: '600', color: Theme.text },
   done: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 6 },
   doneText: { fontSize: 15, fontWeight: '600', color: Theme.accent },
+  // Clear of the scroll bar, which iOS draws over the counts' edge.
+  sheetBody: { paddingRight: 10 },
   sheetSection: { paddingTop: 10 },
   sheetLabel: { fontSize: 10, fontWeight: '700', letterSpacing: 1.2, color: Theme.textDim, marginBottom: 2 },
   option: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44 },
