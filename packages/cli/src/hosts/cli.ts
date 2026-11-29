@@ -1554,7 +1554,8 @@ export function buildHostsCommand(parent: Command): Command {
       const { isCloudMirrorEnabled } = await import("../config/types.js");
       const { listScalewayHosts, remoteHome } = await import("../remote/session-move.js");
       const { readProjectRegistrations } = await import("../cloud/mirror/projectRefresh.js");
-      const { reachableRemoteHosts } = await import("../browser/cloudHost.js");
+      const { reachableCredentialHosts } = await import("../browser/cloudHost.js");
+      const { isCiReservation } = await import("@codecast/shared/contracts");
       const config = (await import("../config/readLocalConfig.js")).readLocalConfig();
       if (!isCloudMirrorEnabled(config) && !o.dryRun) {
         die("the home mirror is off", "`cast config cloud_mirror_enabled true` to turn it on");
@@ -1598,11 +1599,13 @@ export function buildHostsCommand(parent: Command): Command {
       const say = (m: string) => { if (!o.json) console.log(fmt.muted(`  ${m}`)); };
       if (id) {
         const h = pick(id, "no host registered");
+        // A CI machine holds no one's home or credentials; its runs bring only their own per-job secrets.
+        if (isCiReservation({ reserved_for: h.reservedFor })) die(`${h.id} is reserved for CI (${h.reservedFor}) and takes no home mirror`, "sync a host that is not a CI pool machine");
         const up = await ensureUp(h, say);
         const r = await mirrorHomeToHost(dialRemoteHost(up), { onProgress: say, force: true, takeOver: o.takeOver, config }).catch((err) => ({ pushed: false, reason: (err as Error).message, changed: 0, skipped: undefined, result: undefined, hash: undefined }));
         results.push({ host: up.id, outcome: describeOutcome(r), ok: r.pushed || r.skipped === "in step" });
       } else {
-        const reachable = await reachableRemoteHosts(listScalewayHosts());
+        const reachable = await reachableCredentialHosts(listScalewayHosts());
         if (!reachable.length) {
           if (o.json) { console.log("[]"); return; }
           die("no host is reachable right now", "`cast hosts sync <id>` wakes one; a sleeping host gets the mirror on its next wake");
