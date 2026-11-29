@@ -90,6 +90,8 @@
 
 /* An existing milestone, priority or goal the row names. */
 .pcc-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 0 7px 0 5px; border: 1px solid var(--pcc-chip-edge); border-radius: 5px; background: var(--sol-card); font-size: 14px; line-height: 20px; vertical-align: baseline; }
+.pcc-chip.is-link { color: inherit; text-decoration: none; cursor: pointer; }
+.pcc-chip.is-link:hover { border-color: var(--sol-blue); color: var(--sol-blue); }
 .pcc-chip-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Evidence: a quote (italic, quoted, then who, where and when) or an event (upright), on one left bar. */

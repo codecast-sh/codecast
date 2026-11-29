@@ -24,6 +24,8 @@ import { MARK_BY_ID } from "../../lib/marks";
 import { changeMarkId } from "../../lib/marks/changes";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
+import { priorityHref } from "../../lib/priorities";
+import { navigateHere } from "../../lib/openIntent";
 import "./changeCard.css";
 import "./priorityCard.css";
 
@@ -71,13 +73,34 @@ function when(at: number, ref: number) {
   return Math.abs(ref - at) < 6 * 86_400_000 ? `${dayFmt.format(at)} ${timeFmt.format(at)}` : dateFmt.format(at);
 }
 
-/** An existing thing the row names (a milestone, a priority, an initiative): an outlined chip, never plain text. */
-function Chip({ title, state }: { title: string; state?: "open" | "done" }) {
-  return (
-    <span className="pcc-chip" data-pcc-chip>
+/**
+ * An existing thing the row names (a milestone, a priority, an initiative): an outlined chip, never plain text.
+ * With `href` it opens that thing; pressing it never ticks the row it sits in.
+ */
+function Chip({ title, state, href }: { title: string; state?: "open" | "done"; href?: string }) {
+  const inner = (
+    <>
       {state && <MilestoneMark done={state === "done"} />}
       <span className="pcc-chip-title">{title}</span>
-    </span>
+    </>
+  );
+  if (!href) return <span className="pcc-chip" data-pcc-chip>{inner}</span>;
+  return (
+    <a
+      href={href}
+      className="pcc-chip is-link"
+      data-pcc-chip
+      onClick={(e) => {
+        e.stopPropagation();
+        // A modified click is the browser's (a new tab); a plain one moves this window.
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        e.preventDefault();
+        navigateHere(href);
+      }}
+      onKeyDown={(e) => e.stopPropagation()}
+    >
+      {inner}
+    </a>
   );
 }
 
@@ -90,7 +113,7 @@ function rowBody(c: PriorityChange, card: PriorityCard): ReactNode {
     case "new_priority": return c.to == null ? "New priority" : `New priority at #${c.to}`;
     case "done": case "reopen": return card.groups.find((g) => g.priority === c.priority)?.title ?? c.priority;
     case "serves": return c.to ? <><Chip title={String(c.to)} />{c.from ? <> instead of <Chip title={String(c.from)} /></> : null}</> : "no goal";
-    case "merge": return <>absorbs <Chip title={String(c.from ?? c.target ?? "")} /></>;
+    case "merge": return <>absorbs <Chip title={String(c.from ?? c.target ?? "")} href={c.target ? priorityHref(c.target) : undefined} /></>;
     case "new_milestone": return `${c.to}`;
     case "rename_milestone": return <>{ms ?? <Chip title={String(c.from)} />} → {`${c.to}`}</>;
     default: return ms ?? "";
