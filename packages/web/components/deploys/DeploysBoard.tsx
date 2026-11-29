@@ -31,6 +31,7 @@ import { ShippingColumn } from "./ShippingColumn";
 import { RepoTag } from "./RepoFace";
 import { EntityIdPill } from "../EntityIdPill";
 import { ShareControl } from "../ShareControl";
+import { CiMark } from "../ci/CiMark";
 import "./deploys.css";
 
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : "—");
@@ -286,7 +287,7 @@ function DeploysColumn(p: Omit<DeploysBoardProps, "shipping"> & { n: ReturnType<
                   : t.queue.known
                   ? <span className="dpp-fact">{plural(nextCommits.length + board.unlisted, "commit")} on main{going ? ` after ${going.short_id}` : n.live ? ` after ${n.live.short_id}` : ""}</span>
                   : <span className="dpp-fact" data-deploy-queue-unknown>Live <code>{short(n.live?.sha)}</code> is not on main, so what waits here can't be counted</span>}
-                {nextCommits.length ? <HeadCi ci={t.queue.head_ci} url={t.queue.head_ci_url} /> : null}
+                {nextCommits.length ? <><HeadCi ci={t.queue.head_ci} url={t.queue.head_ci_url} /><CiMark repository={t.repository} sha={t.queue.head_sha} /></> : null}
               </span>
               <span className="dpp-card-end"><DeployButton t={t} production={production} n={n} onPress={p.onPress} /></span>
             </div>
@@ -372,6 +373,7 @@ function DeployCard({ card, view, mine, me, focus, now, target: t, production, d
         <button type="button" className="dpp-card-title" aria-expanded={opened === lead.short_id} onClick={() => toggle(lead)} data-deploy-open={lead.short_id}>{lead.short_id || "…"}</button>
         <span className="dpp-meta">
           {lead.sha ? <code className="dpp-sha">{short(lead.sha)}</code> : null}
+          {lead.sha ? <CiMark repository={lead.repository ?? t.repository} sha={lead.sha} /> : null}
           <span className="dpp-by">{lead.started_by ?? sourceWord(lead)}</span>
           {lead.action !== "deploy" ? <span className="dpp-fact">{lead.action === "rollback" ? "rolled back" : "redeployed"} to {lead.rollback_of ?? short(lead.sha)}</span> : null}
           {earlier.length ? (
@@ -459,7 +461,7 @@ function RowItem({ r, c, view, newer, self, repository }: { r: BoardRow; c: Carr
   // Every PR a deploy carried is merged: the board shows it at full colour, not a settled reference's dim.
   if (view === "prs" && r.pr) return <span className="dpp-row-main" data-deploy-pr={r.pr}><EntityIdPill type="pr" id={`${repository}#${r.pr}`} label={`#${r.pr} ${r.label}`} certain wide bare undimmed /></span>;
   if (view === "prs") return <span className="dpp-row-main"><span className="dpp-dim">No PR ·</span> {r.label}</span>;
-  return <span className="dpp-row-main"><EntityIdPill type="commit" id={`${repository}@${r.sha!.slice(0, 10)}`} label={`${short(r.sha)} ${r.label}`} certain wide bare /></span>;
+  return <span className="dpp-row-main"><EntityIdPill type="commit" id={`${repository}@${r.sha!.slice(0, 10)}`} label={`${short(r.sha)} ${r.label}`} certain wide bare /> <CiMark repository={repository} sha={r.sha} compact /></span>;
 }
 
 /** A branch as an object: green like a pull request, wrapping as prose, opening where branchHref says. */

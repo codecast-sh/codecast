@@ -9,7 +9,7 @@
 import { accessStampFor, accessStampFromDoc, authorizedFor, heldKeysFor, parseWorkspaceKey } from "./accessKeys";
 import { teamHasFeature, workspaceHasFeature } from "./teamFeatureGuard";
 import { sessionVisibility, type SessionVisibility } from "./prioritySessionVisibility";
-import { isSessionOwner } from "../sessionOwners";
+import { teamOwnershipJudge } from "../sessionOwners";
 import type { PriorityRef, PriorityStep } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "../_generated/dataModel";
 import { findConversationByAnyRefWhere } from "../conversationSessionLookup";
@@ -22,6 +22,8 @@ export const FEATURE = "priorities" as const;
  * ones its row counts ("4+" past that).
  */
 export const TEAMMATE_SESSIONS = 4;
+/** The viewer's co-owned sessions read in one go (Reader.owns); past it, one read per session judged. */
+const VIEWER_OWNED_READ = 500;
 /**
  * The newest sessions mapped to a priority its access reads to find the
  * owner's newest TEAMMATE_SESSIONS among them: teammates' sessions started on
@@ -82,6 +84,8 @@ export type Reader = {
    * here opens a transcript, so nothing needs the content level.
    */
   listed: (c: Doc<"conversations">) => Promise<boolean>;
+  /** The viewer's own session: theirs, one they co-own, or one a team of theirs owns. Once a call per session. */
+  owns: (c: Doc<"conversations">) => Promise<boolean>;
   /**
    * Who may read a priority (the feature check is the caller's): its owner;
    * else someone holding its workspace key, while it needs no rewrite, who
@@ -121,10 +125,29 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">): Promise<Reader> 
     reads.set(key, { n, rows });
     return rows;
   };
+  // The sessions the viewer co-owns as a person, in one read when they are few, so a teammate's session costs no
+  // person-row read; past VIEWER_OWNED_READ, one read per session. Team ownership comes from `held` (teamOwnershipJudge).
+  let ownedRows: Promise<Set<string> | null> | undefined;
+  const ownedIds = () => (ownedRows ??= ctx.db.query("session_owners").withIndex("by_user", (q: any) => q.eq("user_id", viewer)).take(VIEWER_OWNED_READ + 1)
+    .then((rows: Doc<"session_owners">[]) => (rows.length > VIEWER_OWNED_READ ? null : new Set(rows.map((o) => String(o.conversation_id))))));
+  const teamOwns = teamOwnershipJudge(ctx, viewer, held);
+  const ownsJudged = new Map<string, Promise<boolean>>();
+  const owns = (c: Doc<"conversations">) => {
+    const key = String(c._id);
+    if (!ownsJudged.has(key)) ownsJudged.set(key, (async () => {
+      if (String(c.user_id) === String(viewer) || String(c.owner_user_id ?? "") === String(viewer)) return true;
+      const ids = await ownedIds();
+      const person = ids ? ids.has(key)
+        : !!(await ctx.db.query("session_owners").withIndex("by_conversation_user", (q: any) => q.eq("conversation_id", c._id).eq("user_id", viewer)).first());
+      if (person) return true;
+      return teamOwns(c);
+    })());
+    return ownsJudged.get(key)!;
+  };
   const listed = async (c: Doc<"conversations">) => {
     if (String(c.user_id) === String(viewer) || String(c.owner_user_id ?? "") === String(viewer)) return true;
     if (c.team_id && held.has(`team:${c.team_id}`) && (await vis.listedTo(c, c.team_id))) return true;
-    return isSessionOwner(ctx, c._id, viewer, c);
+    return owns(c);
   };
   const judged = new Map<string, Promise<boolean>>();
   let widenLeft = ACCESS_WIDEN_BUDGET;
@@ -205,5 +228,5 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">): Promise<Reader> 
     }
     return out;
   };
-  return { viewer, held, vis, sessionsOf, listed, canRead, stepsFor };
+  return { viewer, held, vis, sessionsOf, listed, owns, canRead, stepsFor };
 }

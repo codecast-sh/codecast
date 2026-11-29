@@ -1,14 +1,8 @@
 
 ## Typechecking
 
-Typecheck TypeScript with `cast check`, never `tsc --noEmit`. One `tsc --watch` per tree and project rechecks only changed files, so answers take seconds and ten sessions asking cost the same as one; fresh `tsc` runs rebuild everything and push the machine into swap.
+Typecheck through one shared tsc watcher per project (cast check). Adds `cast check` so agents typecheck through one shared `tsc --watch` per tree and project instead of each running its own `tsc --noEmit`. The watcher keeps the program in memory and re-checks only what changed, so a check answers in seconds however many sessions ask, and a machine full of agents stops building the same program dozens of times over. A repo names its programs in a tracked .codecast/check.toml; without one, the tsconfig nearest the agent's directory is checked.
 
-```bash
-cast check            # the projects your changes reach (--all: every one in .codecast/check.toml)
-cast check web        # one project by name, or any directory or tsconfig path
-cast check --fresh    # restart a watcher that lost track, then ask
-```
-
-If a pass is running or queued, wait on it rather than run your own `tsc`. A worktree holds a program of its own (gigabytes per project), so give worktrees only to the agents whose edits would collide. When a check is red with errors nobody wrote, suspect the `.codecast/check.toml` entry before the code. `cast guide check` covers that file.
+Run `cast guide check` for the commands and flags. The guide ships inside the binary you run, so it always matches the `cast` that will execute them.
 <!-- cast @VERSION@ -->
 <!-- /codecast-check -->
