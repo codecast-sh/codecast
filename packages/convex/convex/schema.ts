@@ -1238,13 +1238,7 @@ export default defineSchema({
     // A Ship run reads it to see a person take its subject over (cli
     // workflow/subjectPark.ts).
     last_person_turn_at: v.optional(v.number()),
-    // The setup the agent hit that only a person can do (the Chrome extension,
-    // the macOS grants): the tool whose marker a `cast browser`/`cast computer`
-    // output carried, and when. Stamped at message ingest (contracts
-    // nextToolBlocker); open until a person next sends the session something
-    // (openToolBlocker). The inbox files every Needs You session open on the
-    // same machine's setup under one card.
-    tool_blocker: v.optional(v.object({ tool: v.string(), at: v.number() })),
+    tool_blocker: v.optional(v.object({ tool: v.string(), at: v.number() })), // setup only a person can do, open until they next send (contracts nextToolBlocker)
     is_subagent: v.optional(v.boolean()),
     // True when this session has no process of its own: it runs inside its
     // parent's (a Claude Code Task/Agent subagent transcript under

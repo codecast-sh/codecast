@@ -183,3 +183,8 @@ export const SHARED_BLOCKER_TITLE: Record<AgentSetupTool, string> = {
   browser: "Chrome extension not connected",
   computer: "Mac app permissions missing",
 };
+
+/** The blocker's part of the inbox wake signature: written on a failed command and cleared by a person's send, never on heartbeats. */
+export function toolBlockerSig(row: { _id: string; tool_blocker?: { tool: string; at: number } | null }): string {
+  return row.tool_blocker ? `${row.tool_blocker.tool}:${row.tool_blocker.at}` : "";
+}

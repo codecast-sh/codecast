@@ -1,5 +1,3 @@
-import { SharedBlockerCard } from '@/components/SharedBlockerCard';
-import { groupSharedBlockers } from '@codecast/shared/contracts';
 import { StyleSheet, RefreshControl, TouchableOpacity, View as RNView, FlatList, type ListRenderItem } from 'react-native';
 import { probeRender, PERF_PROBE } from '@/lib/perfProbe';
 import { TextInput, Text as RNText } from '@/components/Themed';
@@ -12,7 +10,7 @@ import { useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme, useAppearanceKey } from '@/constants/Theme';
 import {
-  SessionData, SwipeableSessionItem, InboxRowEnvProvider, sessionTitle, projectColor,
+  SessionData, SwipeableSessionItem, InboxRowEnvProvider, sessionTitle, projectColor, SharedBlockerCard,
 } from '@/components/SessionItem';
 import {
   useInboxStore, type InboxSession, type BucketItem,
@@ -48,7 +46,7 @@ import { SessionStatusMark } from '@/components/marks';
 import { SECTION_HEADER_STATUS } from '@codecast/web/lib/sessionStatus';
 import { useInboxPriorityView, usePrioritySections } from '@/hooks/useInboxPriorityView';
 import { useSubagentLines } from '@/hooks/useSubagentLines';
-import { flatAllItems, sectionItems, type InboxListItem } from '@/lib/inboxListItems';
+import { flatAllItems, sectionItems, withSharedBlockers, type InboxListItem } from '@/lib/inboxListItems';
 import { movedWeight } from '@codecast/web/lib/railActivity';
 import { useDormantSplit } from '@/hooks/useDormantSplit';
 
@@ -555,14 +553,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     sections.push(renderSection('New', statusNew, Theme.blue, "New", countOf(statusNew, newSessions, sectionCounts.newSessions)));
     // Top-down "who acts next": you (Needs You, Done to review), the agent
     // (Working), a machine (Sleeping) — same order as the web panel.
-    {
-      // Sessions stuck on the same machine's setup are one thing to do: one
-      // card each, counted once in place of its sessions.
-      const { groups, rest } = groupSharedBlockers(statusNeedsInput);
-      const base = countOf(statusNeedsInput, needsInput, sectionCounts.needsInput) ?? statusNeedsInput.length;
-      const lead: InboxListItem[] = groups.map((group) => ({ kind: 'node', key: `blocker:${group.key}`, node: <SharedBlockerCard group={group} onOpen={openSession} /> }));
-      sections.push(renderSection('Needs You', rest, Theme.accent, "Needs You", base - (statusNeedsInput.length - rest.length) + groups.length, lead));
-    }
+    sections.push(withSharedBlockers(statusNeedsInput, countOf(statusNeedsInput, needsInput, sectionCounts.needsInput), (g) => <SharedBlockerCard group={g} onOpen={openSession} />, (rows, n, lead) => renderSection('Needs You', rows, Theme.accent, "Needs You", n, lead)));
     sections.push(renderSection("Done", statusDone, Theme.cyan, undefined, countOf(statusDone, done, sectionCounts.done)));
     // A card moved out of Dormant takes its nested rows' count along, as web's rail does.
     const keep = showSubagents ? subagentKeepOf(subagentFilter, coarseNow, currentSessionId) : null;

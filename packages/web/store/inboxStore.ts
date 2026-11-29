@@ -3,7 +3,7 @@ import { planSyncChange } from "@codecast/shared/team/syncPlan";
 import { approvesCommandRun } from "@codecast/shared/contracts/commandRun";
 import { GOAL_IDLE_LIMIT_MS, GOAL_MAX_ROUNDS, GOAL_MAX_STALLS, GOAL_RESUME_RESET, goalCanPause, goalCanResume, sessionGoalOf } from "@codecast/shared/contracts/sessionGoal";
 import { isHeadOfPeopleRole } from "@codecast/shared/contracts/orgLead";
-import { cleanReservationPurpose, pinnableAgentIds, workspaceFeatureEnabled } from "@codecast/shared/contracts";
+import { cleanReservationPurpose, pinnableAgentIds, toolBlockerSig, workspaceFeatureEnabled } from "@codecast/shared/contracts";
 import { parseStagePinRef, stagePinRowId } from "@codecast/shared/contracts/stagePins";
 import type { InitiativeMetric } from "@codecast/shared/contracts/initiative";
 import { captureError } from "../lib/analytics";
@@ -900,10 +900,6 @@ export type InboxSession = {
   // When the block landed (the newest banner message's timestamp) — renders
   // the ticking "Xm ago" on the blocked-sessions banner and its rows.
   pending_api_error_at?: number | null;
-  // The setup the agent hit that only a person can do (the Chrome extension,
-  // the macOS grants), sent only while open: Needs You files every session
-  // open on the same machine's setup under one card (groupSharedBlockers).
-  tool_blocker?: { tool: string; at: number } | null;
   /** A hosted conversation whose last turn ended on a stop notice: the
    *  notice's kind (conversations.hosted_stop). lib/hostedNotice hostedStopOf. */
   hosted_stop?: string | null;
@@ -3779,11 +3775,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     // last_comment_at stands in for the author/excerpt text (every comment
     // write stamps a new timestamp), the same trick thread_state_at uses.
     s.open_comment_threads || 0,
-    s.last_comment_at || 0,
-    // The setup the agent hit (shared blocker cards in Needs You). Written
-    // when a command fails for it and cleared by a person's send, never on
-    // heartbeats.
-    s.tool_blocker ? `${s.tool_blocker.tool}:${s.tool_blocker.at}` : "",
+    s.last_comment_at || 0, toolBlockerSig(s),
   ].join("\x1f");
 }
 

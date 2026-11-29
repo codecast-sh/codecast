@@ -93,9 +93,10 @@ describe("sessionStructuralSig — real bucket/order changes flip it", () => {
   });
 
   it("flips when the agent hits a setup only a person can do, and when it clears", () => {
-    const blocked = session("a", { tool_blocker: { tool: "browser", at: T } });
+    // The row type leaves the field to the shared contract (toolBlockerSig), so it rides in by assign.
+    const blocked = Object.assign(session("a"), { tool_blocker: { tool: "browser", at: T } });
     expect(sessionStructuralSig(blocked)).not.toBe(sessionStructuralSig(base));
-    expect(sessionStructuralSig(session("a", { tool_blocker: null }))).toBe(sessionStructuralSig(base));
+    expect(sessionStructuralSig(Object.assign(session("a"), { tool_blocker: null }))).toBe(sessionStructuralSig(base));
   });
 
   it("flips when an open poll arrives (awaiting_input -> needs input)", () => {

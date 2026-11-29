@@ -4,6 +4,7 @@
 // so lib/inboxListItems.test.ts reads the lines the list draws.
 import type { ReactNode } from 'react';
 import { drawnUnderParentIds, flatHeaderCount, type InboxSession } from '@codecast/web/store/inboxStore';
+import { groupSharedBlockers, type SharedBlockerGroup } from '@codecast/shared/contracts';
 
 /** One line of the inbox list: a section's heading, a session row, or a whole
  *  state (the skeleton, an empty inbox). The list is virtualized, so only the
@@ -34,4 +35,18 @@ export function flatAllItems(flat: readonly InboxSession[], subsByParent: Readon
   const { meId, ...look } = opts;
   const underParent = drawnUnderParentIds(flat, subsByParent);
   return sectionItems('All', flat, { key: 'all', ...look, count: flatHeaderCount(flat, underParent, meId), underParent });
+}
+
+/** Needs You's lines: sessions stuck on the same machine's setup are one thing
+ *  to do, so each group is one `card` above the rows, counted once in place of
+ *  its sessions. `count` is the section's own count (undefined: its rows'). */
+export function withSharedBlockers(
+  rows: InboxSession[],
+  count: number | undefined,
+  card: (group: SharedBlockerGroup<InboxSession>) => ReactNode,
+  section: (rows: InboxSession[], count: number, lead: InboxListItem[]) => InboxListItem[],
+): InboxListItem[] {
+  const { groups, rest } = groupSharedBlockers(rows);
+  const lead: InboxListItem[] = groups.map((group) => ({ kind: 'node', key: `blocker:${group.key}`, node: card(group) }));
+  return section(rest, (count ?? rows.length) - (rows.length - rest.length) + groups.length, lead);
 }

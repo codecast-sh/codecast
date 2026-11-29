@@ -793,3 +793,4 @@ export const styles = themedStyles((Theme) => StyleSheet.create({
     fontSize: 12,
   },
 }));
+export { SharedBlockerCard } from './SharedBlockerCard';
