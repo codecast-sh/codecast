@@ -267,6 +267,7 @@ import { stampSessionCommand } from "./sessionCommandStamp";
 // Imported for internal use AND re-exported so the many call sites that import
 // `isConvexId` from the store keep working.
 import { isConvexId } from "../lib/entityLinks";
+import { noteReopenedBlank } from "../lib/navTrail";
 import { pathOnMyMachines, savedDefaultProject, wakesOnUse, type MachineCandidate } from "../lib/machinePicker";
 import type { DeviceNameSource } from "@codecast/shared/contracts";
 import { priorityRankOfForFilters, type PriorityRankOf } from "./priorityChips";
@@ -13290,6 +13291,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
             resumePostCreateBucketIntentFor(real, bucketAtCreate);
           }).catch(() => {});
         }
+        if (isConvexId(existing)) noteReopenedBlank(existing); // a stub is a blank by its id
         return { stubId: existing, ready, materialize: () => ready };
       }
     }

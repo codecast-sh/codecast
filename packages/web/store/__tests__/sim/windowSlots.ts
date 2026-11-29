@@ -75,6 +75,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/inboxStore.ts:_depChanges": { shared: "dev render census, read only from the console" },
   "lib/navRegistry.ts:BY_ID": CONSTANT,
   "lib/navRegistry.ts:BY_PATH": CONSTANT,
+  "lib/navTrail.ts:reopened": { shared: "New Session's reused blanks, read only by the trail recorder a mounted tab starts (TabContent); the sim mounts none, so nothing reads it" },
   "store/inboxStore.ts:KEEP_VISIBLE_OVERLAYS": CONSTANT,
   "store/inboxStore.ts:IN_FLIGHT_OVERLAYS": CONSTANT,
   "store/inboxStore.ts:EMPTY_TEAM_INBOX_IDS": CONSTANT,
