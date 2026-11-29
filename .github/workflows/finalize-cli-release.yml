@@ -1,5 +1,13 @@
 name: Finalize pre-uploaded CLI release
 
+# Also run by codecast's own machines (`cast ci run --workflow`, started by
+# scripts/cut-cli-release.sh with vars.CLI_RELEASE_RUNNER=codecast,
+# .codecast/release/finalize.toml). There the CI gate is codecast's own verdict
+# on the source commit (commit_ci, kind runner), which the driver reads and
+# hands in as ci_verdict, instead of GitHub's verify job. A dry run checks the
+# identity, rebuilds the non-macOS binaries against the builder's manifest and
+# checks the verdict, and writes nothing anywhere.
+
 on:
   workflow_dispatch:
     inputs:
@@ -27,6 +35,16 @@ on:
         description: Maximum time to wait for the background upload
         required: true
         default: "180"
+        type: string
+      dry_run:
+        description: Validate, rebuild and check CI only; stage, tag and publish nothing
+        required: false
+        default: false
+        type: boolean
+      ci_verdict:
+        description: codecast's CI verdict on the source commit (JSON, when codecast runs the release)
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -255,7 +273,23 @@ jobs:
             fi
           done
 
+      # A dry run uploads nothing, so the non-macOS binaries are checked only
+      # by rebuilding them: each must match the builder's manifest exactly.
+      - name: Require byte-identical non-macOS rebuilds
+        if: ${{ inputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for artifact in codecast-linux-arm64 codecast-linux-x64 codecast-windows-x64.exe; do
+            if ! grep -Fxq "$artifact" /tmp/cli-fallback-ready; then
+              echo "::error::$artifact did not rebuild byte-for-byte from $SOURCE_COMMIT"
+              exit 1
+            fi
+          done
+          echo "all three non-macOS binaries rebuilt byte-for-byte against the builder manifest"
+
       - name: Wait for all five mutable staging objects
+        if: ${{ !inputs.dry_run }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -336,6 +370,7 @@ jobs:
           done
 
       - name: Download and validate the builder artifacts
+        if: ${{ !inputs.dry_run }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -440,6 +475,7 @@ jobs:
       # that holds the source commit: green on any of them passes, and red on the
       # newest of them fails.
       - name: Wait for CI on the source commit
+        if: ${{ vars.CLI_RELEASE_RUNNER != 'codecast' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -498,7 +534,24 @@ jobs:
           echo "::error::CI reached no verdict on $SOURCE_COMMIT in 90 minutes"
           exit 1
 
+      # The CI gate when codecast runs the release: codecast's own verdict on the
+      # source commit, or on a later main commit holding it, must be green before
+      # anything public is written. The driver read it from commit_ci when it
+      # started this job; this step refuses one that does not pass for this commit.
+      - name: Check codecast's CI verdict on the source commit
+        if: ${{ vars.CLI_RELEASE_RUNNER == 'codecast' }}
+        shell: bash
+        env:
+          CI_VERDICT: ${{ inputs.ci_verdict }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(check --source "$SOURCE_COMMIT")
+          [[ "$DRY_RUN" == "true" ]] && args+=(--dry-run)
+          printf '%s' "$CI_VERDICT" | bun scripts/ci/release-ci-verdict.ts "${args[@]}"
+
       - name: Stage immutable release objects
+        if: ${{ !inputs.dry_run }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -552,6 +605,7 @@ jobs:
           done
 
       - name: Verify immutable public release bytes
+        if: ${{ !inputs.dry_run }}
         shell: bash
         run: |
           set -euo pipefail
@@ -596,6 +650,7 @@ jobs:
           exit "$failed"
 
       - name: Revalidate main and atomically publish version commit and tag
+        if: ${{ !inputs.dry_run }}
         id: version_commit
         shell: bash
         run: |
@@ -663,6 +718,7 @@ jobs:
           echo "Release commit: \`$release_sha\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create or verify GitHub release
+        if: ${{ !inputs.dry_run }}
         id: github_release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -739,6 +795,7 @@ jobs:
           fi
 
       - name: Verify the release is still a draft
+        if: ${{ !inputs.dry_run }}
         # Why: this workflow owns the one draft -> published transition. If the
         # release it created is already public, something else published it and
         # the bytes behind it were never checked (ct-49566).
@@ -769,6 +826,7 @@ jobs:
           fi
 
       - name: Verify every required release asset is present
+        if: ${{ !inputs.dry_run }}
         # Why: publishing a release that is missing a platform points clients at
         # a download that does not exist (ct-49566).
         env:
@@ -777,6 +835,7 @@ jobs:
         run: bun scripts/ci/verify-release-required-assets.ts "v$RELEASE_VERSION"
 
       - name: Publish the GitHub release
+        if: ${{ !inputs.dry_run }}
         # Why: the only draft -> published transition, and it runs after both
         # checks above, before latest.json points anyone at these bytes.
         env:
@@ -800,6 +859,7 @@ jobs:
           fi
 
       - name: Publish latest.json last
+        if: ${{ !inputs.dry_run }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -883,6 +943,7 @@ jobs:
       # refuse a latest.json that no pinned key signed
       # (docs/architecture/release-signing.md), so a missing key fails the run.
       - name: Sign latest.json
+        if: ${{ !inputs.dry_run }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -909,6 +970,7 @@ jobs:
             --no-progress
 
       - name: Verify the exact public manifest and referenced bytes
+        if: ${{ !inputs.dry_run }}
         shell: bash
         run: |
           set -euo pipefail
@@ -957,6 +1019,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Refresh legacy stable aliases
+        if: ${{ !inputs.dry_run }}
         continue-on-error: true
         timeout-minutes: 3
         env:
