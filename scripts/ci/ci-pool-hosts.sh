@@ -1,0 +1,356 @@
+#!/usr/bin/env bash
+# Codecast's CI pool: the Linux hosts in codecast's AWS account (045275879943, us-west-2) that run codecast's own CI
+# (plan pl-1157). Hosts are found by their tag codecast-role=ci-pool; nothing here touches any other instance.
+# The pool controller (packages/convex/convex/ciPool.ts) starts and stops them; this script builds and prepares them.
+#
+#   ci-pool-hosts.sh ls                          the pool: name, id, market, type, state, address
+#   ci-pool-hosts.sh launch <name> [--on-demand] [--subnet <id>]
+#                                                one more host from the launch template (spot unless --on-demand)
+#   ci-pool-hosts.sh setup <name|all>            the CI layout on a running host (idempotent)
+#   ci-pool-hosts.sh register <name>             the codecast daemon on it: cast hosts add + provision --idle 0, then clean
+#   ci-pool-hosts.sh clean <name>                remove every personal login provisioning or the daemon put on it
+#   ci-pool-hosts.sh image <name>                capture a prepared host as the template's image (new hosts boot ready)
+#   ci-pool-hosts.sh ready <name>                seconds since the instance's last start until the host answers ready
+#
+# The layout is the one the generic runner (`cast ci run`, ct-103160) expects, name for name: one run user `ownci-s<slot>` per slot (home wiped by
+# every run), each slot's network namespace `ownci-netns@<slot>` (its own loopback, the internet through NAT, and of the
+# host only the CI Postgres on 5440), the CI Postgres (16 + pgvector) as cluster `ownci` owned by `owncipg`, git pinned
+# at /opt/ownci/git, bun pinned at /opt/ownci/bun/<version>, the repo's bare mirror at /srv/ownci/mirror.git, and every
+# CI unit in ownci.slice. The `ci` role is /etc/codecast-ci/pool.json beside the EC2 tags.
+set -euo pipefail
+REGION=us-west-2
+TEMPLATE=codecast-ci-pool
+REPO=codecast-sh/codecast
+KEY="${CI_POOL_KEY:-$HOME/.codecast/ci-pool/id_ed25519}"
+# Default subnets, one per zone: a stopped spot host keeps its zone, so spreading the pool spreads spot capacity.
+SUBNETS=(subnet-04dc0d1c4446683e1 subnet-0a57b108a26f12c73 subnet-0ef798f1fde9b04ec subnet-0ee4a9aa3da0c338b)
+SG=sg-0bf30f2b739021774
+GIT_VERSION=2.56.1
+BUN_VERSION=1.4.4
+# test-mobile and test-electron run on setup-node 22: the runner puts /opt/ownci/node/22/bin first on their PATH.
+NODE_VERSION=22.12.0
+# A run's memory ceiling, all CI units together; the rest is the daemon's and the OS's.
+CI_MEMORY_MAX="${CI_MEMORY_MAX:-26G}"
+export AWS_PAGER=""
+ec2() { aws ec2 "$@" --region "$REGION" --output json; }
+
+pool_json() {
+  ec2 describe-instances --filters Name=tag:codecast-role,Values=ci-pool Name=instance-state-name,Values=pending,running,stopping,stopped \
+    | jq '[.Reservations[].Instances[] | {name: ((.Tags // [])[] | select(.Key=="Name") | .Value), id: .InstanceId, type: .InstanceType,
+      market: (.InstanceLifecycle // "on-demand"), state: .State.Name, ip: (.PublicIpAddress // ""), zone: .Placement.AvailabilityZone,
+      launched: .LaunchTime}] | sort_by(.name)'
+}
+field_of() { pool_json | jq -r --arg n "$1" --arg f "$2" '.[] | select(.name==$n) | .[$f]' | head -1; }
+ip_of() { local ip; ip=$(field_of "$1" ip); [ -n "$ip" ] || { echo "$1 is not running (ci-pool-hosts.sh ls)" >&2; exit 1; }; echo "$ip"; }
+ssh_opts=(-i "$KEY" -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$HOME/.codecast/ci-pool/known_hosts")
+# The script (stdin) is copied to a file on the host and run with stdin closed, so apt or git cannot swallow the rest.
+on() { ssh "${ssh_opts[@]}" "ubuntu@$(ip_of "$1")" 'f=$(mktemp); cat > "$f"; bash "$f" </dev/null; rc=$?; rm -f "$f"; exit $rc'; }
+
+# Every personal credential a provisioned host can carry: the logins `cast hosts provision` pushes (remote/agentAuth.ts
+# AGENT_AUTH_SOURCES and TOOL_AUTH_SOURCES, gcloud), the Claude login, provider keys and Claude settings env, and the
+# Claude account pool the host's daemon syncs for its owner. A CI host holds none of them; its runs get per-job secrets.
+# Its "ci:" reservation (isCiReservation) stops each of them from coming back. The daemon's own codecast identity
+# (~/.codecast/config.json, hook-token) stays: without it the host is not a device.
+CREDENTIAL_PATHS='.codex/auth.json .grok/auth.json .gemini/oauth_creds.json .gemini/google_accounts.json .pi/agent/auth.json
+  .local/share/opencode/auth.json .config/gh/hosts.yml .config/cloudflare/config/default.json .wrangler/config/default.toml
+  .convex/config.json .aws/config .aws/credentials .railway/config.json .fly/config.yml .local/share/com.vercel.cli/auth.json
+  .config/netlify/config.json .supabase/access-token .config/stripe/config.toml .expo/state.json .kube/config .npmrc .netrc
+  .pgpass .git-credentials .config/gcloud .claude/.credentials.json .codecast/agent-auth-origin.json .codecast/cc-accounts.json
+  .codecast/cc-launch.json .codecast/cc-fleet .codecast/cc-fleet.env .codecast/cc-store .codecast/cc-token-*.env
+  .codecast/provider-keys.json .codecast/mirrored-claude-env.json'
+# Shell that removes them under one home, printing each removal. With `key` also the host's git device key, which a
+# clone must not share with its source.
+wipe_script() {
+  printf 'cd %s || exit 0
+for p in %s; do for f in $p; do [ -e "$f" ] && rm -rf -- "$f" && echo "removed ~/$f"; done; done
+' "$1" "$(echo $CREDENTIAL_PATHS)"
+  [ "${2:-}" = key ] && printf 'for f in .codecast/git/id_ed25519 .codecast/git/id_ed25519.pub; do [ -e "$f" ] && rm -f -- "$f" && echo "removed ~/$f"; done
+'
+  return 0
+}
+
+clean() {
+  local n=$1
+  echo "== $n clean"
+  wipe_script /home/ubuntu | on "$n"
+}
+
+launch() {
+  local name=$1; shift; local market=spot subnet=""
+  while [ $# -gt 0 ]; do case $1 in --on-demand) market=on-demand ;; --subnet) subnet=$2; shift ;; *) echo "unknown option $1" >&2; exit 2 ;; esac; shift; done
+  [ -z "$(field_of "$name" id)" ] || { echo "$name already exists: $(field_of "$name" id)" >&2; exit 1; }
+  if [ -z "$subnet" ]; then subnet=${SUBNETS[$(( $(pool_json | jq length) % ${#SUBNETS[@]} ))]}; fi
+  # Persistent with stop: an interruption stops the host (its disk and caches stay), and a later start asks again.
+  # (bash 3.2 under set -u refuses an empty array, so the spot option is a plain word pair.)
+  local spot_flag=--no-dry-run spot_value=""
+  if [ "$market" = spot ]; then spot_flag=--instance-market-options; spot_value='MarketType=spot,SpotOptions={SpotInstanceType=persistent,InstanceInterruptionBehavior=stop}'; fi
+  ec2 run-instances --launch-template "LaunchTemplateName=$TEMPLATE,Version=\$Default" $spot_flag ${spot_value:+"$spot_value"} \
+    --network-interfaces "DeviceIndex=0,SubnetId=$subnet,Groups=$SG,AssociatePublicIpAddress=true,DeleteOnTermination=true" \
+    --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$name},{Key=codecast-role,Value=ci-pool},{Key=codecast-ci-repo,Value=$REPO},{Key=codecast-ci-market,Value=$market},{Key=managed-by,Value=codecast}]" \
+    --client-token "$name-$(date +%s)" | jq -r '.Instances[0] | "\(.InstanceId) \(.InstanceLifecycle // "on-demand") \(.Placement.AvailabilityZone)"'
+}
+
+setup_one() {
+  local n=$1
+  echo "== $n setup"
+  { printf 'HOST_NAME=%s\nREPO=%s\nGIT_VERSION=%s\nBUN_VERSION=%s\nNODE_VERSION=%s\nCI_MEMORY_MAX=%s\n' "$n" "$REPO" "$GIT_VERSION" "$BUN_VERSION" "$NODE_VERSION" "$CI_MEMORY_MAX"; cat <<'EOF'
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
+apt_get() { sudo -E apt-get -o Dpkg::Options::=--force-confold "$@" >/dev/null; }
+# One run at a time per 24 GB, as on Union's hosts (checkSlot.ts); a 32 GB host has one slot.
+SLOTS=$(( $(awk '/MemTotal/{print $2}' /proc/meminfo) / (24*1024*1024) )); [ "$SLOTS" -lt 1 ] && SLOTS=1
+SLOT_IDS=$(seq 0 $((SLOTS - 1)))
+
+need=""
+for p in build-essential curl jq unzip tmux xvfb git rsync iptables util-linux libcurl4-openssl-dev libexpat1-dev zlib1g-dev libssl-dev \
+  postgresql-16 postgresql-16-pgvector; do dpkg -s "$p" >/dev/null 2>&1 || need="$need $p"; done
+if [ -n "$need" ]; then
+  had_main=$({ pg_lsclusters -h 2>/dev/null || true; } | awk '$1==16 && $2=="main"' | wc -l)
+  apt_get update -qq; apt_get install -y -qq $need
+  # The package's own 16/main is not wanted: CI's cluster is `ownci` on 5440, nothing listens on 5432.
+  if [ "$had_main" = 0 ] && pg_lsclusters -h | awk '$1==16 && $2=="main"' | grep -q .; then sudo pg_dropcluster --stop 16 main; fi
+fi
+# Ubuntu empties /tmp at boot unless told otherwise; a stopped and started CI host keeps its /tmp for 30 days.
+echo 'd /tmp 1777 root root 30d' | sudo tee /etc/tmpfiles.d/tmp.conf >/dev/null
+
+# Users: the CI cluster's owner (no login, no home) and one run user per slot (home wiped by every run).
+id owncipg >/dev/null 2>&1 || sudo useradd --system -U -M -d /nonexistent -s /usr/sbin/nologin owncipg
+for s in $SLOT_IDS; do
+  id "ownci-s$s" >/dev/null 2>&1 || sudo useradd -U -M -d "/home/ownci-s$s" -s /bin/bash "ownci-s$s"
+  sudo mkdir -p "/home/ownci-s$s" && sudo chown "ownci-s$s:ownci-s$s" "/home/ownci-s$s" && sudo chmod 700 "/home/ownci-s$s"
+done
+
+# The mirror every run clones from (the repo is public: no key on the host reaches GitHub for it).
+sudo mkdir -p /srv/ownci && sudo chown ubuntu:ubuntu /srv/ownci && chmod 755 /srv/ownci
+[ -d /srv/ownci/mirror.git ] || git clone -q --bare "https://github.com/$REPO.git" /srv/ownci/mirror.git
+git -C /srv/ownci/mirror.git config gc.auto 0
+git -C /srv/ownci/mirror.git fetch -q origin '+refs/heads/main:refs/heads/main'
+chmod -R a+rX /srv/ownci/mirror.git
+
+# git as GitHub's ubuntu-24.04 image has it (the host's own git stays Ubuntu's), and bun as the repo pins it.
+if [ "$(/opt/ownci/git/bin/git version 2>/dev/null)" != "git version $GIT_VERSION" ]; then
+  tmp=$(mktemp -d)
+  curl -fsSL "https://mirrors.edge.kernel.org/pub/software/scm/git/git-$GIT_VERSION.tar.xz" | tar -xJ -C "$tmp"
+  (cd "$tmp/git-$GIT_VERSION" && make -s -j"$(nproc)" prefix=/opt/ownci/git NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_RUST=1 all >/dev/null \
+    && sudo make -s prefix=/opt/ownci/git NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_RUST=1 install >/dev/null)
+  rm -rf "$tmp"
+fi
+if [ "$(/opt/ownci/bun/$BUN_VERSION/bin/bun --version 2>/dev/null)" != "$BUN_VERSION" ]; then
+  tmp=$(mktemp -d)
+  curl -fsSL -o "$tmp/bun.zip" "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip"
+  unzip -q "$tmp/bun.zip" -d "$tmp"
+  sudo install -D -m 755 "$tmp/bun-linux-x64/bun" "/opt/ownci/bun/$BUN_VERSION/bin/bun"
+  rm -rf "$tmp"
+fi
+sudo ln -sf "/opt/ownci/bun/$BUN_VERSION/bin/bun" /usr/local/bin/bun
+if [ "$(/opt/ownci/node/22/bin/node --version 2>/dev/null)" != "v$NODE_VERSION" ]; then
+  tmp=$(mktemp -d)
+  curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz" | tar -xJ -C "$tmp"
+  sudo rm -rf /opt/ownci/node/22 && sudo mkdir -p /opt/ownci/node && sudo mv "$tmp/node-v$NODE_VERSION-linux-x64" /opt/ownci/node/22
+  sudo chown -R root:root /opt/ownci/node/22 && rm -rf "$tmp"
+fi
+# A slot user cannot reach /usr/local/bin/node (it links into ubuntu's 750 home) and would fall to Ubuntu's node 18:
+# the runner's PATH puts /opt/ownci/node/default/bin ahead of /usr/local/bin.
+sudo ln -sfn /opt/ownci/node/22 /opt/ownci/node/default
+# test-electron's Chromium sandbox needs unprivileged user namespaces, which Ubuntu 24.04's AppArmor refuses by default.
+echo 'kernel.apparmor_restrict_unprivileged_userns = 0' | sudo tee /etc/sysctl.d/91-ownci-userns.conf >/dev/null
+sudo sysctl -q -p /etc/sysctl.d/91-ownci-userns.conf
+
+# Each slot's network namespace: its own loopback, the internet through NAT (no link-local, so no instance metadata,
+# and no private ranges but the VPC resolver), 127.0.0.1:5440 forwarded to the CI cluster, and from the host side
+# nothing but 5440. The slot's user is refused all networking in the host's own namespace.
+resolver=$(awk '/^nameserver/{print $2; exit}' /run/systemd/resolve/resolv.conf)
+sudo mkdir -p /etc/ownci
+printf 'nameserver %s\noptions edns0 trust-ad\n' "$resolver" | sudo tee /etc/ownci/resolv.conf >/dev/null
+printf '[safe]\n\tdirectory = /srv/ownci/mirror.git\n[advice]\n\tdetachedHead = false\n' | sudo install -m 644 -o root -g root /dev/stdin /etc/ownci/gitconfig
+echo 'net.ipv4.ip_forward = 1' | sudo tee /etc/sysctl.d/90-ownci.conf >/dev/null
+sudo tee /usr/local/sbin/ownci-netns >/dev/null <<'SCRIPT'
+#!/bin/bash
+# ownci-netns <slot>: the network namespace a CI slot's job steps run in (ci-pool-hosts.sh).
+set -euo pipefail
+n=$1; ns=ownci-s$n; h=ownci-h$n; p=ownci-p$n; user=ownci-s$n
+host_ip=10.211.$n.1; ns_ip=10.211.$n.2; net=10.211.$n.0/30
+wan=$(ip route show default | awk '{print $5; exit}')
+resolver=$(awk '/^nameserver/{print $2; exit}' /etc/ownci/resolv.conf)
+sysctl -qw net.ipv4.ip_forward=1
+[ -e /run/netns/$ns ] || ip netns add $ns
+if ! ip link show $h >/dev/null 2>&1; then ip link add $h type veth peer name $p; ip link set $p netns $ns; fi
+ip addr replace $host_ip/30 dev $h; ip link set $h up
+nsx() { ip netns exec $ns "$@"; }
+nsx ip link set lo up; nsx ip addr replace $ns_ip/30 dev $p; nsx ip link set $p up
+nsx ip route replace default via $host_ip
+nsx sysctl -qw net.ipv4.conf.all.route_localnet=1
+sysctl -qw net.ipv6.conf.$h.disable_ipv6=1
+nsx sysctl -qw net.ipv6.conf.$p.disable_ipv6=1
+nsx iptables -t nat -C OUTPUT -d 127.0.0.1 -p tcp --dport 5440 -j DNAT --to-destination $host_ip:5440 2>/dev/null \
+  || nsx iptables -t nat -A OUTPUT -d 127.0.0.1 -p tcp --dport 5440 -j DNAT --to-destination $host_ip:5440
+nsx iptables -t nat -C POSTROUTING -o $p -j MASQUERADE 2>/dev/null || nsx iptables -t nat -A POSTROUTING -o $p -j MASQUERADE
+chain() { iptables -N "$1" 2>/dev/null || iptables -F "$1"; }
+chain OWNCI-IN-$n
+iptables -A OWNCI-IN-$n -p tcp --dport 5440 -j ACCEPT
+iptables -A OWNCI-IN-$n -j REJECT
+iptables -C INPUT -i $h -j OWNCI-IN-$n 2>/dev/null || iptables -I INPUT -i $h -j OWNCI-IN-$n
+chain OWNCI-FWD-$n
+for proto in udp tcp; do iptables -A OWNCI-FWD-$n -d "$resolver" -p $proto --dport 53 -j ACCEPT; done
+for d in 169.254.0.0/16 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 127.0.0.0/8 224.0.0.0/4; do iptables -A OWNCI-FWD-$n -d $d -j REJECT; done
+iptables -A OWNCI-FWD-$n -o "$wan" -j ACCEPT
+iptables -A OWNCI-FWD-$n -j REJECT
+iptables -C FORWARD -i $h -j OWNCI-FWD-$n 2>/dev/null || iptables -I FORWARD -i $h -j OWNCI-FWD-$n
+chain OWNCI-TO-$n
+iptables -A OWNCI-TO-$n -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -A OWNCI-TO-$n -j REJECT
+iptables -C FORWARD -o $h -j OWNCI-TO-$n 2>/dev/null || iptables -I FORWARD -o $h -j OWNCI-TO-$n
+iptables -t nat -C POSTROUTING -s $net -o "$wan" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s $net -o "$wan" -j MASQUERADE
+for c in INPUT FORWARD; do ip6tables -C $c -i $h -j REJECT 2>/dev/null || ip6tables -I $c -i $h -j REJECT; done
+for t in iptables ip6tables; do $t -C OUTPUT -m owner --uid-owner $user -j REJECT 2>/dev/null || $t -I OUTPUT -m owner --uid-owner $user -j REJECT; done
+for t in iptables ip6tables; do
+  $t -N OWNCI-PG-OUT 2>/dev/null || $t -F OWNCI-PG-OUT
+  $t -A OWNCI-PG-OUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  $t -A OWNCI-PG-OUT -j REJECT
+  $t -C OUTPUT -m owner --uid-owner owncipg -j OWNCI-PG-OUT 2>/dev/null || $t -I OUTPUT -m owner --uid-owner owncipg -j OWNCI-PG-OUT
+done
+SCRIPT
+sudo chmod 755 /usr/local/sbin/ownci-netns
+sudo tee /etc/systemd/system/ownci-netns@.service >/dev/null <<'UNIT'
+[Unit]
+Description=Codecast CI: network namespace and firewall for slot %i
+After=network-online.target
+Wants=network-online.target
+Before=postgresql@16-ownci.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ownci-netns %i
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo systemctl daemon-reload
+for s in $SLOT_IDS; do sudo systemctl enable -q "ownci-netns@$s.service"; sudo systemctl restart "ownci-netns@$s.service"; done
+
+# The CI Postgres: 16 with pgvector, marked trusted so a run's own non-superuser role can create it, as on GitHub.
+f=/usr/share/postgresql/16/extension/vector.control
+sudo grep -q '^trusted' "$f" || echo 'trusted = true' | sudo tee -a "$f" >/dev/null
+echo 'd /run/ownci-pg 0750 owncipg owncipg -' | sudo tee /etc/tmpfiles.d/ownci-pg.conf >/dev/null
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/ownci-pg.conf
+pg_lsclusters -h | awk '$1==16 && $2=="ownci"' | grep -q . || sudo pg_createcluster -u owncipg -p 5440 16 ownci >/dev/null
+conf=/etc/postgresql/16/ownci
+listen="127.0.0.1"; hba="local all owncipg peer"
+for s in $SLOT_IDS; do listen="$listen,10.211.$s.1"; hba="$hba"$'\n'"host all +ownci_slot$s 10.211.$s.2/32 scram-sha-256"; done
+printf '%s\n' "$hba" | sudo tee $conf/pg_hba.conf >/dev/null
+sudo sed -i "s|^#\?listen_addresses.*|listen_addresses = '$listen'|" $conf/postgresql.conf
+sudo sed -i "s|^#\?unix_socket_directories.*|unix_socket_directories = '/run/ownci-pg'|" $conf/postgresql.conf
+sudo sed -i "s|^#\?external_pid_file.*|external_pid_file = '/run/ownci-pg/16-ownci.pid'|" $conf/postgresql.conf
+sudo sed -i "s|^#\?max_connections.*|max_connections = $(( 100 * SLOTS + 3 ))|" $conf/postgresql.conf
+sudo mkdir -p /etc/systemd/system/postgresql@16-ownci.service.d
+{
+  echo '[Unit]'
+  for s in $SLOT_IDS; do echo "After=ownci-netns@$s.service"; echo "Wants=ownci-netns@$s.service"; done
+  printf '%s\n' '[Service]' 'PIDFile=/run/ownci-pg/16-ownci.pid' 'ProtectHome=yes' 'PrivateTmp=yes' 'NoNewPrivileges=yes' \
+    'InaccessiblePaths=-/run/postgresql' 'ProtectSystem=strict' \
+    'ReadWritePaths=/var/lib/postgresql/16/ownci /run/ownci-pg /var/log/postgresql'
+} | sudo tee /etc/systemd/system/postgresql@16-ownci.service.d/ownci.conf >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl enable -q postgresql@16-ownci
+sudo systemctl restart postgresql@16-ownci
+for s in $SLOT_IDS; do
+  printf "DO \$\$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'ownci_slot%s') THEN CREATE ROLE ownci_slot%s NOLOGIN NOINHERIT; END IF; END \$\$;\nALTER ROLE ownci_slot%s NOLOGIN NOCREATEDB NOSUPERUSER NOCREATEROLE;\n" "$s" "$s" "$s" \
+    | sudo -u owncipg psql -q -h /run/ownci-pg -p 5440 -d postgres
+done
+
+# Every CI unit on the host sits in ownci.slice: one memory cap for all of it.
+printf '%s\n' '[Unit]' "Description=Codecast CI runs" '[Slice]' 'MemoryAccounting=yes' "MemoryMax=$CI_MEMORY_MAX" \
+  | sudo tee /etc/systemd/system/ownci.slice >/dev/null
+
+# The host's `ci` role and the runner's secrets file (root only; filled by the runner's setup, ct-103160).
+sudo mkdir -p /etc/codecast-ci && sudo chmod 755 /etc/codecast-ci
+printf '{"role":"ci","pool":"codecast-ci","repo":"%s","branch":"main","lanes":["linux"],"host":"%s","slots":%s}\n' "$REPO" "$HOST_NAME" "$SLOTS" | sudo tee /etc/codecast-ci/pool.json >/dev/null
+[ -f /etc/codecast-ci/env ] || sudo install -m 600 -o root -g root /dev/null /etc/codecast-ci/env
+
+# A backstop behind the pool controller: if nothing has run here for 45 minutes (no CI unit, no login, no keepalive
+# touched in /run/codecast-ci/keepalive) and the host has been up as long, it powers off. EC2 turns that into a stop.
+# The controller stops idle hosts at 15 minutes; this only catches a controller that stopped running.
+sudo tee /usr/local/sbin/codecast-ci-idle >/dev/null <<'SCRIPT'
+#!/bin/bash
+# Busy is recorded before anything else, and idle counts from the later of boot and the last busy minute: a run that
+# ends before minute 45 of uptime still holds the host for 45 minutes after it, and no run is cut short.
+set -euo pipefail
+LIMIT=$((45 * 60))
+busy=/run/codecast-ci-busy
+if [ "$(systemctl show -p TasksCurrent --value ownci.slice 2>/dev/null || echo 0)" -gt 0 ] 2>/dev/null || [ -n "$(who)" ]; then touch "$busy"; exit 0; fi
+now=$(date +%s)
+last=$(( now - $(awk '{print int($1)}' /proc/uptime) ))
+for f in "$busy" /run/codecast-ci/keepalive; do [ -e "$f" ] && { m=$(stat -c %Y "$f"); [ "$m" -gt "$last" ] && last=$m; }; done
+[ $(( now - last )) -ge "$LIMIT" ] || exit 0
+logger -t codecast-ci-idle "no CI work for 45 minutes: powering off"
+systemctl poweroff
+SCRIPT
+sudo chmod 755 /usr/local/sbin/codecast-ci-idle
+printf '%s\n' '[Unit]' 'Description=Codecast CI: power off after 45 idle minutes' '[Service]' 'Type=oneshot' 'ExecStart=/usr/local/sbin/codecast-ci-idle' \
+  | sudo tee /etc/systemd/system/codecast-ci-idle.service >/dev/null
+printf '%s\n' '[Unit]' 'Description=Codecast CI idle check' '[Timer]' 'OnBootSec=5min' 'OnUnitActiveSec=1min' '[Install]' 'WantedBy=timers.target' \
+  | sudo tee /etc/systemd/system/codecast-ci-idle.timer >/dev/null
+sudo mkdir -p /run/codecast-ci && sudo chmod 1777 /run/codecast-ci
+echo 'd /run/codecast-ci 1777 root root -' | sudo tee /etc/tmpfiles.d/codecast-ci.conf >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl enable -q --now codecast-ci-idle.timer
+
+echo "git $(/opt/ownci/git/bin/git version | cut -d' ' -f3); bun $(/opt/ownci/bun/$BUN_VERSION/bin/bun --version); node $(/opt/ownci/node/22/bin/node --version); userns $(sysctl -n kernel.apparmor_restrict_unprivileged_userns); sudo -n $(sudo -n true && echo ok); slots $SLOTS; pg $(sudo -u owncipg psql -h /run/ownci-pg -p 5440 -d postgres -Atc 'show server_version' 2>&1); vector $(awk -F"'" '/default_version/{print $2}' /usr/share/postgresql/16/extension/vector.control); netns $(ip netns list | grep -c ownci-s); slice $(systemctl show -p MemoryMax --value ownci.slice); mirror $(git -C /srv/ownci/mirror.git rev-parse --short main)"
+EOF
+  } | on "$n"
+}
+
+register() {
+  local n=$1 id; id=$(field_of "$n" id)
+  [ -n "$id" ] || { echo "no pool host $n" >&2; exit 1; }
+  cast hosts add "$id" --region "$REGION" --key "$KEY" --user ubuntu
+  cast hosts logins "$id" --off "$(cast hosts logins --help | sed -n 's/^Logins: //p' | tr -d ' ')"
+  cast hosts provision "$id" --idle 0
+  # The "ci:" purpose keeps every automatic placement off it and every credential push and account-pool draw away
+  # from it (isCiReservation), so the clean below stays clean.
+  local dev; dev=$(jq -r --arg id "$id" '(if type=="array" then . else .hosts end)[] | select(.id==$id) | .deviceId // empty' "$HOME/.codecast/browser/hosts.json")
+  if [ -n "$dev" ]; then cast devices reserve "$dev" "ci: $REPO pool"; else echo "no device id for $id yet: reserve it with cast devices reserve <device> \"ci: $REPO pool\"" >&2; fi
+  clean "$n"
+}
+
+image() {
+  local n=$1 id ami; id=$(field_of "$n" id)
+  # The snapshot must not carry a login: wipe the source first (its git key stays; it is still that host's).
+  clean "$n"
+  ami=$(ec2 create-image --instance-id "$id" --no-reboot --name "codecast-ci-pool-$(date -u +%Y%m%d-%H%M)" --description "codecast CI pool host image from $n" \
+    --tag-specifications 'ResourceType=image,Tags=[{Key=codecast-role,Value=ci-pool}]' 'ResourceType=snapshot,Tags=[{Key=codecast-role,Value=ci-pool}]' | jq -r .ImageId)
+  echo "capturing $ami from $n"
+  aws ec2 wait image-available --region "$REGION" --image-ids "$ami"
+  # A clone of a codecast host makes itself its own machine at first boot (hosts/image.ts cloneResetUserData): new
+  # machine id, no daemon identity, no credentials of the source. `register` then makes it a device of its own.
+  # On top of that, a pool clone wipes every credential path again and drops the source's git device key, so the daemon
+  # makes the clone a key of its own (cloud/hostGit.ts) before it reaches GitHub with anything.
+  local ud; ud=$(cd "$(git rev-parse --show-toplevel)/packages/cli" && CLEAN="$(wipe_script /home/ubuntu key)" bun -e '
+    import { cloneResetUserData } from "./src/hosts/image.ts";
+    const extra = `  - [cloud-init-per, instance, codecast-ci-clean, sh, -c, ${JSON.stringify(process.env.CLEAN)}]\n`;
+    process.stdout.write(Buffer.from(cloneResetUserData("ubuntu") + extra).toString("base64"))')
+  local v; v=$(ec2 create-launch-template-version --launch-template-name "$TEMPLATE" --source-version '$Latest' --version-description "$ami from $n" \
+    --launch-template-data "{\"ImageId\":\"$ami\",\"UserData\":\"$ud\"}" | jq -r .LaunchTemplateVersion.VersionNumber)
+  ec2 modify-launch-template --launch-template-name "$TEMPLATE" --default-version "$v" >/dev/null
+  echo "$TEMPLATE default is now version $v ($ami)"
+}
+
+# Seconds from the instance's last start (EC2 resets LaunchTime on every start) until ssh answers, the namespace
+# and the CI Postgres are up, and the codecast daemon is running.
+ready() {
+  local n=$1 t0
+  t0=$(date -j -u -f '%Y-%m-%dT%H:%M:%S' "$(field_of "$n" launched | cut -c1-19)" +%s 2>/dev/null || date -u -d "$(field_of "$n" launched)" +%s)
+  until ssh "${ssh_opts[@]}" -o ConnectTimeout=3 "ubuntu@$(ip_of "$n")" \
+    'systemctl is-active -q ownci-netns@0 postgresql@16-ownci && pgrep -u ubuntu -f "codecast|cast.*daemon" >/dev/null' 2>/dev/null; do sleep 2; done
+  echo "$n ready $(( $(date +%s) - t0 ))s after its start"
+}
+
+case "${1:-}" in
+  ls) pool_json | jq -r '.[] | [.name, .id, .market, .type, .zone, .state, .ip] | @tsv' ;;
+  launch) shift; launch "$@" ;;
+  setup) if [ "${2:-}" = all ]; then for n in $(pool_json | jq -r '.[] | select(.state=="running") | .name'); do setup_one "$n"; done; else setup_one "${2:?name}"; fi ;;
+  register) register "${2:?name}" ;;
+  clean) clean "${2:?name}" ;;
+  image) image "${2:?name}" ;;
+  ready) ready "${2:?name}" ;;
+  *) sed -n '2,19p' "$0"; exit 2 ;;
+esac

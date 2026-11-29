@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { SEO_ROUTES, seoFor, SITE_URL, cardHeading, cardImagePath } from "../seoRoutes";
+import { SEO_ROUTES, seoFor, SITE_URL, cardHeading, cardImagePath, isMissingMarketingPage } from "../seoRoutes";
 import { ROUTES } from "../../src/routes.manifest";
 
 /**
@@ -62,6 +62,16 @@ describe("seoRoutes", () => {
       expect(images.has(image), `two routes share card ${image}`).toBe(false);
       images.add(image);
       expect(cardHeading(entry)).not.toMatch(/—\s*Codecast|which coding agent tool fits/);
+    }
+  });
+
+  test("a slug no page answers in a content folder is missing; live pages and app routes are not", () => {
+    for (const entry of SEO_ROUTES) expect(isMissingMarketingPage(entry.path), entry.path).toBe(false);
+    expect(isMissingMarketingPage("/blog/no-such-post")).toBe(true);
+    expect(isMissingMarketingPage("/documentation/no-such-guide/")).toBe(true);
+    expect(isMissingMarketingPage("/blog/field-manual/no-such-chapter")).toBe(true);
+    for (const r of ROUTES.filter((r) => r.layout !== "marketing" && !r.path.includes(":"))) {
+      expect(isMissingMarketingPage(`/${r.path}`), r.path).toBe(false);
     }
   });
 

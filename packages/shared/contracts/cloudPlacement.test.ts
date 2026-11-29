@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cloudHostRetired, cloudPlacementFor, deviceWakesOnUse, pathUnderRoot, platformCanOpenPath } from "./cloudPlacement";
+import { cloudHostRetired, cloudPlacementFor, deviceWakesOnUse, isCiReservation, pathUnderRoot, platformCanOpenPath } from "./cloudPlacement";
 
 const host = { platform: "linux", local_project_roots: ["/home/ubuntu/work/codecast"] };
 const mac = { platform: "darwin", local_project_roots: ["/Users/me/src/app"] };
@@ -110,5 +110,17 @@ describe("cloudHostRetired — gone, not asleep", () => {
     expect(cloudHostRetired(unreported, [unreported, live])).toBe(true);
     expect(cloudHostRetired(unreported, [unreported])).toBe(false);
     expect(cloudHostRetired({ ...unreported, online: true }, [unreported, live])).toBe(false);
+  });
+});
+
+describe("isCiReservation", () => {
+  test("a reservation whose purpose starts ci: marks a CI machine, whatever its case or leading space", () => {
+    expect(isCiReservation({ reserved_for: "ci: codecast-sh/codecast pool (pl-1157)" })).toBe(true);
+    expect(isCiReservation({ reserved_for: "  CI:union" })).toBe(true);
+  });
+  test("no reservation, another purpose, or ci in the middle is not one", () => {
+    for (const reserved_for of [undefined, null, "", "evals", "union ci box", "cinema"]) expect(isCiReservation({ reserved_for })).toBe(false);
+    expect(isCiReservation(null)).toBe(false);
+    expect(isCiReservation(undefined)).toBe(false);
   });
 });
