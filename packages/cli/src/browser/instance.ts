@@ -21,6 +21,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isCdpAlive, listTargets, type CdpClient, type CdpTarget } from "./cdp.js";
 import { enablePageDomains, isReachable, TabUnresponsive, type EnablePatience } from "./recovery.js";
 import { browserHome, clonePath, chromeUserDataRoot, type ChromeChannel } from "./profile.js";
+import { browserBinary } from "./chromiumBrowsers.js";
 import { findChromeBinary, chromeBinaryProbes, isPidAlive, keychainArgs, ChromeNotFoundError } from "../workspace/chrome.js";
 import { acquireFileLock } from "../lockFile.js";
 import { linuxDisplayPlan } from "./hostScreen.js";
@@ -255,10 +256,10 @@ export async function isLive(state: InstanceState | null, patienceMs?: number): 
 }
 
 function chromeBinaryFor(channel: ChromeChannel): string {
-  if (channel === "canary") {
-    const p = "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary";
-    if (fs.existsSync(p)) return p;
-  }
+  // A clone's cookies are sealed with its own browser's key, so a channel's
+  // own binary runs it whenever that browser is installed.
+  const own = channel === "chrome" ? null : browserBinary(channel);
+  if (own) return own;
   const bin = findChromeBinary();
   if (!bin) throw new ChromeNotFoundError(chromeBinaryProbes());
   return bin;
