@@ -221,7 +221,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const all = useMemo(() => pageRows(rows), [rows]);
   const pageWorkspaces = useMemo(() => [...new Set(all.map((r) => r.workspace))].sort(), [all]);
   const people = useMemo(() => peopleOf(all), [all]);
-  const filtering = usePriorityFiltersState(pageWorkspaces);
+  const filtering = usePriorityFiltersState();
   const { filters, sort, hidden } = filtering;
   const activeWorkspace = useActiveWorkspaceKey();
   const teams = useInboxStore((s) => s.teams);

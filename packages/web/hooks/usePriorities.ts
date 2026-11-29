@@ -130,22 +130,21 @@ export const SEARCH_ADDRESS_MS = 400;
  * its own tab. A link's params apply for the visit and write no pref; every
  * change the viewer makes writes both, except the search text, which is
  * never remembered and reaches the address only after a pause in typing.
- * `pageWorkspaces`: the workspaces the page's rows are in (`ws` lists the
- * shown ones).
+ * The workspaces turned off are written to the pref only by a change that
+ * names them, so a link's `hide` never becomes the viewer's.
  */
-export function usePriorityFiltersState(pageWorkspaces: readonly string[]): PriorityFiltersState {
+export function usePriorityFiltersState(): PriorityFiltersState {
   const search = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
   const address = search.toString();
   const stored = useInboxStore((s) => s.clientState.ui?.priorities_view);
-  const wsKey = pageWorkspaces.join(",");
   // Keyed on what each source says, so a pref write that changes none of it (Compact) keeps the same objects.
   const fromAddress = namesFilters(new URLSearchParams(address));
-  const sourceKey = fromAddress ? `a|${address}|${wsKey}` : `p|${JSON.stringify([stored?.filters ?? null, stored?.sort ?? null, stored?.hidden ?? null])}`;
+  const sourceKey = fromAddress ? `a|${address}` : `p|${JSON.stringify([stored?.filters ?? null, stored?.sort ?? null, stored?.hidden ?? null])}`;
   // eslint-disable-next-line react-hooks/exhaustive-deps -- sourceKey spells out what the view is read from
   const opened = useMemo(() => (fromAddress
-    ? parseFilterParams(new URLSearchParams(address), pageWorkspaces)
+    ? parseFilterParams(new URLSearchParams(address))
     : { filters: storedFilters(stored?.filters), sort: storedSort(stored?.sort), hidden: stored?.hidden ?? NO_HIDDEN }), [sourceKey]);
 
   // The box's text: the address's q on arrival, and again whenever the address's q moves under the page.
@@ -158,13 +157,13 @@ export function usePriorityFiltersState(pageWorkspaces: readonly string[]): Prio
   const q = useDeferredValue(text);
   const filters = useMemo(() => (q === opened.filters.q ? opened.filters : { ...opened.filters, q }), [opened.filters, q]);
 
-  const latest = useRef({ opened, text, pageWorkspaces, address, pathname, router });
-  latest.current = { opened, text, pageWorkspaces, address, pathname, router };
+  const latest = useRef({ opened, text, address, pathname, router });
+  latest.current = { opened, text, address, pathname, router };
   const writeAddress = useCallback((f: PriorityFilters, sort: PrioritySort, hidden: readonly string[]) => {
-    const { pageWorkspaces, address, pathname, router } = latest.current;
+    const { address, pathname, router } = latest.current;
     const params = new URLSearchParams(address);
     for (const k of FILTER_PARAMS) params.delete(k);
-    for (const [k, v] of filterParams(f, sort, hidden, pageWorkspaces)) params.set(k, v);
+    for (const [k, v] of filterParams(f, sort, hidden)) params.set(k, v);
     const next = params.toString();
     seenQ.current = f.q;
     if (next !== address) router.replace(pathname + (next ? `?${next}` : ""), { scroll: false });
@@ -190,15 +189,15 @@ export function usePriorityFiltersState(pageWorkspaces: readonly string[]): Prio
     }
     writeAddress(next, sort, hidden);
     const current = useInboxStore.getState().clientState.ui?.priorities_view;
-    useInboxStore.getState().updateClientUI({ priorities_view: { ...current, filters: rememberedFilters(next), sort, hidden } });
+    useInboxStore.getState().updateClientUI({ priorities_view: { ...current, filters: rememberedFilters(next), sort, ...(patch.hidden !== undefined ? { hidden } : {}) } });
   }, [writeAddress]);
 
-  // A bare address names the remembered view once the page's workspaces are known (`ws` needs them).
+  // A bare address names the remembered view.
   useWatchEffect(() => {
-    if (fromAddress || !pageWorkspaces.length) return;
+    if (fromAddress) return;
     writeAddress({ ...opened.filters, q: latest.current.text }, opened.sort, opened.hidden);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [opened, wsKey]);
+  }, [opened]);
 
   return useMemo(() => ({ filters, text, sort: opened.sort, hidden: opened.hidden, set }), [filters, text, opened.sort, opened.hidden, set]);
 }
