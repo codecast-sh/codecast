@@ -57,7 +57,7 @@ beforeEach(() => {
   } as any);
 });
 
-async function mountRow(machineCounts: Array<[string, number]> = [], priorityCounts: Array<[string, number]> = [], bucketCounts: Record<string, number> = {}) {
+async function mountRow(machineCounts: Array<[string, number]> = [], priorityCounts: Array<[string, number]> = [], bucketCounts: Record<string, number> = {}, workspaceCounts: Array<[string, number]> = []) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -71,6 +71,7 @@ async function mountRow(machineCounts: Array<[string, number]> = [], priorityCou
           projectPathByName={{}}
           machineCounts={machineCounts}
           priorityCounts={priorityCounts}
+          workspaceCounts={workspaceCounts}
           dropSessionOnLabel={() => {}}
         />
       </MemoryRouter>,
@@ -204,6 +205,23 @@ test("the popover reads Projects, Folders, Machines, Priorities, then Labels", a
   }
 });
 
+test("workspaces lead the popover, named by team", async () => {
+  useInboxStore.setState({ teams: [{ _id: "t1", name: "Union" }], currentUser: { _id: "u1" } } as any);
+  const { container, root, pill } = await mountRow([], [], {}, [["ws:team:t1", 7], ["ws:user:u1", 3]]);
+  try {
+    const pop = await openPopover(pill);
+    const text = pop.textContent ?? "";
+    expect(text.indexOf("Workspaces")).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf("Workspaces")).toBeLessThan(text.indexOf("Labels"));
+    expect(pop.querySelector('[data-popover-axis-row="ws:team:t1"]')?.textContent).toContain("Union");
+    expect(pop.querySelector('[data-popover-axis-row="ws:user:u1"]')?.textContent).toContain("Personal");
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    useInboxStore.setState({ teams: [], currentUser: null } as any);
+  }
+});
+
 test("the pill stays reachable for Top N even when every label chip fits", async () => {
   // Both labels hold sessions, so nothing hides; only the Top N rows need the popover.
   const { container, root, pill } = await mountRow([], TOP_N, { [A]: 1, [B]: 2 });
@@ -239,7 +257,7 @@ test("a long folder list shows five, the rest behind a fold, so Priorities stays
   await act(() =>
     root.render(
       <MemoryRouter>
-        <LabelChipsRow bucketCounts={{}} projectCounts={many} projectPathByName={{}} machineCounts={[]} priorityCounts={TOP_N} dropSessionOnLabel={() => {}} />
+        <LabelChipsRow bucketCounts={{}} projectCounts={many} projectPathByName={{}} machineCounts={[]} priorityCounts={TOP_N} workspaceCounts={[]} dropSessionOnLabel={() => {}} />
       </MemoryRouter>,
     ),
   );

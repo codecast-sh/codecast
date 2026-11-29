@@ -40,6 +40,44 @@ export function priorityTopNOfChipKey(key: string | null | undefined): number | 
   const n = Number(key.slice(PRIORITY_CHIP_PREFIX.length));
   return Number.isInteger(n) && n > 0 ? n : null;
 }
+// And the workspace a session routes to (`ws:team:<id>`, or `ws:user:<id>`
+// for one routed to no team): "mine" spans every workspace the viewer is in,
+// so "only Union" or "everything but personal" is the same gesture again.
+// Keyed off team_id, which is routing (which inbox a row flows to); conversations
+// carry no `workspace` access key by design. A session in no team is its
+// owner's (a session a teammate started and handed to you is in your personal
+// workspace), else its creator's.
+export const WORKSPACE_CHIP_PREFIX = "ws:";
+export function workspaceChipKeyOf(s: { team_id?: string | null; user_id?: string | null; owner_user_id?: string | null }): string | null {
+  if (s.team_id) return `${WORKSPACE_CHIP_PREFIX}team:${s.team_id}`;
+  const person = s.owner_user_id || s.user_id;
+  return person ? `${WORKSPACE_CHIP_PREFIX}user:${person}` : null;
+}
+export function workspaceRefOfChipKey(key: string | null | undefined): { kind: "team" | "user"; id: string } | null {
+  const m = key?.match(/^ws:(team|user):(.+)$/);
+  return m ? { kind: m[1] as "team" | "user", id: m[2]! } : null;
+}
+/** A workspace key's name: the team's, "Personal" for the viewer's own, and
+ *  a teammate's by their first name, read off a session they started (a role
+ *  lead the viewer follows can live in its owner's personal workspace). */
+export function workspaceChipName(
+  key: string,
+  teams: ReadonlyArray<{ _id?: unknown; name?: string } | null | undefined> | null | undefined,
+  viewerId: string | null | undefined,
+  sessions?: Record<string, { user_id?: string | null; author_name?: string | null }>,
+): string {
+  const ws = workspaceRefOfChipKey(key);
+  if (!ws) return key;
+  if (ws.kind === "team") return (teams ?? []).find((t) => t && String(t._id) === ws.id)?.name || "Team";
+  if (ws.id === viewerId) return "Personal";
+  let author: string | null | undefined;
+  for (const id in sessions) {
+    const s = sessions[id]!;
+    if (s.author_name && String(s.user_id) === ws.id) { author = s.author_name; break; }
+  }
+  return author ? `${author.split(" ")[0]}'s personal` : "Teammate's personal";
+}
+
 /** Whether a key's menu row and chip show a count. A Top N row shows none:
  *  what its filter keeps differs by view (a grouped card stays for a nested
  *  worker that matches, a flat list drops it), so no one number is true. */
@@ -53,22 +91,32 @@ export function priorityChipKeysOf(rank: number | null | undefined): string[] {
 }
 
 /** A chip-axis key as people read it: a project's title, a machine's name
- *  (from the viewer's roster), "Top 3" for a priority key, else the folder
- *  name it already is. */
+ *  (from the viewer's roster), "Top 3" for a priority key, a workspace's
+ *  name, else the folder name it already is. */
 export function projectAxisLabel(
   key: string,
   projects: Parameters<typeof projectChipLabel>[1],
   machineOf: (deviceId: string) => DeviceNameSource | undefined,
+  workspaceName: (key: string) => string = (k) => workspaceChipName(k, null, null),
 ): string {
   const topN = priorityTopNOfChipKey(key);
   if (topN != null) return `Top ${topN}`;
+  if (workspaceRefOfChipKey(key)) return workspaceName(key);
   const deviceId = machineIdOfChipKey(key);
   return deviceId ? deviceDisplayName(machineOf(deviceId)) : projectChipLabel(key, projects);
 }
 
 /** What a chip-axis key names, for copy ("Hide this machine"). */
-export function projectAxisNoun(key: string): "project" | "machine" | "priority" | "folder" {
-  return workProjectIdOfChipKey(key) ? "project" : machineIdOfChipKey(key) ? "machine" : priorityTopNOfChipKey(key) != null ? "priority" : "folder";
+export function projectAxisNoun(key: string): "project" | "machine" | "priority" | "workspace" | "folder" {
+  return workProjectIdOfChipKey(key)
+    ? "project"
+    : machineIdOfChipKey(key)
+      ? "machine"
+      : priorityTopNOfChipKey(key) != null
+        ? "priority"
+        : workspaceRefOfChipKey(key)
+          ? "workspace"
+          : "folder";
 }
 
 type SessionLike = {

@@ -272,7 +272,7 @@ import { pathOnMyMachines, savedDefaultProject, wakesOnUse, type MachineCandidat
 import type { DeviceNameSource } from "@codecast/shared/contracts";
 import { priorityRankOfForFilters, type PriorityRankOf } from "./priorityChips";
 export { cardPriorityRankOf, priorityChipRows, priorityRankOfFromState, type PriorityRankOf } from "./priorityChips";
-import { machineChipKey, priorityChipKeysOf, projectAxisLabel, projectAxisNoun, projectChipLabel, workProjectChipKey, workProjectOf, type WorkProjectSource } from "./workProjects";
+import { machineChipKey, priorityChipKeysOf, projectAxisLabel, projectAxisNoun, projectChipLabel, workProjectChipKey, workProjectOf, workspaceChipKeyOf, workspaceChipName, type WorkProjectSource } from "./workProjects";
 import { pendingJoinRow } from "../lib/teamMachines";
 import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from "./browserTabsView";
 import { projectRootOf } from "../lib/recentProjectPaths";
@@ -5268,11 +5268,14 @@ export function computeChipCounts(
   /** Per machine (`mc:<device>` keys, same chip axis), biggest first. Its own
    *  list so surfaces that can't name a device never show a raw key. */
   machineCounts: Array<[string, number]>;
+  /** Per workspace a session routes to (`ws:` keys, same chip axis), biggest first. */
+  workspaceCounts: Array<[string, number]>;
 } {
   const bucketCounts: Record<string, number> = {};
   const projCounts: Record<string, number> = {};
   const workCounts: Record<string, number> = {};
   const machineCounts: Record<string, number> = {};
+  const workspaceCounts: Record<string, number> = {};
   const projectPathByName: Record<string, string> = {};
   const projectActivity: Record<string, FolderActivity> = {};
   const windowStart = Date.now() - FOLDER_ACTIVE_WINDOW_MS;
@@ -5297,6 +5300,8 @@ export function computeChipCounts(
       const key = machineChipKey(s.owner_device_id);
       machineCounts[key] = (machineCounts[key] || 0) + 1;
     }
+    const ws = workspaceChipKeyOf(s);
+    if (ws) workspaceCounts[ws] = (workspaceCounts[ws] || 0) + 1;
   }
   const byCount = (a: [string, number], b: [string, number]) => b[1] - a[1];
   return {
@@ -5305,6 +5310,7 @@ export function computeChipCounts(
     projectPathByName,
     projectActivity,
     machineCounts: Object.entries(machineCounts).sort(byCount),
+    workspaceCounts: Object.entries(workspaceCounts).sort(byCount),
   };
 }
 
@@ -6096,13 +6102,15 @@ export function passesFilterTerms(terms: readonly BucketFilterTerm[] | undefined
 
 /** The keys a session answers to on the project chip axis: its folder's name,
  *  `pj:<id>` for the project it works in, `mc:<device>` for the machine
- *  that runs it, and `pr:<n>` for each Top N its priority falls in
- *  (store/workProjects). */
-export function projectAxisKeys(s: Pick<InboxSession, "_id" | "git_root" | "project_path" | "owner_device_id">, projectOf?: (sessionId: string) => string | null, priorityRankOf?: PriorityRankOf): string[] {
+ *  that runs it, `ws:<workspace>` for the workspace it routes to, and `pr:<n>`
+ *  for each Top N its priority falls in (store/workProjects). */
+export function projectAxisKeys(s: Pick<InboxSession, "_id" | "git_root" | "project_path" | "owner_device_id" | "team_id" | "user_id" | "owner_user_id">, projectOf?: (sessionId: string) => string | null, priorityRankOf?: PriorityRankOf): string[] {
   const keys = [getProjectName(s.git_root, s.project_path)];
   const project = projectOf?.(s._id);
   if (project) keys.push(workProjectChipKey(project));
   if (s.owner_device_id) keys.push(machineChipKey(s.owner_device_id));
+  const ws = workspaceChipKeyOf(s);
+  if (ws) keys.push(ws);
   if (priorityRankOf) keys.push(...priorityChipKeysOf(priorityRankOf(s)));
   return keys;
 }
@@ -9970,7 +9978,7 @@ function setProjectFilterHeadInDraft(draft: Draft, name: string | null, path?: s
     // An exclusion isn't a "view" you revisit — only include mode records.
     if (!exclude) {
       const roster = draft.machineRoster as unknown as Array<DeviceNameSource & { device_id: string }>;
-      const label = projectAxisLabel(name, draft.projects, (id) => roster.find((d) => d.device_id === id));
+      const label = projectAxisLabel(name, draft.projects, (id) => roster.find((d) => d.device_id === id), (k) => workspaceChipName(k, draft.teams, myUserId(draft), draft.sessions));
       recordVisitInDraft(draft, { kind: "view", key: `project:${name}`, label, path: path ?? undefined });
     }
   }

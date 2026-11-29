@@ -95,7 +95,7 @@ import type { NoticeKind } from "@codecast/shared/contracts/assistant";
 import { LabelChipsRow } from "./LabelChipsRow";
 import { DeviceIcon, deviceDisplayName, useRosterMachines } from "./DeviceBadge";
 import { Mark } from "./Mark";
-import { machineIdOfChipKey } from "../store/workProjects";
+import { machineIdOfChipKey, workspaceRefOfChipKey } from "../store/workProjects";
 import { RailFilterMenu } from "./RailFilterMenu";
 import { useIsModernFocused, useIsModernStyle } from "../hooks/useVisualStyle";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
@@ -1564,6 +1564,7 @@ const STALE_PROMPT_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
 const EMPTY_FAVORITES: InboxSession[] = [];
 const NO_MACHINE_CHIPS: Array<[string, number]> = [];
 const NO_PRIORITY_CHIPS: Array<[string, number]> = [];
+const NO_WORKSPACE_CHIPS: Array<[string, number]> = [];
 // The Dismissed bucket only renders sessions dismissed within this window — a bulk
 // sweep can dismiss thousands, and an unbounded list is noise.
 const DISMISSED_VISIBLE_MS = 45 * 24 * 60 * 60 * 1000;
@@ -1974,7 +1975,7 @@ function SessionListPanelImpl({
   const priorityRanksKey = priorityOrderSig(s);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const priorityRankOf = useMemo(() => priorityRankOfFromState(useInboxStore.getState()), [priorityRanksKey]);
-  const { bucketCounts, projectCounts, projectPathByName, projectActivity, machineCounts } = useMemo(
+  const { bucketCounts, projectCounts, projectPathByName, projectActivity, machineCounts, workspaceCounts } = useMemo(
     // Project chips resolve each session's project off the store's sessions,
     // tasks and plans (store/workProjects, memoized on their refs).
     // The Decisions section's rows count too: the filter draws them.
@@ -2575,6 +2576,10 @@ function SessionListPanelImpl({
   // Machines are a filter only once sessions run on more than one.
   const machineChipsAll = favoritesView ? favChipCounts!.machineCounts.filter(([key]) => namedMachine(machineIdOfChipKey(key)!)) : namedMachineCounts;
   const machineChips = machineChipsAll.length > 1 ? machineChipsAll : NO_MACHINE_CHIPS;
+  // Workspaces likewise, once sessions span more than one, or while one is in
+  // the filter, so it can be seen and undone.
+  const workspaceChipsAll = favoritesView ? favChipCounts!.workspaceCounts : workspaceCounts;
+  const workspaceChips = workspaceChipsAll.length > 1 || chipProjectFilters(s).some((t) => workspaceRefOfChipKey(t.id)) ? workspaceChipsAll : NO_WORKSPACE_CHIPS;
 
   // Shared drop sink for every label target — chips AND the "by label" view's
   // sections. bucketId null = remove the label (dropping onto a project group
@@ -3263,6 +3268,7 @@ function SessionListPanelImpl({
             projectPathByName={favoritesView ? favChipCounts!.projectPathByName : projectPathByName}
             projectActivity={favoritesView ? favChipCounts!.projectActivity : projectActivity}
             machineCounts={machineChips}
+            workspaceCounts={workspaceChips}
             priorityCounts={!topNOn ? NO_PRIORITY_CHIPS : favoritesView ? favChipCounts!.priorityCounts : priorityCounts}
             dropSessionOnLabel={dropSessionOnLabel}
           />
@@ -3273,6 +3279,7 @@ function SessionListPanelImpl({
             projectPathByName={favoritesView ? favChipCounts!.projectPathByName : projectPathByName}
             projectActivity={favoritesView ? favChipCounts!.projectActivity : projectActivity}
             machineCounts={machineChips}
+            workspaceCounts={workspaceChips}
             priorityCounts={!topNOn ? NO_PRIORITY_CHIPS : favoritesView ? favChipCounts!.priorityCounts : priorityCounts}
             dropSessionOnLabel={dropSessionOnLabel}
           />

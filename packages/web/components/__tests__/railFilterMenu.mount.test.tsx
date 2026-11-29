@@ -88,7 +88,7 @@ afterEach(async () => {
   cleanup = null;
 });
 
-async function mount(priorityCounts: Array<[string, number]> = [], machineCounts: Array<[string, number]> = []) {
+async function mount(priorityCounts: Array<[string, number]> = [], machineCounts: Array<[string, number]> = [], workspaceCounts: Array<[string, number]> = []) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -101,6 +101,7 @@ async function mount(priorityCounts: Array<[string, number]> = [], machineCounts
           projectPathByName={projectPathByName}
           machineCounts={machineCounts}
           priorityCounts={priorityCounts}
+          workspaceCounts={workspaceCounts}
           projectActivity={projectActivity}
           dropSessionOnLabel={() => {}}
         />
@@ -244,6 +245,35 @@ test("the menu reads Projects, Folders, Machines, Priorities, then Labels", asyn
   } finally {
     useInboxStore.setState({ machineRoster: [] } as any);
   }
+});
+
+test("sessions across workspaces: a Workspaces section first, named by team, and picking one filters to it", async () => {
+  useInboxStore.setState({ teams: [{ _id: "t1", name: "Union" }], currentUser: { _id: "u1" } } as any);
+  const m = await mount([], [], [["ws:team:t1", 7], ["ws:user:u1", 3]]);
+  try {
+    await m.open();
+    const menu = document.querySelector<HTMLElement>("[data-sv-rail-filter-menu]")!;
+    const headings = [...menu.querySelectorAll<HTMLElement>("div")]
+      .map((el) => el.textContent?.trim())
+      .filter((t): t is string => ["Workspaces", "Folders", "Labels"].includes(t ?? ""));
+    expect([...new Set(headings)]).toEqual(["Workspaces", "Folders", "Labels"]);
+    expect(document.querySelector('[data-filter-folder="ws:team:t1"]')?.textContent).toContain("Union");
+    expect(document.querySelector('[data-filter-folder="ws:team:t1"]')?.textContent).toContain("7");
+    expect(document.querySelector('[data-filter-folder="ws:user:u1"]')?.textContent).toContain("Personal");
+    await act(async () => {
+      document.querySelector<HTMLElement>('[data-filter-folder="ws:team:t1"]')!.click();
+    });
+    expect(useInboxStore.getState().activeProjectFilter).toBe("ws:team:t1");
+    expect(m.button().textContent).toBe("Union");
+  } finally {
+    useInboxStore.setState({ teams: [], currentUser: null } as any);
+  }
+});
+
+test("one workspace: no Workspaces section", async () => {
+  const m = await mount();
+  await m.open();
+  expect(document.querySelector("[data-sv-rail-filter-menu]")?.textContent).not.toContain("Workspaces");
 });
 
 test("no session in the top 10: no Priorities section", async () => {
