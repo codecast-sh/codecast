@@ -352,6 +352,21 @@ test("a sort change after a link with hide= leaves the pref's hidden as it was",
   }
 }, 60_000);
 
+test("a press that leaves a link's view at its defaults keeps the link's workspaces shown", async () => {
+  setPref({ hidden: [AARD] });
+  const p = await page("/priorities?sort=recent");
+  const c = p.container;
+  try {
+    expect(order(c)).toContain("pri-3");
+    await sortTo(c, "rank");
+    expect(params()).toEqual({ hide: "" });
+    expect(order(c)).toContain("pri-3");
+    expect(pref()).toMatchObject({ hidden: [AARD], sort: "rank" });
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
 test("phone: chips and pills share one sideways scroller, Clear all pinned after it; Sort, Group by and Compact are icons", async () => {
   const p = await page("/priorities?person=user-sam", { layout: "phone" });
   const c = p.container;
