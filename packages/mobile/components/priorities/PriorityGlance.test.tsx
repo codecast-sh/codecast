@@ -92,13 +92,16 @@ describe('StateCounts', () => {
     expect(root.findByProps({ testID: 'priorities-state-count-dormant' }).props.accessibilityLabel).toBe('1 sleeping');
   });
 
-  test('with onPick each count presses with its kind, reaching 44pt', () => {
+  test('with onPick each count is its own 44pt box with no hitSlop, and presses with its kind', () => {
     const picked: string[] = [];
     const root = render(<StateCounts counts={{ needs_you: 1, working: 3, dormant: 0 }} who="you" onPick={(k) => picked.push(k)} />).root;
     const presses = root.findAllByType('Pressable' as any);
     expect(presses.map((p) => p.props.accessibilityLabel)).toEqual(['1 needs you', '3 working']);
-    const slop = presses[0].props.hitSlop;
-    expect(20 + slop.top + slop.bottom).toBeGreaterThanOrEqual(44);
+    for (const p of presses) {
+      expect(p.props.hitSlop).toBeUndefined();
+      const style = Object.assign({}, ...[p.props.style({ pressed: false })].flat(Infinity).filter(Boolean));
+      expect([style.minWidth, style.minHeight]).toEqual([44, 44]);
+    }
     TestRenderer.act(() => { presses[1].props.onPress(); presses[0].props.onPress(); });
     expect(picked).toEqual(['working', 'needs_you']);
   });

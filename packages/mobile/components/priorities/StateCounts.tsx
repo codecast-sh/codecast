@@ -2,7 +2,7 @@
 // heading's name and count on the phone (web's StateCounts): each non-zero
 // count is the milestone's mark and its number, needs you (the bordered
 // yellow box, small), working, sleeping. `onPick` makes each count a press,
-// its hit area stretched to 44pt.
+// a real 44pt box so neighbouring counts never share a hit area.
 import { Pressable, StyleSheet, View as RNView } from 'react-native';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
@@ -10,8 +10,6 @@ import { STATE_COUNT_KINDS, stateCountLabel, type StateCountKind, type StateCoun
 import { SessionStatusMark } from '@/components/marks';
 
 const MARK = 16;
-/** Stretches a count (about 20pt tall, 30pt wide) to a 44pt press. */
-const HIT_SLOP = { top: 12, bottom: 12, left: 7, right: 7 };
 
 function CountMark({ kind }: { kind: StateCountKind }) {
   const Theme = useTheme();
@@ -34,7 +32,7 @@ export function StateCounts({ counts, who, onPick }: {
   const shown = STATE_COUNT_KINDS.filter((k) => counts[k] > 0);
   if (!shown.length) return null;
   return (
-    <RNView style={styles.row} testID="priorities-state-counts">
+    <RNView style={[styles.row, onPick && styles.pressRow]} testID="priorities-state-counts">
       {shown.map((kind) => {
         const label = stateCountLabel(kind, counts[kind], who);
         const body = (
@@ -50,8 +48,7 @@ export function StateCounts({ counts, who, onPick }: {
           <Pressable
             key={kind}
             onPress={() => onPick(kind)}
-            hitSlop={HIT_SLOP}
-            style={({ pressed }) => [styles.count, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.count, styles.target, pressed && styles.pressed]}
             accessibilityRole="button"
             accessibilityLabel={label}
             testID={`priorities-state-count-${kind}`}
@@ -66,7 +63,11 @@ export function StateCounts({ counts, who, onPick }: {
 
 const styles = themedStyles((Theme) => StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  // 44pt boxes space themselves (their content centred).
+  pressRow: { gap: 0 },
   count: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 20 },
+  // A press is its own 44pt box, content centred: no hitSlop, so adjacent targets never overlap or reach past the heading row.
+  target: { minWidth: 44, minHeight: 44, justifyContent: 'center' },
   pressed: { opacity: 0.6 },
   mark: { width: MARK, height: MARK, alignItems: 'center', justifyContent: 'center' },
   needsYou: { borderWidth: 1, borderRadius: 4 },

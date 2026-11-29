@@ -42,8 +42,13 @@ export function PriorityHeading({ item, first, folded, onToggle, count, summary,
       accessibilityRole="button"
       accessibilityLabel={[item.name, count != null ? String(count) : null, ...shownCounts.map((k) => stateCountLabel(k, person!.counts[k], person!.who)), line].filter(Boolean).join(', ')}
       accessibilityState={{ expanded: !folded }}
-      accessibilityActions={shownCounts.map((k) => ({ name: k, label: `Show ${stateCountLabel(k, person!.counts[k], person!.who)}` }))}
-      onAccessibilityAction={(e) => person && onPickCount(person.uid, e.nativeEvent.actionName as StateCountKind)}
+      // 'activate' is the fold: without it iOS VoiceOver taps the row's centre, which can land on a count and filter instead.
+      accessibilityActions={[{ name: 'activate' }, ...shownCounts.map((k) => ({ name: k, label: `Show ${stateCountLabel(k, person!.counts[k], person!.who)}` }))]}
+      onAccessibilityAction={(e) => {
+        const name = e.nativeEvent.actionName;
+        if (name === 'activate') onToggle(item.key);
+        else if (person) onPickCount(person.uid, name as StateCountKind);
+      }}
       testID={`priorities-heading-${item.key}`}
     >
       <RNView style={styles.headingMark}>{mark}</RNView>

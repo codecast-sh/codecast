@@ -194,6 +194,11 @@ describe('person counts on the phone', () => {
     expect(ashot.props.accessibilityLabel).toBe('Ashot Petrosian, 1, 1 needs Ashot, 2 working');
     TestRenderer.act(() => { ashot.props.onAccessibilityAction({ nativeEvent: { actionName: 'needs_you' } }); });
     expect(picked).toEqual([['u-ashot', 'working'], ['u-ashot', 'needs_you']]);
+    // A screen reader's activate folds: iOS would otherwise tap the row's centre, which can land on a count.
+    expect(ashot.props.accessibilityActions[0]).toEqual({ name: 'activate' });
+    TestRenderer.act(() => { headingOf(root, 'ws:team:a/person:u-ashot').props.onAccessibilityAction({ nativeEvent: { actionName: 'activate' } }); });
+    expect(picked).toHaveLength(2);
+    expect(headingOf(root, 'ws:team:a/person:u-ashot').props.accessibilityState).toEqual({ expanded: false });
     // The viewer's heading has no milestones in a state, so no counts.
     expect(headingOf(root, 'ws:team:a/person:me').findAllByProps({ testID: 'priorities-state-counts' })).toHaveLength(0);
   });
