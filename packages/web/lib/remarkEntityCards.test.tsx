@@ -311,14 +311,14 @@ describe("shared-object detection", () => {
   test("a bullet list of ids becomes one card row", () => {
     const html = render("- ct-46943\n- pl-476\n- jx84qtv");
     expect(html).toContain('data-card-count="3"');
-    expect(html).not.toContain("<li");
+    expect(html).not.toMatch(/<li[\s>]/);
     expect(html).toContain("Build the card system");
   });
 
   test("a list with prose items keeps its list structure and expands references", () => {
     const html = render("- ct-46943 needs review\n- pl-476");
     expect(html).toContain("entity-card-row");
-    expect(html).toContain("<li");
+    expect(html).toMatch(/<li[\s>]/);
     expect(html).toContain("needs review");
   });
 
@@ -451,7 +451,7 @@ describe("shared conversation messages", () => {
     expect(html).toContain("Build the card system");
     expect(html).toContain("Claude");
     expect(html).toContain("card plugin</strong>");
-    expect(html).toContain("<li");
+    expect(html).toMatch(/<li[\s>]/);
     // Not the raw link.
     expect(html).not.toContain(`>${shareUrl}<`);
   });
