@@ -29,7 +29,8 @@ const { startNavTrail } = await import("../../../lib/navTrailRecorder");
 const { placeSection } = await import("../../../lib/navPlace");
 const { ModernNavView, RegistryNavSection } = await import("../../sidebar/ModernNav");
 
-const SESSION = "jx70000000000000000000000000000s1";
+// A real session's id is 32 characters; any other length reads as a new session's local stub.
+const SESSION = "jx7000000000000000000000000000s1";
 const host = document.createElement("div");
 document.body.append(host);
 let root: ReturnType<typeof createRoot> | null = null;
@@ -91,6 +92,23 @@ describe("the back control names where it goes", () => {
     recordTrail("t1", "/tasks/ct-1", "push");
     await mount("/tasks/ct-1", header("Fix login"));
     expect(back()?.textContent).toBe("Slack bot rebuild");
+    expect(back()?.getAttribute("data-cc-nav-back-to")).toBe(`/inbox?s=${SESSION}`);
+  });
+
+  test("from a blank New Session reopened under a real id: ← the session it was opened from, not ← Inbox", async () => {
+    const BLANK = "jx7000000000000000000000000blank";
+    useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [BLANK]: { _id: BLANK, title: "New session", message_count: 0, agent_type: "claude_code" } }, pendingMessages: {} }));
+    const tick = () => act(async () => { await Promise.resolve(); });
+    const go = async (path: string) => { useInboxStore.setState({ tabs: [{ id: "t1", path, title: "", createdAt: 0 }], activeTabId: "t1" } as any); await tick(); };
+    await go("/inbox");
+    const stop = startNavTrail();
+    try {
+      await go(`/inbox?s=${SESSION}`);
+      await go(`/inbox?s=${BLANK}`);
+    } finally {
+      stop();
+    }
+    await mount(`/inbox?s=${BLANK}`, header("New session"));
     expect(back()?.getAttribute("data-cc-nav-back-to")).toBe(`/inbox?s=${SESSION}`);
   });
 
