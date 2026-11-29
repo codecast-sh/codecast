@@ -170,9 +170,11 @@ async function fetchLines(steps: ReadSteps, args: ReadRangeArgs, ids: string[], 
     const page = await steps.fetch({
       api_token: args.api_token,
       conversation_id: args.conversation_id,
-      ids: ids.slice(done),
+      // One step reads at most READ_PAGE_SIZE rows, so it is handed no more:
+      // a long range's whole remainder overruns Convex's 8192-element argument cap.
+      ids: ids.slice(done, done + READ_PAGE_SIZE),
       first_line: firstLine + done,
-      ...(lines ? { lines: lines.slice(done) } : {}),
+      ...(lines ? { lines: lines.slice(done, done + READ_PAGE_SIZE) } : {}),
       full_content: args.full_content,
     });
     if (page?.error) return { error: page };
