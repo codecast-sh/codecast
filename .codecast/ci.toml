@@ -1,0 +1,21 @@
+# codecast's own CI runner (`cast ci run <sha>`): what .github/workflows/ci.yml cannot say. The jobs, their steps,
+# matrices and `if:` gates come from ci.yml itself, read for the push or pull_request event the run stands in for;
+# this file adds only the host-side facts. Schema: packages/shared/contracts/ciConfig.ts.
+
+repository = "codecast-sh/codecast"
+name = "codecast-ci"
+# A CI pool host (c7i.4xlarge, 16 vCPU / 32 GB) takes one run at a time; within it, job runners go four at once,
+# each in a checkout of its own, as GitHub gives each job a runner of its own.
+runs_per_host = 1
+parallel_jobs = 16
+
+# Runner setup that needs root on GitHub's image: the pool's host image carries these tools already, and a slot user
+# has no sudo.
+[skip_steps]
+"Install tmux" = "the CI host image has tmux"
+"Install tmux (e2e tests need a real tmux server)" = "the CI host image has tmux"
+"Allow the Electron sandbox, and a display for it" = "the CI host image has xvfb and allows unprivileged user namespaces"
+
+# ci.yml needs no secrets and no services. Every job counts as ci.yml says: computer-macos is continue-on-error
+# (advisory), and verify is the one check GitHub requires; it runs after every gated job and fails when any of them
+# did not end as its gate said.

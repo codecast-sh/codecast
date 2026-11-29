@@ -101,10 +101,12 @@ export function AutoStage({
       <div className="stage-fit flex min-h-0 min-w-0 flex-1">
       <div className="stage-split flex min-h-0 min-w-0 flex-1 gap-2">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5">
-          {/* Everything that can hold the stage, as tabs over it: a share and
-              each pinned thing. A row of its own, so it never covers a
-              shared screen's corner or a board's controls. */}
-          {screens.length > 1 && (
+          {/* Everything on the stage, as named blocks over it: each screen
+              share and each pinned thing, a board among them. Shown for one
+              block too, so the stage always says whose screen or which board
+              it holds. A row of its own, so it never covers a shared
+              screen's corner or a board's controls. */}
+          {screens.length > 0 && (
             <div className="flex shrink-0 items-center gap-1 overflow-x-auto" role="tablist" aria-label="On the stage">
               {screens.map((t) => (
                 <button

@@ -4,6 +4,11 @@ import { machineLoadFactor } from "./machineLoad.js";
 // while an async job ran. A timer that fires late by more than its interval
 // means nothing else could run in between; the largest such gap is the
 // longest single hold. Shared by the priming and ingest timing tests.
+//
+// The probe stops only after one more tick fires once the job resolves.
+// A job whose awaits finish within the first interval and whose synchronous
+// work comes after the last one (a fast read, then the parse) would otherwise
+// end before any tick, and its one long hold would go unmeasured.
 export async function measureLoopHold<T>(
   fn: () => Promise<T>,
   tickMs = 5,
@@ -11,14 +16,17 @@ export async function measureLoopHold<T>(
   let last = performance.now();
   let maxGapMs = 0;
   let ticks = 0;
+  let onTick: (() => void) | undefined;
   const timer = setInterval(() => {
     const now = performance.now();
     maxGapMs = Math.max(maxGapMs, now - last - tickMs);
     last = now;
     ticks++;
+    onTick?.();
   }, tickMs);
   try {
     const result = await fn();
+    await new Promise<void>((resolve) => { onTick = resolve; });
     return { result, maxGapMs, ticks };
   } finally {
     clearInterval(timer);

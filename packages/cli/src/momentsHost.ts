@@ -73,6 +73,22 @@ export function bunPath(): string {
 }
 
 /**
+ * What a failed extractor said, in its own words. An uncaught throw in bun
+ * prints the source line and a caret, `error: <message>`, the error's fields,
+ * its frames, blank lines and a `Bun vX (os)` footer, and under GitHub Actions a
+ * `::error file=…` workflow annotation; only the message and its fields say
+ * what went wrong, so the rest goes. Other stderr keeps its last lines.
+ */
+export function extractorLastWords(stderr: string): string {
+  const lines = stderr.split("\n").filter((l) =>
+    l.trim() !== "" && !/^\s+at /.test(l) && !/^Bun v\d/.test(l) && !/^\s*\d+ \| /.test(l) && !/^\s*\^\s*$/.test(l) && !/^::[a-z-]+( |::)/.test(l));
+  let thrown = -1;
+  lines.forEach((l, i) => { if (/^(error|[A-Za-z]*Error)(: |$)/.test(l)) thrown = i; });
+  const words = thrown >= 0 ? lines.slice(thrown) : lines.slice(-3);
+  return words.map((l) => l.trim()).join(" ").slice(0, 400);
+}
+
+/**
  * Runs one extractor on one claim: `bun <file>` in the checkout with the
  * event on stdin. Its stdout is the moment; a non-zero exit, a timeout or
  * output past the moment's size cap is a failure with the reason in words.
@@ -102,8 +118,7 @@ export async function runExtractor(claim: MomentClaim, opts: { bun?: string } = 
     child.on("close", (code: number | null) => {
       clearTimeout(timer);
       if (over) return resolve({ error: `the moment is over ${MOMENT_LIMITS.json_bytes} bytes`, version });
-      // Its own words, not the stack under them: an error's frames ("    at …") say where, its message says what.
-      if (code !== 0) return resolve({ error: `the extractor exited ${code}: ${err.trim().split("\n").filter((l) => !/^\s+at /.test(l)).slice(-3).join(" ").slice(0, 400)}`, version });
+      if (code !== 0) return resolve({ error: `the extractor exited ${code}: ${extractorLastWords(err)}`, version });
       resolve({ output: out, version });
     });
     child.stdin!.end(JSON.stringify(claim.input));
