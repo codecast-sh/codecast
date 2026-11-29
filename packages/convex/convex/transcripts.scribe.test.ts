@@ -356,8 +356,9 @@ test("ordinary flushes never tell Scribe the call ended", async () => {
   expect(scribeChunkHeader({ name: "Scribe", lane: "context", held: false, full: false, ended: true })).toContain(SCRIBE_ENDED);
 });
 
-// Scribe works for the board, not the inbox: the turn that answers the end
-// settles, and its session is stashed unless that turn went wrong.
+// Scribe works for the board, not the inbox: the end of the call reaches it,
+// the turn answering it settles, and one fold stashes it unless that turn
+// went wrong. The fold runs a beat after the settle, so the test runs it.
 async function scribeAfterTheEnd() {
   const { t, ana, room, anaAgent, as, seat, call } = await seed();
   const claim = await as(String(ana)).mutation(api.transcriptsScribe.inviteScribe, { room_key: room });
@@ -376,23 +377,34 @@ async function scribeAfterTheEnd() {
     for (const r of await ctx.db.query("pending_messages").collect()) await ctx.db.patch(r._id, { status: "delivered" });
     await ctx.db.patch(anaAgent, { has_pending_messages: false });
   });
-  const status = (agent_status: string, client_ts: number) =>
-    as(String(ana)).mutation(api.managedSessions.updateAgentStatus, { conversation_id: anaAgent, agent_status, client_ts });
-  await status("working", Date.now());
+  let ts = Date.now();
+  const status = (agent_status: string) =>
+    as(String(ana)).mutation(api.managedSessions.updateAgentStatus, { conversation_id: anaAgent, agent_status, client_ts: ++ts });
+  const folds = () => t.run(async (ctx: any) =>
+    (await ctx.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes("foldScribe") && f.state.kind === "pending").length);
+  const fold = () => t.mutation(internal.callChat.foldScribe, { conversation_id: anaAgent });
   const scribe = () => t.run(async (ctx: any) => await ctx.db.get(anaAgent));
-  return { status, scribe };
+  await status("working");
+  return { status, folds, fold, scribe };
 }
 
-test("a Scribe whose final pass settles cleanly leaves the inbox", async () => {
-  const { status, scribe } = await scribeAfterTheEnd();
-  expect((await scribe()).inbox_stashed_at).toBeUndefined();
-  await status("idle", Date.now() + 1);
+test("the end of the call leaves Scribe one fold owed; a clean final pass pays it and a later turn never re-stashes", async () => {
+  const { status, folds, fold, scribe } = await scribeAfterTheEnd();
+  await status("idle");
+  expect(await folds()).toBe(1);
+  expect(await fold()).toEqual({ folded: true });
   expect((await scribe()).inbox_stashed_at).toBeNumber();
+  // The person brings it back and asks it something: that turn stays with them.
+  await status("working");
+  await status("idle");
+  expect(await folds()).toBe(1);
+  expect(await fold()).toEqual({ folded: false, reason: "not_owed" });
 });
 
 test("a Scribe whose final pass stopped on an error stays in the inbox", async () => {
-  const { status, scribe } = await scribeAfterTheEnd();
-  await status("stopped", Date.now() + 1);
+  const { status, fold, scribe } = await scribeAfterTheEnd();
+  await status("stopped");
+  expect(await fold()).toEqual({ folded: false, reason: "errored" });
   expect((await scribe()).inbox_stashed_at).toBeUndefined();
 });
 
