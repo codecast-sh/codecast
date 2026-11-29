@@ -248,9 +248,9 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
   const ownersModel = underOwnersModel(session as any);
   const place = { placedBucket, placedState, pendingSend, underParent };
   const withLead = ownersModel ? <RowWithOwner session={session} {...place} /> : null;
-  // Shipping and Sleeping need nobody to watch them: one quiet line (title,
-  // chips, time) and the under-line saying where its change is or what wakes
-  // it, as web's compact rows in those sections.
+  // Shipping and Sleeping need nobody to watch them: a quiet title line
+  // (title, time), the priority chip alone on the chip row when ranked, and
+  // the under-line saying where its change is or what wakes it.
   const compact = !!activity && activity.state !== 'working';
 
   return (
