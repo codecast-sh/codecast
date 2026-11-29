@@ -74,7 +74,8 @@ export function usePollPriorities(on: boolean, focus: FocusSource = windowFocus)
       last = Date.now();
       try {
         const data = await convex.query(api.priorities.list, EVERY_WORKSPACE);
-        if (!stopped) applyCollectionFeed("priorities", data, listRows);
+        // A live feeder that mounted while the poll was in flight already painted newer rows.
+        if (!stopped && liveFeeders === 0) applyCollectionFeed("priorities", data, listRows);
       } catch (e) {
         console.warn("[feeder:priorities] poll failed; serving the cached rows", e);
       } finally {
