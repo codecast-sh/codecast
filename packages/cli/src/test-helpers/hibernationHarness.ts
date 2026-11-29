@@ -5,6 +5,7 @@ import * as policy from "../hibernation.js";
 import { functionBlock } from "./sourceRegion.js";
 import { withTmuxSession } from "../tmuxRoute.js";
 import { releasePromptHold } from "../pendingPromptHold.js";
+import { spendCompactionVerdict } from "../idleCompactionVerdict.js";
 
 const names = [
   "collectHibernationCandidates", "hibernationRefusalReason", "hibernateSessionNow", "runHibernationPass",
@@ -41,6 +42,7 @@ export function createHibernationHarness() {
     ...policy, path, ACTIVE_AGENT_STATUSES, DECLARED_VERDICT_STATUSES, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES,
     // The real hold registry: a settle releases the hold a test placed, and is a no-op otherwise.
     releasePromptHold,
+    spendCompactionVerdict,
     isSupersededAppServerSession: () => false,
     keystrokeInference: { cancel: () => {} },
     serializeSessionStatus: (_id: string, fn: () => Promise<unknown>) => fn(),

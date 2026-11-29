@@ -477,6 +477,7 @@ import { blankCodexRecoveryParams, buildLaunchArgs, claudeSessionIdArgs, getConf
 import type { AgentClientId, AgentDefinitionSpec, CloudSessionSource, HeartbeatTeamPolicy, AgentPaneReadiness, AgentStatus, DeviceSnippetSettings, LivenessVerdict, MachineSettingValues, OpenTaskReport, PaneTerminalModes, ResourceProcess, StableLaunchPrefs } from "@codecast/shared/contracts";
 import { planGatedSnippets } from "./gatedSnippets";
 import { readThreadStateStamp } from "./threadStateStamp.js";
+import { compactionVerdict, noteCompactionStatus, spendCompactionVerdict } from "./idleCompactionVerdict.js";
 import { supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
@@ -1995,40 +1996,13 @@ const lastAgentStatusSentAt = new Map<string, number>();
 // older turn's and filed the parked session under needs-input).
 const turnStartedAt = new Map<string, number>();
 
-// The declared verdict a parked session held when an idle compaction began
-// (holdVerdictAcrossCompaction). The compaction runs no turn, so its settle is
-// the same verdict. The stamp fence alone cannot carry it after a daemon
-// restart: the turn mark died with the old process, the compaction summary
-// fills the transcript tail the restart-proof reader falls back on, and that
-// reader then dates the turn to the compaction, so the pin read as an older
-// turn's and the session filed under Needs You (jx7etyd, 2026-11-28).
-const idleCompactionVerdicts = new Map<string, { verdict: "dormant" | "done"; since: number }>();
-
-/** A compaction starting from a declared "done" or "dormant" holds that verdict until a turn starts. */
-export function holdVerdictAcrossCompaction(sessionId: string, statusBefore: string | undefined, now = Date.now()): void {
-  if (statusBefore === "done" || statusBefore === "dormant") idleCompactionVerdicts.set(sessionId, { verdict: statusBefore, since: now });
-}
-
-/** The verdict held across a compaction, if no turn has started since. */
-export function compactionVerdict(sessionId: string): "dormant" | "done" | null {
-  return idleCompactionVerdicts.get(sessionId)?.verdict ?? null;
-}
-
-/** A new prompt (UserPromptSubmit) or the process ending spends the held verdict. */
-export function dropCompactionVerdict(sessionId: string): void {
-  idleCompactionVerdicts.delete(sessionId);
-}
-
 // Advance a session's turn-start mark, monotonic. Timestamps come from the
 // transcript (the user turn's own clock), so a lagging sync can never spend a
 // stamp that was written later in real time.
 export function markTurnStarted(sessionId: string, ts: number): void {
   if (ts > (turnStartedAt.get(sessionId) ?? 0)) turnStartedAt.set(sessionId, ts);
-  // Input delivered after the compaction began is a turn: the held verdict is
-  // spent. A resync of older input is not.
-  if (ts >= (idleCompactionVerdicts.get(sessionId)?.since ?? Infinity)) idleCompactionVerdicts.delete(sessionId);
-  // The previous turn's completion stamp names a turn that is over; this turn
-  // mints its own at its Stop.
+  spendCompactionVerdict(sessionId, ts);
+  // The previous turn's completion stamp names a turn that is over; this turn mints its own at its Stop.
   turnCompletedAtBySession.delete(sessionId);
 }
 
@@ -32979,13 +32953,8 @@ async function main(): Promise<void> {
 
       // Post-compaction recovery: track compaction events and detect dropped messages.
       // CC sometimes goes idle after compacting instead of continuing the user's turn.
-      if (data.status === "compacting") {
-        recentCompactionTs.set(sessionId, Date.now());
-        // Read before publishHookStatus moves it: the status the compaction interrupts.
-        holdVerdictAcrossCompaction(sessionId, lastSentAgentStatus.get(sessionId));
-      } else if (data.status === "thinking" || data.status === "stopped") {
-        dropCompactionVerdict(sessionId);
-      }
+      if (data.status === "compacting") recentCompactionTs.set(sessionId, Date.now());
+      noteCompactionStatus(sessionId, data.status, lastSentAgentStatus.get(sessionId)); // the status before publishHookStatus moves it
       // Cancel pending recovery if session becomes active again
       if (data.status !== "idle" && data.status !== "compacting") {
         const recoveryTimer = postCompactionRecoveryTimers.get(sessionId);

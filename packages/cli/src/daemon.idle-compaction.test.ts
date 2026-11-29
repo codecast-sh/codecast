@@ -6,7 +6,8 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { declaredSettleVerdict, dropCompactionVerdict, holdVerdictAcrossCompaction, latestTurnStartTs, markTurnStarted, resolveTurnEndStatus, transcriptTailTurnStartTs } from "./daemon.js";
+import { declaredSettleVerdict, latestTurnStartTs, markTurnStarted, resolveTurnEndStatus, transcriptTailTurnStartTs } from "./daemon.js";
+import { noteCompactionStatus } from "./idleCompactionVerdict.js";
 
 const SUMMARY = "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.";
 const NOTICE = "Compacted while idle, before the prompt cache expired";
@@ -76,13 +77,13 @@ describe("an idle compaction after a daemon restart keeps the declared verdict",
     try {
       // The stamp fence alone: the bug.
       expect(settle()).toBe("idle");
-      holdVerdictAcrossCompaction(sid, "done");
+      noteCompactionStatus(sid, "compacting", "done");
       expect(settle()).toBe("done");
       // A resync of input older than the compaction is no new turn.
       markTurnStarted(sid, Date.now() - 1_800_000);
       expect(settle()).toBe("done");
     } finally {
-      dropCompactionVerdict(sid);
+      noteCompactionStatus(sid, "stopped", undefined);
       restore();
     }
   });
@@ -91,11 +92,11 @@ describe("an idle compaction after a daemon restart keeps the declared verdict",
     const sid = "idle-compaction-then-turn";
     const { settle, restore } = world(sid);
     try {
-      holdVerdictAcrossCompaction(sid, "done");
+      noteCompactionStatus(sid, "compacting", "done");
       markTurnStarted(sid, Date.now() + 1000);
       expect(settle()).toBe("idle");
-      holdVerdictAcrossCompaction(sid, "done");
-      dropCompactionVerdict(sid);
+      noteCompactionStatus(sid, "compacting", "done");
+      noteCompactionStatus(sid, "thinking", "compacting");
       expect(settle()).toBe("idle");
     } finally {
       restore();
@@ -106,9 +107,9 @@ describe("an idle compaction after a daemon restart keeps the declared verdict",
     const sid = "compaction-mid-turn";
     const { settle, restore } = world(sid);
     try {
-      holdVerdictAcrossCompaction(sid, "working");
+      noteCompactionStatus(sid, "compacting", "working");
       expect(settle()).toBe("idle");
-      holdVerdictAcrossCompaction(sid, "idle");
+      noteCompactionStatus(sid, "compacting", "idle");
       expect(settle()).toBe("idle");
     } finally {
       restore();
