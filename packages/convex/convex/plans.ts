@@ -1784,7 +1784,7 @@ export const webPlanContext = query({
       goal: plan.goal,
       status: plan.status,
       tasks,
-      progress: { total: tasks.length, done, in_progress: inProgress },
+      progress: { total: tasks.filter(t => t.status !== "dropped").length, done, in_progress: inProgress },
       recent_log: mergePlanEntries(plan).filter(e => e.type === "progress").slice(-3),
     };
   },
