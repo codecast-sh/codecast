@@ -56,7 +56,8 @@ import { STAGE_CTL, STAGE_CTL_IDLE, STAGE_VIEWS, StageHostProvider, type StageHo
 import { GuestInvite, GuestRemoveButton } from "./GuestDoor";
 import { StagePersonMenu, type StagePerson } from "./StagePersonMenu";
 import { useContextMenu } from "../ui/context-menu";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
+import { useGuestLinks } from "../../hooks/useGuestLinks";
 import { guestsJoining } from "../../lib/calls/roomGuests";
 import { useStageRoster } from "../../hooks/useStageRoster";
 import { useOutgoingRings, useRoomDescription } from "../../hooks/useCallRoom";
@@ -87,10 +88,8 @@ import { StagePinContext } from "../../lib/calls/stagePins";
 import { StagePinLabel, StagePinTile } from "./StagePinTile";
 import { StagePinButton } from "./StagePinPicker";
 import { StageShareButton } from "./StageShareButton";
-import { useScribe, type ScribeLive } from "./useScribe";
-import { BoardBanner, BoardStage } from "./HuddleBoard";
-import { huddleWorkspace, huddleWorkspaceName } from "../../lib/calls/huddleSettings";
-import { useBoardViewDefault } from "../../hooks/useBoardViewDefault";
+import type { ScribeLive } from "./useScribe";
+import { CallAudioNotice } from "./CallAudioNotice";
 
 /** How long a speaker holds the floor before a follower's app moves to them. */
 const STAGE_FOLLOW_SETTLE_MS = 1500;
@@ -290,13 +289,6 @@ export function CallStage({
   const transcribing = !!live && !!live.started_by && !transcribeOff;
 
   const [view, setView] = useState<StageView>("auto");
-  const scribe = useScribe(call.roomKey, live);
-  const ws = huddleWorkspace(call.roomKey, live, myUserId);
-  const workspace = ws?.key ?? null;
-  const workspaceName = useInboxStore((st: any) => huddleWorkspaceName(ws, st.teams));
-  // A huddle opens on the board where the person asked for that, unless
-  // they already picked a view.
-  useBoardViewDefault(call.roomKey, workspace, () => setView((v) => (v === "auto" ? "board" : v)));
   const [threadOpen, setThreadOpen] = useState(takeCallThreadRequest);
   // The rail leaves with motion: it stays mounted through a 150ms exit and
   // goes on the animation's end. Exits are shorter than entrances (200ms in).
@@ -433,9 +425,11 @@ export function CallStage({
         // The window is see-through and frameless, so the stage's own surface
         // is the only surface there is: a rounded card, clipped so the video
         // inside it does not square off the corners, and edged so the eye
-        // can tell where the window stops.
+        // can tell where the window stops. The theme's hairline is near the
+        // surface's own shade, so over a dark app behind it the edge vanished;
+        // a text-tinted edge stays visible over any backdrop in either theme.
         chromeless
-          ? " overflow-hidden rounded-xl border border-sol-border"
+          ? " overflow-hidden rounded-xl border border-sol-text/25"
           : ""
       }`}
     >
@@ -510,27 +504,9 @@ export function CallStage({
                 <Radio className="h-3.5 w-3.5" />
               </Link>
             ))}
-          {call.roomKey && <DoorMenu roomKey={call.roomKey} />}
-          {/* The door for somebody with no account: a link they open in a
-              browser. Beside the lock, because both decide who gets in. */}
-          {call.roomKey && call.phase === "connected" && (
-            <GuestInvite
-              roomKey={call.roomKey}
-              trigger={({ open, toggle }) => (
-                <StageChromeButton
-                  onClick={toggle}
-                  active={open}
-                  accent="yellow"
-                  title="Invite someone outside the team: a link they join from in a browser"
-                  aria-label="Invite someone outside the team"
-                  aria-expanded={open}
-                >
-                  <Link2 className="h-3.5 w-3.5" />
-                  <span className="stage-word">invite</span>
-                </StageChromeButton>
-              )}
-            />
-          )}
+          {/* Who gets in, and the guest link for somebody with no account:
+              one menu, since both decide who gets in. */}
+          {call.roomKey && <StageDoor roomKey={call.roomKey} connected={call.phase === "connected"} />}
         </div>
         <div className="min-w-2 flex-1" />
 
@@ -638,24 +614,11 @@ export function CallStage({
             reconnecting
           </span>
         )}
+        {!call.reconnecting && <CallAudioNotice roster={roster} />}
         <StageHostProvider value={stageHost}>
         <StagePinContext.Provider value={pinActions}>
         <div key={view} className={`flex min-h-0 min-w-0 flex-1 animate-in fade-in duration-200 max-sm:flex-col transition-opacity ${call.reconnecting ? "opacity-50" : ""}`}>
-          {view === "board" && call.roomKey ? (
-            <BoardStage
-              roomKey={call.roomKey}
-              callKey={live?.transcript_id ?? null}
-              pins={pins}
-              roster={roster}
-              cameras={cameras}
-              phase={call.phase}
-              banner={
-                live && (
-                  <BoardBanner callKey={live.transcript_id} workspace={workspace} workspaceName={workspaceName} scribe={scribe} />
-                )
-              }
-            />
-          ) : view === "grid" ? (
+          {view === "grid" ? (
             <GridStage roster={roster} cameras={cameras} screens={screens} />
           ) : view === "speaker" ? (
             <SpeakerStage
@@ -787,8 +750,19 @@ const DOOR_CHROME: Record<RoomDoor, { icon: typeof Users; label: string; hint: s
   private: { icon: EyeOff, label: "private", hint: "Hidden. Ring people in" },
 };
 
-function DoorMenu({ roomKey }: { roomKey: string }) {
+/** The door menu, with the guest link inside it for somebody who may make
+ *  one while seated: the link panel anchors to the door button. */
+function StageDoor({ roomKey, connected }: { roomKey: string; connected: boolean }) {
+  const { canInvite } = useGuestLinks(roomKey);
+  if (!connected || !canInvite) return <DoorMenu roomKey={roomKey} />;
+  return <GuestInvite roomKey={roomKey} trigger={({ toggle }) => <DoorMenu roomKey={roomKey} onInvite={toggle} />} />;
+}
+
+function DoorMenu({ roomKey, onInvite }: { roomKey: string; onInvite?: () => void }) {
   const { door, fixed, setDoor } = useRoomDoor(roomKey);
+  // The menu hands focus back to its button as it closes; after "Guest
+  // link" that would land outside the panel just opening and dismiss it.
+  const inviting = useRef(false);
   const now = DOOR_CHROME[door];
   const parsedRoom = parseRoomKey(roomKey);
   const soloRoom = parsedRoom?.kind === "dm" && parsedRoom.users.length === 1;
@@ -812,6 +786,12 @@ function DoorMenu({ roomKey }: { roomKey: string }) {
         sideOffset={6}
         collisionPadding={8}
         className="w-[200px] rounded-lg border-0 bg-sol-bg-alt p-1 shadow-2xl ring-1 ring-sol-text/[0.08]"
+        onCloseAutoFocus={(e) => {
+          if (!inviting.current) return;
+          inviting.current = false;
+          e.preventDefault();
+          onInvite?.();
+        }}
       >
         {/* A room only its owner may enter stays private: nothing opens it. */}
         {(fixed ? (["private"] as RoomDoor[]) : DOOR_ORDER).map((key) => {
@@ -836,6 +816,23 @@ function DoorMenu({ roomKey }: { roomKey: string }) {
             </DropdownMenuItem>
           );
         })}
+        {onInvite && (
+          <>
+            <DropdownMenuSeparator className="my-1 bg-sol-text/[0.08]" />
+            <DropdownMenuItem
+              onSelect={() => {
+                inviting.current = true;
+              }}
+              className="items-start gap-2.5 rounded-md px-2 py-1.5 text-left focus:bg-sol-text/[0.06] [&>svg]:size-3.5"
+            >
+              <Link2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sol-yellow" />
+              <span className="min-w-0 flex-1">
+                <span className="block font-mono text-meta text-sol-text">Guest link</span>
+                <span className="block text-meta leading-snug text-sol-text-muted">Someone outside the team joins from a browser</span>
+              </span>
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

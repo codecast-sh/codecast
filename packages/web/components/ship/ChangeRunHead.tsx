@@ -5,7 +5,7 @@
 import { useMemo } from "react";
 import Link from "next/link";
 import type { TargetState } from "../../lib/ship/journey";
-import { changeAction, changeHeadline, changeJourney, changeLinks, changePr, changeReachRef, endedStages, mergeHolder, mergeIsOff, type ChangeLink } from "../../lib/ship/changePage";
+import { changeAction, changeHeadline, changeJourney, changeLinks, changePr, currentHead, changeReachRef, endedStages, mergeHolder, mergeIsOff, type ChangeLink } from "../../lib/ship/changePage";
 import { landedSha } from "../../lib/ship/runRecord";
 import { onPrHead } from "@codecast/shared/contracts/deployTargets";
 import { reachTargets } from "../../lib/ship/sessionShip";
@@ -17,6 +17,7 @@ import { ReportChip } from "../line/RunReport";
 import { JourneyView } from "./Journey";
 import { ShipAgainButton } from "../line/widgets/RunThroughFlow";
 import { useInboxStore } from "../../store/inboxStore";
+import { CiMark } from "../ci/CiMark";
 import type { AppFlow } from "../../lib/line/flowPool";
 import "./ship.css";
 
@@ -63,6 +64,7 @@ export function ChangeRunHead({ run: given, flow, now_ms, chips, newer, newerMer
               <ReportChip href={l.href} external={l.external} tone={CHIP_TONE[l.tone]} title={l.title}>{l.label}</ReportChip>
             </span>
           ))}
+          <CiMark repository={pr?.repository} sha={sha ?? currentHead(run)} />
           {chips}
         </div>
       </section>

@@ -18,7 +18,6 @@ import {
   RECORDING_SAVING_WORDS,
   RECORDING_SHARED_WORDS,
   RECORDING_STARTED_TITLE,
-  TRANSCRIPT_SHARED_WORDS,
   roomRunWatch,
   stopNoticeCard,
   useRoomRecordingEnded,
@@ -68,11 +67,12 @@ import { RingBanner, useIncomingRing, type RingRow } from "@/components/calls/Ca
 import { LivePulse } from "@/components/calls/LiveRooms";
 import { acceptInvite, declineInvite } from "@/lib/calls/callManager";
 import { stopRinging } from "@/lib/calls/ringtone";
-import { GuestDoor, GuestInviteRow, useGuestRemover } from "@/components/calls/GuestDoor";
+import { GuestDoor, GuestInviteButton, useGuestRemover } from "@/components/calls/GuestDoor";
 import { RecordingNotice, recNoticeStyles } from "@/components/calls/RecordingNotice";
 import { useConfirmStopRecording, useRecordingField, useRoomRecordingMark } from "@/lib/calls/recordingMark";
 import { appAlert } from "@/lib/popups";
 import { CallBoardButton } from "@/components/calls/CallBoardButton";
+import { CallThreadButton } from "@/components/calls/CallThreadButton";
 import { FadeGradient } from "@/components/CollapsibleBody";
 
 // The call stage, phone-shaped. The same design intents as the web stage,
@@ -216,9 +216,10 @@ export default function CallScreen() {
         <View style={styles.headerLead}>
           {!filming && !transcribing.on && <Text style={styles.headerTitle}>huddle</Text>}
           <RecordingBadge roomKey={call.roomKey} canStart={call.phase === "connected"} />
-          <TranscribingChip transcribing={transcribing} />
+          {call.phase === "connected" && <CallThreadButton roomKey={call.roomKey} transcribing={transcribing} />}
           <CallBoardButton phase={call.phase} roomKey={call.roomKey} />
         </View>
+        {call.phase === "connected" && <GuestInviteButton roomKey={call.roomKey} />}
         <Pressable
           hitSlop={12}
           onPress={() => router.back()}
@@ -232,7 +233,6 @@ export default function CallScreen() {
       <RecordingNotice roomKey={call.roomKey} />
       <RecordingEndNotice roomKey={call.roomKey} />
       <GuestDoor roomKey={call.roomKey} />
-      <GuestInviteRow roomKey={call.roomKey} />
 
       {/* Stage */}
       <View style={styles.stage}>
@@ -541,20 +541,6 @@ function PublicGlyph({ color }: { color: string }) {
   return <Ionicons name="globe-outline" size={10} color={color} style={styles.publicGlyph} />;
 }
 
-function TranscribingChip({ transcribing }: { transcribing: { on: boolean; public: boolean } }) {
-  if (!transcribing.on) return null;
-  return (
-    <View
-      style={styles.transcribingChip}
-      accessibilityLabel={`This call is being transcribed.${transcribing.public ? ` ${TRANSCRIPT_SHARED_WORDS}` : ""}`}
-    >
-      <LivePulse color={Theme.green} size={5} />
-      <Text style={styles.transcribingText} numberOfLines={1}>transcribing</Text>
-      {transcribing.public && <PublicGlyph color={Theme.green} />}
-    </View>
-  );
-}
-
 /** How a run ended, said to everyone in the room (the words and the rule
  *  the web's notice uses: lib/calls/roomRecordingEnd): who stopped it or why
  *  it stopped by itself, and where the video went, with a way to open it.
@@ -806,8 +792,6 @@ const styles = StyleSheet.create({
   recordText: { fontSize: 11, color: Theme.bgAlt, opacity: 0.75 },
   recordBtnQuiet: { opacity: 0.55 },
   recordDotOff: { backgroundColor: Theme.textDim, opacity: 0.6 },
-  transcribingChip: { flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 1, minWidth: 0 },
-  transcribingText: { fontSize: 11, color: Theme.green },
   collapseBtn: { flexDirection: "row", alignItems: "center", gap: 4, padding: 6, flexShrink: 0 },
   collapseText: { fontSize: 12, color: Theme.bgAlt, opacity: 0.7 },
   pressed: { opacity: 0.6 },

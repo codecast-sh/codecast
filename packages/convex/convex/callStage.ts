@@ -131,7 +131,7 @@ export async function ensureCallBoard(
   userId: Id<"users">,
   /** The agent whose arrival made it: the pin and the thread line are its. */
   bySession?: Id<"conversations">,
-  /** false: make it without putting it on the stage (a person's board view). */
+  /** false: make it without putting it on the stage (a person opening it, callStage.openCallBoard). */
   pin = true,
 ): Promise<Id<"docs"> | null> {
   if (t.status !== "live") return null;
@@ -156,12 +156,12 @@ export async function ensureCallBoard(
 
 /** The board for a call an agent just joined (transcripts.syncAgentFeeds). */
 export const ensureBoardForFeed = internalMutation({
-  // `pin: false`: Scribe's arrival makes the board without putting it on the stage.
+  // `pin` is accepted and ignored for runs scheduled before every agent's board was pinned.
   args: { transcript_id: v.id("transcripts"), user_id: v.id("users"), conversation_id: v.id("conversations"), pin: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const t = await ctx.db.get(args.transcript_id);
     if (!t) return null;
-    return await ensureCallBoard(ctx, t, args.user_id, args.conversation_id, args.pin !== false);
+    return await ensureCallBoard(ctx, t, args.user_id, args.conversation_id);
   },
 });
 
@@ -254,7 +254,7 @@ export const pinCallBoard = mutation({
   },
 });
 
-/** The call's board for one person's board view: made if the room has none,
+/** The call's board for one person to open (the phone's board screen): made if the room has none,
  *  never pinned, so looking at it changes nobody else's stage. */
 export const openCallBoard = mutation({
   args: { room_key: v.string() },

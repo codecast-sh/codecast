@@ -55,32 +55,37 @@ export function chatReactionSyncOpts(messageIds: Iterable<string>) {
   return {
     isDelta: true,
     pruneAbsentScope: (row: any) => scope.has(String(row?.message_id)),
-    transform: (draft: any, table: Record<string, ChatReactionRow>, incoming: ChatReactionRow[]) => {
+    transform: (draft: any, table: Readonly<Record<string, ChatReactionRow>>, incoming: ChatReactionRow[]) => {
       const confirmed = new Set<string>();
       for (const row of incoming) {
         confirmed.add(`${row.message_id}\x1f${row.user_id}\x1f${row.emoji}`);
       }
+      // The committed table is frozen: a superseded stub leaves through the copy
+      // this hands back, which syncTable commits.
+      let next: Record<string, ChatReactionRow> | undefined;
       for (const id of Object.keys(table)) {
         const row = table[id];
         if (!row || !scope.has(String(row.message_id))) continue;
         if (isConvexId(id)) continue;
         // A stub whose server twin is in this authoritative page.
         if (confirmed.has(`${row.message_id}\x1f${row.user_id}\x1f${row.emoji}`)) {
-          delete table[id];
+          delete (next ??= { ...table })[id];
           delete draft.pending[`chatReactions:${id}`];
         }
       }
+      const rows = next ?? table;
       // Retire tombstones the server has now confirmed. The row is already out of
-      // `table` (pruned above, or never re-added), and prev no longer holds it, so
-      // nothing can bring it back.
+      // the table (pruned above, or never re-added), and prev no longer holds it,
+      // so nothing can bring it back.
       const prefix = "chatReactions:";
       for (const key of Object.keys(draft.pending)) {
         if (!key.startsWith(prefix)) continue;
         const id = key.slice(prefix.length);
         if (id.includes(":")) continue; // a field entry, not a record tombstone
-        if (table[id]) continue;
+        if (rows[id]) continue;
         delete draft.pending[key];
       }
+      return next;
     },
   };
 }
