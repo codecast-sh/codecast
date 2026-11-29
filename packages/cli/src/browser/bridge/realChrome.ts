@@ -1,7 +1,8 @@
 /**
  * The human's own Chrome as a process: is it running, start it when it is
  * not, and hand it a URL. Everything here addresses the instance on the
- * default profile, the one the cast extension lives in.
+ * default profile, the one the cast extension lives in, in whichever browser
+ * holds that profile (Chrome, Brave or Edge: chromeProfiles.ts).
  *
  * A launch opens Chrome's normal window. A windowless launch
  * (`--no-startup-window`) was tried first and looked right on a throwaway
@@ -23,30 +24,54 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { acquireFileLock } from "../../lockFile.js";
 import { spawn } from "../../proc.js";
 import { findChromeBinary, keychainArgs } from "../../workspace/chrome.js";
+import { browserBinary, CHROMIUM_BROWSERS, HUMAN_BROWSERS, type HumanBrowser } from "../chromiumBrowsers.js";
 import { realChromePid } from "../localChrome.js";
 import { browserHome } from "../profile.js";
 import { isWSL } from "../../windowsSupport.js";
 import { bridgePairingPage, bridgeSettledPage, bridgeWakeUrl } from "./protocol.js";
-import { extensionProfiles, pickBridgeProfile } from "./chromeProfiles.js";
+import { browserOfRef, extensionProfiles, pickBridgeProfile } from "./chromeProfiles.js";
 import { readBridgeState } from "./host.js";
 
 /**
- * The `--profile-directory` switch for the profile that holds the extension
- * (chromeProfiles.ts pickBridgeProfile). Without it Chrome uses its
- * last-used profile, where the extension may not be: an extension page
- * there is `chrome-extension://invalid`, and a Chrome started on it never
- * loads the extension at all. `null` when the profiles were read and none
- * has the extension; empty when they could not be read (Chrome decides).
+ * The browser and `--profile-directory` switch for the profile that holds
+ * the extension (chromeProfiles.ts pickBridgeProfile). Without the switch the
+ * browser uses its last-used profile, where the extension may not be: an
+ * extension page there is `chrome-extension://invalid`, and a browser
+ * started on it never loads the extension at all. `null` when the profiles
+ * were read and none has the extension; no switch when they could not be
+ * read (the browser decides, and the browser is the pinned one's, else the
+ * first installed).
  */
-export function bridgeProfileArgs(): string[] | null {
+export function bridgeLaunchTarget(): BrowserTarget | null {
   const found = extensionProfiles();
-  if (!found.known) return [];
-  const chosen = pickBridgeProfile(found, readBridgeState()?.profile);
-  return chosen ? [`--profile-directory=${chosen.dir}`] : null;
+  const pinned = readBridgeState()?.profile;
+  if (!found.known) return { browser: pinned ? browserOfRef(pinned) : HUMAN_BROWSERS.find((b) => humanBrowserBinary(b)) ?? "chrome", dir: null };
+  const chosen = pickBridgeProfile(found, pinned);
+  return chosen ? { browser: chosen.browser, dir: chosen.dir } : null;
 }
 
-export function realChromeRunning(): boolean {
-  return realChromePid() !== null;
+/** A browser, and the profile directory to open in it (null: the browser's own choice). */
+export interface BrowserTarget {
+  browser: HumanBrowser;
+  dir: string | null;
+}
+
+function profileArgs(target: BrowserTarget | null): string[] {
+  return target?.dir ? [`--profile-directory=${target.dir}`] : [];
+}
+
+/** The browser the bridge drives: the default profile's. */
+export function bridgeBrowser(): HumanBrowser {
+  return bridgeLaunchTarget()?.browser ?? "chrome";
+}
+
+export function realChromeRunning(browser: HumanBrowser = bridgeBrowser()): boolean {
+  return realChromePid(undefined, browser) !== null;
+}
+
+/** A human browser's executable; Chrome's honours CODECAST_CHROMIUM / CHROME_PATH and the Linux names on PATH. */
+function humanBrowserBinary(browser: HumanBrowser): string | null {
+  return browser === "chrome" ? findChromeBinary() : browserBinary(browser);
 }
 
 /**
@@ -69,9 +94,9 @@ export function chromeLaunchCommand(
   return { command: bin, args };
 }
 
-/** Start Chrome detached with `args`; true when a process was spawned. */
-function spawnChrome(args: string[]): boolean {
-  const launch = chromeLaunchCommand(isWSL() ? null : findChromeBinary(), [...keychainArgs(), ...args]);
+/** Start `browser` detached with `args`; true when a process was spawned. */
+function spawnChrome(browser: HumanBrowser, args: string[]): boolean {
+  const launch = chromeLaunchCommand(isWSL() ? null : humanBrowserBinary(browser), [...keychainArgs(), ...args]);
   if (!launch) return false;
   try {
     const child = spawn(launch.command, launch.args, { stdio: "ignore", detached: true, cwd: launch.cwd });
@@ -179,7 +204,8 @@ export const REAL_CHROME_LAUNCH_ARGS = ["--disable-renderer-backgrounding", "--s
  */
 export async function launchRealChrome(): Promise<boolean> {
   if (!(await takeStamp("launchedAt", LAUNCH_ONCE_MS))) return true;
-  return spawnChrome([...REAL_CHROME_LAUNCH_ARGS, ...(bridgeProfileArgs() ?? [])]);
+  const target = bridgeLaunchTarget();
+  return spawnChrome(target?.browser ?? "chrome", [...REAL_CHROME_LAUNCH_ARGS, ...profileArgs(target)]);
 }
 
 /** The forwarding page `setup` leaves for Chrome to open; stripped of its token once pairing settles. */
@@ -188,12 +214,13 @@ export function pairingPagePath(): string {
 }
 
 /**
- * Hand a URL to the human's own Chrome without waiting for it, in the
- * profile `profileArgs` names (bridgeProfileArgs). Nothing here
- * can see whether Chrome showed the page or an error, which is why callers
- * ask the host afterwards and print the fallback themselves.
+ * Hand a URL to the human's own Chrome without waiting for it, in `profile`
+ * and the browser that holds it (Chrome, and its own choice of profile, when
+ * none is named). Nothing here can see whether the browser showed the page
+ * or an error, which is why callers ask the host afterwards and print the
+ * fallback themselves.
  */
-export function openInRealChrome(url: string, profileArgs: string[] = []): boolean {
+export function openInRealChrome(url: string, profile: BrowserTarget | null = null): boolean {
   const page = pairingPagePath();
   try {
     fs.mkdirSync(path.dirname(page), { recursive: true, mode: 0o700 });
@@ -202,7 +229,7 @@ export function openInRealChrome(url: string, profileArgs: string[] = []): boole
   } catch {
     return false;
   }
-  return spawnChrome([...profileArgs, isWSL() ? windowsPathOf(page) : pathToFileURL(page).href]);
+  return spawnChrome(profile?.browser ?? "chrome", [...profileArgs(profile), isWSL() ? windowsPathOf(page) : pathToFileURL(page).href]);
 }
 
 /** The path Windows programs use for a file inside WSL (\\wsl.localhost\<distro>\...). */
@@ -240,10 +267,10 @@ export function settlePairingPage(connected: boolean): void {
 export async function wakeExtension(outage: string): Promise<boolean> {
   // No profile has the extension any more (uninstalled, turned off): a wake
   // could only show `chrome-extension://invalid`, so none is sent.
-  const profile = bridgeProfileArgs();
-  if (!profile) return false;
+  const target = bridgeLaunchTarget();
+  if (!target) return false;
   if (!(await takeWake(outage))) return false;
-  return openInRealChrome(bridgeWakeUrl(), profile);
+  return openInRealChrome(bridgeWakeUrl(), target);
 }
 
 // ---------------------------------------------------------------------------
