@@ -125,11 +125,14 @@ export function ChatNavSectionView({
   onToggle,
   onDrill,
   alwaysOpen,
+  room,
 }: {
   isActive: boolean;
   isNarrow: boolean;
   onMobileClose?: () => void;
   onDrill?: () => void;
+  /** The room the badge counts: pressing the row opens it, not the room list. */
+  room?: string;
   /** The rows are what moved, not a list to fold: they show with no chevron. */
   alwaysOpen?: boolean;
   /** Channels with unread messages. */
@@ -143,7 +146,8 @@ export function ChatNavSectionView({
   return (
     <NavSection
       label="Chat"
-      href="/chat"
+      href={room ? `/chat/${room}` : "/chat"}
+      opensItem={!!room}
       isActive={isActive}
       isNarrow={isNarrow}
       onMobileClose={onMobileClose}

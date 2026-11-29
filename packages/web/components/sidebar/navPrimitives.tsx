@@ -171,6 +171,7 @@ export function NavSection({
   onToggle,
   alwaysOpen,
   onDrill,
+  opensItem,
 }: {
   label: string;
   href: string;
@@ -205,6 +206,10 @@ export function NavSection({
    *  the row goes into it. Already on the section's page, it goes in without
    *  navigating, so you stay where you were. */
   onDrill?: () => void;
+  /** `href` is one thing inside the section (the room Chat's badge counts), not
+   *  the section's own page: a door then navigates there even from the
+   *  section's page, rather than only going in. */
+  opensItem?: boolean;
 }) {
   const inOtherWindow = usePoppedOut(popped);
   // Only the wide rail nests children; the narrow rail stays icon-only, and
@@ -220,7 +225,7 @@ export function NavSection({
           onClick={(e) => {
             if (onDrill && !inOtherWindow) {
               onDrill();
-              if (isActive) { e.preventDefault(); return; }
+              if (isActive && !opensItem) { e.preventDefault(); return; }
             }
             onMobileClose?.();
             // Going into a section opens its list: landing on a channel while

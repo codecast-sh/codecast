@@ -179,7 +179,17 @@ export const ChatNavRow = memo(function ChatNavRow({
   // Count what no row on screen already shows: a pinned room badges its pinned
   // row, a listed room badges itself, and repeating either on Chat points at
   // nothing new. What's left is the overflow past the list.
-  const { channels, mentions } = chatUnreadTotals(visible.filter((c) => !listedIds.has(c.id)));
+  const counted = visible.filter((c) => !listedIds.has(c.id));
+  const { channels, mentions } = chatUnreadTotals(counted);
+  // Pressing the row opens the room its badge points at: the first mention
+  // when the badge is a number, the first unread room when it is a dot. With
+  // no badge it opens Chat itself.
+  const room =
+    mentions > 0
+      ? counted.find((c) => (c.mentionCount ?? 0) > 0)
+      : channels > 0 && !isActive
+        ? counted.find((c) => (c.unreadCount ?? 0) > 0 && !c.muted)
+        : undefined;
   const overflow = unread.length - listed.length;
   return (
     <>
@@ -189,6 +199,7 @@ export const ChatNavRow = memo(function ChatNavRow({
         onMobileClose={onMobileClose}
         channels={channels}
         mentions={mentions}
+        room={room?.id}
         // Channels first, then direct messages: the icon carries the
         // distinction (a hash is a room, a face is a person), so the sublist
         // needs no group headers. A pinned room already has its row up top.
