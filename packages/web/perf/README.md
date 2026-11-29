@@ -73,7 +73,7 @@ scripts/perf-bench.sh --aa                                 # this tree on both s
 bunx @hona/strobe@0.17.0 report experiment <exp_…> --open  # the report of a run
 ```
 
-`perf-bench.sh` refuses a timed run when the 1-minute load is above the CPU count, because the intervals would only widen until nothing decides. `PERF_ALLOW_BUSY=1` runs anyway, and strobe reports the load beside the verdict. A git ref base gets its own worktree with `bun install --frozen-lockfile`; strobe places this checkout's `harness.tsx` in it, so the harness stays one file that imports only app code that exists on both sides.
+`perf-bench.sh` refuses a timed run when the 1-minute load is above the CPU count, because the intervals would only widen until nothing decides. `PERF_ALLOW_BUSY=1` runs anyway, and strobe reports the load beside the verdict. A git ref base gets its own worktree with `bun install --frozen-lockfile`; strobe runs this checkout's bench folder (`perf/`: `harness.tsx`, the `/priorities` workloads in `prioritiesHarness.tsx`, `clocks.ts`) against it, so those files import only app code that exists on both sides, and each other.
 
 ## Add a case
 
