@@ -60,21 +60,6 @@ export function sessionListActiveIdOf(st: RailPointers, pathname: string | null)
 }
 
 /**
- * Whether the mounted PAGE publishes the "panel" pointer itself. Leaving the
- * inbox carries the attended conversation into the rail so the highlight
- * survives the move; that carry-over is a default for pages that say nothing
- * about the rail. The decision stepper (/decisions?mode=step) is not one of them: it
- * writes the question you are reading into sidePanelSessionId from its own
- * effect, and that effect commits BEFORE the layout's (children first), so an
- * unconditional carry-over lands on top of it and the rail lights the inbox's
- * conversation, or nothing, instead of the question. The layout asks here
- * before it writes a default.
- */
-export function pageOwnsRailHighlight(pathname?: string | null): boolean {
-  return pathname === "/decisions";
-}
-
-/**
  * What NAVIGATION does to the rail's own pointer (`sidePanelSessionId`).
  *
  * The rail highlights what is on the stage. A page like /tasks or /docs puts no
@@ -86,10 +71,9 @@ export function pageOwnsRailHighlight(pathname?: string | null): boolean {
  * still lights the rail, because that is a click, not a navigation.
  *
  * "keep" covers the inbox and conversation pages, which highlight their own
- * pointer anyway, and the pages that publish the rail pointer themselves.
+ * pointer anyway.
  */
 export function railPointerOnNavigate(pathname?: string | null, source?: string | null): "clear" | "keep" {
-  if (pageOwnsRailHighlight(pathname)) return "keep";
   return sessionFocusKind(pathname, source) === "panel" ? "clear" : "keep";
 }
 
