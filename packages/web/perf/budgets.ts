@@ -223,6 +223,8 @@ const renders = (r: Report, names: string[]) => Object.fromEntries(names.map((n)
 const mounts = (r: Report, names: string[]) => Object.fromEntries(names.map((n) => [n, Number(r.detail.mounted?.find((x) => x.startsWith(`${n} x`))?.split(" x")[1] ?? 0)]));
 const ROWS = ["PrioritiesView", "PriorityBlock", "MilestoneRow", "DayStrip"];
 
+// domNodes count one spacer per priority (PriorityBlock data-row-spacer): a full row's extra top space, so Compact
+// never restyles the row itself.
 await test("priorities-load", "/priorities mounts 112 active priorities with one history subscription beside the list", async () => {
   await setup("priorities-load");
   for (const r of await twice()) {
@@ -245,7 +247,7 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       // "Where your messages went" draws each workspace's own lanes and its
       // share of unassigned typing (was every lane in every workspace, 11,454).
       // The search box, Filter and Sort add 20 (was 11,506).
-      domNodes: 11526,
+      domNodes: 11638,
       // Radix roots mounted: the 66 day parts of "Where your messages went"
       // and the toolbar's four (Filter, Sort and Group by are three; was two
       // before Filter and Sort). Every strip shares one day card (parts
@@ -265,7 +267,7 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
       // Clear all, the line saying what narrows the page and the foot saying
       // what it hides join while a workspace is hidden, and the off chip's × (was 8,400 before the filter bar).
-      priorities: 80, domNodes: 8441,
+      priorities: 80, domNodes: 8521,
       // The 80 rows still shown keep every prop (was 80 renders: the link
       // lookups changed whenever the set of shown sessions did). The list
       // renders for the pref write and again for the address (the hidden
@@ -282,7 +284,7 @@ await test("priorities-groupby", "switching Group by to person moves every prior
     expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
       // +1: the picker's off-default dot (PrioritiesToolbar).
-      priorities: 112, domNodes: 11558,
+      priorities: 112, domNodes: 11670,
       // The sections are one flat keyed list (PrioritySections), so each
       // block keeps its identity and only moves; only headings mount (was
       // 112 PriorityBlock, 299 MilestoneRow and 112 DayStrip mounts).
@@ -303,7 +305,7 @@ for (const [workload, what] of [["priorities-compact", "Compact hides every prio
         // Each block's classes and its milestones' hidden flag (340, as when they mounted and unmounted); the
         // milestones stay in the DOM, hidden (was 5,527 nodes compact).
         storeWrites: 1, keys: ["clientState"], domMutations: 340,
-        priorities: 112, domNodes: 11526,
+        priorities: 112, domNodes: 11638,
         // Every block's shape changes; its milestones and strip are memoized and keep (was 112 DayStrip).
         rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 0, DayStrip: 0 },
         mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
@@ -377,7 +379,7 @@ await test("priorities-filter", "picking a person in the Filter menu renders and
       // The pref write (priorities_view.filters); the address rides the router.
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
       // Mate 1's eight active priorities stay; the other 104 go.
-      priorities: 8, domNodes: 1070,
+      priorities: 8, domNodes: 1078,
       // The list renders for the pref and again for the address (as for a
       // chip); the eight rows that stay keep every prop.
       rendered: { PrioritiesView: 2, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
@@ -392,7 +394,7 @@ await test("priorities-sort", "a sort change moves every priority without mounti
     expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
       // +1: the picker's off-default dot (PrioritiesToolbar).
-      priorities: 112, domNodes: 11527,
+      priorities: 112, domNodes: 11639,
       // Only the viewer's 48 active rows render: their rank stops being a
       // drag handle (drag needs rank order). Their milestones are memoized
       // and keep (was 128 MilestoneRow renders, 14.6 ms of React).
@@ -410,7 +412,7 @@ await test("priorities-type", "typing a search writes nothing to the store and r
     expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
       storeWrites: 0, keys: [], convexSubscribes: 0,
       // The 28 active titles holding "broker fix" stay.
-      priorities: 28, domNodes: 3184,
+      priorities: 28, domNodes: 3212,
       // Each key renders the list twice (the box's text, then the deferred
       // filter); no row that stays renders or mounts.
       rendered: { PrioritiesView: 20, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },

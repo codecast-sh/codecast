@@ -84,6 +84,11 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
   // row's height, so the size content-visibility remembers for a compact row is its head's.
   const [drawn, setDrawn] = useState(!compact);
   if (!compact && !drawn) setDrawn(true);
+  // The row's own style never changes with Compact: in Chrome any change to a drawn row's style (even its outline
+  // colour) restyles much of its subtree, ~55 elements a row, 30-45 ms over a screen of rows. So the extra spacing a
+  // full row has lives in a spacer and the milestones' wrap, and the size an undrawn row reserves is the one it mounted
+  // with (a drawn row remembers its own height anyway).
+  const [mountedCompact] = useState(compact);
   return (
     <li
       data-priority={row.short_id}
@@ -95,13 +100,15 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       // A row off screen skips its style, layout and paint (content-visibility), sized by its last drawn height, else a
       // typical row's; its containment clips paint at the row's edge, so a touch area or focus ring past the edge keeps 12px.
       className={cn(
-        "relative border-sol-border/50 [[data-priority]+&]:border-t [content-visibility:auto] [overflow-clip-margin:12px]",
-        compact ? "py-1 [contain-intrinsic-size:auto_36px]" : cn("pb-2 pt-3", wide ? "[contain-intrinsic-size:auto_136px]" : "[contain-intrinsic-size:auto_160px]"),
+        "relative border-sol-border/50 py-1 [[data-priority]+&]:border-t [content-visibility:auto] [overflow-clip-margin:12px]",
+        mountedCompact ? "[contain-intrinsic-size:auto_36px]" : wide ? "[contain-intrinsic-size:auto_136px]" : "[contain-intrinsic-size:auto_160px]",
         drag?.dragging && "opacity-40",
       )}
     >
       {/* Inside the row's box: its containment clips anything drawn past its edge, and the next row paints over it. */}
       {drag?.over && <span aria-hidden data-drop-at={drag.over} className={cn("pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded-full bg-sol-blue", drag.over === "before" ? "top-0" : "bottom-0")} />}
+      {/* A full row's 12px top (4 of the row's own, 8 here); its 8px bottom is the row's 4 and the wrap's 4. */}
+      <div aria-hidden data-row-spacer hidden={compact || undefined} className="h-2" />
       <div data-priority-head className={cn("grid items-center gap-x-2", face
         ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)_auto]")
         : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)_auto]"))}>
@@ -125,7 +132,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} />
       </div>
       {drawn && (
-        <div data-milestones-wrap hidden={compact || undefined} className={wide ? "ml-[28px] mt-1" : "ml-[24px] mt-1"}>
+        <div data-milestones-wrap hidden={compact || undefined} className={wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1"}>
           <Milestones model={model} layout={layout} dim={dim} />
         </div>
       )}
