@@ -133,7 +133,7 @@ import { instancesFromMatches, planActivation, skipDeadHit, stepIndex, walkSearc
 import { FilePathContext } from "../lib/filePathLinks";
 import { WorktreesProvider } from "./worktree/WorktreesContext";
 import { SessionWorktreePills } from "./worktree/WorktreePill";
-import { isStickyEligible, pickStickyFallback, stickyPromptContent, mergeNavigatorSources, buildNavigatorRows, resolveStickyPrompt, resolveNavigatorCurrentId, topVisibleIndexFromRects } from "../lib/messageNavigator";
+import { isStickyEligible, pickStickyFallback, stickyPromptContent, mergeNavigatorSources, buildNavigatorRows, resolveStickyPrompt, resolveNavigatorCurrentId, navigatorReferenceIndex, topVisibleIndexFromRects } from "../lib/messageNavigator";
 import { isToolResultCarrier, foldNudgeRuns, nudgeLabel, type NudgeRow, type ChatWakePrompt } from "./sessionMessage";
 import { CollabRequestBanner, OwnerComposerPresence } from "./CollabComposer";
 import { GhostDrafts } from "./conversation/GhostDrafts";
@@ -166,8 +166,7 @@ import { openSessionAtMessage } from "../lib/openSessionAtMessage";
 import type { MentionItem } from "./editor/MentionList";
 import { HeaderPinMenuItem } from "./anchor/AnchorPanel";
 import { Headphones, MessageSquare, CornerDownRight, Split, Workflow, Loader2, Bot, Forward, ArrowRightLeft, Cpu, FolderTree, ChevronLeft } from "lucide-react";
-import { filesHref } from "../lib/vault/vaultHref";
-import { openFiles } from "../lib/filesPane";
+import { openInEditor } from "../lib/filesPane";
 import { openForwardToChat } from "../lib/forwardToChat";
 import { useCallsAvailable, useTeamFeature } from "../lib/teamFeatures";
 import { CursorPopover, useContextMenu } from "./ui/context-menu";
@@ -178,6 +177,7 @@ import { useConversationIdentityRow } from "../hooks/useLiveIdentityRow";
 import { SessionIdentityLine } from "./identity/SessionIdentityLine";
 import { buildMentionItems } from "../hooks/useMentionQuery";
 import { ECHO_SKEW_MS, isActiveAgentStatus, serverPendingBubbles, type LiveAgentStatus } from "../lib/pendingBanner";
+import { provisionalLastUserRow } from "../lib/provisionalTranscript";
 import { sessionStartupState, SESSION_STARTING_GRACE_MS } from "../lib/sessionLifecycle";
 import { messageRowKey, uniqueRowKeys } from "../lib/messageRowKey";
 import { messageAgentTypes, sameMessageAuthor } from "../lib/messageAuthors";
@@ -192,7 +192,7 @@ import { VaultReadyLine } from "./conversation/blocks/VaultRequestCard";
 import { AgentSwitchDivider, BashCommandBlock, ContextRecoveryDivider, ChatWakeBlock, CommandMessageBlock, SlashCommandChip, CompactionSummaryBlock, EscalationDivider, FoldedPromptBlock, HuddleSummaryBlock, InterruptStatusLine, MachineMoveDivider, NudgeLine, ReviveDivider, ScheduledTaskBlock, SessionMessageBlock, SkillExpansionBlock, SystemBlock, TaskNotificationLine, TeammateEventsBlock, WorkflowEventBlock, WorkflowTaskBlock } from "./conversation/blocks/systemBlocks";
 import { CompactTurnCard } from "./conversation/blocks/compactTurnCard";
 import { AgentWorkingBubble, AssistantBlock, CompactCollapsedTurn, ForkSeedMark, GitDiffPanel, StoryTimelineView, ThreadSummaryView, UserPrompt } from "./conversation/blocks/turnBlocks";
-import { cleanChatOf, cleanKeepsSystemRow } from "../lib/cleanThread";
+import { cleanChatOf, cleanKeepsSystemRow, cleanMainLines, type MainLine } from "../lib/cleanThread";
 import { COMPACT_TAIL_HEIGHT, EMPTY_CHILD_CONVERSATIONS, EMPTY_RECEIPT_ENTRIES } from "../lib/conversationTurnDefaults";
 import { FOLD_KEPT_USER_KINDS, canAnchorForkChips, classifyUserMessage, directUserOf, cleanStickyContent, stickyCommand, extractCompactionSummaryContent, isAlwaysVisibleToolCall, isHiddenStubMessage, isStickyWorthy, isToolReceiptRow, normalizePendingContent, parseCastCommand, parseWorkflowEventContent, sameStringArray, stripSystemTags } from "./conversation/classify";
 import { formatMessagePartsForCopy, formatRelativeTime } from "../lib/conversationFormat";
@@ -1079,6 +1079,20 @@ const ConversationViewInner = (
   // message to EVERY viewer, and to CLI-originated `cast send`s that no browser optimistically
   // rendered, so it shows as pending immediately (before the JSONL echo) instead of nothing.
   const serverPending = usePendingMessageStatus(isConvexId(pendingConvId) ? pendingConvId : null);
+  // The session row's latest user message, painted while the transcript is
+  // still on the way (lib/provisionalTranscript). Strings only, so the row's
+  // heartbeat churn never re-renders this.
+  const rowLastUser = useInboxStore((s) => s.sessions[pendingConvId]?.last_user_message ?? null);
+  const rowStartedAt = useInboxStore((s) => s.sessions[pendingConvId]?.started_at ?? null);
+  const provisionalUserRow = useMemo(
+    () => provisionalLastUserRow(pendingConvId, conversation ? {
+      last_user_message: rowLastUser,
+      message_count: conversation.message_count,
+      started_at: rowStartedAt,
+      fork_status: conversation.fork_status,
+    } : null, messages.length),
+    [pendingConvId, rowLastUser, rowStartedAt, conversation?.message_count, conversation?.fork_status, messages.length, !!conversation],
+  );
   // Slack-style "New" divider anchor: "seen up to" advances only when you leave
   // a session, so it holds steady for the whole visit. Everything strictly after
   // it arrived while you were away.
@@ -1156,8 +1170,16 @@ const ConversationViewInner = (
     // Server-side pending rows: every queued message, whichever device or CLI sent it
     // (serverPendingBubbles).
     toAdd.push(...serverPendingBubbles(serverPending, { seen, seenContent, local: toAdd, newestServerTs, atLiveTail: !hasMoreBelow, normalize: normalizePendingContent }));
+    // Nothing of this transcript is in the window yet (a send made from another
+    // window, or an evicted cache): the row's last message paints now.
+    if (toAdd.length === 0 && provisionalUserRow && !base.some((item) => item.type === 'message')) toAdd.push(provisionalUserRow);
     return mergeTimelineMessages(base as Parameters<typeof mergeTimelineMessages>[0], toAdd) as TimelineItem[];
-  }, [messages, allCommits, allPullRequests, conversationExternalEvents, pendingMsgs, serverPending, pendingConvId, hasMoreAbove, hasMoreBelow]);
+  }, [messages, allCommits, allPullRequests, conversationExternalEvents, pendingMsgs, serverPending, pendingConvId, hasMoreAbove, hasMoreBelow, provisionalUserRow]);
+  // Nothing of the transcript is loaded, yet something stands in for it (the
+  // row's last message, a pending send) and the row counts more: say the rest
+  // is on the way.
+  const provisionalLoading = messages.length === 0 && (conversation?.message_count ?? 0) > 1
+    && messageTimeline.some((item) => item.type === 'message');
   // Live replies: the reply Claude Code is writing gets a row of its own, drawn
   // by ReplyStreamTail as the assistant text row it will become, in the place
   // its message will sort (by when it began: after what came before it, ahead
@@ -1371,6 +1393,14 @@ const ConversationViewInner = (
     }
   }, [handleForkFromMessage, conversation, effectiveIsOwner, convCommand, convexConvId]);
   const { userMsgKindMap, turnAggregates, cleanRows, awaitingReplyTo, commandExpansionMap, nudgeRuns, isThinking, isWaitingForResponse } = useTimelineTurns({ messages, conversation, hasMoreAbove, timeline: messageTimeline, messageAuthors, hasMoreBelow, foldWorkingTurns });
+  // The fork chips' origin line: named by its next prompt after the fork point
+  // and sized by its messages since, or, in a clean thread, by what that
+  // thread draws there (cleanMainLines).
+  const mainLineByAnchor = useMemo((): Record<string, MainLine> => {
+    const previews = conversation?.main_divergent_previews_by_fork ?? {};
+    if (!cleanRows) return Object.fromEntries(Object.entries(previews).map(([uuid, preview]) => [uuid, { preview }]));
+    return cleanMainLines({ timeline: messageTimeline, anchors: Object.keys(forkPointMap), rows: cleanRows, userKindOf: (id) => userMsgKindMap.get(id), complete: !hasMoreBelow });
+  }, [conversation?.main_divergent_previews_by_fork, cleanRows, messageTimeline, forkPointMap, userMsgKindMap, hasMoreBelow]);
   const { sessionSkills, sessionFilePaths, mentionItemsRef, handleMentionQuery } = useSessionMentions({ conversation, managedSession });
   // The owner composer runs /goal itself, so it offers it beside the agent's commands.
   const composerSkills = useMemo(() => [GOAL_COMMAND, ...(sessionSkills ?? []).filter((k) => k.name !== GOAL_COMMAND.name)], [sessionSkills]);
@@ -2544,11 +2574,20 @@ const ConversationViewInner = (
         resolvedIndex === undefined ? -Infinity : timeline[resolvedIndex]?.timestamp ?? -Infinity,
         stickyEligibleServerIds,
       );
-      const navAbove = laterUnloaded(resolveStickyPrompt(navigatorTimelineIndices, topVisibleIndex, new Set())?.index);
+      // At the end: the last row is mounted and its bottom sits within 100px of
+      // the feed's, read off the rects measured above (scrollHeight and
+      // clientHeight would read layout again on every scroll frame).
+      const lastRect = rects[rects.length - 1];
+      const atEnd = !paginationPropsRef.current.hasMoreBelow && !!lastRect
+        && lastRect.index === virtualizer.options.count - 1 && lastRect.bottom - containerRect.bottom < 100;
+      const navIndex = navigatorReferenceIndex(topVisibleIndex, visible, atEnd);
+      const navAbove = navIndex === topVisibleIndex
+        ? laterUnloaded(resolveStickyPrompt(navigatorTimelineIndices, topVisibleIndex, new Set())?.index)
+        : null;
       const navId = navAbove?.id ?? resolveNavigatorCurrentId(
         navigatorTimelineIndices,
         timelineMessageIds,
-        topVisibleIndex,
+        navIndex,
         null,
       );
       setNavigatorCurrentId(navId);
@@ -4189,7 +4228,7 @@ const ConversationViewInner = (
           // option; the footer carries the question and the way back to the ask.
           const decision = kind.kind === 'decision_answer' ? kind.decision : undefined;
           const forkSeedParent = isForkSeedClientId(msg.client_id) ? conversation?.forked_from : undefined;
-          const userPrompt = <UserPrompt key={msg._id} bubble={foldWorkingTurns} content={kind.kind === 'direct_user' ? kind.body : kind.kind === 'screen_recording' ? kind.recording.caption : decision ? decision.answer : (msg.content || "")} screenRecording={kind.kind === 'screen_recording' ? kind.recording : undefined} decision={decision} images={msg.images} timestamp={msg.timestamp} messageId={msg._id} messageUuid={msg.message_uuid} conversationId={conversation?._id} collapsed={false} userName={userName} avatarUrl={msgSender.image} isHighlighted={highlightedMessageId === msg._id} shareSelectionMode={shareSelectionMode} isSelectedForShare={selectedMessageIds.has(msg._id)} onToggleShareSelection={handleToggleMessageSelection} onStartShareSelection={startShareSelection} onForkFromMessage={forkHandlerFor(msg.message_uuid)} forkChildren={msg.message_uuid ? forkPointMap[msg.message_uuid] : undefined} onBranchSwitch={handleBranchSwitch} activeBranchId={activeBranchId} loadingBranchId={loadingBranchId} isPending={!!msg._isOptimistic} isQueued={!!msg._isQueued} agentStatus={isSessionDisconnected || conversation?.status !== "active" ? undefined : (managedSession?.agent_status as LiveAgentStatus | undefined)} mainDivergentPreview={msg.message_uuid ? conversation?.main_divergent_previews_by_fork?.[msg.message_uuid] : undefined} />;
+          const userPrompt = <UserPrompt key={msg._id} bubble={foldWorkingTurns} content={kind.kind === 'direct_user' ? kind.body : kind.kind === 'screen_recording' ? kind.recording.caption : decision ? decision.answer : (msg.content || "")} screenRecording={kind.kind === 'screen_recording' ? kind.recording : undefined} decision={decision} images={msg.images} timestamp={msg.timestamp} messageId={msg._id} messageUuid={msg.message_uuid} conversationId={conversation?._id} collapsed={false} userName={userName} avatarUrl={msgSender.image} isHighlighted={highlightedMessageId === msg._id} shareSelectionMode={shareSelectionMode} isSelectedForShare={selectedMessageIds.has(msg._id)} onToggleShareSelection={handleToggleMessageSelection} onStartShareSelection={startShareSelection} onForkFromMessage={forkHandlerFor(msg.message_uuid)} forkChildren={msg.message_uuid ? forkPointMap[msg.message_uuid] : undefined} onBranchSwitch={handleBranchSwitch} activeBranchId={activeBranchId} loadingBranchId={loadingBranchId} isPending={!!msg._isOptimistic} isQueued={!!msg._isQueued} agentStatus={isSessionDisconnected || conversation?.status !== "active" ? undefined : (managedSession?.agent_status as LiveAgentStatus | undefined)} mainLine={msg.message_uuid ? mainLineByAnchor[msg.message_uuid] : undefined} />;
           // A permission ask's answer reads as its one-line record instead.
           const prompt = decision ? <PermissionAnswer key={msg._id} decision={decision}>{userPrompt}</PermissionAnswer> : userPrompt;
           // A clean thread shows the agent took the message while it works on a reply.
@@ -4313,7 +4352,7 @@ const ConversationViewInner = (
           onBranchSwitch={handleBranchSwitch}
           activeBranchId={activeBranchId}
           loadingBranchId={loadingBranchId}
-          mainDivergentPreview={msg.message_uuid ? conversation?.main_divergent_previews_by_fork?.[msg.message_uuid] : undefined}
+          mainLine={msg.message_uuid ? mainLineByAnchor[msg.message_uuid] : undefined}
           model={msg.model}
           onSendInlineMessage={canAnswerSession ? handleSendInlineMessage : undefined}
           isConversationActive={conversation?.status === "active"}
@@ -4914,9 +4953,9 @@ const ConversationViewInner = (
                       </DropdownMenuSubContent>
                     </DropdownMenuSub>
                     {filePathBase && !guest && (
-                      <DropdownMenuItem onSelect={() => setTimeout(() => openFiles(filesHref({ localPath: filePathBase })))}>
+                      <DropdownMenuItem onSelect={() => setTimeout(() => openInEditor({ path: filePathBase, ctx: filePathCtx }))}>
                         <FolderTree className="w-3 h-3 mr-1.5" />
-                        Browse project files
+                        Open project in editor
                       </DropdownMenuItem>
                     )}
                     {hasAnyThinking && (
@@ -5491,10 +5530,11 @@ const ConversationViewInner = (
           )}
           {/* Later pages exist only in target mode (a deep-linked window); in
               normal mode hasMoreBelow is always false, so the first-page load
-              that lights isLoadingNewer never shows this. */}
-          {hasMoreBelow && (
+              that lights isLoadingNewer never shows this. It also shows under
+              a message painted from the session row while the rest loads. */}
+          {(hasMoreBelow || provisionalLoading) && (
             <div className="conv-col w-full mx-auto px-4 sm:px-5 md:px-6">
-              <ThreadTailLoader loading={!!isLoadingNewer} />
+              <ThreadTailLoader loading={!!isLoadingNewer || provisionalLoading} />
             </div>
           )}
           {handedOffTo && !hasMoreBelow && (
