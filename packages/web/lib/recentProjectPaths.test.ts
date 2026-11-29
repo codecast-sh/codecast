@@ -52,12 +52,12 @@ describe("frequentProjectChips", () => {
     { path: "/roots/unused", count: 0, lastActive: 0, suggested: true },
   ];
 
-  test("caps at 4 most-used and never includes suggestions", () => {
+  test("caps at 4: the 2 most recent plus the most used, never suggestions", () => {
     expect(frequentProjectChips(projects).map((p) => p.path)).toEqual([
       "/dev/daily",
       "/dev/often",
       "/dev/weekly",
-      "/dev/sometimes",
+      "/dev/rarely",
     ]);
   });
 

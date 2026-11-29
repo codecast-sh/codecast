@@ -100,19 +100,24 @@ export function mergeRecentProjectPaths(
 
 /**
  * The resting chip row next to the current project: the few folders the user
- * actually uses most, capped tight. A folder with count 0 never appears here:
- * a machine-root suggestion (never used through codecast) or a folder only
- * agents started sessions in (the server counts only sessions a person
- * started). Both live behind the full picker.
+ * actually uses, capped tight. Half the slots go to the folders used most
+ * recently, the rest to the most used overall, so a folder someone just
+ * started working in is one click away even before its count catches up with
+ * long-standing ones. Chips read in count order. A folder with count 0 never
+ * appears here: a machine-root suggestion (never used through codecast) or a
+ * folder only agents started sessions in (the server counts only sessions a
+ * person started). Both live behind the full picker.
  */
-export function frequentProjectChips<T extends { path: string; count: number; suggested?: boolean }>(
-  projects: T[],
-  max = 4,
-): T[] {
-  return projects
-    .filter((p) => !p.suggested && p.count > 0)
+export function frequentProjectChips<
+  T extends { path: string; count: number; lastActive: number; suggested?: boolean },
+>(projects: T[], max = 4): T[] {
+  const used = projects.filter((p) => !p.suggested && p.count > 0);
+  const recent = [...used].sort((a, b) => b.lastActive - a.lastActive).slice(0, Math.floor(max / 2));
+  const frequent = used
+    .filter((p) => !recent.includes(p))
     .sort((a, b) => b.count - a.count)
-    .slice(0, max);
+    .slice(0, max - recent.length);
+  return [...frequent, ...recent].sort((a, b) => b.count - a.count);
 }
 
 /**
