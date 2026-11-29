@@ -12,12 +12,13 @@
 // ever RAISED, never copied: the pill does not open the URL in the viewer's
 // own browser (modified clicks keep their native open-the-URL behaviour).
 
-import { useContext } from "react";
+import { useContext, useId } from "react";
 import { useConvex } from "convex/react";
 import { ContextMenu, useContextMenu } from "../ui/context-menu";
 import { Copy } from "lucide-react";
 import { browserPaneMenuItems, copyAddress } from "../../lib/browserPaneMenuItems";
 import { prefetchBrowserFocusEndpoint } from "../../lib/browserFocus";
+import { OpenAddressForm } from "./OpenAddressForm";
 import type { BrowserTabRef } from "../castCommand";
 import { BrowserSessionContext, BROWSER_ROW_PILL, useBrowserTabActions, type BrowserTabActionState } from "../../hooks/useBrowserTabActions";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
@@ -35,7 +36,7 @@ export function BrowserTabActionLabel({ state, idle }: { state: BrowserTabAction
     case "busy":
       return <span className="animate-pulse motion-reduce:animate-none">{state.verb}…</span>;
     case "offer":
-      return <span>reopen tab</span>;
+      return <span>{state.needsUrl ? "tab is gone" : "reopen tab"}</span>;
     case "note":
       return <span>{state.text}</span>;
     default:
@@ -69,6 +70,7 @@ export function BrowserTabPill({ tab }: { tab: BrowserTabRef }) {
   const isCast = !!castTab;
   const actions = useBrowserTabActions({ tabId: castTab?.tabId ?? null, url: castTab?.url ?? null, gone: castTab?.gone }, session);
   const menu = useContextMenu<string>();
+  const formId = useId();
   useWatchEffect(() => {
     if (isCast) prefetchBrowserFocusEndpoint(convex);
   }, [isCast, convex]);
@@ -90,8 +92,11 @@ export function BrowserTabPill({ tab }: { tab: BrowserTabRef }) {
   }
 
   const { state } = actions;
+  const askAddress = state.kind === "offer" && !!state.needsUrl;
   const title =
-    state.kind === "offer"
+    askAddress
+      ? "The agent's tab is gone and no page address is known: type one to open it in the agent's browser, as this session."
+      : state.kind === "offer"
       ? `${state.reason === "tab-gone" ? "The agent's tab is gone" : "The agent's browser is stopped"}. Reopen ${tab.url} in the cast browser, as this session, and raise it.`
       : state.kind === "note"
         ? state.text
@@ -108,7 +113,10 @@ export function BrowserTabPill({ tab }: { tab: BrowserTabRef }) {
           e.stopPropagation();
           if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
           e.preventDefault();
-          if (state.kind === "offer") actions.reopen();
+          // Without an address to bring back, the form beside the pill is the
+          // way forward; focusing again would ask the same question.
+          if (askAddress) document.getElementById(formId)?.querySelector("input")?.focus();
+          else if (state.kind === "offer") actions.reopen();
           else actions.focus();
         }}
         title={title}
@@ -118,6 +126,11 @@ export function BrowserTabPill({ tab }: { tab: BrowserTabRef }) {
         {(state.kind === "idle" || state.kind === "offer") && OPEN_TAB_ICON}
         <BrowserTabActionLabel state={state} idle={<span>open tab</span>} />
       </a>
+      {(askAddress || (state.kind === "busy" && state.verb === "reopening" && !tab.url)) && (
+        <span id={formId} className="inline-flex">
+          <OpenAddressForm autoFocus busy={state.kind === "busy"} onOpen={(url) => actions.reopen(url)} />
+        </span>
+      )}
       {tab.url && (
         <button
           type="button"

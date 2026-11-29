@@ -23,10 +23,13 @@ export const BROWSER_ROW_PILL =
 export type BrowserTabActionState =
   | { kind: "idle" }
   | { kind: "busy"; verb: "focusing" | "reopening" }
-  /** The tab is gone (or the browser is stopped); a reopen is on offer. */
-  | { kind: "offer"; reason: "tab-gone" | "browser-stopped" }
-  /** A transient explanation; clears itself, or on the next click. */
-  | { kind: "note"; text: string };
+  /** The tab is gone (or the browser is stopped); a reopen is on offer.
+   *  `needsUrl`: no page address is known, so the person types one and the
+   *  open goes to that address, as the session. */
+  | { kind: "offer"; reason: "tab-gone" | "browser-stopped"; needsUrl?: boolean }
+  /** An explanation; clears itself, or on the next click. A `final` note
+   *  stays: a retry would send the same request and fail the same way. */
+  | { kind: "note"; text: string; final?: boolean };
 
 const NOTE_MS = 6_000;
 // A hover probe lists every browser's tabs; once per pill per window is plenty.
@@ -38,6 +41,20 @@ const PROBE_EVERY_MS = 5_000;
  *  own browser is already in front. */
 function raiseInShell(pid: number | undefined): void {
   if (pid) void bridge("raiseApp")?.(pid);
+}
+
+/** What the person typed, as an address the daemon's open accepts (http(s)
+ *  only): a bare host gets https://. Null when it is not an address. */
+export function typedPageUrl(typed: string): string | null {
+  const t = typed.trim();
+  if (!t || /\s/.test(t)) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(t) && !/^[^:/]+:\d/.test(t) ? t : `https://${t}`;
+  try {
+    const u = new URL(withScheme);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href : null;
+  } catch {
+    return null;
+  }
 }
 
 function noteFor(reason: BrowserTabFailure, detail?: string): string {
@@ -57,7 +74,8 @@ function noteFor(reason: BrowserTabFailure, detail?: string): string {
  * Focus / reopen for one driven tab. `tabId` is the tab the row named (null
  * when its output named none: focus then asks for the session's tab); after
  * a reopen the hook follows the new tab, so the next click raises that one.
- * `url` is what a reopen brings back; without it the offer is not made.
+ * `url` is what a reopen brings back; without it, a gone tab offers an open
+ * of an address the person types (`reopen(typedUrl)`), as the session.
  * `gone` says the transcript already knows the tab was closed (a later
  * `cast browser stop`), so the offer stands before anyone clicks.
  */
@@ -65,9 +83,10 @@ export function useBrowserTabActions(
   tab: { tabId: string | null; url: string | null; gone?: boolean },
   session: BrowserSessionRef,
   onReopened?: (tabId: string) => void,
-): { state: BrowserTabActionState; tabId: string | null; focus: () => void; reopen: () => void; check: () => void } {
+): { state: BrowserTabActionState; tabId: string | null; focus: () => void; reopen: (typedUrl?: string) => void; check: () => void } {
   const convex = useConvex();
-  const canReopen = !!tab.url && !!(session.sessionUuid || session.tmuxSession);
+  const bySession = !!(session.sessionUuid || session.tmuxSession);
+  const canReopen = !!tab.url && bySession;
   const goneOffer: BrowserTabActionState | null = tab.gone && canReopen ? { kind: "offer", reason: "tab-gone" } : null;
   const [state, setState] = useState<BrowserTabActionState>(goneOffer ?? { kind: "idle" });
   const [tabId, setTabId] = useState(tab.tabId);
@@ -83,23 +102,30 @@ export function useBrowserTabActions(
     if (noteTimer.current) clearTimeout(noteTimer.current);
   });
 
-  const note = (text: string) => {
-    setState({ kind: "note", text });
+  const note = (text: string, final?: boolean) => {
+    setState(final ? { kind: "note", text, final } : { kind: "note", text });
     if (noteTimer.current) clearTimeout(noteTimer.current);
+    if (final) return;
     noteTimer.current = setTimeout(() => setState((s) => (s.kind === "note" ? { kind: "idle" } : s)), NOTE_MS);
   };
 
-  const bySession = !!(session.sessionUuid || session.tmuxSession);
   const focus = () => {
-    if ((!tabId && !bySession) || state.kind === "busy") return;
+    if (state.kind === "busy" || (state.kind === "note" && state.final)) return;
+    if (!tabId && !bySession) return note("no session to open a tab in", true);
     setState({ kind: "busy", verb: "focusing" });
     void focusBrowserTab(convex, { tabId, ...session }).then((out) => {
       if (out.ok) {
         raiseInShell(out.pid);
         return setState({ kind: "idle" });
       }
-      if ((out.reason === "tab-gone" || out.reason === "browser-stopped") && canReopen) return setState({ kind: "offer", reason: out.reason });
-      note(out.reason === "tab-gone" ? "tab is gone" : out.reason === "browser-stopped" ? "browser is not running" : noteFor(out.reason, out.detail));
+      if (out.reason === "tab-gone" || out.reason === "browser-stopped") {
+        // A known session can always get a tab back: the page it was on, or
+        // an address the person types. Without one, focusing again sends the
+        // same request, so the note stays and no retry is offered.
+        if (bySession) return setState(tab.url ? { kind: "offer", reason: out.reason } : { kind: "offer", reason: out.reason, needsUrl: true });
+        return note(out.reason === "tab-gone" ? "tab is gone · no session to reopen in" : "browser stopped · no session to reopen in", true);
+      }
+      note(noteFor(out.reason, out.detail));
     });
   };
 
@@ -121,10 +147,11 @@ export function useBrowserTabActions(
     });
   };
 
-  const reopen = () => {
-    if (!tab.url || state.kind === "busy") return;
+  const reopen = (typedUrl?: string) => {
+    const url = typedUrl ?? tab.url;
+    if (!url || state.kind === "busy") return;
     setState({ kind: "busy", verb: "reopening" });
-    void reopenBrowserTab(convex, { url: tab.url, ...session }).then((out) => {
+    void reopenBrowserTab(convex, { url, ...session }).then((out) => {
       if (!out.ok) return note(noteFor(out.reason, out.detail));
       raiseInShell(out.pid);
       setTabId(out.tabId);

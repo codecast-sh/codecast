@@ -47,7 +47,7 @@ function CastTabRow({ tab, sessionUuid }: { tab: SessionBrowserTab; sessionUuid:
       onMouseEnter={actions.check}
       onClick={(e) => {
         e.stopPropagation();
-        if (state.kind === "offer") actions.reopen();
+        if (state.kind === "offer" && !state.needsUrl) actions.reopen();
         else actions.focus();
       }}
       aria-busy={state.kind === "busy"}

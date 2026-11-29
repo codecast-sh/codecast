@@ -37,6 +37,9 @@ export type PaneStripAction = {
   /** The verb also fixes the pane's error: the error card offers it first,
    *  under this short label. */
   card?: string;
+  /** The fix needs an address typed first: the error card draws a field
+   *  that hands it here, in place of a button. */
+  openAddress?: { onOpen: (url: string) => void; busy?: boolean };
   onClick: () => void;
 };
 

@@ -69,6 +69,7 @@ import { useNativeBrowserPane } from "../../hooks/useNativeBrowserPane";
 import { StreamBackend } from "./backends/StreamBackend";
 import { ScreenBackend } from "./backends/ScreenBackend";
 import { PaneCard, PaneCardButton } from "./backends/PaneCard";
+import { OpenAddressForm } from "./OpenAddressForm";
 import type { BrowserPaneState, PaneStripAction } from "./backends/types";
 
 export function BrowserPane() {
@@ -542,11 +543,15 @@ function paneOverlay(a: {
         actions={
           a.fixes.length > 0 ? (
             <>
-              {a.fixes.map((fix) => (
-                <PaneCardButton key={fix.label} primary onClick={fix.onClick}>
-                  {fix.card}
-                </PaneCardButton>
-              ))}
+              {a.fixes.map((fix) =>
+                fix.openAddress ? (
+                  <OpenAddressForm key={fix.label} autoFocus busy={fix.openAddress.busy} onOpen={fix.openAddress.onOpen} />
+                ) : (
+                  <PaneCardButton key={fix.label} primary onClick={fix.onClick}>
+                    {fix.card}
+                  </PaneCardButton>
+                ),
+              )}
               <PaneCardButton onClick={a.onReload}>Try again</PaneCardButton>
             </>
           ) : (

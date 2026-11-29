@@ -14,7 +14,7 @@
 // owns the tab. Saying WHICH machine, and whose, is the difference between a
 // pane that looks broken and one that tells you where to open it.
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ArrowUpRight, Monitor, RotateCw } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -126,8 +126,15 @@ export function StreamBackend({
   // WheelButton), because a handoff should read the same here as in the dock,
   // and the strip only has room for an icon.
   const live = status.kind === "live";
-  const offerReopen = !!failed?.tabGone && !!pageUrl && !!(sessionUuid || session.tmuxSession);
+  const bySession = !!(sessionUuid || session.tmuxSession);
+  const offerReopen = !!failed?.tabGone && !!pageUrl && bySession;
+  // No page to bring back: the person names one, and it opens as the session.
+  const offerOpen = !!failed?.tabGone && !pageUrl && bySession;
   const busy = tabActions.state.kind === "busy";
+  // The latest reopen, read when pressed: the hook hands back a new function
+  // each render, and the verbs below re-register only on what they show.
+  const reopenRef = useRef(tabActions.reopen);
+  reopenRef.current = tabActions.reopen;
   useWatchEffect(() => {
     if (!onActions) return;
     const actions: PaneStripAction[] = [];
@@ -143,8 +150,17 @@ export function StreamBackend({
           ? `Reopen ${pageUrl} in the agent's browser`
           : "Raise this tab in the agent's browser",
         active: busy,
-        onClick: offerReopen ? tabActions.reopen : tabActions.focus,
+        onClick: offerReopen ? () => reopenRef.current() : tabActions.focus,
         ...(offerReopen && { card: busy ? "Reopening…" : "Reopen the page" }),
+      });
+    } else if (offerOpen) {
+      actions.push({
+        icon: <ArrowUpRight className="w-3.5 h-3.5" />,
+        label: "Open a page in the agent's browser",
+        card: "Open a page",
+        openAddress: { onOpen: (url) => reopenRef.current(url), busy },
+        // The strip has no room for a field; its icon puts the caret in the card's.
+        onClick: () => document.querySelector<HTMLInputElement>('input[name="address"]')?.focus(),
       });
     }
     if (screenDevice) {
@@ -163,6 +179,7 @@ export function StreamBackend({
     onActions,
     failed?.capped,
     offerReopen,
+    offerOpen,
     pageUrl,
     tabActions.tabId,
     busy,

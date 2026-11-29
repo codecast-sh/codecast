@@ -206,7 +206,7 @@ function SplitBody({
         {tabActions.tabId && (
           <button
             type="button"
-            onClick={tabActions.state.kind === "offer" ? tabActions.reopen : tabActions.focus}
+            onClick={tabActions.state.kind === "offer" && !tabActions.state.needsUrl ? () => tabActions.reopen() : tabActions.focus}
             title={`Focus tab ${tabActions.tabId.slice(0, 8)} in the agent's browser${machineName ? ` on ${machineName}` : ""}`}
             className={`${BROWSER_ROW_PILL} ${
               tabActions.state.kind === "busy" ? "text-sol-cyan border-sol-cyan/40" : tabActions.state.kind === "note" ? "text-sol-red/80 border-sol-red/30" : ""
@@ -254,7 +254,7 @@ function SplitBody({
             <div className="flex items-center gap-2">
               {reopenOffered && (
                 <button
-                  onClick={tabActions.reopen}
+                  onClick={() => tabActions.reopen()}
                   disabled={tabActions.state.kind === "busy"}
                   title={`Reopen ${tab?.url || lastPage?.url} in the cast browser, as this session, then stream it here`}
                   className="px-2 py-0.5 rounded border border-sol-yellow/50 text-sol-yellow hover:border-sol-yellow transition-colors disabled:opacity-60"
