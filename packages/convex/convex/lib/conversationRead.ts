@@ -4,6 +4,25 @@
 // handed, so the HTTP route can run it without importing conversations.ts,
 // which sits in the big import cycle (ct-92432).
 import { countMatches } from "@codecast/shared/search";
+import { isCompactionSummaryMessage } from "@codecast/shared/contracts";
+
+/**
+ * A row a compaction writes: its boundary, its summary, and Claude Code's
+ * idle-compaction notice. None is anyone's words, and after an idle compaction
+ * all three sit after the session's final answer.
+ */
+export function isCompactionRow(m: { role?: string; subtype?: string; content?: string }): boolean {
+  if (m.role === "system") return m.subtype === "compact_boundary" || (m.subtype === "informational" && /^Compacted while idle\b/.test(m.content ?? ""));
+  return m.role === "user" && isCompactionSummaryMessage(m.content);
+}
+
+/** How many of the newest rows (indexes 0.. of a newest-first scan) are one trailing compaction. */
+export function trailingCompaction(compaction: readonly number[], scanned: number): number {
+  const rows = new Set(compaction);
+  let n = 0;
+  while (n < scanned && rows.has(n)) n++;
+  return n;
+}
 
 /** Messages one readConversationLines call returns at most. */
 export const READ_PAGE_SIZE = 50;
@@ -109,11 +128,13 @@ async function scanLines(
   steps: ReadSteps,
   args: ReadRangeArgs,
   newestFirst: boolean,
-  enough: (ids: string[], anchorIndex: number | undefined, matches: number[]) => boolean,
+  enough: (ids: string[], anchorIndex: number | undefined, matches: number[], compaction: number[]) => boolean,
 ) {
   const ids: string[] = [];
   // Indexes into `ids` of the rows holding args.grep.
   const matches: number[] = [];
+  // Indexes into `ids` of a compaction's rows (newest-first scans only).
+  const compaction: number[] = [];
   let head: any;
   let anchorIndex: number | undefined;
   let after: ScanCursor | undefined;
@@ -133,10 +154,11 @@ async function scanLines(
     head ??= step;
     if (step.anchor_index !== undefined && anchorIndex === undefined) anchorIndex = ids.length + step.anchor_index;
     for (const i of step.matches ?? []) matches.push(ids.length + i);
+    for (const i of step.compaction ?? []) compaction.push(ids.length + i);
     ids.push(...step.ids);
-    if (!step.cursor) return { ids, head, anchorIndex, matches, complete: true };
+    if (!step.cursor) return { ids, head, anchorIndex, matches, compaction, complete: true };
     after = step.cursor;
-    if (enough(ids, anchorIndex, matches)) return { ids, head, anchorIndex, matches, complete: false };
+    if (enough(ids, anchorIndex, matches, compaction)) return { ids, head, anchorIndex, matches, compaction, complete: false };
   }
 }
 
@@ -182,13 +204,23 @@ function pinnedTo(args: ReadRangeArgs, head: any): ReadRangeArgs {
 export async function readConversationRange(steps: ReadSteps, args: ReadRangeArgs): Promise<any> {
   if (args.tail !== undefined) {
     const n = Math.max(1, Math.min(Math.floor(args.tail), READ_TAIL_MAX));
-    const scan = await scanLines(steps, { ...args, around_message_id: undefined, grep: undefined }, true, (ids) => ids.length >= n);
+    // A compaction at the very end (an idle one writes its boundary, summary
+    // and notice after the final answer) is skipped, so the tail ends on what
+    // the session last said; the reply names the rows it stepped over.
+    const scan = await scanLines(steps, { ...args, around_message_id: undefined, grep: undefined }, true,
+      (ids, _a, _m, compaction) => ids.length >= n + trailingCompaction(compaction, ids.length));
     if ("error" in scan) return scan.error;
-    const ids = scan.ids.slice(0, n).reverse();
+    let skipped = trailingCompaction(scan.compaction, scan.ids.length);
+    if (skipped === scan.ids.length) skipped = 0;
+    const ids = scan.ids.slice(skipped, skipped + n).reverse();
     const count = scan.complete ? scan.ids.length : Math.max(scan.ids.length, scan.head.conversation.message_count ?? 0);
-    const fetched = await fetchLines(steps, pinnedTo(args, scan.head), ids, scan.complete ? count - ids.length + 1 : -ids.length);
+    const fetched = await fetchLines(steps, pinnedTo(args, scan.head), ids, scan.complete ? count - skipped - ids.length + 1 : -(skipped + ids.length));
     if ("error" in fetched) return fetched.error;
-    return { conversation: { ...scan.head.conversation, message_count: count, message_count_exact: scan.complete }, messages: fetched.messages };
+    return {
+      conversation: { ...scan.head.conversation, message_count: count, message_count_exact: scan.complete },
+      messages: fetched.messages,
+      ...(skipped ? { skipped_compaction: skipped } : {}),
+    };
   }
 
   if (args.grep !== undefined) {

@@ -7246,7 +7246,9 @@ program
     "reports). A park on a wait or a run comes back to you after 72h of quiet, and a pin older\n" +
     "than the session's last turn parks nothing. A bare claim comes back to you after 2h of\n" +
     "quiet, or at once if no daemon reports for it. IDLE = blank sessions.\n" +
-    "Sessions you name are listed whatever their state.\n\n" +
+    "Sessions you name are listed whatever their state. A lead's workers (subagents, flow\n" +
+    "stations) report to their lead and a flow run's own log lives on its run page, so neither\n" +
+    "is listed on its own unless you name it.\n\n" +
     "--json prints {counts, sessions: [{id, short_id, work_state, title, message_count, updated_at,\n" +
     "thread_state, thread_state_status, is_live, is_pinned, activity, …}]}: the rows sit under .sessions,\n" +
     "even for one id, and work_state is the field to read. A dormant row's activity is {state, flavor,\n" +
@@ -7552,6 +7554,10 @@ program
             label: options.label,
             limit,
             ...(options.global ? { all_teams: true } : {}),
+            // A worker reports to its lead and a run log to its run page:
+            // only the inbox's own cards are listed. A named id is listed
+            // whatever it is.
+            ...(ids.length === 0 ? { inbox_cards: true } : {}),
           }),
         });
         const feed = await response.json();

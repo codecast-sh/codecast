@@ -26,7 +26,7 @@ import { applyHideTransition, cascadeHideToNestedChildren } from "./cleanup";
 import { paginationOptsValidator } from "convex/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { AgentStatus, ThreadStateStatus } from "@codecast/shared/contracts";
-import { PATCHABLE_CONVERSATION_FIELDS, forkSeedClientId, pinHideFields, closeReturnsOnDone } from "@codecast/shared/contracts";
+import { PATCHABLE_CONVERSATION_FIELDS, forkSeedClientId, pinHideFields, closeReturnsOnDone, isCompactionSummaryMessage } from "@codecast/shared/contracts";
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionCharacter";
 import { isHotRow, splitRows } from "@codecast/shared/contracts/inboxSplit";
@@ -144,7 +144,7 @@ import {
   type ParsedTerms,
 } from "./searchCore";
 import { MIRROR_WINDOW_MS } from "./searchMirror";
-import { READ_PAGE_SIZE, READ_STEP_BYTES, messageHasFindTerms, type ScanCursor } from "./lib/conversationRead";
+import { READ_PAGE_SIZE, READ_STEP_BYTES, isCompactionRow, messageHasFindTerms, type ScanCursor } from "./lib/conversationRead";
 import { addEvidence, emptyEvidence, parseSearchTerms as parseFindTerms, parseSessionQuery, relevanceTier, snippetAround, stripWrapperTags, type SessionQuery } from "@codecast/shared/search";
 import { narrowByOperators, type OperatorCandidate, type OperatorScope } from "./sessionQuerySearch";
 import { requireUser } from "./lib/auth";
@@ -5274,6 +5274,8 @@ export const scanConversationLines = internalQuery({
 
     const ids: string[] = [];
     const matches: number[] = [];
+    // Which of `ids` a compaction wrote (a tail read skips a trailing one).
+    const compaction: number[] = [];
     let anchorIndex: number | undefined;
     let firstUserMessage = "";
     let scanned = 0;
@@ -5281,6 +5283,7 @@ export const scanConversationLines = internalQuery({
       if (m._id === args.around_message_id) anchorIndex = ids.length;
       if (isNonEmptyMessage(m)) {
         if (findTerms?.length && messageHasFindTerms(m, findTerms)) matches.push(ids.length);
+        if (args.newest_first && isCompactionRow(m)) compaction.push(ids.length);
         ids.push(m._id);
       }
       // The title falls back to the first user prompt among the first rows.
@@ -5294,6 +5297,7 @@ export const scanConversationLines = internalQuery({
     return {
       ids,
       ...(findTerms ? { matches } : {}),
+      ...(args.newest_first ? { compaction } : {}),
       anchor_index: anchorIndex,
       cursor,
       ...(after ? {} : {
@@ -7182,6 +7186,11 @@ export const feedForCLI = query({
     // Unset, the feed reads one workspace: the named or mapped team, else the
     // active team, else personal.
     all_teams: v.optional(v.boolean()),
+    // `cast sessions --team/-g`: only rows that are an inbox card of their
+    // own. A nested worker (a subagent, a flow station) reports to its parent
+    // and a run's own log lives on the run page, so neither files under
+    // NEEDS YOU or DONE beside the session that owns it.
+    inbox_cards: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -7394,6 +7403,7 @@ export const feedForCLI = query({
         if (filterUserId && c.user_id.toString() !== filterUserId && !(args.mine_only && isOwnedByMe(c))) return false;
         if (labelConvIds && !labelConvIds.has(c._id.toString())) return false;
         if (c.ended_at) return false;
+        if (args.inbox_cards && (isOrphanOrSubagent(c) || isRunLog(c))) return false;
 
         // Team filter: when team is resolved from directory, filter own sessions by team
         if (resolvedTeamId && isOwnConversation(c)) {
@@ -7603,6 +7613,8 @@ export const feedForCLI = query({
         if (msg.tool_results && msg.tool_results.length > 0) continue;
         const text = msg.content?.trim();
         if (!text) continue;
+        // A compaction's summary is no one's words; the tail shows the answer before it.
+        if (isCompactionSummaryMessage(text)) continue;
         // Collapse whitespace: the tail is a one-line snippet on a card, and
         // raw newlines from long assistant turns would break the card layout.
         const flat = text.replace(/\s+/g, " ");

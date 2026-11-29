@@ -1995,11 +1995,38 @@ const lastAgentStatusSentAt = new Map<string, number>();
 // older turn's and filed the parked session under needs-input).
 const turnStartedAt = new Map<string, number>();
 
+// The declared verdict a parked session held when an idle compaction began
+// (holdVerdictAcrossCompaction). The compaction runs no turn, so its settle is
+// the same verdict. The stamp fence alone cannot carry it after a daemon
+// restart: the turn mark died with the old process, the compaction summary
+// fills the transcript tail the restart-proof reader falls back on, and that
+// reader then dates the turn to the compaction, so the pin read as an older
+// turn's and the session filed under Needs You (jx7etyd, 2026-11-28).
+const idleCompactionVerdicts = new Map<string, { verdict: "dormant" | "done"; since: number }>();
+
+/** A compaction starting from a declared "done" or "dormant" holds that verdict until a turn starts. */
+export function holdVerdictAcrossCompaction(sessionId: string, statusBefore: string | undefined, now = Date.now()): void {
+  if (statusBefore === "done" || statusBefore === "dormant") idleCompactionVerdicts.set(sessionId, { verdict: statusBefore, since: now });
+}
+
+/** The verdict held across a compaction, if no turn has started since. */
+export function compactionVerdict(sessionId: string): "dormant" | "done" | null {
+  return idleCompactionVerdicts.get(sessionId)?.verdict ?? null;
+}
+
+/** A new prompt (UserPromptSubmit) or the process ending spends the held verdict. */
+export function dropCompactionVerdict(sessionId: string): void {
+  idleCompactionVerdicts.delete(sessionId);
+}
+
 // Advance a session's turn-start mark, monotonic. Timestamps come from the
 // transcript (the user turn's own clock), so a lagging sync can never spend a
 // stamp that was written later in real time.
 export function markTurnStarted(sessionId: string, ts: number): void {
   if (ts > (turnStartedAt.get(sessionId) ?? 0)) turnStartedAt.set(sessionId, ts);
+  // Input delivered after the compaction began is a turn: the held verdict is
+  // spent. A resync of older input is not.
+  if (ts >= (idleCompactionVerdicts.get(sessionId)?.since ?? Infinity)) idleCompactionVerdicts.delete(sessionId);
   // The previous turn's completion stamp names a turn that is over; this turn
   // mints its own at its Stop.
   turnCompletedAtBySession.delete(sessionId);
@@ -17259,7 +17286,7 @@ export function resolveTurnEndStatus(sessionId: string, transcript?: SessionFile
   // boot time when neither exists: needs-input stays the safe side.
   const turnStart = turnStartedAt.get(sessionId)
     ?? (tail !== null ? transcriptTailTurnStartTs(tail, sessionId) ?? undefined : undefined);
-  const declared = declaredSettleVerdict(sessionId, Date.now(), turnStart);
+  const declared = declaredSettleVerdict(sessionId, Date.now(), turnStart) ?? compactionVerdict(sessionId);
   const openTasks = claude ? verifiedOpenTasks(file!.path, sessionId) : [];
   // Every settle publishes what it checked — an empty list included, so the
   // server's open_tasks never outlives the tasks. Picked up by the very next
@@ -32954,6 +32981,10 @@ async function main(): Promise<void> {
       // CC sometimes goes idle after compacting instead of continuing the user's turn.
       if (data.status === "compacting") {
         recentCompactionTs.set(sessionId, Date.now());
+        // Read before publishHookStatus moves it: the status the compaction interrupts.
+        holdVerdictAcrossCompaction(sessionId, lastSentAgentStatus.get(sessionId));
+      } else if (data.status === "thinking" || data.status === "stopped") {
+        dropCompactionVerdict(sessionId);
       }
       // Cancel pending recovery if session becomes active again
       if (data.status !== "idle" && data.status !== "compacting") {

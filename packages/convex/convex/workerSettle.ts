@@ -62,7 +62,10 @@ export function workerSettleFrame(told: Array<{ worker: WorkerRow; why: string; 
     ? `Worker ${workers[0].short_id} ${WORKER_SETTLE_WORDS[told[0].why]}`
     : `${told.length} workers settled`;
   const read = told.length === 1 ? `cast read ${workers[0].short_id}` : "cast read <id>";
-  return { title, workers, body: `Read the result with ${read} and act on it.` };
+  // The report opens a turn, so the lead's earlier pin no longer speaks for
+  // it: a lead that answers in a line and stops files under Needs You
+  // (jx79v38, jx720q2 on 2026-11-28, pinned dormant on a worker still running).
+  return { title, workers, body: `Read the result with ${read} and act on it. End the turn with \`cast state\`: this report opened a new turn, so your earlier pin no longer counts.` };
 }
 
 /** The last line a person typed into the worker, for a report with nothing
