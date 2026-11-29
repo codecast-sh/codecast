@@ -33,6 +33,7 @@ import { profileHasSetupToken } from "./ccAccountsShared";
 import { normalizeEmail } from "./lib/sessionAccount";
 export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
+import { isCiReservation } from "@codecast/shared/contracts";
 
 type Ctx = { db: any };
 type Share = Doc<"account_shares">;
@@ -173,6 +174,8 @@ export async function eligibleTargets(ctx: Ctx, share: Share, now: number): Prom
     const devices = await ownerDevices(ctx, uid as Id<"users">);
     for (const d of devices) {
       if (!deviceMayHold(share, d, rows) || !d.provider_key_pubkey || now - (d.last_seen ?? 0) > POOL_DEVICE_STALE_MS) continue;
+      // A CI machine holds no one's account: nothing is sealed to it.
+      if (isCiReservation(d)) continue;
       if (holderProfile(d, share.email)) continue;
       out.push(d);
     }
@@ -376,6 +379,9 @@ export const poolForDevice = query({
       .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", args.device_id))
       .collect();
     const self = devices.find((d) => d.device_id === args.device_id);
+    // A CI machine draws nothing: answering no copies makes its daemon remove every pool profile it installed
+    // (ccPool.ts runPoolPass), with the cast already on the host.
+    if (isCiReservation(self)) return { seal, copies: [] };
     const copies = [];
     for (const copy of mine) {
       const share: Share | null = await ctx.db.get(copy.share_id);

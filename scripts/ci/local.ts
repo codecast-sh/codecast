@@ -56,6 +56,7 @@ import { settledJobs, sortFlaky, suiteOf } from "./local-flaky";
 import { ADVISORY_JOBS, classifyChangedPaths, computerScope, injectionScope } from "./changed-path-scope";
 import { importClosure, jobTestFiles } from "./test-reach";
 import { shard as byTime } from "./test-shards";
+import { baseContext, condition, expandMatrix, ExprError, runnerOs, type Matrix } from "../../packages/shared/contracts/ciWorkflow";
 
 const ROOT = join(import.meta.dir, "..", "..");
 export const WORKFLOW = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8")) as any;
@@ -88,7 +89,7 @@ export const DEFAULT_DROPS: Record<string, Record<string, string>> = {
 /** CI's typecheck steps, which cast check stands in for in both modes: they run a bare tsc per program. */
 export const CAST_CHECK_REPLACES = ["Typecheck"];
 /** The programs CI's typecheck matrix checks, which --full asks cast check for by name. */
-export const TYPECHECK_PROJECTS: string[] = (WORKFLOW.jobs.typecheck.strategy?.matrix?.include ?? []).flatMap((entry: any) => String(entry.programs).split(/\s+/));
+export const TYPECHECK_PROJECTS: string[] = matrixOf("typecheck").flatMap((entry) => String(entry.programs).split(/\s+/));
 /**
  * `cast check` exits with no verdict. A stale answer (75) restarts the watcher with --fresh. A tool failure (70:
  * a watcher that died or did not start) or a pass that outlived the wait (124) is asked again as it was: --fresh
@@ -256,38 +257,26 @@ function jobGate(job: string): string | null {
   return flag[1];
 }
 
-type Matrix = Record<string, string | number>;
-
 /**
- * Whether a ci.yml `if:` holds for one matrix entry. A local run stands in for a pull request: `github.event_name`
- * is never `push`, so the build-cache saves and the main-only lanes do not run.
+ * Whether a ci.yml `if:` holds for one matrix entry, read by the shared workflow reader (ciWorkflow.ts). A local run
+ * stands in for a pull request: `github.event_name` is never `push`, so the build-cache saves and the main-only lanes
+ * do not run.
  */
 export function stepRuns(cond: unknown, flags: Record<string, boolean>, matrix: Matrix, where: string): boolean {
-  if (cond === undefined) return true;
-  return String(cond)
-    .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
-    .split("&&")
-    .every((term) => {
-      const text = term.trim();
-      const flag = /^needs\.code_paths\.outputs\.(\w+) == 'true'$/.exec(text);
-      if (flag) return flags[flag[1]] === true;
-      const cmp = /^(matrix\.([\w-]+)|github\.event_name) (==|!=) '?([^']*)'?$/.exec(text);
-      if (cmp) {
-        const value = cmp[2] ? String(matrix[cmp[2]]) : "pull_request";
-        return (value === cmp[4]) === (cmp[3] === "==");
-      }
-      if (text === "!cancelled()" || text === "always()" || text === "success()") return true;
-      if (text === "failure()") return false;
-      throw new Error(`ci.yml ${where}: no local reading of its if: ${cond}`);
-    });
+  const outputs = Object.fromEntries(Object.entries(flags).map(([key, on]) => [key, on ? "true" : "false"]));
+  const ctx = baseContext(WORKFLOW, { event: "pull_request", repository: "local/checkout", sha: "", branch: "main" }, { matrix, needs: { code_paths: { result: "success", outputs } } });
+  try {
+    return condition(cond, ctx);
+  } catch (err) {
+    if (err instanceof ExprError) throw new Error(`ci.yml ${where}: no local reading of its if: ${cond} (${err.message})`);
+    throw err;
+  }
 }
 
 /** A job's matrix entries, one per runner CI starts for it ([{}] for a job without a matrix). */
 export function matrixOf(job: string, workflow = WORKFLOW): Matrix[] {
-  const matrix = workflow.jobs[job].strategy?.matrix;
-  if (!matrix) return [{}];
-  if (matrix.include) return matrix.include;
-  return Object.entries(matrix).reduce<Matrix[]>((rows, [key, values]) => rows.flatMap((row) => (values as any[]).map((value) => ({ ...row, [key]: value }))), [{}]);
+  // A local run stands in for a pull request, so a matrix picked by event reads as its pull request side.
+  return expandMatrix(workflow.jobs[job].strategy?.matrix, { github: { event_name: "pull_request" } });
 }
 
 /**
@@ -330,7 +319,6 @@ export function unmodeledSteps(workflow = WORKFLOW): string[] {
   return out;
 }
 
-const RUNNER_OS: Array<[RegExp, NodeJS.Platform]> = [[/^ubuntu|linux/, "linux"], [/^macos/, "darwin"], [/^windows/, "win32"]];
 /** What in a step's script only its runner's OS has: a virtual display, the Debian package manager. */
 const NEEDS_RUNNER_OS = /\b(xvfb-run|apt-get|apt)\b/;
 
@@ -340,7 +328,8 @@ const NEEDS_RUNNER_OS = /\b(xvfb-run|apt-get|apt)\b/;
  */
 export function hostMismatch(job: string, platform: string = process.platform, workflow = WORKFLOW): string | null {
   const runsOn = String(workflow.jobs[job]["runs-on"] ?? "");
-  const family = RUNNER_OS.find(([pattern]) => pattern.test(runsOn))?.[1];
+  const os = runnerOs(runsOn);
+  const family = os === "windows" ? "win32" : os;
   if (!family || family === platform) return null;
   const leans = workflow.jobs[job].steps.some((step: any) => step.run && !RUNNER_SETUP[step.name] && NEEDS_RUNNER_OS.test(step.run));
   return leans ? `CI runs it on ${runsOn}, not reproducible on ${platform}` : null;
