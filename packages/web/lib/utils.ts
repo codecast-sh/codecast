@@ -207,6 +207,8 @@ export type ProjectPathOption = {
   /** Found on the machine's disk (not in recents). `repo` = has a .git inside. */
   disk?: boolean;
   repo?: boolean;
+  /** Found by name somewhere under home, not in the folder the text browses. */
+  found?: boolean;
 };
 
 // The option list a project-path picker offers for a query: matching recents,
@@ -228,8 +230,10 @@ export function buildProjectPathOptions(opts: {
   /** The daemon's listing of the directory splitDirQuery(query) names, when it has answered. */
   listing?: DiskListing | null;
   diskLimit?: number;
+  /** The daemon's folders-by-name answer for this bare query (fsBrowse useDirSearch). */
+  found?: { query: string; dirs: DiskDir[] } | null;
 }): ProjectPathOption[] {
-  const { query, recentPaths, home, base, currentPath, defaultLimit = 8, listing, diskLimit = 12 } = opts;
+  const { query, recentPaths, home, base, currentPath, defaultLimit = 8, listing, diskLimit = 12, found } = opts;
   if (!query.trim()) return recentPaths.slice(0, defaultLimit).map((path) => ({ path }));
   const explicit = isExplicitPath(query);
   const custom = resolveCustomPath(query, home, base);
@@ -263,17 +267,26 @@ export function buildProjectPathOptions(opts: {
     : [];
   for (const d of disk) shown.add(d.path);
 
+  // A bare name also reaches folders anywhere under home, so a project that is
+  // neither recent nor beside the current folder is one keystroke away; the
+  // answer only counts for the text it was asked for.
+  const elsewhere: ProjectPathOption[] =
+    !explicit && found && found.query === query.trim()
+      ? found.dirs.filter((d) => !shown.has(d.path)).map((d) => ({ path: d.path, disk: true, repo: d.repo, found: true }))
+      : [];
+  for (const d of elsewhere) shown.add(d.path);
+
   const offerCustom =
     !!custom &&
     custom !== currentPath &&
     !shown.has(custom) &&
-    (explicit || (matches.length === 0 && disk.length === 0));
-  if (!offerCustom) return [...matches, ...disk];
+    (explicit || (matches.length === 0 && disk.length === 0 && elsewhere.length === 0));
+  if (!offerCustom) return [...matches, ...disk, ...elsewhere];
   // Absent from a directory we listed (or under a directory that doesn't
   // exist) → the folder isn't there; picking it creates it.
   const absent =
     listed && !!split!.prefix && (!listing!.exists || !listing!.dirs.some((d) => d.path === custom));
-  return [...matches, ...disk, { path: custom!, custom: true, ...(absent ? { create: true } : {}) }];
+  return [...matches, ...disk, ...elsewhere, { path: custom!, custom: true, ...(absent ? { create: true } : {}) }];
 }
 
 /**

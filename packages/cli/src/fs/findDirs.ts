@@ -1,0 +1,97 @@
+/**
+ * Folder search for the project picker: the directories under home whose name
+ * holds the typed text, for a person who knows a project's name but not where
+ * it lives. The walk covers MAX_DEPTH levels under home (~/code/x,
+ * ~/src/org/x, ~/Documents/a/b/x), skips dot folders, Library, media and
+ * dependency folders, and is kept for a minute so every keystroke of one
+ * search reuses it. On a laptop home it is a few thousand folders in ~0.1s.
+ */
+
+import * as fs from "fs";
+import * as path from "path";
+
+const MAX_DEPTH = 4;
+const MAX_DIRS = 50_000;
+const WALK_TTL_MS = 60_000;
+const LIMIT = 12;
+const SKIP = new Set([
+  "Library", "Applications", "Pictures", "Music", "Movies",
+  "node_modules", "dist", "build", "target", "vendor", "__pycache__",
+]);
+
+export interface FoundDir {
+  name: string;
+  path: string;
+  /** A `.git` lives directly inside — the folder is a repository root. */
+  repo: boolean;
+}
+
+let walk: { at: number; home: string; dirs: Promise<string[]> } | null = null;
+
+async function walkHome(home: string): Promise<string[]> {
+  const out: string[] = [];
+  let level = [home];
+  for (let depth = 1; depth <= MAX_DEPTH && level.length && out.length < MAX_DIRS; depth++) {
+    const next: string[] = [];
+    await Promise.all(level.map(async (dir) => {
+      let entries: fs.Dirent[];
+      try {
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        if (!e.isDirectory() || e.name.startsWith(".") || SKIP.has(e.name)) continue;
+        const child = path.join(dir, e.name);
+        out.push(child);
+        next.push(child);
+      }
+    }));
+    level = next;
+  }
+  return out.slice(0, MAX_DIRS);
+}
+
+function cachedWalk(home: string): Promise<string[]> {
+  if (walk && walk.home === home && Date.now() - walk.at < WALK_TTL_MS) return walk.dirs;
+  const dirs = walkHome(home);
+  walk = { at: Date.now(), home, dirs };
+  dirs.catch(() => { walk = null; });
+  return dirs;
+}
+
+async function hasGit(dir: string): Promise<boolean> {
+  try {
+    await fs.promises.access(path.join(dir, ".git"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Folders under `home` whose name contains `query`, best first: an exact
+ *  name, then repositories, then names that start with it, then the shallower
+ *  path. A query holding a slash is a path, which the listing route answers. */
+export async function findDirs(query: string, home: string): Promise<FoundDir[]> {
+  const q = query.trim().toLowerCase();
+  if (!q || q.includes("/")) return [];
+  const hits = (await cachedWalk(home)).filter((p) => path.basename(p).toLowerCase().includes(q)).slice(0, 200);
+  const found = await Promise.all(hits.map(async (p) => ({ name: path.basename(p), path: p, repo: await hasGit(p) })));
+  const rank = (d: FoundDir) => {
+    const n = d.name.toLowerCase();
+    return [Number(n !== q), Number(!d.repo), Number(!n.startsWith(q)), d.path.split("/").length];
+  };
+  return found
+    .sort((a, b) => {
+      const ra = rank(a);
+      const rb = rank(b);
+      for (let i = 0; i < ra.length; i++) if (ra[i] !== rb[i]) return ra[i] - rb[i];
+      return a.name.localeCompare(b.name);
+    })
+    .slice(0, LIMIT);
+}
+
+/** Forget the cached walk (tests, and after a folder is created). */
+export function resetFindDirs(): void {
+  walk = null;
+}

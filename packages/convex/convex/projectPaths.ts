@@ -2,7 +2,7 @@
 // shown by the recent-projects picker. Pure (shared contracts only) so it can be unit
 // tested with `bun test` (see projectPaths.test.ts).
 
-import { isHomeDirectoryPath, worktreeOfPath } from "@codecast/shared/contracts";
+import { isHomeDirectoryPath, isNonProjectFolder, worktreeOfPath } from "@codecast/shared/contracts";
 
 /** Temp dirs and bare home directories or shallower: never a real project. */
 function isPhantomProjectPath(p: string): boolean {
@@ -29,7 +29,8 @@ export function normalizeProjectPath(raw: string): string | null {
   let p = raw.replace(/\/+$/, '');
   p = p.replace(/\/\.conductor\/[^/]+$/, '');
   p = p.replace(/\/\.codecast\/worktrees\/[^/]+$/, '');
-  return isPhantomProjectPath(p) ? null : p;
+  // Called only for a cwd with no git root, so a ~/.claude here is not a checkout.
+  return isPhantomProjectPath(p) || isNonProjectFolder(p) ? null : p;
 }
 
 /**
