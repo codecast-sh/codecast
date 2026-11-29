@@ -12,7 +12,7 @@ import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useMemo, useState } from "react";
 import type { ConvexReactClient } from "convex/react";
 import { getTerminalEndpoint, isOverrideEndpoint, termHttpBase, type TerminalEndpoint } from "./terminal/endpoint";
-import { splitDirQuery, type DiskListing } from "./utils";
+import { splitDirQuery, type DiskDir, type DiskListing } from "./utils";
 
 const REQUEST_TIMEOUT_MS = 2_500;
 // Keystrokes inside one directory share a listing; a directory that changed
@@ -208,6 +208,40 @@ export function useDirListing(
   }, [convex, dir, hidden, opts.deviceId, retry]);
 
   return state;
+}
+
+/**
+ * Folders anywhere under home whose name holds `name` (the daemon's /fs/find):
+ * what lets a bare name reach a project that is neither a recent nor beside
+ * the current folder. Null until the daemon answers, and whenever it can't be
+ * asked (an older daemon answers 404, which reads as no answer).
+ */
+export function useDirSearch(
+  convex: ConvexReactClient,
+  name: string | null,
+  opts: { enabled: boolean; deviceId?: string | null },
+): { query: string; dirs: DiskDir[] } | null {
+  const [found, setFound] = useState<{ query: string; dirs: DiskDir[] } | null>(null);
+  const q = opts.enabled && name ? name.trim() : "";
+
+  useWatchEffect(() => {
+    if (!q) {
+      setFound(null);
+      return;
+    }
+    let live = true;
+    const timer = setTimeout(() => {
+      void daemonJson<{ dirs: DiskDir[] }>(convex, `/fs/find?q=${encodeURIComponent(q)}`, { deviceId: opts.deviceId }).then((body) => {
+        if (live) setFound(body ? { query: q, dirs: body.dirs } : null);
+      });
+    }, DEBOUNCE_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [convex, q, opts.deviceId]);
+
+  return found;
 }
 
 export type FileMatches = { root: string; query: string; files: string[] };
