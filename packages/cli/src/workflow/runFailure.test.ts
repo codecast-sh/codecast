@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { evalCondition } from "./condition";
 import { parseWorkflowSource } from "./parser";
-import { handedBack, outputSummary, taskStopCard } from "./runFailure";
+import { handedBack, outputSummary, roundsOut, taskStopCard } from "./runFailure";
 import { SEGMENTED_FLOW } from "./segmentedFlow.testkit";
 import type { WorkflowRunState } from "./types";
 
@@ -84,5 +84,13 @@ describe("taskStopCard", () => {
     expect(taskStopCard(brief, at({}), "ct-1").summary).toBe("Fix findings handed the problem back: it is blocked. The problem waits in review.");
     // An error at an earlier station is not this stop's.
     expect(handedBack(at({ stopped_on_error: "review" }))).toBe("blocked");
+  });
+
+  // Union ct-97798: the card put "**Changes asked**" over nothing, since that station's output was only its exit's JSON.
+  test("a station out of rounds whose sender said nothing shows no heading over nothing", () => {
+    const loop = parseWorkflowSource(`digraph g { start [shape=Mdiamond] a [label="A", shape=parallelogram, max_visits=2, script="true"] b [label="B", shape=parallelogram, script="exit 1"] start -> a a -> b b -> a }`);
+    const state = { failReason: "max_visits=2 exceeded on a", context: { "b.outcome": "failure", "b.output": '{"exit": "x"}', "b.json": '{"exit": "x"}' }, currentNodeId: "a", completed: ["a", "b", "a", "b"], visitCounts: { a: 3, b: 2 } } as unknown as WorkflowRunState;
+    expect(roundsOut(loop, state)).toEqual({ visits: 2, sentBack: "b", ran: "ran 2 times, the most this flow allows, and B sent the last round back", detail: "" });
+    expect(taskStopCard(loop, state, "ct-1").body).toBe("**A ran 2 times, the most this flow allows, and B sent the last round back.** The task is parked in review as blocked.");
   });
 });

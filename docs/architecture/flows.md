@@ -453,7 +453,15 @@ station's `result_preview` says it ("Retired jx7...: its change is live from
 main at ..."). A subject already killed when a run completes (someone retired
 it, or an earlier run did) is not told either. Otherwise the session hears the
 end as below; a failed run's end message is an ordinary send that revives a
-killed subject on purpose, so the failure reaches someone.
+killed subject on purpose, so the failure reaches someone. It says the change
+is on the default branch only when git reads it there: the sha a landing
+station of the run recorded (Merge, a land segment's Merge, the personal Land)
+on origin's default branch, else the branch's change found there
+(`landedCommit`). Which stations ran says nothing about it: Union's onefix
+calls its card's Ship answer `shipped`, long before its Land merges anything.
+A station that ran out of rounds names the station that sent the last round
+back and what that station said (a segment's stop exit in its own words), as
+the task's card does.
 
 The `change` flow is the ship model for every team workspace, with no person
 asked on the way (a personal workspace ships through `personal`, below):

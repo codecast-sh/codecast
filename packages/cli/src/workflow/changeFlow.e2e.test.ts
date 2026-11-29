@@ -269,6 +269,8 @@ describe("the shipped change flow", () => {
 
   test("a deploy that fails after the merge tells the session its change landed but did not go live", async () => {
     const w = world({ ci: [GREEN], review: [SHIP], merge: ["merged"] });
+    // Merge puts the change on origin's main, where the run's end reads that it landed.
+    git(w.root, "remote", "add", "origin", w.root);
     fs.writeFileSync(path.join(process.env.FAKE_STATE!, "deploy-fails"), "");
     const s = server(w);
     expect(await run(w)).toBe("failed");
@@ -276,6 +278,18 @@ describe("the shipped change flow", () => {
     expect(end).toContain("stopped at Deploy failed");
     expect(end).toContain("The change is on the default branch; nothing after this stage ran.");
     expect(end).not.toContain("was not merged");
+  }, 120_000);
+
+  test("a deploy that fails after a merge that took the branch away still says the change landed, from the sha Merge recorded", async () => {
+    const w = world({ ci: [GREEN], review: [SHIP], merge: ["merged-gone"] });
+    git(w.root, "remote", "add", "origin", w.root);
+    fs.writeFileSync(path.join(process.env.FAKE_STATE!, "deploy-fails"), "");
+    const s = server(w);
+    expect(await run(w)).toBe("failed");
+    expect(fs.existsSync(path.join(process.env.FAKE_STATE!, "ws-gone"))).toBe(true);
+    const end = s.sent().at(-1).body;
+    expect(end).toContain("stopped at Deploy failed");
+    expect(end).toContain("The change is on the default branch; nothing after this stage ran.");
   }, 120_000);
 
   test("a session whose fix never turns CI green is briefed three times, then the run stops and says why", async () => {

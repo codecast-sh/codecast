@@ -73,14 +73,20 @@ case "$1 $2" in
     answer=$(pop merge)
     case "$answer" in
       merged|merged-gone)
-        echo '{"sha": "5ca1ab1e00000000000000000000000000000000", "pr": 7, "url": "https://github.com/acme/app/pull/7"}' > "$dir/merge.json"
+        sha=5ca1ab1e00000000000000000000000000000000
+        # A world with an origin (the repository itself, which a test adds) gets the change on its main, as a merge
+        # puts it there, and the sha it landed as: the run reads from git whether its change landed.
+        if git -C "$FAKE_ROOT" remote get-url origin > /dev/null 2>&1; then
+          git -C "$FAKE_ROOT" update-ref refs/heads/main refs/heads/feat; sha=$(git -C "$FAKE_ROOT" rev-parse feat)
+        fi
+        printf '{"sha": "%s", "pr": 7, "url": "https://github.com/acme/app/pull/7"}\\n' "$sha" > "$dir/merge.json"
         # gh 2.105's pr merge --delete-branch removes the worktree that has the branch checked out, then the branch.
         if [ "$answer" = merged-gone ]; then
           wt=$(git -C "$FAKE_ROOT" worktree list --porcelain | awk '/^worktree /{w=$2} /^branch refs\\/heads\\/feat$/{print w}')
           [ -n "$wt" ] && git -C "$FAKE_ROOT" worktree remove --force "$wt"
           git -C "$FAKE_ROOT" branch -q -D feat; touch "$FAKE_STATE/ws-gone"
         fi
-        echo "rebased onto main"; echo 5ca1ab1e00000000000000000000000000000000 ;;
+        echo "rebased onto main"; echo "$sha" ;;
       nojson) echo "said merged, wrote nothing" ;;
       conflict) echo "feat conflicts with main in a.txt; main's commits that touched them: 1234abcd fix"; exit 1 ;;
       stale) echo "feat would set back what main changed after it was built: 1234abcd fix; rebuild the change on main"; exit 1 ;;
@@ -249,6 +255,8 @@ export function server(w: ReturnType<typeof world>) {
   return {
     spawned,
     sent,
+    /** What the run posted on its task (blocker, note), in order. */
+    comments: () => calls.filter((c) => c.route === "/cli/work/comment").map((c) => c.body),
     briefs: () => sent().filter((m) => isBrief(m.body)).map((m) => m.body as string),
     failReason: () => calls.find((c) => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed")?.body.fail_reason as string | undefined,
     /** The round counter the run card reads: Fix findings' visits as each entry into it reported them. */
@@ -257,10 +265,10 @@ export function server(w: ReturnType<typeof world>) {
 }
 
 /** `at`: `cast workflow resume ct-9 --at <station>` as the runner sees it, the same run picked up there as a new attempt. */
-export async function run(w: ReturnType<typeof world>, subject = true, at?: string) {
-  const graph = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.change);
+/** `graph`: another flow run on the same change, its files in its own run directory. */
+export async function run(w: ReturnType<typeof world>, subject = true, at?: string, graph = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.change)) {
   const tip = git(w.root, "rev-parse", "feat");
-  writeFrozenChange(w.runDir, { source: "branch", ...(subject ? { session: CONV.slice(0, 7), conversation: CONV } : {}), base: tip, tip, branch: "feat", worktree: "change-ct-9", paths: ["a.txt"], shared: [], held: [] });
+  writeFrozenChange(lineRunDir(w.root, runSlug(graph, { task_id: "ct-9" }, "run")), { source: "branch", ...(subject ? { session: CONV.slice(0, 7), conversation: CONV } : {}), base: tip, tip, branch: "feat", worktree: "change-ct-9", paths: ["a.txt"], shared: [], held: [] });
   console.log = process.env.SHOW_RUN ? origLog : () => {};
   try {
     return await runWorkflow(graph, { cwd: w.root, taskId: "ct-9", runId: "run-9", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, ...(at ? { resume: { status: "failed", current_node_id: at, node_statuses: [], visits_reset_at: Date.now() + 5 } as any } : {}) });
