@@ -13291,8 +13291,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
             resumePostCreateBucketIntentFor(real, bucketAtCreate);
           }).catch(() => {});
         }
-        // A stub is a blank by its id; under a real id the trail must be told.
-        if (isConvexId(existing)) noteReopenedBlank(existing);
+        if (isConvexId(existing)) noteReopenedBlank(existing); // a stub is a blank by its id
         return { stubId: existing, ready, materialize: () => ready };
       }
     }
