@@ -18,6 +18,7 @@ const host = (name: string) => name;
 mock.module('react-native', () => ({
   View: host('View'), Text: host('Text'), Image: host('Image'), Pressable: host('Pressable'), TouchableOpacity: host('TouchableOpacity'),
   StyleSheet: { create: <T,>(s: T) => s, hairlineWidth: 1 },
+  Platform: { OS: 'ios', select: (o: Record<string, unknown>) => o.ios ?? o.default },
 }));
 mock.module('@expo/vector-icons/Feather', () => ({ default: host('Feather') }));
 mock.module('@/components/Themed', () => ({ Text: host('Text') }));
@@ -194,9 +195,9 @@ describe('person counts on the phone', () => {
     expect(ashot.props.accessibilityLabel).toBe('Ashot Petrosian, 1, 1 needs Ashot, 2 working');
     TestRenderer.act(() => { ashot.props.onAccessibilityAction({ nativeEvent: { actionName: 'needs_you' } }); });
     expect(picked).toEqual([['u-ashot', 'working'], ['u-ashot', 'needs_you']]);
-    // A screen reader's activate folds: iOS would otherwise tap the row's centre, which can land on a count.
-    expect(ashot.props.accessibilityActions[0]).toEqual({ name: 'activate' });
-    TestRenderer.act(() => { headingOf(root, 'ws:team:a/person:u-ashot').props.onAccessibilityAction({ nativeEvent: { actionName: 'activate' } }); });
+    // A screen reader's activate folds (iOS calls onAccessibilityTap; otherwise it would tap the row's centre, which can land on a count).
+    expect(ashot.props.accessibilityActions.map((a: { name: string }) => a.name)).not.toContain('activate'); // iOS would list it in the rotor
+    TestRenderer.act(() => { headingOf(root, 'ws:team:a/person:u-ashot').props.onAccessibilityTap(); });
     expect(picked).toHaveLength(2);
     expect(headingOf(root, 'ws:team:a/person:u-ashot').props.accessibilityState).toEqual({ expanded: false });
     // The viewer's heading has no milestones in a state, so no counts.

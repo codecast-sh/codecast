@@ -4,11 +4,12 @@
 // the one line of what it folds away. The whole row (at least 44pt tall) is
 // the press that folds it; a count is a press of its own inside it (the
 // innermost press takes the touch), which narrows the list and does not fold.
-// The row stays 44pt tall so a count's stretched hit area stays inside it
-// (Android drops touches outside the parent). One element for a screen
-// reader, with an action per count. The summary is cut first: its basis is 0,
+// Each count is its own 44pt box inside the row (a group heading with counts
+// grows to 48pt). One element for a screen reader, with an action per count;
+// activating it folds (onAccessibilityTap on iOS, the 'activate' action on
+// Android), never a count. The summary is cut first: its basis is 0,
 // so it takes only the width the name, count, chevron and counts leave.
-import { Pressable, StyleSheet, View as RNView } from 'react-native';
+import { Platform, Pressable, StyleSheet, View as RNView } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
@@ -16,6 +17,8 @@ import type { SectionItem } from '@codecast/web/lib/prioritySections';
 import { STATE_COUNT_KINDS, stateCountLabel, type PersonCounts, type StateCountKind } from '@codecast/web/lib/priorityGlance';
 import { OwnerFace, WorkspaceMark } from '@/components/priorities/PrioritiesToolbar';
 import { StateCounts } from '@/components/priorities/StateCounts';
+
+const ACTIVATE = Platform.OS === 'android' ? [{ name: 'activate' }] : [];
 
 export function PriorityHeading({ item, first, folded, onToggle, count, summary, person, onPickCount }: {
   item: Extract<SectionItem, { kind: 'heading' }>;
@@ -42,8 +45,10 @@ export function PriorityHeading({ item, first, folded, onToggle, count, summary,
       accessibilityRole="button"
       accessibilityLabel={[item.name, count != null ? String(count) : null, ...shownCounts.map((k) => stateCountLabel(k, person!.counts[k], person!.who)), line].filter(Boolean).join(', ')}
       accessibilityState={{ expanded: !folded }}
-      // 'activate' is the fold: without it iOS VoiceOver taps the row's centre, which can land on a count and filter instead.
-      accessibilityActions={[{ name: 'activate' }, ...shownCounts.map((k) => ({ name: k, label: `Show ${stateCountLabel(k, person!.counts[k], person!.who)}` }))]}
+      // Activating the heading folds it. iOS (Fabric) calls onAccessibilityTap, else VoiceOver taps the row's centre,
+      // which can land on a count and filter; Android sends 'activate', and iOS lists any declared action in its rotor.
+      onAccessibilityTap={() => onToggle(item.key)}
+      accessibilityActions={[...ACTIVATE, ...shownCounts.map((k) => ({ name: k, label: `Show ${stateCountLabel(k, person!.counts[k], person!.who)}` }))]}
       onAccessibilityAction={(e) => {
         const name = e.nativeEvent.actionName;
         if (name === 'activate') onToggle(item.key);
