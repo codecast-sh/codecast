@@ -193,7 +193,7 @@ export const SHARED_BLOCKER_TITLE: Record<AgentSetupTool, string> = {
   computer: "Mac app permissions missing",
 };
 
-/** The blocker's part of the inbox wake signature: written on a failed command and cleared by a person's send, never on heartbeats. */
+/** The blocker's part of the inbox wake signature: written on a failed command and over once the next turn opens, never on heartbeats. */
 export function toolBlockerSig(row: ToolBlockerRow): string {
   return row.tool_blocker ? `${row.tool_blocker.tool}:${row.tool_blocker.at}` : "";
 }

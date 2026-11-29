@@ -31,7 +31,7 @@ async function setup() {
 }
 
 describe("ingest stamps the setup a session hit", () => {
-  test("one message at a time, open until a person sends the session something", async () => {
+  test("one message at a time, open until the next turn opens (the Continue press)", async () => {
     const { as, conversation, row } = await setup();
     await as.mutation(api.messages.addMessage, { conversation_id: conversation, role: "user", content: "check the page", timestamp: 1_000 });
     await as.mutation(api.messages.addMessage, {

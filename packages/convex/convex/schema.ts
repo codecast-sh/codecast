@@ -1238,7 +1238,7 @@ export default defineSchema({
     // A Ship run reads it to see a person take its subject over (cli
     // workflow/subjectPark.ts).
     last_person_turn_at: v.optional(v.number()),
-    tool_blocker: v.optional(v.object({ tool: v.string(), at: v.number() })), // setup only a person can do, open until they next send (contracts nextToolBlocker)
+    tool_blocker: v.optional(v.object({ tool: v.string(), at: v.number() })), // setup only a person can do, open until the next turn opens (contracts openToolBlocker)
     is_subagent: v.optional(v.boolean()),
     // True when this session has no process of its own: it runs inside its
     // parent's (a Claude Code Task/Agent subagent transcript under
