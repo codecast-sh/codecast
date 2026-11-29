@@ -10,12 +10,22 @@
 // In every style: Modern's Back control reads the trail, and closing an item
 // (hooks/useNavTrail useNavClose) reads it in Classic and Minimal too.
 
+import { isConvexId } from "@codecast/shared/entities";
 import { useInboxStore } from "../store/inboxStore";
-import { placeKey } from "./navPlace";
+import { placeKey, placeSessionId } from "./navPlace";
+import { blankFate } from "./sessionHistoryEntry";
 import { placeName } from "./placeTitle";
 import { recordTrail, type TrailMove } from "./navTrail";
 
 type ShownState = { tabs: Array<{ id: string; path: string }>; activeTabId: string | null; showMySessions?: boolean };
+
+type SessionsState = { sessions: Record<string, { message_count?: number; _hasDraft?: boolean } | undefined>; pendingMessages: Record<string, unknown[] | undefined> };
+
+/** A session with nothing sent or drafted in it yet. */
+function isEmptySession(st: SessionsState, id: string): boolean {
+  const row = st.sessions[id];
+  return row?.message_count === 0 && !row._hasDraft && !st.pendingMessages[id]?.length;
+}
 
 /** The place the active tab shows, or null with no tab. */
 export function shownPlace(st: ShownState): { scope: string; path: string } | null {
@@ -62,10 +72,17 @@ export function startNavTrail(): () => void {
     // A tab switch shows another tab's place: its own trail already ends there.
     const moved = shown.scope === lastScope && shown.path !== last;
     const fresh = shown.scope !== lastScope;
+    // A blank being left that holds a draft or was sent stays on the trail.
+    const leftId = moved && last ? placeSessionId(last) : null;
+    const keptBlank = !!leftId && (isConvexId(leftId) ? !isEmptySession(st, leftId) : blankFate(leftId, st) === true);
+    // New Session can reopen an empty session the server already holds: a
+    // blank under a real id.
+    const shownId = placeSessionId(shown.path);
+    const toBlank = !!shownId && isConvexId(shownId) && isEmptySession(st, shownId);
     last = shown.path;
     lastScope = shown.scope;
     if (!moved && !fresh) return;
-    recordTrail(shown.scope, shown.path, fresh ? "push" : moveFor(shown.path), placeName(st, shown.path), st.tabs.map((t) => t.id));
+    recordTrail(shown.scope, shown.path, fresh ? "push" : moveFor(shown.path), placeName(st, shown.path), st.tabs.map((t) => t.id), { keptBlank, toBlank });
   };
   // Decide after the move settles: a history step's popstate listeners all run
   // before this, whichever registered first.
