@@ -317,6 +317,11 @@
     </style>
   </head>
   <body class="font-mono">
+    <!-- Always body's first element, so #root never gains or loses :first-child. Radix inserts a focus guard at body's
+         start on every menu, popover and dialog open and close; with #root first, each insert re-matched the app's
+         ":first-child <span|svg|*>" rules over all of #root (~85-110 ms a time on /priorities). Keep it empty: a change
+         of first child then invalidates nothing. lib/__tests__/bodyRestyle.guard.test.ts -->
+    <div id="body-start" hidden></div>
     <div id="root"></div>
     <div id="boot-shell">
       <div class="indicator" aria-hidden="true">
