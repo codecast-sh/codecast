@@ -52,6 +52,23 @@ function isBlank(entry: TrailEntry): boolean {
   return !!entry.blank || isStubPlace(entry.path);
 }
 
+// New Session reopened an empty session the server already holds
+// (beginOptimisticSession's reuse). Showing it right after is opening a
+// blank, which only the reuse knows: an empty row reached by j/k is the
+// inbox's next row like any other.
+const reopened = new Map<string, number>();
+
+export function noteReopenedBlank(id: string): void {
+  reopened.set(id, Date.now());
+}
+
+/** Whether `id` was reopened as a blank just now; asking spends the note. */
+export function takeReopenedBlank(id: string): boolean {
+  const at = reopened.get(id);
+  reopened.delete(id);
+  return at !== undefined && Date.now() - at < 5000;
+}
+
 /** Two detail pages of one list (two tasks, two sessions of the inbox). */
 function siblings(a: string, b: string): boolean {
   if (placeKey(a) === placeKey(b)) return false;

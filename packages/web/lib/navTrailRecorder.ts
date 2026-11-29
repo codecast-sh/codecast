@@ -15,7 +15,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { placeKey, placeSessionId } from "./navPlace";
 import { blankFate } from "./sessionHistoryEntry";
 import { placeName } from "./placeTitle";
-import { recordTrail, type TrailMove } from "./navTrail";
+import { recordTrail, takeReopenedBlank, type TrailMove } from "./navTrail";
 
 type ShownState = { tabs: Array<{ id: string; path: string }>; activeTabId: string | null; showMySessions?: boolean };
 
@@ -75,13 +75,13 @@ export function startNavTrail(): () => void {
     // A blank being left that holds a draft or was sent stays on the trail.
     const leftId = moved && last ? placeSessionId(last) : null;
     const keptBlank = !!leftId && (isConvexId(leftId) ? !isEmptySession(st, leftId) : blankFate(leftId, st) === true);
-    // New Session can reopen an empty session the server already holds: a
-    // blank under a real id.
-    const shownId = placeSessionId(shown.path);
-    const toBlank = !!shownId && isConvexId(shownId) && isEmptySession(st, shownId);
     last = shown.path;
     lastScope = shown.scope;
     if (!moved && !fresh) return;
+    // New Session can reopen an empty session the server already holds: a
+    // blank under a real id.
+    const shownId = placeSessionId(shown.path);
+    const toBlank = !!shownId && takeReopenedBlank(shownId);
     recordTrail(shown.scope, shown.path, fresh ? "push" : moveFor(shown.path), placeName(st, shown.path), st.tabs.map((t) => t.id), { keptBlank, toBlank });
   };
   // Decide after the move settles: a history step's popstate listeners all run

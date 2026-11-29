@@ -97,19 +97,38 @@ describe("the back control names where it goes", () => {
 
   test("from a blank New Session reopened under a real id: ← the session it was opened from, not ← Inbox", async () => {
     const BLANK = "jx7000000000000000000000000blank";
-    useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [BLANK]: { _id: BLANK, title: "New session", message_count: 0, agent_type: "claude_code" } }, pendingMessages: {} }));
+    const blankRow = (id: string) => ({ _id: id, title: "New session", message_count: 0, agent_type: "claude_code", project_path: "/w", user_id: "me", started_at: Date.now() });
+    useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [BLANK]: blankRow(BLANK) }, pendingMessages: {}, pendingSessionCreates: {}, currentUser: { _id: "me" } }));
     const tick = () => act(async () => { await Promise.resolve(); });
     const go = async (path: string) => { useInboxStore.setState({ tabs: [{ id: "t1", path, title: "", createdAt: 0 }], activeTabId: "t1" } as any); await tick(); };
     await go("/inbox");
     const stop = startNavTrail();
     try {
       await go(`/inbox?s=${SESSION}`);
+      const { stubId } = useInboxStore.getState().beginOptimisticSession({ agentType: "claude_code", projectPath: "/w", reuse: true, create: async () => BLANK });
+      expect(stubId).toBe(BLANK);
       await go(`/inbox?s=${BLANK}`);
     } finally {
       stop();
     }
     await mount(`/inbox?s=${BLANK}`, header("New session"));
     expect(back()?.getAttribute("data-cc-nav-back-to")).toBe(`/inbox?s=${SESSION}`);
+  });
+
+  test("j/k past an empty row New Session did not open steps through the list: Back still says ← Inbox", async () => {
+    const EMPTY = "jx7000000000000000000000000empty";
+    const C = "jx70000000000000000000000000000c";
+    useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [EMPTY]: { _id: EMPTY, title: "Untitled", message_count: 0, agent_type: "claude_code" }, [C]: { _id: C, title: "Docs pass", message_count: 2, agent_type: "claude_code" } }, pendingMessages: {} }));
+    const tick = () => act(async () => { await Promise.resolve(); });
+    const go = async (path: string) => { useInboxStore.setState({ tabs: [{ id: "t1", path, title: "", createdAt: 0 }], activeTabId: "t1" } as any); await tick(); };
+    await go("/inbox");
+    const stop = startNavTrail();
+    try {
+      for (const id of [SESSION, EMPTY, C]) await go(`/inbox?s=${id}`);
+    } finally {
+      stop();
+    }
+    expect(trailOf("t1").map((e) => e.path)).toEqual(["/inbox", `/inbox?s=${C}`]);
   });
 
   test("from a cold link: up to the object's parent", async () => {
