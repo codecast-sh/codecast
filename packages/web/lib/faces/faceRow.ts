@@ -149,6 +149,8 @@ export type FaceCard =
       /** A private huddle (started private and still locked): only the people
        *  rung in see it, join it and read its record. */
       private: boolean;
+      /** The room's door is locked (not private): teammates see it and knock. */
+      locked?: boolean;
       /** My walkie burst holds the room: the people a Call press rings, so the
        *  burst becomes a call they are asked to join. Absent on a call. */
       callTo?: string[];
@@ -254,6 +256,8 @@ export type FaceRowInput = {
   roomLabel?: string;
   /** The engaged room is a private huddle (roomIsPrivate). */
   roomPrivate?: boolean;
+  /** The engaged room's door is locked (callRooms `locked`). */
+  roomLocked?: boolean;
   now: number;
 };
 
@@ -510,6 +514,7 @@ function cardOf(
         status: m?.status,
         pref: m?.walkie_pref,
         snoozed: Number(m?.walkie_snoozed_until ?? 0) > input.now,
+        presence: m?.presence_state,
       });
     }
     return {
@@ -525,6 +530,7 @@ function cardOf(
       hearing,
       joining: mode === "call" && input.call.phase === "connecting" && input.call.roomKey === room,
       private: !!input.roomPrivate,
+      locked: !input.roomPrivate && !!input.roomLocked,
       ...(walkieHeld && mode === "burst" ? callTargets(others) : {}),
     };
   }
@@ -835,6 +841,7 @@ export function faceRowInputFrom(
     unread: dmUnreadByMember(st),
     roomLabel: room ? describeRoomLive(room, st).label : undefined,
     roomPrivate: room ? roomIsPrivate(st, room) : false,
+    roomLocked: room ? !!st.callRooms?.[room]?.locked : false,
     now,
   };
 }

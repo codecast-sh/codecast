@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { deviceId as localDeviceId } from "./remote/device.js";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -443,7 +444,7 @@ function instanceFileOf(manifest: OrgTemplate, receipt: TemplateReceipt, paths: 
 async function registerInstance(deps: OrgInitDeps, receipt: TemplateReceipt, artifact: TemplateArtifact, options: TemplateOptions): Promise<void> {
   const row = await request(deps, "/cli/org/template/instance", {
     instance_key: receipt.key, instance: receipt.instance, template_id: receipt.template.id, version: receipt.template.version, digest: receipt.template.hash,
-    project_id: receipt.project.id, role_id: receipt.role!.id, host: { machine: os.hostname(), dir: receipt.project.dir }, phase: "ready",
+    project_id: receipt.project.id, role_id: receipt.role!.id, host: { machine: os.hostname(), dir: receipt.project.dir, device_id: (deps.deviceId ?? localDeviceId)() }, phase: "ready",
     config: receipt.config ?? {}, bindings: receipt.bindings, ledgers: receipt.ledgers, setup_text: setupText(artifact, receipt, true), from_session: options.session || sessionIdFromEnv() || undefined, ...boundary(receipt),
     routines: Object.fromEntries(Object.entries(receipt.routines).map(([id, r]) => [id, { triggerId: r.triggerId, external: r.external, retired: r.retired }])),
     ...(options.updatePolicy ? { update_policy: options.updatePolicy } : {}),

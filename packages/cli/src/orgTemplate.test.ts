@@ -66,6 +66,7 @@ class Server {
     webUrl: () => "https://codecast.sh/",
     callingSession: () => undefined,
     realCwd: () => this.dir,
+    deviceId: () => "device-home",
     // Blob traffic outside the API: the snapshot upload and its download.
     fetchUrl: (async (url: any, init?: any) => {
       const href = String(url);
@@ -703,7 +704,7 @@ describe("manifest v2 hires", () => {
     await expect(evidenceTemplate(server.deps, "acme-growth", "ads_read", { ...options, status: "pass", source: "ct-1" })).rejects.toThrow(/Not an evidence check/);
     // The server row is registered by the receipt's key with everything but secret values.
     expect(bound.instanceId).toBe("inst-1");
-    expect(server.instances[0]).toMatchObject({ instance_key: bound.key, instance: "acme-growth", template_id: "growth", version: "2.0.0", digest: bound.template.hash, project_id: "project-1", role_id: "role-1", phase: "ready", config: { "product.slug": "acme" }, host: { dir: server.dir }, team_id: "team-1" });
+    expect(server.instances[0]).toMatchObject({ instance_key: bound.key, instance: "acme-growth", template_id: "growth", version: "2.0.0", digest: bound.template.hash, project_id: "project-1", role_id: "role-1", phase: "ready", config: { "product.slug": "acme" }, host: { dir: server.dir, device_id: "device-home" }, team_id: "team-1" });
     expect(JSON.stringify(server.instances[0])).not.toContain(secret);
     // Rerun: nothing new created, same ledgers, same row.
     const again = await bindTemplate(server.deps, "acme-growth", options);
