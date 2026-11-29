@@ -2,10 +2,12 @@
 // panel above the composer, the inbox card, the fleet tile, the mobile row. The
 // wording of "how old is this, and how far has the thread moved since" is decided
 // here once, so no two surfaces can disagree about whether a state still counts
-// as current — and a state that has gone STALE reads as absent everywhere: a
-// pinned line the thread has long run past is worse than no line, so it is
-// hidden rather than shown dimmed. It comes back the moment the agent rewrites
-// it (`cast state` resets the counters); the CLI still prints it to the agent.
+// as current — and a state the thread has run far past reads as absent
+// everywhere: a pinned line hundreds of messages behind is worse than no line,
+// so it is hidden rather than shown dimmed. Age alone only dims it: a quiet
+// thread has not moved, so its pin is still its last word (a done session's
+// summary days later), shown with its age. It comes back the moment the agent
+// rewrites it (`cast state` resets the counters); the CLI still prints it.
 
 import {
   threadStateFreshness,
@@ -14,6 +16,7 @@ import {
   threadStateRows,
   parseThreadStateStatus,
   THREAD_STATE_AGING_MSGS,
+  THREAD_STATE_STALE_MSGS,
   THREAD_STATE_STATUS_LABEL,
   type ThreadStateFields,
   type ThreadStateFreshness,
@@ -151,7 +154,7 @@ export function compactAge(ms: number): string {
 
 /**
  * Returns null when the row carries no state — or carries one the thread has
- * run past (stale) — so callers can render the panel or the card line with a
+ * run THREAD_STATE_STALE_MSGS messages past — so callers can render the panel or the card line with a
  * single truthy check and never show an old claim.
  */
 export function threadStateView(
@@ -165,8 +168,10 @@ export function threadStateView(
   const text = fields?.thread_state?.trim();
   if (!text) return null;
 
-  const { freshness, messagesSince, ageMs } = threadStateFreshness(fields!, liveMessageCount, now);
-  if (freshness === "stale") return null;
+  const reading = threadStateFreshness(fields!, liveMessageCount, now);
+  const { messagesSince, ageMs } = reading;
+  if (messagesSince != null && messagesSince >= THREAD_STATE_STALE_MSGS) return null;
+  const freshness = reading.freshness === "stale" ? "aging" : reading.freshness;
   const age = ageMs == null ? null : agoOf(ageMs);
 
   const parts: string[] = [];
