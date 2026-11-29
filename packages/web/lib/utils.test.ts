@@ -261,3 +261,39 @@ describe("buildProjectPathOptions with a disk listing", () => {
     expect(build("~/src/", { currentPath: "/Users/ashot/src/notes" }).some((o) => o.path.endsWith("/notes"))).toBe(false);
   });
 });
+
+describe("buildProjectPathOptions with folders found by name", () => {
+  const base = "/Users/ashot/.claude";
+  const listing = { home: HOME, path: base, exists: true, dirs: [] };
+  const lens = { name: "TransformerLens", path: "/Users/ashot/code/TransformerLens", repo: true };
+  const build = (query: string, found: { query: string; dirs: (typeof lens)[] } | null) =>
+    buildProjectPathOptions({ query, recentPaths: [], home: HOME, base, listing, found });
+
+  test("a bare name reaches a folder elsewhere under home, and create is not offered", () => {
+    expect(build("TransformerLens", { query: "TransformerLens", dirs: [lens] })).toEqual([
+      { path: lens.path, disk: true, repo: true, found: true },
+    ]);
+  });
+
+  test("while the search for this text is in flight, no create row, and the previous answer narrows", () => {
+    expect(build("Transformer", { query: "", dirs: [] })).toEqual([]);
+    expect(build("TransformerL", { query: "Transformer", dirs: [lens] })).toEqual([
+      { path: lens.path, disk: true, repo: true, found: true },
+    ]);
+    expect(build("Transformerx", { query: "Transformer", dirs: [lens] })).toEqual([]);
+  });
+
+  test("when nothing is found anywhere, create comes back", () => {
+    expect(build("weekend-hack", { query: "weekend-hack", dirs: [] })).toEqual([
+      { path: "/Users/ashot/.claude/weekend-hack", custom: true, create: true },
+    ]);
+  });
+
+  test("with no search running (another machine), create is offered as before", () => {
+    expect(build("weekend-hack", null)).toEqual([{ path: "/Users/ashot/.claude/weekend-hack", custom: true, create: true }]);
+  });
+
+  test("an explicit path ignores the name search", () => {
+    expect(build("~/code/TransformerLens", { query: "~/code/TransformerLens", dirs: [lens] }).some((o) => o.found)).toBe(false);
+  });
+});
