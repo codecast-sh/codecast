@@ -79,3 +79,19 @@ export function isHomeDirectoryPath(p: string | null | undefined): boolean {
   if (segs.length === 1) return segs[0] === "root";
   return segs.length === 2 && (segs[0] === "Users" || segs[0] === "home");
 }
+
+// Claude Code's own settings folder in a home (~/.claude), or a folder inside it.
+export function isClaudeConfigPath(p: string | null | undefined): boolean {
+  const segs = (p ?? "").split("/").filter(Boolean);
+  const at = segs.indexOf(".claude");
+  return at > 0 && isHomeDirectoryPath("/" + segs.slice(0, at).join("/"));
+}
+
+// A folder a session ran in that is no project, so it never seeds a new
+// session's folder: the home itself, or ~/.claude. A session started there asks
+// Claude where the work is, and Claude searches the whole home to answer. A git
+// checkout is always a project, so someone who keeps ~/.claude under git keeps it.
+export function isNonProjectFolder(path: string | null | undefined, gitRoot?: string | null): boolean {
+  if (gitRoot) return false;
+  return isHomeDirectoryPath(path) || isClaudeConfigPath(path);
+}
