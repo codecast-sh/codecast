@@ -2,11 +2,11 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
 
 // A push that carries a room this client tombstoned (a left room, a refused
-// read) lifts the tombstone and lands the row (liftExcludesForIncoming). The
-// lift rebuilt the collection by spreading the DRAFT, which copied a draft
-// proxy for every other row into a frozen object finalize could not clean, so
-// every sibling row reached committed state as a proxy revoked at commit:
-// "Cannot perform 'get' on a proxy that has been revoked" on the next read.
+// read) lifts the tombstone and lands the row (the incomingLiftsExcludes sync
+// option). The lift once rebuilt the collection by spreading the DRAFT, which
+// copied a draft proxy for every other row into a frozen object finalize could
+// not clean, so every sibling row reached committed state as a proxy revoked at
+// commit: "Cannot perform 'get' on a proxy that has been revoked" on the next read.
 
 const serverId = (seed: string) => seed.padEnd(32, "0").slice(0, 32);
 const ME = serverId("userme");
