@@ -6,7 +6,7 @@ import { mutation, query } from "./functions";
 import type { QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { RESOURCE_STALE_MS, evaluateOffloadRequirements } from "@codecast/shared/contracts";
-import { heldReason, movabilityFacts, performCreateBatch, planMigration } from "./sessionMigrations";
+import { heldReason, movabilityFacts, performCreateBatch, planMigration, templateHostOf } from "./sessionMigrations";
 import { latestRehearsal } from "./moveRehearsals";
 import { invalidBringPaths, rehearsalPending } from "@codecast/shared/contracts/moveRehearsal";
 
@@ -147,7 +147,7 @@ async function offloadChecks(ctx: QueryCtx, userId: Id<"users">, args: CheckArgs
       targetOnline: !!target && now - target.last_seen <= RESOURCE_STALE_MS,
       targetWakeable: !!target?.cloud_host, readiness: target?.host_readiness,
       targetSample: fresh(targetReport) ? targetReport?.snapshot.sample : undefined, now });
-    const plan = planMigration({ conversations: [{ ...conv, held: heldReason(conv, facts) }], devices, targetDeviceId: selection.destination_id, now });
+    const plan = planMigration({ conversations: [{ ...conv, held: heldReason(conv, facts), template_host: await templateHostOf(ctx, conv) }], devices, targetDeviceId: selection.destination_id, now });
     blockers.push(...policy.blockers, ...plan.skipped.map(s => s.reason));
     // The source machine's rehearsal, when one is recent: what would stop the
     // transfer is a blocker, what the session would miss there is confirmed.
