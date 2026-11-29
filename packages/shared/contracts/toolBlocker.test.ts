@@ -27,10 +27,10 @@ describe("nextToolBlocker", () => {
 });
 
 describe("openToolBlocker", () => {
-  test("open until a person next sends the session something", () => {
-    expect(openToolBlocker({ tool_blocker: { tool: "browser", at: 100 }, last_person_turn_at: 50 })).toBe("browser");
+  test("open until the next turn opens, whoever opens it", () => {
+    expect(openToolBlocker({ tool_blocker: { tool: "browser", at: 100 }, last_turn_at: 50 })).toBe("browser");
     expect(openToolBlocker({ tool_blocker: { tool: "browser", at: 100 } })).toBe("browser");
-    expect(openToolBlocker({ tool_blocker: { tool: "browser", at: 100 }, last_person_turn_at: 150 })).toBeNull();
+    expect(openToolBlocker({ tool_blocker: { tool: "browser", at: 100 }, last_turn_at: 150 })).toBeNull();
   });
 
   test("no blocker, or a tool this build does not know, is not open", () => {

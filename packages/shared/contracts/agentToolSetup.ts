@@ -143,17 +143,26 @@ export function nextToolBlocker(rows: ReadonlyArray<BlockerRow>, current: ToolBl
   return found;
 }
 
-/** The setup a session still waits on: its blocker, until a person next sends it something. */
-export function openToolBlocker(row: { tool_blocker?: { tool: string; at: number } | null; last_person_turn_at?: number | null }): AgentSetupTool | null {
+/**
+ * The setup a session still waits on: its blocker, until the next turn opens,
+ * whoever opens it (conversations.last_turn_at: a person, the Continue press,
+ * a lead's message, a trigger or a wake). A retry that works inside the same
+ * turn leaves it set, but that turn then ends on the agent's own word, and only
+ * a turn that ends in Needs You is ever grouped.
+ */
+export function openToolBlocker(row: { tool_blocker?: { tool: string; at: number } | null; last_turn_at?: number | null }): AgentSetupTool | null {
   const b = row.tool_blocker;
   if (!b || !isAgentSetupTool(b.tool)) return null;
-  return b.at > (row.last_person_turn_at ?? 0) ? b.tool : null;
+  return b.at > (row.last_turn_at ?? 0) ? b.tool : null;
 }
+
+/** A row that can carry the stamp (the inbox row type takes it from here). */
+export type ToolBlockerRow = { tool_blocker?: { tool: string; at: number } | null };
 
 /** Several Needs You sessions open on the same setup of the same machine: one card, one fix. */
 export type SharedBlockerGroup<T> = { key: string; tool: AgentSetupTool; deviceId: string | null; since: number; sessions: T[] };
 
-type GroupableRow = { _id: string; tool_blocker?: { tool: string; at: number } | null; owner_device_id?: string | null };
+type GroupableRow = ToolBlockerRow & { _id: string; owner_device_id?: string | null };
 
 /**
  * Files the sessions waiting on the same machine's setup (an open
@@ -185,6 +194,6 @@ export const SHARED_BLOCKER_TITLE: Record<AgentSetupTool, string> = {
 };
 
 /** The blocker's part of the inbox wake signature: written on a failed command and cleared by a person's send, never on heartbeats. */
-export function toolBlockerSig(row: { _id: string; tool_blocker?: { tool: string; at: number } | null }): string {
+export function toolBlockerSig(row: ToolBlockerRow): string {
   return row.tool_blocker ? `${row.tool_blocker.tool}:${row.tool_blocker.at}` : "";
 }

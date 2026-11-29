@@ -1,8 +1,9 @@
 // One Needs You card for several sessions stuck on the same machine's setup
 // (contracts groupSharedBlockers), the phone's twin of web's
 // components/inbox/SharedBlockerCard. The fix itself happens on that machine
-// (Chrome, System Settings), so the phone lists the sessions waiting on it and,
-// once the person has fixed it there, tells every one of them to carry on.
+// (Chrome, System Settings), so the phone lists the sessions waiting on it, asks
+// the machine where setup stands (the check web's card runs), and only once it
+// reads ready offers to tell every one of them to carry on.
 import { useState } from 'react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
@@ -11,10 +12,13 @@ import { themedStyles } from '@/constants/Theme';
 import { AGENT_SETUP_CONTINUE_MESSAGE, SHARED_BLOCKER_TITLE, type SharedBlockerGroup } from '@codecast/shared/contracts';
 import { useInboxStore, type InboxSession } from '@codecast/web/store/inboxStore';
 import { sessionTitleText } from '@codecast/web/lib/sessionCard';
+import { useAgentToolSetup } from '@codecast/web/lib/useAgentToolSetup';
 
 const clock = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 export function SharedBlockerCard({ group, onOpen }: { group: SharedBlockerGroup<InboxSession>; onOpen: (conversationId: string) => void }) {
+  const setup = useAgentToolSetup({ conversationId: group.sessions[0]._id }, group.tool, true);
+  const ready = !!setup.status?.ready;
   const [continued, setContinued] = useState(false);
   const n = group.sessions.length;
   const continueAll = () => {
@@ -25,7 +29,7 @@ export function SharedBlockerCard({ group, onOpen }: { group: SharedBlockerGroup
   };
   return (
     <View style={styles.card} accessibilityLabel={`${SHARED_BLOCKER_TITLE[group.tool]}, ${n} sessions waiting`}>
-      <Text style={styles.title}>{SHARED_BLOCKER_TITLE[group.tool]}</Text>
+      <Text style={styles.title}>{ready ? "Ready to continue" : SHARED_BLOCKER_TITLE[group.tool]}</Text>
       <Text style={styles.meta}>{n} sessions waiting · since {clock(group.since)}</Text>
       <View style={styles.list}>
         {group.sessions.map((sess) => (
@@ -34,9 +38,16 @@ export function SharedBlockerCard({ group, onOpen }: { group: SharedBlockerGroup
           </TouchableOpacity>
         ))}
       </View>
-      <TouchableOpacity onPress={continueAll} disabled={continued} style={[styles.button, continued && styles.buttonDone]} accessibilityRole="button">
-        <Text style={styles.buttonText}>{continued ? `Told ${n} sessions to continue` : `Fixed: tell all ${n} to continue`}</Text>
-      </TouchableOpacity>
+      {ready ? (
+        <TouchableOpacity onPress={continueAll} disabled={continued} style={[styles.button, continued && styles.buttonDone]} accessibilityRole="button">
+          <Text style={styles.buttonText}>{continued ? `Told ${n} sessions to continue` : `Fixed: tell all ${n} to continue`}</Text>
+        </TouchableOpacity>
+      ) : (
+        <TouchableOpacity onPress={() => void setup.check()} disabled={setup.checking} style={[styles.button, styles.buttonWait]} accessibilityRole="button">
+          <Text style={styles.buttonWaitText}>{setup.checking ? 'Checking the machine…' : 'Not fixed yet · check again'}</Text>
+        </TouchableOpacity>
+      )}
+      {setup.error ? <Text style={styles.error}>{setup.error}</Text> : null}
     </View>
   );
 }
@@ -62,5 +73,8 @@ const styles = themedStyles((Theme) =>
     button: { marginTop: 8, minHeight: 44, borderRadius: 8, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: Theme.green },
     buttonDone: { opacity: 0.5 },
     buttonText: { fontSize: 14, fontWeight: '500', color: Theme.green },
+    buttonWait: { borderColor: Theme.border },
+    buttonWaitText: { fontSize: 14, color: Theme.textMuted },
+    error: { fontSize: 12.5, color: Theme.red, marginTop: 6 },
   }),
 );

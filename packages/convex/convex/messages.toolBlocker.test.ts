@@ -1,8 +1,8 @@
 // A `cast browser`/`cast computer` command that needs a person's setup prints
 // a marker line; ingest stamps it on the conversation (tool_blocker), and the
 // inbox files every Needs You session open on the same machine's setup under
-// one card. The stamp stays open until a person next sends the session
-// something (four sessions, one Chrome extension, 2026-11-28).
+// one card. The stamp stays open until the session's next turn opens, from
+// a person or a machine (four sessions, one Chrome extension, 2026-11-28).
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
@@ -42,6 +42,27 @@ describe("ingest stamps the setup a session hit", () => {
     expect(openToolBlocker((await row())!)).toBe("browser");
 
     await as.mutation(api.messages.addMessage, { conversation_id: conversation, role: "user", content: AGENT_SETUP_CONTINUE_MESSAGE.browser, timestamp: 3_000 });
+    expect(openToolBlocker((await row())!)).toBeNull();
+  });
+
+  test("the agent's own later tool calls leave it open; a lead's message closes it", async () => {
+    const { as, conversation, row } = await setup();
+    await as.mutation(api.messages.addMessage, { conversation_id: conversation, role: "user", content: "check the page", timestamp: 1_000 });
+    await as.mutation(api.messages.addMessage, {
+      conversation_id: conversation, role: "user", timestamp: 2_000,
+      tool_results: [{ tool_use_id: "t1", content: FAILED, is_error: true }],
+    } as any);
+    // Its `cast state --status blocked` comes back as an ordinary tool result.
+    await as.mutation(api.messages.addMessage, {
+      conversation_id: conversation, role: "user", timestamp: 2_500,
+      tool_results: [{ tool_use_id: "t2", content: "ok pinned the state" }],
+    } as any);
+    expect(openToolBlocker((await row())!)).toBe("browser");
+
+    await as.mutation(api.messages.addMessage, {
+      conversation_id: conversation, role: "user", timestamp: 4_000,
+      content: '<session-message from="jx7lead1">The extension is back; carry on.</session-message>',
+    });
     expect(openToolBlocker((await row())!)).toBeNull();
   });
 

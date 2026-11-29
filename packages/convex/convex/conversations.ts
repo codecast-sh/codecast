@@ -8596,7 +8596,7 @@ export async function stampInboxViewerFields(
 }
 
 /** A conversation's open tool blocker as the inbox row carries it, else null. */
-function toolBlockerRowField(conv: { tool_blocker?: { tool: string; at: number }; last_person_turn_at?: number }): { tool: string; at: number } | null {
+function toolBlockerRowField(conv: { tool_blocker?: { tool: string; at: number }; last_turn_at?: number }): { tool: string; at: number } | null {
   return openToolBlocker(conv) ? conv.tool_blocker! : null;
 }
 
@@ -8931,7 +8931,7 @@ async function enrichInboxSessionRow(
     pending_api_error_at: conv.pending_api_error_at ?? null,
     hosted_stop: conv.hosted_stop ?? null,
     // The setup this session still waits on (contracts openToolBlocker): sent
-    // only while open, so a person's next send clears it on every client.
+    // only while open, so the next turn, whoever opens it, clears it everywhere.
     tool_blocker: toolBlockerRowField(conv),
     // Size and last model call: what restarting it would cost (restart bar).
     ...wakeFieldsOf(conv),
@@ -9189,7 +9189,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     pending_api_error_at: child.pending_api_error_at ?? null,
     hosted_stop: child.hosted_stop ?? null,
     // The setup this session still waits on (contracts openToolBlocker): sent
-    // only while open, so a person's next send clears it on every client.
+    // only while open, so the next turn, whoever opens it, clears it everywhere.
     tool_blocker: toolBlockerRowField(child),
     // Size and last model call: what restarting it would cost (restart bar).
     ...wakeFieldsOf(child),
