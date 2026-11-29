@@ -31,8 +31,18 @@ import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
 import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
-import { buildSections, pageControls, rankDraggable, visibleCount, type Sections } from "../../lib/prioritySections";
+import { buildSections, pageControls, rankDraggable, sectionItems, visibleCount, workspaceLabel, type SectionItem, type Sections } from "../../lib/prioritySections";
 import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
+import { activeUnder, foldSummaries, helpingOn, countsByPerson, visibleItems, type StateCountKind } from "../../lib/priorityGlance";
+import { milestoneFocusKey, rowFocusKey } from "../../lib/priorityNav";
+import { lookup } from "../../lib/liveEntities";
+import type { StartTask } from "../../lib/priorities";
+import { usePriorityFolds } from "../../hooks/usePriorityFolds";
+import { useTabActive } from "../../hooks/usePagePresence";
+import { useRouter } from "next/navigation";
+import { usePriorityFocus } from "./usePriorityFocus";
+import { HelpingOnStrip } from "./HelpingOn";
+import { CollapseAllButton } from "./FoldToggle";
 import { FilterSummary, HiddenByFilters, HiddenByFiltersText, PrioritiesToolbar } from "./PrioritiesToolbar";
 import { PrioritySections, type BlockOf } from "./PrioritySections";
 import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
@@ -247,6 +257,36 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const narrowed = hasFilters(filters) || pageWorkspaces.some((w) => off.includes(w));
   const controls = useMemo(() => pageControls(rows, { ...opts, workspaceCounts: narrowed ? counts.workspaces : undefined }), [rows, opts, narrowed, counts.workspaces]);
   const sections = useMemo(() => buildSections(rows, { ...opts, groupBy: view.groupBy, filters, sort, kindsOf: sectionKinds }), [rows, opts, view.groupBy, filters, sort, sectionKinds]);
+  const items = useMemo(() => sectionItems(sections, { headings: controls.showSectionHeadings, people: controls.showGroupBy }), [sections, controls.showSectionHeadings, controls.showGroupBy]);
+  const folds = usePriorityFolds(view.collapsed, useCallback((collapsed: string[]) => setView({ collapsed }), [setView]), items);
+  const shown = useMemo(() => visibleItems(items, folds.folded), [items, folds.folded]);
+  // The "Done and set aside" folds open, by their item key: their rows are focus stops.
+  const [openPast, setOpenPast] = useState<ReadonlySet<string>>(NO_KEYS);
+  const togglePast = useCallback((key: string) => setOpenPast((o) => { const n = new Set(o); if (!n.delete(key)) n.add(key); return n; }), []);
+  const byId = useMemo(() => new Map(models.map((m) => [m.row.short_id, m])), [models]);
+  // A folded heading's one line (lib/priorityGlance foldSummary), over every item, the ones it folds away included.
+  const summaries = useMemo(() => foldSummaries(items, folds.folded, { workspaceName: (k) => workspaceLabel(k, workspaceNames) }), [items, folds.folded, workspaceNames]);
+  const personCounts = useMemo(() => countsByPerson(items, byId), [items, byId]);
+  const activeCounts = useMemo(() => activeUnder(items), [items]);
+  const pickCount = useCallback((uid: string, kind: StateCountKind) => filtering.set({ people: [uid], milestones: [kind] }), [filtering]);
+  // Helping on reads the hidden workspaces the sections apply, and no other filter.
+  const helping = useMemo(() => helpingOn(rows, effectiveHidden(rows, hidden), live), [rows, hidden, live]);
+  const root = useRef<HTMLDivElement>(null);
+  const router = useRouter();
+  const { focused } = usePriorityFocus({
+    items,
+    folded: folds.folded,
+    compact: view.compact,
+    models: byId,
+    openPast,
+    active: useTabActive(),
+    root,
+    onUnfold: folds.toggle,
+    // The milestone line toggles itself open.
+    onExpandMilestone: (key) => root.current?.querySelector<HTMLElement>(`[data-kb-focus="${key.replace(/["\\]/g, "\\$&")}"]`)?.click(),
+    task: storeTask,
+    navigate: router.push,
+  });
   const countLabel = narrowed ? `${counts.listed} of ${counts.total}` : null;
   const hiddenNow = useMemo(() => (narrowed ? hiddenByFilters(rows, filters, hidden, kindsOf) : null), [narrowed, rows, filters, hidden, kindsOf]);
   const clearAll = () => filtering.set(CLEAR_ALL_FILTERS);
@@ -275,7 +315,6 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
     return { idle: part(false, false, null), dragging: part(true, false, null), accepts: part(false, true, null), before: part(false, true, "before"), after: part(false, true, "after") };
   }, [writes]);
 
-  const byId = new Map(models.map((m) => [m.row.short_id, m]));
   const dragOf = (r: PriorityRow): RankDrag | undefined => {
     if (layout !== "wide" || !rankDraggable(sections.groupBy, r, { sort, filters })) return undefined;
     if (!drag) return parts.idle;
@@ -298,14 +337,26 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
         drag={dragOf(r)}
         compact={view.compact}
         face={o?.face}
+        focus={focusOf(r.short_id, focused)}
         dim={filters.milestones.length ? filters.milestones : undefined}
       />
     );
   };
   return (
     <PriorityFiltersProvider value={filtering}>
-      <div data-priorities data-layout={layout} data-group-by={sections.groupBy} data-compact={view.compact || undefined} className="[container-type:inline-size]">
-        <PrioritiesToolbar controls={controls} view={view} groupBy={sections.groupBy} onChange={setView} filtering={filtering} off={off} counts={counts} people={people} layout={layout} />
+      <div ref={root} data-priorities data-layout={layout} data-group-by={sections.groupBy} data-compact={view.compact || undefined} className="[container-type:inline-size]">
+        <PrioritiesToolbar
+          controls={controls}
+          view={view}
+          groupBy={sections.groupBy}
+          onChange={setView}
+          filtering={filtering}
+          off={off}
+          counts={counts}
+          people={people}
+          layout={layout}
+          trailing={items.some((i) => i.kind === "heading") ? <CollapseAllButton allFolded={folds.allFolded} onToggle={folds.toggleAll} layout={layout} /> : undefined}
+        />
         {narrowed && (
           <FilterSummary
             listed={counts.listed}
@@ -316,6 +367,8 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
             onClear={clearAll}
           />
         )}
+        {/* Above the sections, whatever the filters leave of them: it reads only the hidden workspaces. */}
+        <HelpingOnStrip items={helping} layout={layout} />
         {controls.showChips && controls.workspaces.every((w) => hidden.includes(w.key)) ? (
           <EmptyState icon={EyeOff} title="Every workspace is hidden" action={{ label: "Show all", onClick: () => filtering.set({ hidden: [] }) }}>
             {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} more={false} /></p>}
@@ -328,7 +381,21 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
           <>
             {/* One day card for every row's strip. */}
             <DayCardHost>
-              <PrioritySections sections={sections} block={block} layout={layout} headings={controls.showSectionHeadings} people={controls.showGroupBy} />
+              <PrioritySections
+                items={shown}
+                face={sections.groupBy === "workspace"}
+                block={block}
+                layout={layout}
+                folded={folds.folded}
+                onFold={folds.toggle}
+                summaries={summaries}
+                counts={personCounts}
+                activeCounts={activeCounts}
+                onPickCount={pickCount}
+                openPast={openPast}
+                onTogglePast={togglePast}
+                focused={focused}
+              />
             </DayCardHost>
             {hiddenNow && hiddenNow.count > 0 && <HiddenByFilters count={hiddenNow.count} needsYou={hiddenNow.needsYou} onShow={clearAll} />}
           </>
@@ -346,3 +413,13 @@ function drawsAny(sections: Sections): boolean {
   return sections.sections.some((s) => s.people.some((p) => p.active.length || p.past.length));
 }
 
+const NO_KEYS: ReadonlySet<string> = new Set();
+
+/** A task from the store, for the Start brief `s` opens (read when the key is pressed, as StartMark reads it). */
+const storeTask = (id: string): StartTask | undefined => lookup(useInboxStore.getState().tasks, id) as StartTask | undefined;
+
+/** The focus key a row holds (its own, or one of its milestones'), else undefined: only the rows a focus move touches re-render. */
+function focusOf(shortId: string, focused: string | null): string | undefined {
+  if (!focused) return undefined;
+  return focused === rowFocusKey(shortId) || focused.startsWith(milestoneFocusKey(shortId, "")) ? focused : undefined;
+}

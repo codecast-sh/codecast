@@ -19,7 +19,9 @@ import { usePriorityWrites } from "../../hooks/usePriorities";
 import { DayStrip, MilestoneStateMark } from "./parts";
 import { Connected } from "./Connected";
 import { LooksDone, MilestoneMenu, MilestoneTitleInput, PriorityMenu } from "./controls";
+import { KB_FOCUS } from "./glance";
 import { OwnerFace } from "./PrioritySections";
+import { milestoneFocusKey, rowFocusKey } from "../../lib/priorityNav";
 
 /**
  * A desktop drag of the owner's rank (PrioritiesView): this row's part in it.
@@ -55,7 +57,7 @@ const LABEL = "text-mark font-semibold uppercase tracking-wide tabular-nums text
  * (PrioritiesView keeps each row's model, the days, the lookups and the drag
  * parts), so a render of the page re-renders only the rows that changed.
  */
-export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, todayIndex, peak, typingPending, drag, compact, face, dim }: {
+export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, todayIndex, peak, typingPending, drag, compact, face, dim, focus }: {
   model: PriorityModel;
   layout: ListLayout;
   days: readonly string[];
@@ -72,8 +74,11 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
   face?: boolean;
   /** A milestone-state filter is on: milestones in none of these states are dimmed, still listed. */
   dim?: readonly MilestoneFacet[];
+  /** The keyboard focus's key when this row holds it: the row's own (`row:<id>`) or one of its milestones' (`ms:<id>/<step>`). */
+  focus?: string;
 }) {
   const { row } = model;
+  const headFocus = focus === rowFocusKey(row.short_id) ? focus : undefined;
   const wide = layout === "wide";
   const past = row.status !== "active";
   // The row's own correction, when no milestone line carries it.
@@ -109,7 +114,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       {drag?.over && <span aria-hidden data-drop-at={drag.over} className={cn("pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded-full bg-sol-blue", drag.over === "before" ? "top-0" : "bottom-0")} />}
       {/* A full row's 12px top (4 of the row's own, 8 here); its 8px bottom is the row's 4 and the wrap's 4. */}
       <div aria-hidden data-row-spacer hidden={compact || undefined} className="h-2" />
-      <div data-priority-head className={cn("grid items-center gap-x-2", face
+      <div data-priority-head data-kb-focus={headFocus} className={cn("grid items-center gap-x-2", headFocus && KB_FOCUS, face
         ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)_auto]")
         : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)_auto]"))}>
         <Rank row={row} drag={drag} />
@@ -133,7 +138,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       </div>
       {drawn && (
         <div data-milestones-wrap hidden={compact || undefined} className={wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1"}>
-          <Milestones model={model} layout={layout} dim={dim} />
+          <Milestones model={model} layout={layout} dim={dim} kbFocus={headFocus ? undefined : focus} />
         </div>
       )}
     </li>
@@ -282,12 +287,14 @@ type Section = { kind: string; label: string; count: string; open: boolean; togg
  * Memoized: a block that re-renders for its head alone (its rank becoming a
  * drag handle or not) leaves its milestones be.
  */
-export const Milestones = memo(function Milestones({ model, layout, expand, focus, dim }: {
+export const Milestones = memo(function Milestones({ model, layout, expand, focus, dim, kbFocus }: {
   model: PriorityModel;
   layout: ListLayout;
   expand?: boolean;
   focus?: string | null;
   dim?: readonly MilestoneFacet[];
+  /** The keyboard focus's key when it is on one of these milestones (`ms:<id>/<step>`). */
+  kbFocus?: string;
 }) {
   // A milestone that reads Needs you, whatever its tier and whether done, sits with the open ones, never folded.
   // DONE n counts its fold; POLISH x/y counts every polish milestone; a head with an empty fold is hidden (lib/priorityList).
@@ -297,7 +304,7 @@ export const Milestones = memo(function Milestones({ model, layout, expand, focu
   const [doneOpen, setDoneOpen] = useState(() => done.some((m) => m.key === focus));
   const [polishOpen, setPolishOpen] = useState(() => polish.some((m) => m.key === focus));
   if (expand) return <ul data-milestone-list>{milestonesByState(model.milestones).map((m) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen page />)}</ul>;
-  const line = (m: MilestoneModel) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen={m.key === focus} dimmed={!!dim && !(dim as readonly string[]).includes(m.state.kind)} />;
+  const line = (m: MilestoneModel) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen={m.key === focus} dimmed={!!dim && !(dim as readonly string[]).includes(m.state.kind)} kbFocus={kbFocus === milestoneFocusKey(model.row.short_id, m.key) ? kbFocus : undefined} />;
   const sections: Section[] = [];
   if (done.length) sections.push({ kind: "done", label: "Done", count: `${done.length}`, open: doneOpen, toggle: () => setDoneOpen((o) => !o), rows: done });
   const polishFolded = polish.filter((m) => !unfolded(m));
@@ -322,7 +329,7 @@ export const Milestones = memo(function Milestones({ model, layout, expand, focu
   );
 });
 
-function MilestoneRow({ model, m, layout, defaultOpen = false, page = false, dimmed = false }: {
+function MilestoneRow({ model, m, layout, defaultOpen = false, page = false, dimmed = false, kbFocus }: {
   model: PriorityModel;
   m: MilestoneModel;
   layout: ListLayout;
@@ -331,6 +338,8 @@ function MilestoneRow({ model, m, layout, defaultOpen = false, page = false, dim
   dimmed?: boolean;
   /** On the priority's own page: room above it, a polish one says so beside its title, and its sessions are not folded. */
   page?: boolean;
+  /** The keyboard focus is on this line: its key. */
+  kbFocus?: string;
 }) {
   const { row } = model;
   const { step } = m;
@@ -347,6 +356,7 @@ function MilestoneRow({ model, m, layout, defaultOpen = false, page = false, dim
         role="button"
         tabIndex={0}
         aria-expanded={open}
+        data-kb-focus={kbFocus}
         onClick={toggle}
         // A button's keys: Enter and Space toggle it, Space without scrolling the page.
         onKeyDown={(e) => {
@@ -358,6 +368,7 @@ function MilestoneRow({ model, m, layout, defaultOpen = false, page = false, dim
           "group/line -mx-1.5 flex cursor-pointer items-center gap-2 rounded-control px-1.5 hover:bg-sol-bg-alt/60",
           wide ? "min-h-8 [@media(pointer:coarse)]:min-h-11" : "min-h-11 py-0.5",
           open && "bg-sol-bg-alt/60",
+          kbFocus && KB_FOCUS,
         )}
       >
         <MilestoneStateMark row={row} m={m} />

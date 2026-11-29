@@ -7,7 +7,13 @@
 // each carrying its state as a session mark (needs you and New session are
 // the two that act, on a teammate's as on the viewer's own), then DONE n and
 // POLISH x/y. A milestone opens in place to everything it is connected to.
-// Each group ends in "Done and set aside n", folded. The toolbar's search,
+// Each group ends in "Done and set aside n", folded. A tap on a heading
+// folds it to one line (its count and what it folds away), and the toolbar's
+// last icon folds or opens them all (web lib/priorityGlance; the folds are
+// priorities_view.collapsed, so they follow to web). A person heading counts
+// their milestones by state, each count a press that narrows the list to
+// that person and state. Above the list, Helping on lists the sessions the
+// viewer started on teammates' priorities. The toolbar's search,
 // Filter and Sort narrow and order it (web lib/priorityFilters, the pref
 // usePriorityFilters reads): while anything narrows it, a line at the top
 // says how many of how many show and why, the foot says what is hidden (and
@@ -33,14 +39,20 @@ import { LIST_DAYS, buildModels, lastDays, localDayKey, type PriorityModel } fro
 import { nextPassLabel, pastBadge } from '@codecast/web/lib/priorities';
 import { buildSections, pageControls, sectionItems, visibleCount, type SectionItem } from '@codecast/web/lib/prioritySections';
 import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, narrowedBy, pageRows, peopleOf, type MilestoneFacet } from '@codecast/web/lib/priorityFilters';
+import { activeUnder, countsByPerson, foldSummaries, helpingOn, visibleItems, type StateCountKind } from '@codecast/web/lib/priorityGlance';
+import { workspaceLabel } from '@codecast/web/lib/prioritySections';
+import { usePriorityFolds } from '@codecast/web/hooks/usePriorityFolds';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { PriorityFiltersProvider, usePriorityFiltersState, usePriorityList, usePrioritiesView } from '@/hooks/usePriorityList';
 import { CLEAR_ALL_FILTERS, hiddenByFiltersText } from '@/lib/prioritiesList';
 import { SessionStatusMark } from '@/components/marks';
 import { ObjectMissing, objectStyles } from '@/components/objects/ObjectParts';
 import { DayStrip, Milestones, More, PendingMark, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
-import { OwnerFace, PrioritiesToolbar, WorkspaceMark } from '@/components/priorities/PrioritiesToolbar';
+import { OwnerFace, PrioritiesToolbar } from '@/components/priorities/PrioritiesToolbar';
 import { Legend } from '@/components/priorities/Legend';
+import { PriorityHeading } from '@/components/priorities/PriorityHeading';
+import { HelpingOn } from '@/components/priorities/HelpingOn';
+import { CollapseAllButton } from '@/components/priorities/FoldToggle';
 import { showActionSheet } from '@/lib/popups';
 
 const api = _api as any;
@@ -128,11 +140,20 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
   const controls = useMemo(() => pageControls(rows, { ...opts, workspaceCounts: narrowed ? counts.workspaces : undefined }), [rows, opts, narrowed, counts.workspaces]);
   const sections = useMemo(() => buildSections(rows, { ...opts, groupBy: view.groupBy, filters, sort, kindsOf: sectionKinds }), [rows, opts, view.groupBy, filters, sort, sectionKinds]);
   const items = useMemo(() => sectionItems(sections, { headings: controls.showSectionHeadings, people: controls.showGroupBy }), [sections, controls]);
+  const folds = usePriorityFolds(view.collapsed, useCallback((collapsed: string[]) => setView({ collapsed }), [setView]), items);
+  const shown = useMemo(() => visibleItems(items, folds.folded), [items, folds.folded]);
+  // A folded heading's one line, over every item, the ones it folds away included.
+  const summaries = useMemo(() => foldSummaries(items, folds.folded, { workspaceName: (k) => workspaceLabel(k, workspaceNames) }), [items, folds.folded, workspaceNames]);
+  const activeCounts = useMemo(() => activeUnder(items), [items]);
+  const pickCount = useCallback((uid: string, kind: StateCountKind) => filtering.set({ people: [uid], milestones: [kind] }), [filtering]);
+  // Helping on reads the hidden workspaces the sections apply, and no other filter.
+  const helping = useMemo(() => helpingOn(rows, effectiveHidden(rows, hidden), live), [rows, hidden, live]);
   const hiddenNow = useMemo(() => (narrowed ? hiddenByFilters(rows, filters, hidden, kindsOf) : null), [narrowed, rows, filters, hidden, kindsOf]);
   const listed = useMemo(() => visibleCount(rows, hidden), [rows, hidden]);
   const clearAll = useCallback(() => filtering.set(CLEAR_ALL_FILTERS), [filtering]);
   const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(new Set());
   const byId = useMemo(() => new Map(models.map((m) => [m.row.short_id, m])), [models]);
+  const personCounts = useMemo(() => countsByPerson(items, byId), [items, byId]);
   // The owner's active priorities per workspace, in order: where a move, a merge or a session can go.
   const ownOf = useCallback<OwnOf>((row) => effectivePriorityOrder(rows.filter((r) => r.mine && r.workspace === row.workspace && r.status === 'active')), [rows]);
   const dim = filters.milestones.length ? filters.milestones : undefined;
@@ -149,7 +170,21 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
   const foldFace = sections.groupBy === 'workspace';
   const item = (i: SectionItem, index: number) => {
     if (i.kind === 'row') return block(i.row, !!i.face);
-    if (i.kind === 'heading') return <ListHeading key={`h:${i.key}`} item={i} first={index === 0} />;
+    if (i.kind === 'heading') {
+      return (
+        <PriorityHeading
+          key={`h:${i.key}`}
+          item={i}
+          first={index === 0}
+          folded={folds.folded.has(i.key)}
+          onToggle={folds.toggle}
+          count={i.count ?? activeCounts.get(i.key)}
+          summary={summaries.get(i.key)}
+          person={personCounts.get(i.key)}
+          onPickCount={pickCount}
+        />
+      );
+    }
     const open = openFolds.has(i.key);
     return (
       <Fragment key={`f:${i.key}`}>
@@ -165,7 +200,17 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
     <PriorityFiltersProvider value={filtering}>
       <PrioritiesHeader count={narrowed ? `${counts.listed} of ${counts.total}` : listed} />
       <ScrollView style={objectStyles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" testID="priorities-screen">
-        <PrioritiesToolbar controls={controls} view={view} groupBy={sections.groupBy} onChange={setView} filtering={filtering} off={off} counts={counts} people={people} />
+        <PrioritiesToolbar
+          controls={controls}
+          view={view}
+          groupBy={sections.groupBy}
+          onChange={setView}
+          filtering={filtering}
+          off={off}
+          counts={counts}
+          people={people}
+          trailing={items.some((i) => i.kind === 'heading') ? <CollapseAllButton allFolded={folds.allFolded} onToggle={folds.toggleAll} /> : undefined}
+        />
         {narrowed && (
           <FilterSummary
             listed={counts.listed}
@@ -174,13 +219,15 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
             onClear={clearAll}
           />
         )}
+        {/* Above the sections, whatever the filters leave of them: it reads only the hidden workspaces. */}
+        <HelpingOn items={helping} />
         {allHidden ? (
           <EmptyList icon="eye-off" title="Every workspace is hidden" action="Show all" onAction={() => filtering.set({ hidden: [] })} testID="priorities-all-hidden">{hiddenLine}</EmptyList>
         ) : !items.some((i) => i.kind !== 'heading') ? (
           <EmptyList icon="search" title="No priorities match" action="Clear filters" onAction={clearAll} testID="priorities-no-match">{hiddenLine}</EmptyList>
         ) : (
           <>
-            {items.map(item)}
+            {shown.map(item)}
             {hiddenNow && hiddenNow.count > 0 && (
               <RNView style={styles.foot} testID="priorities-hidden-foot">
                 <HiddenByFiltersLine count={hiddenNow.count} needsYou={hiddenNow.needsYou} />
@@ -240,19 +287,6 @@ function EmptyList({ icon, title, action, onAction, testID, children }: { icon: 
       <TouchableOpacity onPress={onAction} style={styles.control} accessibilityRole="button" testID={`${testID}-action`}>
         <RNText style={styles.controlText}>{action}</RNText>
       </TouchableOpacity>
-    </RNView>
-  );
-}
-
-/** A heading: its mark centred in the rank column, its name at the titles' edge; a top one is a section's own. */
-function ListHeading({ item, first }: { item: Extract<SectionItem, { kind: 'heading' }>; first: boolean }) {
-  const top = item.level === 'section';
-  const mark = item.mark == null ? null : 'workspace' in item.mark ? <WorkspaceMark workspace={item.mark.workspace} /> : <OwnerFace row={item.mark.face} size={16} />;
-  return (
-    <RNView style={[styles.heading, top ? styles.topHeading : styles.groupHeading, top && !first && styles.sectionGap]} testID={`priorities-heading-${item.key}`}>
-      <RNView style={styles.headingMark}>{mark}</RNView>
-      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1} style={[top ? styles.topName : styles.label, styles.headingName]}>{top ? item.name : item.name.toUpperCase()}</RNText>
-      {item.count != null && <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.label, { fontWeight: '400' }]}>{item.count}</RNText>}
     </RNView>
   );
 }
@@ -332,15 +366,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   controlText: { fontSize: 14, fontWeight: '500', color: Theme.accent },
   dim: { fontSize: 12, color: Theme.textDim },
   label: { fontSize: 11, fontWeight: '600', color: Theme.textDim, letterSpacing: 0.5, fontVariant: ['tabular-nums'] },
-
-  // A heading's mark sits in the rank column, its name at the titles' edge (rank 18 + gap 8).
-  heading: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  topHeading: { minHeight: 36, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Theme.border },
-  groupHeading: { minHeight: 30, paddingTop: 8 },
-  sectionGap: { marginTop: 20 },
-  headingMark: { width: 18, alignItems: 'center' },
-  headingName: { flexShrink: 1 },
-  topName: { fontSize: 14, fontWeight: '600', color: Theme.text },
 
   block: { paddingTop: 6, paddingBottom: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Theme.borderLight },
   head: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44 },
