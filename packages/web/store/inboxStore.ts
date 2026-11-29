@@ -7180,8 +7180,10 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // instead of re-snapshotting), and `backfilledAt` records when the full
   // reconcile crawl last completed (so it runs once, then incrementally — not a
   // 4,529-row sweep on every launch). See useSyncTasks / reconcileCrawl.
-  syncMeta: Record<string, { cursor?: number; backfilledAt?: number; resumeCursor?: string | null; resumeAt?: number; resumeSince?: number }>;
-  recordSyncMeta: (key: string, patch: { cursor?: number; backfilledAt?: number; resumeCursor?: string | null; resumeAt?: number; resumeSince?: number }) => void;
+  // `failedSince`: a polled feed's reads have failed since this time and its
+  // rows are the last good read (usePollPriorities); the next good read clears it.
+  syncMeta: Record<string, { cursor?: number; backfilledAt?: number; resumeCursor?: string | null; resumeAt?: number; resumeSince?: number; failedSince?: number }>;
+  recordSyncMeta: (key: string, patch: { cursor?: number; backfilledAt?: number; resumeCursor?: string | null; resumeAt?: number; resumeSince?: number; failedSince?: number | null }) => void;
   // -- Team activity-feed cache (IDB-persisted, keyed by team+dir) --
   feedConversations: Record<string, any[]>;
   feedHasMore: Record<string, boolean>;
@@ -13566,7 +13568,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // IDB write, no server dispatch — this is purely local bookkeeping. `cursor`
   // only ever moves FORWARD (max) so a late/out-of-order delta can't rewind it
   // and cause already-synced rows to be re-fetched; `backfilledAt` is set wholesale.
-  recordSyncMeta: sync(function (this: Draft, key: string, patch: { cursor?: number; backfilledAt?: number; resumeCursor?: string | null; resumeAt?: number; resumeSince?: number }) {
+  recordSyncMeta: sync(function (this: Draft, key: string, patch: { cursor?: number; backfilledAt?: number; resumeCursor?: string | null; resumeAt?: number; resumeSince?: number; failedSince?: number | null }) {
     const prev = this.syncMeta[key] ?? {};
     const next = { ...prev };
     if (typeof patch.cursor === "number" && (prev.cursor === undefined ? patch.cursor >= 0 : patch.cursor > prev.cursor)) next.cursor = patch.cursor;
@@ -13579,6 +13581,11 @@ const inboxStoreConfig = (set: any, get: any) => ({
       next.resumeAt = patch.resumeCursor == null ? undefined : patch.resumeAt;
       // The bound of the query that cursor belongs to (a bounded crawl).
       next.resumeSince = patch.resumeCursor == null ? undefined : patch.resumeSince;
+    }
+    // A failing feed keeps its first failure (stale since then); null clears it.
+    if ("failedSince" in patch) {
+      if (patch.failedSince == null) delete next.failedSince;
+      else if (next.failedSince === undefined) next.failedSince = patch.failedSince;
     }
     this.syncMeta[key] = next;
   }),

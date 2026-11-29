@@ -15,9 +15,15 @@
 // syncTable path (applyCollectionFeed), so neither snapshot drops the other's
 // rows. While a live feeder is mounted the poll skips: the subscription
 // already keeps the store current.
+//
+// A failed poll keeps serving the cached rows and marks them stale in the
+// store (syncMeta[PRIORITIES_POLL_META].failedSince), which persists and
+// replicates to follower windows, so the inbox can say its ranks are old; the
+// next good read, polled or live, clears the mark.
 import { useConvex } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { listRows } from "../lib/priorities";
+import { useInboxStore } from "../store/inboxStore";
 import { applyCollectionFeed, useSyncCollection } from "./useSyncCollection";
 import { useServerAuthSettled } from "./useServerAuthSettled";
 import { useWatchEffect } from "./useWatchEffect";
@@ -31,6 +37,20 @@ export const POLL_MS = 60_000;
 /** A focus reads again only when the last read is at least this old, so switching windows back and forth costs one read. */
 export const FOCUS_GAP_MS = 15_000;
 
+/** The syncMeta key of the priorities feed's health: `failedSince` while reads fail. */
+export const PRIORITIES_POLL_META = "priorities:poll";
+
+function markPrioritiesRead(ok: boolean) {
+  const store = useInboxStore.getState();
+  if (ok && store.syncMeta[PRIORITIES_POLL_META]?.failedSince === undefined) return;
+  store.recordSyncMeta(PRIORITIES_POLL_META, { failedSince: ok ? null : Date.now() });
+}
+
+/** When the priorities' reads began failing, so their ranks are a stale snapshot; null while they are fresh. */
+export function usePrioritiesStaleSince(): number | null {
+  return useInboxStore((s) => s.syncMeta[PRIORITIES_POLL_META]?.failedSince ?? null);
+}
+
 /** Live feeders mounted in this window: while any is, the poll has nothing to add. */
 let liveFeeders = 0;
 
@@ -41,7 +61,10 @@ export function useSyncPriorities(on = true) {
     liveFeeders++;
     return () => { liveFeeders--; };
   }, [on]);
-  return useSyncCollection("priorities", api.priorities.list, on ? EVERY_WORKSPACE : "skip", { select: listRows });
+  const result = useSyncCollection("priorities", api.priorities.list, on ? EVERY_WORKSPACE : "skip", { select: listRows });
+  const fresh = on && result.ready && !result.error && !result.refused;
+  useWatchEffect(() => { if (fresh) markPrioritiesRead(true); }, [fresh]);
+  return result;
 }
 
 /** Calls `poll` when the window regains focus or becomes visible; returns the unsubscribe. */
@@ -75,9 +98,13 @@ export function usePollPriorities(on: boolean, focus: FocusSource = windowFocus)
       try {
         const data = await convex.query(api.priorities.list, EVERY_WORKSPACE);
         // A live feeder that mounted while the poll was in flight already painted newer rows.
-        if (!stopped && liveFeeders === 0) applyCollectionFeed("priorities", data, listRows);
+        if (!stopped && liveFeeders === 0) {
+          applyCollectionFeed("priorities", data, listRows);
+          markPrioritiesRead(true);
+        }
       } catch (e) {
         console.warn("[feeder:priorities] poll failed; serving the cached rows", e);
+        if (!stopped) markPrioritiesRead(false);
       } finally {
         running = false;
       }

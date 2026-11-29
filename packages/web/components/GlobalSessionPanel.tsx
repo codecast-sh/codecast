@@ -107,6 +107,7 @@ import { CompactPlanRow, PlanAskButton, PlanGroupFacts, PlanGroupMark, PlanTierH
 import { PLAN_TIERS, planTierFolded, planTierKey, planTierOf } from "../store/inboxStore";
 import { prioritiesAnywhere, priorityOrderSig, priorityPlaceReader, rankLabelOf, sortByPriority } from "../store/priorityOrder";
 import { useAnyWorkspaceFeature, useWorkspaceFeature } from "../lib/teamFeatures";
+import { usePrioritiesStaleSince } from "../hooks/usePriorityFeeds";
 import { INBOX_SECTION_DECLARED_STATUS } from "../lib/sessionStatus";
 import type { PlanItem } from "../store/inboxStore";
 import { windowOrgTree } from "../store/orgSlice";
@@ -2473,6 +2474,8 @@ function SessionListPanelImpl({
   const prioritiesOn = useWorkspaceFeature("priorities");
   // Top 3 / 5 / 10 rank across every workspace the viewer holds (store/priorityChips), so they show while any has Priorities on.
   const topNOn = useAnyWorkspaceFeature("priorities");
+  // The priorities poll has failed since this time: the Priorities sort and Top N rank from the last good read.
+  const prioritiesStaleSince = usePrioritiesStaleSince();
   const workspacePlans = useWorkspaceCollection<PlanItem>("plans", planLensSig);
   const planView = useMemo(() => {
     if (viewMode !== "plan") return null;
@@ -3282,6 +3285,16 @@ function SessionListPanelImpl({
             subagents, old sessions, the bars under cards, favorites). The
             menu's dot says something is set away from its default. */}
         <div data-sv-head-tools className="flex items-center flex-shrink-0 ml-auto gap-1.5">
+          {topNOn && prioritiesStaleSince != null && (
+            <span
+              data-priorities-stale
+              role="status"
+              data-tip={`Priority ranks could not refresh since ${new Date(prioritiesStaleSince).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}; sorting and Top N use the last good ranks`}
+              className="shrink-0 rounded bg-sol-yellow/15 px-1 text-meta font-semibold text-sol-yellow modern:rounded-control modern:bg-sol-yellow/10 modern:px-1.5 modern:font-medium"
+            >
+              Ranks stale
+            </span>
+          )}
           {/* Permanent trigger for the blocked-fleet actions: visible whenever
               ANY session is parked on a limit/login banner, no matter how the
               banner itself was snoozed. Panel chrome, so it never scrolls away.
