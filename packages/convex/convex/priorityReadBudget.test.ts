@@ -230,6 +230,10 @@ test("sessions shared with a team cost the list no reads per linked session to t
   console.log(`priority list, team-shared sessions: ${calls} db calls, ${docs} documents for ${list.priorities.length} rows`);
   expect(calls).toBeLessThan(DOCS_CAP);
   expect(docs).toBeLessThan(DOCS_CAP);
+  // Bea is on every team, so each teammate's session shared with its team is hers too (isSessionOwner's answer).
+  const linked = list.priorities.flatMap((r: any) => (r.links ?? []).flatMap((l: any) => l.sessions));
+  expect(linked.filter((s: any) => !s.started_by_viewer).length).toBeGreaterThan(0);
+  expect(linked.every((s: any) => s.mine)).toBe(true);
 });
 
 test("a viewer who co-owns many sessions costs the list no read per linked session (eg-5753)", async () => {

@@ -9,8 +9,6 @@ import { rankSourceOf } from "@codecast/shared/contracts/priorities";
 import { FEATURE, TEAMMATE_SESSIONS, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { activeGroup, positionOf, positionsOf } from "./lib/priorityGroup";
 import { passTiming } from "./priorityPassSweep";
-import { isSessionOwner } from "./sessionOwners";
-import { mayBeTeamOwned } from "./lib/viewerTriage";
 import { rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
 import { isSettleVerdictCurrent } from "@codecast/shared/contracts";
 import { attributePlans, isClosedSession, isWorkflowSession, orderSessions, type PlanFacts } from "@codecast/shared/contracts/priorityDerive";
@@ -259,17 +257,32 @@ function linkReads(ctx: Ctx, r: Reader): LinkReads {
     };
   };
   const listed = byConv((c) => r.listed(c));
-  // The sessions the viewer co-owns, in one read when they are few, so a teammate's sessions cost no read each; past VIEWER_OWNED_READ, one read per session.
+  // The sessions the viewer co-owns, in one read when they are few, so a teammate's sessions cost no read each.
   let owned: Promise<Set<string> | null> | undefined;
   const ownedIds = () => (owned ??= ctx.db.query("session_owners").withIndex("by_user", (q: any) => q.eq("user_id", r.viewer)).take(VIEWER_OWNED_READ + 1)
     .then((rows: Doc<"session_owners">[]) => (rows.length > VIEWER_OWNED_READ ? null : new Set(rows.map((o) => String(o.conversation_id))))));
+  let bot: Promise<boolean> | undefined;
+  const viewerIsBot = () => (bot ??= ctx.db.get(r.viewer).then((u: any) => !!u?.is_bot));
+  const ofHeldTeam = (teamId: unknown) => r.held.has(`team:${String(teamId)}`);
+  // The same answer as isSessionOwner, from reads made once per list (eg-5753): asked per linked session, it cost
+  // about five reads each for a team's session and one each past VIEWER_OWNED_READ, past Convex's read cap.
   const mine = byConv(async (c) => {
     const viewer = String(r.viewer);
     if (String(c.user_id) === viewer || String(c.owner_user_id ?? "") === viewer) return true;
     const ids = await ownedIds();
     if (ids?.has(String(c._id))) return true;
-    // A team's share is a row of the team's (sessionOwnerRow): only a session a team may own needs that read.
-    return (!ids || mayBeTeamOwned(c)) && isSessionOwner(ctx, c._id, r.viewer, c);
+    // A team's session (team_owner_team_id names its oldest owning team) is the viewer's through membership,
+    // which r.held holds; only a second owning team the viewer is outside of needs the session's team rows.
+    if (c.team_owner_team_id && !(await viewerIsBot())) {
+      if (ofHeldTeam(c.team_owner_team_id)) return true;
+      const teams = await ctx.db.query("session_team_owners").withIndex("by_conversation", (q: any) => q.eq("conversation_id", c._id)).collect();
+      if (teams.some((t: Doc<"session_team_owners">) => ofHeldTeam(t.team_id))) return true;
+    }
+    if (ids) return false;
+    // Past VIEWER_OWNED_READ, a session's own row decides. owner_user_id caches its first person owner
+    // (syncPrimaryOwnerCache, after every owner write), so a session without one has no owner row to read.
+    if (!c.owner_user_id) return false;
+    return !!(await ctx.db.query("session_owners").withIndex("by_conversation_user", (q: any) => q.eq("conversation_id", c._id).eq("user_id", r.viewer)).first());
   });
   const convs = memo(async (ref): Promise<Doc<"conversations"> | null> => {
     const id = ctx.db.normalizeId("conversations", ref);
