@@ -102,10 +102,11 @@ import {
 } from "./deviceAccount.js";
 import { readInputIdleMs } from "./inputIdle.js";
 import { folderFetchGate } from "./folderFetchGate.js";
+import { startHostWorkTicks } from "./hostWorkTicks.js";
 import { execGitIn, getGitLocation, repoCheckoutRoot } from "./gitLocation.js";
 import { copyAgentAuthToRemoteAsync, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, currentBranch, listScalewayHosts, readPushableCredentialAsync, remoteHome, shq, type RemoteHost } from "./remote/session-move.js";
 import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, keptLoginNote, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush, primeGhToken } from "./remote/agentAuth.js";
-import { dialRemoteHost, dialsWithoutWaking, hostForDevice, noteDialError, reachableRemoteHost, reachableRemoteHosts, readHosts, sshReachable, toRemoteHost, type CloudHost } from "./browser/cloudHost.js";
+import { reachableCredentialHosts, dialRemoteHost, dialsWithoutWaking, hostForDevice, noteDialError, reachableRemoteHost, readHosts, sshReachable, toRemoteHost, type CloudHost } from "./browser/cloudHost.js";
 import {
   AGENT_BRIDGE_REFUSED_EXIT, AGENT_BRIDGE_TICK_MS, HOST_AGENT_SOCK, agentBridgeArgs, hostAgentSocket, hostAgentSocketEnv,
   bridgeAddressStale, shouldRunBridge,
@@ -4356,8 +4357,9 @@ async function wakeCloudDevice(deviceId: string, label?: string): Promise<void> 
   }
 }
 
+/** Where this laptop's credentials are pushed: every reachable host but a CI machine (reachableCredentialHosts). */
 async function reachableTransferHosts(): Promise<RemoteHost[]> {
-  return reachableRemoteHosts(listScalewayHosts());
+  return reachableCredentialHosts(listScalewayHosts());
 }
 
 async function pushCredentialToRemoteHosts(
@@ -32599,20 +32601,8 @@ async function main(): Promise<void> {
   setInterval(() => { void resumeOrphanedWorkflowRuns().catch((err) => logError("resumeOrphanedWorkflowRuns failed", err as Error)); }, WORKFLOW_RESUME_TICK_MS);
   // Shared and line checkouts follow their upstream, with or without a session (runLevelSweep).
   setInterval(() => { void runLevelSweep(); }, LEVEL_SWEEP_INTERVAL_MS);
-  // Moments (learning-loop.md LL7): a machine that published a product's
-  // extractors claims what is due and runs them in the product's checkout.
-  setInterval(() => {
-    void import("./momentsHost.js")
-      .then(({ daemonMomentsTick }) => daemonMomentsTick({ siteUrl: getSiteUrl(), token: getAuthToken(), deviceId: deviceId(), log }))
-      .catch((err) => logError("moments tick failed", err as Error));
-  }, 60_000);
-  // Agent reviews (agentReviewsHost.ts): a machine a person set to run reviews
-  // claims queued ones into its free slots and runs each in the dry-run harness.
-  setInterval(() => {
-    void import("./agentReviewsHost.js")
-      .then(({ daemonReviewsTick }) => daemonReviewsTick({ siteUrl: getSiteUrl(), token: getAuthToken(), deviceId: deviceId(), log }))
-      .catch((err) => logError("reviews tick failed", err as Error));
-  }, 30_000);
+  // Host work ticks (hostWorkTicks.ts): moments, the CI pool and agent reviews, each a no-op where unset.
+  startHostWorkTicks({ siteUrl: getSiteUrl, token: getAuthToken, deviceId, log, logError });
 
   const watcher = new SessionWatcher();
   const fileSyncs = new Map<string, InvalidateSync>();
@@ -33419,8 +33409,8 @@ async function main(): Promise<void> {
       return pin ? pin.cc_account ?? undefined : saved;
     },
     mayResume: async (convId, sessionId, userInitiated) => !backendSwitchHeld(convId, sessionId) && resumeAllowed(sessionId, convId, userInitiated ? { userInitiated: true } : undefined),
-    transcriptExists: (sessionId, cwd, agent) => agent === "grok"
-      ? findSessionFile(sessionId, { staleOk: true })?.agentType === "grok"
+    resumeCwd: async (convId, sessionId, cwd) => { const placed = await resolveResumeCwdOrRefuse({ recordedCwd: cwd, conversationId: convId }); return placed ? { cwd: placed } : { refused: await refuseResumeNoLocalCheckout(sessionId, convId, cwd) }; },
+    transcriptExists: (sessionId, cwd, agent) => agent === "grok" ? findSessionFile(sessionId, { staleOk: true })?.agentType === "grok"
       : !!claudeTranscriptFor(sessionId) || fs.existsSync(path.join(os.homedir(), ".claude", "projects", claudeProjectDirName(cwd), `${sessionId}.jsonl`)),
     // Grok records no delivery uuid, so a resend after a host death is decided by the host's own message-id dedupe alone.
     transcriptHas: async (sessionId, uuid) => {
