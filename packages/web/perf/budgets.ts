@@ -14,7 +14,7 @@
 import { deepStrictEqual } from "node:assert/strict";
 import type { Report, Workload } from "./harness";
 
-const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type"];
+const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus"];
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
@@ -344,8 +344,11 @@ await test("priorities-push", "a priorities.list push that renames one priority 
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "domMutations", "convexSubscribes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
       storeWrites: 1, keys: ["priorities"], convexSubscribes: 0,
-      // The title's text node and its link's title attribute.
-      domMutations: 3,
+      // The title's text node and its link's title attribute; pri-41 is a
+      // teammate's and among the strip's first five, so its title also
+      // changes in its helping-on line's text, title and aria-label
+      // (pl-1156; was 3).
+      domMutations: 6,
       // Once, for the store write; only pri-41's block has anything new (was
       // the page twice, the feeder's query state lived in it, and 224 rows:
       // withLiveRanks made the viewer's re-ranked rows new objects on each call).
@@ -416,6 +419,24 @@ await test("priorities-type", "typing a search writes nothing to the store and r
       // Each key renders the list twice (the box's text, then the deferred
       // filter); no row that stays renders or mounts.
       rendered: { PrioritiesView: 20, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+    });
+  }
+});
+
+// The keyboard focus (pl-1156): virtual, a data-kb-focus attribute on the
+// focused row's head or milestone line, passed only to the row that holds it.
+await test("priorities-focus", "j twice re-renders only the two priorities the focus left and reached", async () => {
+  await setup("priorities-focus");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "convexSubscribes", "domMutations"]), keys: r.detail.storeKeys, rendered: renders(r, [...ROWS, "HelpingOnStrip"]), mounted: mounts(r, ROWS) }).toEqual({
+      // Each move takes data-kb-focus and its outline class off one element and puts them on another.
+      storeWrites: 0, keys: [], convexSubscribes: 0, domMutations: 8,
+      // The page once per key. The first priority once (the focus leaves its
+      // last milestone), the second twice (its head, then its first
+      // milestone); the lines of the two Milestones lists the focus touched
+      // (2 + 3). No other row, and not the helping-on strip.
+      rendered: { PrioritiesView: 2, PriorityBlock: 3, MilestoneRow: 5, DayStrip: 0, HelpingOnStrip: 0 },
       mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
     });
   }

@@ -7,7 +7,7 @@ import type { useInboxStore } from "../store/inboxStore";
 import type { Report } from "./harness";
 import { freezeCoarseClocks, frozenTicks } from "./clocks";
 
-export const PRIORITIES_WORKLOADS = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type"] as const;
+export const PRIORITIES_WORKLOADS = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus"] as const;
 export type PrioritiesWorkload = (typeof PRIORITIES_WORKLOADS)[number];
 type Bench = { run: () => Promise<Report>; reset: () => Promise<void> };
 
@@ -149,6 +149,8 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
   server.confirmAuth = true;
   h.skipShadowScan();
   const { default: PrioritiesPage } = await import("../components/priorities/PrioritiesPage");
+  // The page's keys answer through the shortcut provider the app mounts above it.
+  const { ShortcutProvider } = await import("../shortcuts");
   const { lastDays, LIST_DAYS } = await import("../lib/priorityList");
   const realNow = Date.now();
   const world = priorityWorld(realNow, h);
@@ -173,7 +175,7 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
   const drawn = () => host.querySelectorAll("li[data-priority]").length;
   const expected = world.rows.filter((r) => r.status === "active").length;
   const show = async () => {
-    await h.render(<PrioritiesPage />);
+    await h.render(mode === "priorities-focus" ? <ShortcutProvider><PrioritiesPage /></ShortcutProvider> : <PrioritiesPage />);
     await until(() => drawn() === expected && !!host.querySelector(`[data-section="${PRI_SPACES[0]}"]`), "every active priority to draw");
     await settle();
   };
@@ -245,7 +247,8 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
       return {
         run: () => measure(async () => {
           n++;
-          const title = `Renamed by the server ${n}`;
+          // The old title kept as its start, so the helping-on strip (rank, then title) keeps its order.
+          const title = `${target.title}, renamed by the server ${n}`;
           await act(async () => { pushAnswer("priorities:list", list(world.rows.map((r) => (r === target ? { ...r, title } : r)))); });
           await until(() => host.querySelector(`li[data-priority="${target.short_id}"] [data-priority-title]`)?.textContent === title, "the new title");
           await settle();
@@ -296,6 +299,20 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
           await until(() => drawn() === expected, "every priority back");
           await settle(SEARCH_ADDRESS_MS + 100);
         },
+      };
+    }
+    case "priorities-focus": {
+      // j twice from the first priority's last stop: onto the second priority, then its first milestone; reset walks back.
+      const focusKey = () => host.querySelector("[data-kb-focus]")?.getAttribute("data-kb-focus") ?? null;
+      const key = async (k: string) => { await act(async () => { w.document.body.dispatchEvent(new w.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); }); };
+      let rowsSeen = 0;
+      while (rowsSeen < 2) { await key("j"); if (focusKey()?.startsWith("row:")) rowsSeen++; }
+      await key("k");
+      await settle();
+      const start = focusKey();
+      return {
+        run: () => measure(async () => { await key("j"); await key("j"); await until(() => !!focusKey()?.startsWith("ms:") && focusKey() !== start, "the second priority's milestone"); await settle(); }),
+        reset: async () => { await key("k"); await key("k"); await until(() => focusKey() === start, "the first priority's last stop"); await settle(); },
       };
     }
     case "priorities-push-unseen": {
