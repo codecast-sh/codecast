@@ -32,8 +32,7 @@ import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
 import { buildSections, pageControls, rankDraggable, visibleCount, type Sections } from "../../lib/prioritySections";
-import { facetCounts, hasFilters, hiddenByFilters, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
-import type { MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
+import { facetCounts, hasFilters, hiddenByFilters, kindsOfModels, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
 import { FilterSummary, HiddenByFilters, HiddenByFiltersText, PrioritiesToolbar } from "./PrioritiesToolbar";
 import { PrioritySections, type BlockOf } from "./PrioritySections";
 import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
@@ -239,10 +238,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const models = useRowModels(all, history, live, days);
   const peak = useMemo(() => Math.max(1, ...models.flatMap((m) => m.counts)), [models]);
   // Each row's open milestones by live state (the inbox's verdict laid over the server's): the milestone facet and Needs you first.
-  const kindsOf = useMemo<KindsOf>(() => {
-    const byId = new Map(models.map((m) => [m.row.short_id, openKinds(m)]));
-    return (r) => byId.get(r.short_id) ?? NO_KINDS;
-  }, [models]);
+  const kindsOf = useMemo<KindsOf>(() => kindsOfModels(models), [models]);
   // Sections read the kinds only when a milestone filter or Needs you first asks, so a live mark moving re-lays nothing else.
   const sectionKinds = filters.milestones.length || sort === "needs_you" ? kindsOf : undefined;
   const counts = useMemo(() => facetCounts(rows, filters, hidden, kindsOf), [rows, filters, hidden, kindsOf]);
@@ -348,11 +344,3 @@ function drawsAny(sections: Sections): boolean {
   return sections.sections.some((s) => s.people.some((p) => p.active.length || p.past.length));
 }
 
-const NO_KINDS: ReadonlyMap<MilestoneStateKind, number> = new Map();
-
-/** A priority's open milestones (not done; dropped ones have no model) counted by live state. */
-function openKinds(m: PriorityModel): ReadonlyMap<MilestoneStateKind, number> {
-  const out = new Map<MilestoneStateKind, number>();
-  for (const x of m.milestones) if (!x.done) out.set(x.state.kind, (out.get(x.state.kind) ?? 0) + 1);
-  return out.size ? out : NO_KINDS;
-}

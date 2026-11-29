@@ -8,6 +8,7 @@
 // lib/prioritySections lays the filtered rows out and sorts them.
 import type { MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
 import type { PriorityRow } from "./priorities";
+import type { PriorityModel } from "./priorityList";
 
 export type PrioritySort = "rank" | "recent" | "needs_you" | "critical" | "newest";
 export const SORTS: readonly PrioritySort[] = ["rank", "recent", "needs_you", "critical", "newest"];
@@ -147,6 +148,21 @@ export function facetCounts(rows: readonly PriorityRow[], f: PriorityFilters, hi
   return out;
 }
 
+const NO_OPEN_KINDS: ReadonlyMap<MilestoneStateKind, number> = new Map();
+
+/** A priority's open milestones (not done; dropped ones have no model) counted by live state: what a KindsOf hands back. */
+export function openKinds(m: Pick<PriorityModel, "milestones">): ReadonlyMap<MilestoneStateKind, number> {
+  const out = new Map<MilestoneStateKind, number>();
+  for (const x of m.milestones) if (!x.done) out.set(x.state.kind, (out.get(x.state.kind) ?? 0) + 1);
+  return out.size ? out : NO_OPEN_KINDS;
+}
+
+/** Each row's open milestones by live state, read off the models built for the page (a row without one has none). */
+export function kindsOfModels(models: readonly Pick<PriorityModel, "row" | "milestones">[]): KindsOf {
+  const byId = new Map(models.map((m) => [m.row.short_id, openKinds(m)]));
+  return (r) => byId.get(r.short_id) ?? NO_OPEN_KINDS;
+}
+
 /** Someone with a priority on the page, as the Filter menu lists them. */
 export type FilterPerson = { user_id: string; name: string; image: string | null; mine: boolean };
 
@@ -176,6 +192,29 @@ export function hiddenByFilters(rows: readonly PriorityRow[], f: PriorityFilters
     if ((kindsOf(r).get("needs_you") ?? 0) > 0) needsYou++;
   }
   return { count, needsYou };
+}
+
+/** A filter that is on, as a removable pill: its label, and the change that takes it off. */
+export type FilterPill = { key: string; label: string; remove: Partial<PriorityFilters> };
+
+/** Every filter that is on, as pills, in the Filter menu's order (search text and workspaces aside). */
+export function filterPills(f: PriorityFilters, people: readonly FilterPerson[]): FilterPill[] {
+  const out: FilterPill[] = [];
+  for (const uid of f.people) out.push({ key: `person:${uid}`, label: people.find((p) => p.user_id === uid)?.name ?? uid, remove: { people: f.people.filter((x) => x !== uid) } });
+  for (const s of f.statuses) out.push({ key: `status:${s}`, label: STATUS_LABEL[s], remove: { statuses: f.statuses.filter((x) => x !== s) } });
+  for (const m of f.milestones) out.push({ key: `ms:${m}`, label: MILESTONE_LABEL[m], remove: { milestones: f.milestones.filter((x) => x !== m) } });
+  if (f.critical) out.push({ key: "critical", label: "Open critical", remove: { critical: false } });
+  if (f.plan) out.push({ key: "plan", label: "Has a plan", remove: { plan: false } });
+  return out;
+}
+
+/** What narrows the list, in words: each filter by name, the search text, the workspaces turned off (the narrowed line's middle). */
+export function narrowedBy(f: PriorityFilters, people: readonly FilterPerson[], hiddenNames: readonly string[]): string[] {
+  return [
+    ...filterPills(f, people).map((p) => p.label),
+    ...(f.q.trim() ? [`‘${f.q.trim()}’`] : []),
+    ...hiddenNames.map((n) => `${n} hidden`),
+  ];
 }
 
 // ── Sorts ────────────────────────────────────────────────────────────────
