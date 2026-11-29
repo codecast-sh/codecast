@@ -15,6 +15,14 @@ describe("normalizeProjectPath", () => {
     expect(normalizeProjectPath("/")).toBeNull();
   });
 
+  test("drops Claude Code's settings folder, which is never a project without git", () => {
+    expect(normalizeProjectPath("/Users/thesocietylibrary/.claude")).toBeNull();
+    expect(normalizeProjectPath("/home/ubuntu/.claude/skills")).toBeNull();
+    expect(normalizeProjectPath("/Users/a/code/app/.claude")).toBe("/Users/a/code/app/.claude");
+    // A git root keeps it: conversationProjectRoot takes git_root as it stands.
+    expect(conversationProjectRoot({ git_root: "/Users/j/.claude", project_path: "/Users/j/.claude" })).toBe("/Users/j/.claude");
+  });
+
   test("keeps real project roots", () => {
     expect(normalizeProjectPath("/Users/ashot/src/codecast")).toBe("/Users/ashot/src/codecast");
     expect(normalizeProjectPath("/home/ubuntu/repos/api")).toBe("/home/ubuntu/repos/api");

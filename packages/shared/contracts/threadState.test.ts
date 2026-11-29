@@ -13,7 +13,6 @@ import {
   THREAD_STATE_MAX_CHARS,
   THREAD_STATE_AGING_MSGS,
   THREAD_STATE_STALE_MSGS,
-  THREAD_STATE_STALE_MS,
 } from "./threadState";
 
 describe("threadStateProseCut", () => {
@@ -130,13 +129,13 @@ describe("threadStateFreshness", () => {
     expect(r.freshness).toBe("fresh");
   });
 
-  test("age alone can make it stale in a quiet thread", () => {
+  test("age alone only dims it in a quiet thread", () => {
     const r = threadStateFreshness(
-      { thread_state_at: now - THREAD_STATE_STALE_MS, thread_state_msg_count: 10 },
+      { thread_state_at: now - 30 * 24 * 3_600_000, thread_state_msg_count: 10 },
       10,
       now,
     );
-    expect(r.freshness).toBe("stale");
+    expect(r.freshness).toBe("aging");
     expect(r.messagesSince).toBe(0);
   });
 

@@ -12,6 +12,7 @@ import {
   blockersHoldingBack,
   dependencyLoopChecker,
   frontierOrder,
+  isActiveTask,
   isTerminalTaskStatus,
   parentStatusLookup,
   parseBlockerRef,
@@ -228,6 +229,27 @@ export async function orderFrontier<T extends Doc<"tasks">>(ctx: ReadCtx, tasks:
   const position = new Map<string, number>();
   for (const plan of plans) (plan?.task_ids ?? []).forEach((id, i) => position.set(String(id), i));
   return frontierOrder(tasks, { now, planPosition: (t) => position.get(String(t._id)) });
+}
+
+/** The step `cast task ready --plan` would hand this session first: the
+ *  plan's own members (plan.task_ids, so no subtasks) that are active, in the
+ *  plan's workspace, readable by `viewer` and ready for it, in frontier order.
+ *  `skip` leaves out a task the caller already holds. */
+export async function nextPlanStep(
+  ctx: ReadCtx,
+  plan: Doc<"plans">,
+  viewer: Id<"users">,
+  session: Doc<"conversations"> | null,
+  skip?: Id<"tasks">,
+): Promise<Doc<"tasks"> | null> {
+  const rows = await Promise.all((plan.task_ids ?? []).map((id) => ctx.db.get(id)));
+  const steps: Doc<"tasks">[] = [];
+  for (const t of rows) {
+    if (t && t._id !== skip && isActiveTask(t) && isSameWorkspace(t, workspaceForResource(plan)) && (await canAccessTask(ctx, viewer, t))) steps.push(t);
+  }
+  const readiness = { viewer: String(viewer), viewerSession: session ? String(session._id) : null };
+  const { ready } = await readyTasks(ctx, steps, readiness);
+  return (await orderFrontier(ctx, ready, Date.now()))[0] ?? null;
 }
 
 // ---------------------------------------------------------------------------

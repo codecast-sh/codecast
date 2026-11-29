@@ -576,3 +576,76 @@ describe("evidence marks a milestone done at the evidence's own time", () => {
     expect((await stepOf(t, p1, "s1")).done).toBe(false);
   });
 });
+
+describe("a finished critical path finishes its priority at once, without waiting for a pass", () => {
+  // pri-1 with s1 (task ct-1) as its only critical milestone: every other one is polish.
+  const onlyS1Critical = (t: any, p1: Id<"priorities">, fields: Record<string, unknown> = {}) => t.run(async (ctx: any) => {
+    const p = await ctx.db.get(p1);
+    await ctx.db.patch(p1, { steps: p.steps.map((s: any) => (s.key === "s1" ? s : { ...s, tier: "polish" })), ...fields });
+  });
+  const rowOf = (t: any, p: Id<"priorities">) => t.run((ctx: any) => ctx.db.get(p));
+
+  test("its last critical task closing marks it done at the close and takes it out of the ranking; reopening brings it back ranked", async () => {
+    const { t, p1, ct1 } = await world();
+    await onlyS1Critical(t, p1);
+    const closedAt = NOW - 3 * H;
+    await t.run(async (ctx: any) => patchTask(ctx, await ctx.db.get(ct1), { status: "done", closed_at: closedAt, updated_at: NOW }));
+    const done = await rowOf(t, p1);
+    expect(done).toMatchObject({ status: "done", done_at: closedAt });
+    expect(done.ai_rank).toBeUndefined();
+    await t.run(async (ctx: any) => patchTask(ctx, await ctx.db.get(ct1), { status: "in_progress", closed_at: undefined }));
+    const reopened = await rowOf(t, p1);
+    expect(reopened).toMatchObject({ status: "active", ai_rank: 1 });
+    expect(reopened.done_at).toBeUndefined();
+  });
+
+  test("an open polish milestone does not hold it; an open critical one does", async () => {
+    const { t, p1, ct1 } = await world();
+    await t.run(async (ctx: any) => patchTask(ctx, await ctx.db.get(ct1), { status: "done", closed_at: NOW - H }));
+    expect((await rowOf(t, p1)).status).toBe("active");
+  });
+
+  test("the person's own milestone press finishes it, and its echo says so; their undo reopens it", async () => {
+    const { t, p1 } = await world();
+    await onlyS1Critical(t, p1);
+    const echo = await t.mutation((api as any).priorities.cliMilestone, { api_token: TOKEN, short_id: "pri-1", step_key: "s1", done: true });
+    expect(echo).toMatchObject({ status: "done" });
+    expect((await rowOf(t, p1)).status).toBe("done");
+    await t.mutation((api as any).priorities.cliMilestone, { api_token: TOKEN, short_id: "pri-1", step_key: "s1", done: false });
+    expect((await rowOf(t, p1)).status).toBe("active");
+  });
+
+  test("re-tiering the last open critical milestone to polish finishes it", async () => {
+    const { t, p1, ct1 } = await world();
+    await onlyS1Critical(t, p1);
+    await t.run(async (ctx: any) => {
+      const p = await ctx.db.get(p1);
+      await ctx.db.patch(p1, { steps: p.steps.map((s: any) => (s.key === "s3" ? { ...s, tier: "critical" } : s)) });
+    });
+    await t.run(async (ctx: any) => patchTask(ctx, await ctx.db.get(ct1), { status: "done", closed_at: NOW - H }));
+    expect((await rowOf(t, p1)).status).toBe("active");
+    await t.mutation((api as any).priorities.cliSetStepTier, { api_token: TOKEN, short_id: "pri-1", step_key: "s3", tier: "polish" });
+    expect((await rowOf(t, p1)).status).toBe("done");
+  });
+
+  test("a status the person holds, or a set-aside, never moves", async () => {
+    for (const fields of [{ status: "active", status_set_by: "person" }, { status: "set_aside" }]) {
+      const { t, p1, ct1 } = await world();
+      await onlyS1Critical(t, p1, fields);
+      await t.run(async (ctx: any) => patchTask(ctx, await ctx.db.get(ct1), { status: "done", closed_at: NOW - H }));
+      expect((await rowOf(t, p1)).status).toBe(fields.status);
+    }
+  });
+
+  test("a done pin serving its session's last critical milestone finishes the priority", async () => {
+    const { t, p1 } = await world();
+    await t.run(async (ctx: any) => {
+      const p = await ctx.db.get(p1);
+      await ctx.db.patch(p1, { steps: p.steps.map((s: any) => ({ ...s, tier: s.key === "s3" ? "critical" : "polish" })) });
+    });
+    await t.mutation(api.conversations.setThreadState, { api_token: TOKEN, session: "jx7pin1", text: "Shipped", status: "done" });
+    expect((await rowOf(t, p1)).status).toBe("active");
+    await t.mutation(api.conversations.setThreadState, { api_token: TOKEN, session: "jx7pin1", text: "Shipped", status: "done", serves: "pri-1/s3" } as any);
+    expect((await rowOf(t, p1)).status).toBe("done");
+  });
+});
