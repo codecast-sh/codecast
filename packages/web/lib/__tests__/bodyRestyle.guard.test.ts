@@ -19,6 +19,15 @@ import { JSDOM } from "jsdom";
 //   the page, Blink tries every ancestor as the `*`, up to #root.
 // Tailwind's generated sibling rules (space-y, divide, prose) are keyed by a
 // parent class and never reach body's children; they are not in source.
+//
+// The same happens with :first-child. Once Blink has evaluated :first-child at
+// one of body's children (the flag on body never clears either), an element
+// inserted at body's start re-matches every ":first-child X" rule whose X is a
+// bare type or `*` (`> div:first-child span`, Tailwind's
+// `[&>li:first-child>*]:…`) over all of #root: 33-88 ms per rule, ~90 ms in
+// all on /priorities. index.html keeps an empty #body-start ahead of #root, so
+// #root's position never changes and an insert at body's start invalidates
+// nothing.
 
 const WEB = join(import.meta.dir, "..", "..");
 const html = readFileSync(join(WEB, "index.html"), "utf8");
@@ -125,6 +134,16 @@ describe("boot shell", () => {
     // test above's.)
     for (const s of [".cc-verdict-bar ~ * .cc-inline", "* + *", "div ~ :not([hidden])", "h4 + * .x"]) expect({ s, hit: walksToBody(s) }).toEqual({ s, hit: true });
     for (const s of [".cc-verdict-bar ~ * > .decision-sheet-context > .cc-inline", ".space-y-2 > :not([hidden]) ~ :not([hidden])", ".a + .b", "[data-x] ~ [data-y] .z", ".prose :where(h4 + *)"]) expect({ s, hit: walksToBody(s) }).toEqual({ s, hit: false });
+  });
+
+  test("#root is never body's first element: #body-start, empty, comes first", () => {
+    const body = new JSDOM(html).window.document.body;
+    const first = body.firstElementChild!;
+    expect(first.id).toBe("body-start");
+    expect(first.childNodes.length).toBe(0);
+    expect(first.nextElementSibling!.id).toBe("root");
+    // The share SSR and the prerender split index.html at the root tag, so what precedes it reaches both.
+    expect(html.indexOf('<div id="body-start" hidden></div>')).toBeLessThan(html.indexOf('<div id="root">'));
   });
 
   test("the share SSR and the prerender send the loader hidden after markup that drew", () => {
