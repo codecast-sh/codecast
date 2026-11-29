@@ -1,8 +1,8 @@
 // /priorities' controls. Row one: the search box, Filter (a menu of every
 // facet with its faceted count, lib/priorityFilters), Sort, then Group by and
 // Compact on the right. Row two, when the page holds more than one workspace
-// or anything narrows it: a chip per workspace (filled when shown, dashed when
-// turned off; they are the workspace facet), a pill per filter that is on,
+// or anything narrows it: a chip per workspace (filled when shown, dashed with
+// an × when turned off; they are the workspace facet), a pill per filter that is on,
 // and Clear all. Wide lists wrap row two; the phone scrolls chips and pills
 // sideways under an edge fade, Clear all pinned after them, and draws Sort,
 // Group by and Compact as their icons, as a wide list under 760px does; a
@@ -42,7 +42,7 @@ export function WorkspaceMark({ workspace, className }: { workspace: string; cla
 /** A wide list under 760px (Daylight with the session panel open) draws these labels' controls as icons, as the phone does. */
 const FOLD = "[@container(max-width:759px)]:hidden";
 
-export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, counts, people, layout, trailing }: {
+export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, off, counts, people, layout, trailing }: {
   controls: PageControls;
   view: PrioritiesViewPrefs;
   /** The grouping the page draws (lib/prioritySections effectiveGroupBy). */
@@ -50,6 +50,8 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   onChange: ReturnType<typeof usePrioritiesView>[1];
   /** The filters (hooks/usePriorities usePriorityFiltersState): the chips are the workspace facet. */
   filtering: PriorityFiltersState;
+  /** The workspaces the page hides (lib/priorityFilters effectiveHidden): none on a one-workspace page. */
+  off: readonly string[];
   /** Each option's faceted count (lib/priorityFilters facetCounts). */
   counts: FacetCounts;
   /** Everyone with a priority on the page, the viewer first. */
@@ -61,7 +63,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const phone = layout === "phone";
   const { filters, hidden, set } = filtering;
   const toggleHidden = (key: string) => set({ hidden: hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key] });
-  const narrowed = hasFilters({ ...filters, q: filtering.text }) || controls.workspaces.some((w) => hidden.includes(w.key));
+  const narrowed = hasFilters({ ...filters, q: filtering.text }) || controls.workspaces.some((w) => off.includes(w.key));
   const pills = filterPills(filters, people);
   const chips = controls.showChips && controls.workspaces.map((w) => <WorkspaceChip key={w.key} name={w.name} workspace={w.key} on={!hidden.includes(w.key)} onToggle={() => toggleHidden(w.key)} />);
   const pillEls = pills.map((p) => <FilterPillButton key={p.key} pill={p} onRemove={() => set(p.remove)} />);
@@ -119,7 +121,7 @@ function WorkspaceChip({ workspace, name, on, onToggle }: { workspace: string; n
       aria-pressed={on}
       title={on ? `Hide ${name}` : `Show ${name}`}
       onClick={onToggle}
-      // Turned off, it narrows the page, so it reads as off without colour: a dashed edge, no fill, an eye struck out and its name struck through.
+      // Turned off, it narrows the page, so it reads as off without colour: a dashed edge, no fill, an eye struck out, its name struck through and an × (pressing it shows the workspace).
       className={cn(
         "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-meta font-medium transition-colors",
         TOUCH_AREA,
@@ -130,6 +132,7 @@ function WorkspaceChip({ workspace, name, on, onToggle }: { workspace: string; n
     >
       {on ? <WorkspaceMark workspace={workspace} className="size-3.5 shrink-0" /> : <EyeOff aria-hidden className="size-3.5 shrink-0" />}
       {name}
+      {!on && <X data-chip-x aria-hidden className="-mr-1 size-3.5 shrink-0" strokeWidth={2.5} />}
     </button>
   );
 }

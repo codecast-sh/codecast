@@ -160,32 +160,31 @@ describe("sorts", () => {
 });
 
 describe("address", () => {
-  const WS = ["team:union", "team:codecast", `user:${ME}`];
   const p = (s: string) => new URLSearchParams(s);
 
   test("empty is the defaults, and writes nothing", () => {
-    const st = parseFilterParams(p(""), WS);
+    const st = parseFilterParams(p(""));
     expect(st).toEqual({ filters: DEFAULT_FILTERS, sort: "rank", hidden: [] });
-    expect(filterParams(st.filters, st.sort, st.hidden, WS).toString()).toBe("");
+    expect(filterParams(st.filters, st.sort, st.hidden).toString()).toBe("");
     expect(namesFilters(p("x=1"))).toBe(false);
     expect(namesFilters(p("sort=rank"))).toBe(true);
+    expect(namesFilters(p("hide=team:union"))).toBe(true);
   });
 
-  test("round trip", () => {
+  test("round trip: hide carries the workspaces turned off, as the pref does", () => {
     const filters = f({ people: ["u1", "u2"], statuses: ["done", "quiet"], milestones: ["needs_you", "start"], critical: true, plan: true, q: "broker fix" });
-    const out = filterParams(filters, "recent", ["team:union"], WS);
-    expect(out.get("ws")).toBe(`team:codecast,user:${ME}`);
-    expect(parseFilterParams(p(out.toString()), WS)).toEqual({ filters, sort: "recent", hidden: ["team:union"] });
+    const out = filterParams(filters, "recent", ["team:union", "team:gone"]);
+    expect(out.get("hide")).toBe("team:union,team:gone");
+    expect(out.get("ws")).toBeNull();
+    expect(parseFilterParams(p(out.toString()))).toEqual({ filters, sort: "recent", hidden: ["team:union", "team:gone"] });
   });
 
-  test("unknown values dropped; ws present hides every page workspace it leaves out", () => {
-    expect(parseFilterParams(p("status=done,merged,bogus&ms=working,nope&sort=sideways&critical=yes&ws=team:union,team:gone"), WS)).toEqual({
-      filters: f({ statuses: ["done"], milestones: ["working"] }), sort: "rank", hidden: ["team:codecast", `user:${ME}`],
+  test("unknown values dropped; a workspace the address does not name stays shown", () => {
+    expect(parseFilterParams(p("status=done,merged,bogus&ms=working,nope&sort=sideways&critical=yes&hide=team:union,team:union"))).toEqual({
+      filters: f({ statuses: ["done"], milestones: ["working"] }), sort: "rank", hidden: ["team:union"],
     });
-  });
-
-  test("ws is written only when a page workspace is hidden", () => {
-    expect(filterParams(f(), "rank", ["team:gone"], WS).toString()).toBe("");
+    // A positive list is not read: the old `ws` param names nothing.
+    expect(parseFilterParams(p("ws=team:union")).hidden).toEqual([]);
   });
 
   test("the remembered filters never keep q, and read back with defaults", () => {

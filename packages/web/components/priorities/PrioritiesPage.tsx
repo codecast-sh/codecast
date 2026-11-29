@@ -32,7 +32,7 @@ import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
 import { buildSections, pageControls, rankDraggable, visibleCount, type Sections } from "../../lib/prioritySections";
-import { facetCounts, hasFilters, hiddenByFilters, kindsOfModels, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
+import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
 import { FilterSummary, HiddenByFilters, HiddenByFiltersText, PrioritiesToolbar } from "./PrioritiesToolbar";
 import { PrioritySections, type BlockOf } from "./PrioritySections";
 import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
@@ -221,7 +221,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const all = useMemo(() => pageRows(rows), [rows]);
   const pageWorkspaces = useMemo(() => [...new Set(all.map((r) => r.workspace))].sort(), [all]);
   const people = useMemo(() => peopleOf(all), [all]);
-  const filtering = usePriorityFiltersState(pageWorkspaces);
+  const filtering = usePriorityFiltersState();
   const { filters, sort, hidden } = filtering;
   const activeWorkspace = useActiveWorkspaceKey();
   const teams = useInboxStore((s) => s.teams);
@@ -242,7 +242,9 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   // Sections read the kinds only when a milestone filter or Needs you first asks, so a live mark moving re-lays nothing else.
   const sectionKinds = filters.milestones.length || sort === "needs_you" ? kindsOf : undefined;
   const counts = useMemo(() => facetCounts(rows, filters, hidden, kindsOf), [rows, filters, hidden, kindsOf]);
-  const narrowed = hasFilters(filters) || pageWorkspaces.some((w) => hidden.includes(w));
+  // A one-workspace page never hides it (lib/priorityFilters effectiveHidden), so it never reads as narrowed by it.
+  const off = useMemo(() => effectiveHidden(rows, hidden), [rows, hidden]);
+  const narrowed = hasFilters(filters) || pageWorkspaces.some((w) => off.includes(w));
   const controls = useMemo(() => pageControls(rows, { ...opts, workspaceCounts: narrowed ? counts.workspaces : undefined }), [rows, opts, narrowed, counts.workspaces]);
   const sections = useMemo(() => buildSections(rows, { ...opts, groupBy: view.groupBy, filters, sort, kindsOf: sectionKinds }), [rows, opts, view.groupBy, filters, sort, sectionKinds]);
   const countLabel = narrowed ? `${counts.listed} of ${counts.total}` : null;
@@ -303,13 +305,13 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   return (
     <PriorityFiltersProvider value={filtering}>
       <div data-priorities data-layout={layout} data-group-by={sections.groupBy} data-compact={view.compact || undefined} className="[container-type:inline-size]">
-        <PrioritiesToolbar controls={controls} view={view} groupBy={sections.groupBy} onChange={setView} filtering={filtering} counts={counts} people={people} layout={layout} />
+        <PrioritiesToolbar controls={controls} view={view} groupBy={sections.groupBy} onChange={setView} filtering={filtering} off={off} counts={counts} people={people} layout={layout} />
         {narrowed && (
           <FilterSummary
             listed={counts.listed}
             total={counts.total}
             filters={filters}
-            hiddenNames={controls.workspaces.filter((w) => hidden.includes(w.key)).map((w) => w.name)}
+            hiddenNames={controls.workspaces.filter((w) => off.includes(w.key)).map((w) => w.name)}
             people={people}
             onClear={clearAll}
           />
