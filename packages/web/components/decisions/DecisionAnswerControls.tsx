@@ -63,8 +63,10 @@ function GenericAnswerControls({
   // not here: this component unmounts whenever its card folds or its page
   // changes, and a choice must never fold away with it.
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decision._id);
-  const otherOpen = !!draft.otherOpen;
   const [otherText, setOtherText] = useDecisionDraftText(decision._id, "otherText");
+  // Text typed on the session's card keeps no otherOpen of its own: the box
+  // opens on it, so the person lands on what they wrote (until they close it).
+  const otherOpen = draft.otherOpen ?? otherText.trim() !== "";
   const setOtherOpen = useCallback((open: boolean) => patchDraft({ otherOpen: open }), [patchDraft]);
   const otherRef = useRef<HTMLTextAreaElement>(null);
   const view = useMemo(() => answerView(decision, draft), [decision, draft]);

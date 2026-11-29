@@ -31,6 +31,7 @@ import { BranchCodeLink } from "../repo/RepositoryLinks";
 import { LinkedPrChips, PrStatusChip } from "../PrStatusChip";
 import type { LinkedPr } from "../../lib/sessionPullRequests";
 import { SessionShipChip } from "../ship/SessionShipChip";
+import { DecisionDraftMark } from "../decisions/DecisionDraftMark";
 import type { SessionCardViewProps } from "./sessionCardTypes";
 import { ACTIVE_CARD_CLASS } from "./sessionCardTypes";
 import { PriorityRankChip } from "./PriorityRankChip";
@@ -568,6 +569,7 @@ export function SessionCardView({
               OK?
             </span>
           )}
+          {liveness.decisionDraft && <DecisionDraftMark />}
           {liveness.stopped && (
             <span data-sv-stopped className="flex-shrink-0 text-[12px] text-sol-text-dim" title="The assistant stopped before answering. Open it to try again.">
               {NOTICE_ROW_WORD[liveness.stopped]}

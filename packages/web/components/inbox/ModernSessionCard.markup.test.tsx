@@ -25,6 +25,9 @@ const MIN = 60_000;
 
 const UI = { show_model_badge: true, show_agent_icon: true, show_branch_pill: true, personify_sessions: false, show_characters: true, inbox_image_thumbs: false } as Record<string, unknown>;
 
+// The typed answer left on c-decide's pending decision (ct-103538); a case
+// flips it to see the inbox card's mark follow the store draft.
+let decisionDraft: Record<string, unknown> | undefined;
 const readState = mockInboxStore(() => ({
   machineRoster: [
     { device_id: "cloud-linux", is_remote: true, platform: "linux", online: false, last_seen: 1, label: "Cloud Linux" },
@@ -38,7 +41,7 @@ const readState = mockInboxStore(() => ({
     { _id: "u-ann", name: "Ann Lee", email: "ann@x.org", avatar_url: null, presence_state: "active", viewing_conversation_id: "c-viewed" },
   ],
   clientState: { ui: UI },
-  drafts: { "c-draft": { draft_message: "try the retry budget again" } },
+  drafts: { "c-draft": { draft_message: "try the retry budget again" }, ...(decisionDraft ? { "decision:d1": decisionDraft } : {}) },
   pendingMessages: {},
   sessionCommands: {},
   sessionDecisions: { d1: { _id: "d1", conversation_id: "c-decide", status: "pending", blocking: true, in_queue: true } },
@@ -81,9 +84,9 @@ const base: InboxSession = {
 type Props = Record<string, unknown>;
 const noop = () => {};
 
-function render(overrides: Partial<InboxSession> & Record<string, unknown>, props: Props = {}) {
+function render(overrides: Partial<InboxSession> & Record<string, unknown>, props: Props = {}, theme: unknown = MODERN) {
   return renderToStaticMarkup(
-    <ThemeContext.Provider value={MODERN as never}>
+    <ThemeContext.Provider value={theme as never}>
       <MemoryRouter>
         <ConvexProvider client={convex}>
           <IdentityPrefsOverride.Provider value={identityPrefsOf(UI)}>
@@ -337,5 +340,26 @@ describe("the Modern session card", () => {
     expect(html).toContain("text-body");
     expect(html).toContain("text-ui");
     expect(html).toContain("text-meta");
+  });
+});
+
+describe("an unsent typed answer on a session's pending decision (ct-103538)", () => {
+  const CLASSIC = { ...MODERN, visualStyle: "classic" } as const;
+  const marked = (theme: unknown, id = "c-decide") => render({ _id: id }, {}, theme).includes("data-decision-draft");
+
+  test("marks the card in Modern and Classic, and only the session whose decision holds it", () => {
+    decisionDraft = { otherText: "Hold it until the migration lands." };
+    try {
+      expect(marked(MODERN)).toBe(true);
+      expect(marked(CLASSIC)).toBe(true);
+      expect(render({ _id: "c-decide" }, {}, CLASSIC)).toContain("data-sv-meta"); // the Classic view drew it
+      expect(marked(MODERN, "c-plain")).toBe(false);
+    } finally { decisionDraft = undefined; }
+  });
+
+  test("no mark when nothing, or only spaces, is typed", () => {
+    expect(marked(MODERN)).toBe(false);
+    decisionDraft = { otherText: "   ", picked: [1] };
+    try { expect(marked(MODERN)).toBe(false); expect(marked(CLASSIC)).toBe(false); } finally { decisionDraft = undefined; }
   });
 });

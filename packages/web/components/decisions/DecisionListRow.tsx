@@ -1,6 +1,6 @@
 "use client";
 // One decision in the Decisions list: what it asks, then its facts at a
-// glance (escalated, blocking, unread comments, kind, where it came from, its area, the people
+// glance (escalated, blocking, an unsent typed answer, unread comments, kind, where it came from, its area, the people
 // its problem reached, its findings and how bad the worst is, how long it has
 // waited) and its owner, whose
 // face opens the assign step for this row. A fact the row's group already
@@ -13,6 +13,8 @@ import { ShortId } from "../ShortId";
 import { ageShort } from "../../lib/lineFlow";
 import { severityBand } from "../../lib/line/decisionFacts";
 import { DecisionThreadUnread } from "./DecisionThreadUnread";
+import { DecisionDraftMark } from "./DecisionDraftMark";
+import { useHasTypedDecisionDraft } from "../../hooks/useDecisionDraft";
 import { priorityCardAnswerWord, priorityCardAsk } from "../../lib/priorityCardDecision";
 import { decisionKindOf, decisionOwner, decisionSourceOf, isEscalated, ownerKey, DECISION_KIND_LABEL, SESSION_SOURCE, type DecisionAxis } from "../../lib/decisions/decisionRows";
 
@@ -34,6 +36,9 @@ export const DecisionListRow = memo(function DecisionListRow({ d, state, ctx }: 
   const source = decisionSourceOf(d);
   const band = severityBand(d.problem_severity ?? null);
   const open = d.status === "pending";
+  // An answer typed here or on its card and never sent: marked, so the
+  // person comes back to send it.
+  const drafted = useHasTypedDecisionDraft(d._id) && open;
   return (
     <div className="flex-1 min-w-0 flex items-center gap-3" data-decision-row={d.short_id ?? d._id} data-decision-owner={ownerKey(owner)}>
       <span className="w-3.5 flex-shrink-0 flex items-center justify-center">
@@ -44,6 +49,7 @@ export const DecisionListRow = memo(function DecisionListRow({ d, state, ctx }: 
       {d.short_id && !ctx.compact && <ShortId id={d.short_id} className="text-xs text-sol-text-dim w-14 flex-shrink-0 cq-hide-compact" />}
       <span className={`flex-1 text-sm truncate ${open ? "text-sol-text" : "text-sol-text-muted"}`}>{d.priority_card ? priorityCardAsk(d.priority_card) : d.question}</span>
       <span className="flex items-center gap-2 flex-shrink-0 text-meta text-sol-text-dim">
+        {drafted && <DecisionDraftMark />}
         <DecisionThreadUnread decisionId={d._id} />
         {!open && (() => {
           // The answer can be a sentence: capped and truncated, whole in the

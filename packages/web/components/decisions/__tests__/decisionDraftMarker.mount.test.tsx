@@ -66,3 +66,22 @@ test("no draft, or only spaces typed, leaves the row unmarked", async () => {
   expect(await rowWithDraft(undefined)).toBe(false);
   expect(await rowWithDraft({ otherText: "   " })).toBe(false);
 });
+
+test("the mark goes as soon as the draft does, with no remount (answered, or the text deleted)", async () => {
+  useInboxStore.setState((s: any) => ({ drafts: { ...s.drafts, [decisionDraftKey("d-draft")]: { otherText: DRAFT } } }));
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const ctx = { now: 10, grouped: new Set<any>(), areaName: () => "", owner: () => null };
+  await act(() => root.render(<ConvexProvider client={convex}><MemoryRouter><DecisionListRow d={ask()} state={state} ctx={ctx} /></MemoryRouter></ConvexProvider>));
+  expect(container.querySelector("[data-decision-draft]")).not.toBeNull();
+  // answerDecisionDraft drops the draft; another window's answer arrives the same way.
+  await act(() => useInboxStore.setState((s: any) => { const drafts = { ...s.drafts }; delete drafts[decisionDraftKey("d-draft")]; return { drafts }; }));
+  expect(container.querySelector("[data-decision-draft]")).toBeNull();
+  await act(() => useInboxStore.setState((s: any) => ({ drafts: { ...s.drafts, [decisionDraftKey("d-draft")]: { otherText: DRAFT } } })));
+  expect(container.querySelector("[data-decision-draft]")).not.toBeNull();
+  await act(() => useInboxStore.setState((s: any) => ({ drafts: { ...s.drafts, [decisionDraftKey("d-draft")]: { otherText: "" } } })));
+  expect(container.querySelector("[data-decision-draft]")).toBeNull();
+  await act(() => root.unmount());
+  container.remove();
+});

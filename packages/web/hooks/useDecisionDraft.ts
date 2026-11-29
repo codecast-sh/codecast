@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { useWatchEffect } from "./useWatchEffect";
 import { useInboxStore } from "../store/inboxStore";
-import { decisionDraftKey } from "../lib/decisionQueue";
+import { decisionDraftKey, hasTypedDecisionDraft } from "../lib/decisionQueue";
 import { flushDraftWrite, hasPendingDraftWrite, scheduleDraftWrite } from "../lib/pendingDraftWrites";
 
 // A decision's answer in progress, kept in the store's persisted `drafts`
@@ -46,6 +46,14 @@ export function useDecisionDraftText(decisionId: string, field: string): [string
     });
   }, [key, field]);
   return [text, type];
+}
+
+// Whether the decision holds an unsent typed answer, for a surface that
+// marks it without drawing the text (a list row). A boolean, so the row
+// wakes only when the mark turns on or off, never on the text itself.
+export function useHasTypedDecisionDraft(decisionId: string): boolean {
+  const key = decisionDraftKey(decisionId);
+  return useInboxStore((s) => hasTypedDecisionDraft(s.drafts[key]));
 }
 
 const EMPTY = Object.freeze({});

@@ -383,6 +383,40 @@ export function decisionDraftKey(decisionId: string): string {
   return `decision:${decisionId}`;
 }
 
+/** Whether a decision's draft holds an answer the person typed and has not
+ *  sent: the "Other" text, or the note on a change card. Blank text is no
+ *  draft. Ticks and orders alone are not: they are choices, not words that
+ *  would be lost. */
+export function hasTypedDecisionDraft(draft: Record<string, unknown> | undefined): boolean {
+  if (!draft) return false;
+  return [draft.otherText, draft.note].some((t) => typeof t === "string" && t.trim() !== "");
+}
+
+const DECISION_DRAFT_PREFIX = decisionDraftKey("");
+const typedDraftConvMemo = new WeakMap<object, { drafts: object; ids: Set<string> }>();
+
+/** Conversations with a pending decision that holds an unsent typed answer
+ *  (hasTypedDecisionDraft), so the inbox row can bring the person back to
+ *  it. Walks only the `decision:` draft keys, and is memoized on the two
+ *  collections, so every card can ask in a render without a scan each. */
+export function typedDecisionDraftConvIds(
+  decisions: Record<string, SessionDecisionItem> | undefined,
+  drafts: Record<string, Record<string, unknown> | undefined> | undefined,
+): Set<string> {
+  if (!decisions || !drafts) return EMPTY_IDS;
+  const hit = typedDraftConvMemo.get(decisions);
+  if (hit && hit.drafts === drafts) return hit.ids;
+  const ids = new Set<string>();
+  for (const key in drafts) {
+    if (!key.startsWith(DECISION_DRAFT_PREFIX) || !hasTypedDecisionDraft(drafts[key])) continue;
+    const d = decisions[key.slice(DECISION_DRAFT_PREFIX.length)];
+    if (d && d.status === "pending") ids.add(d.conversation_id);
+  }
+  typedDraftConvMemo.set(decisions, { drafts, ids });
+  return ids;
+}
+const EMPTY_IDS: Set<string> = new Set();
+
 export function questionResolvedLocally(
   s: Pick<InboxSession, "_id" | "message_count">,
   resolutions: QuestionResolutions | undefined,

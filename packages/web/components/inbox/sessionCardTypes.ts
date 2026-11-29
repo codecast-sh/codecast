@@ -47,6 +47,9 @@ export type SessionCardLiveness = {
   /** A pending `cast decide` waits on the person (the Decisions section's
    *  ask). Only the Modern card reads it (lib/sessionStatus). */
   asking?: boolean;
+  /** One of its pending decisions holds an answer the person typed and has
+   *  not sent (typedDecisionDraftConvIds): marked so they come back to it. */
+  decisionDraft?: boolean;
 };
 
 export type SessionCardViewProps = {

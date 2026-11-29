@@ -33,6 +33,7 @@ import { AssignedPingStrip, ForkCorner, SelectTick } from "./SessionCardParts";
 import { ModernAuthorChip, ModernBranchChip, ModernCardToolbar, ModernCommentsChip, ModernFactChip, ModernLinkChip, ModernPinGlyph, ModernProjectChip, ModernFlowChip } from "./ModernCardParts";
 import { SessionStatusMark, SessionStatusWord } from "./SessionStatusMark";
 import { CoOwnerFaces } from "./CoOwnerFaces";
+import { DecisionDraftMark } from "../decisions/DecisionDraftMark";
 import type { SessionCardViewProps } from "./SessionCardView";
 import { withOwnerShown } from "../../lib/withOwner";
 import "./modernSessionCard.css";
@@ -346,6 +347,7 @@ export function ModernSessionCardView({
             {/* The Priorities view's rank, on the one line a compact card keeps (its third line, where the chip sits otherwise, is hidden there). */}
             {rankChip && <span data-mc-compact-rank className="hidden">{rankChip}</span>}
             <BrowserPaneOfferGlyph offer={session.browser_pane_offer} />
+            {liveness.decisionDraft && <DecisionDraftMark />}
             {isFavorite && (
               <button type="button" data-mc-fav aria-label="Unfavorite" onClick={(e) => { e.stopPropagation(); onToggleFavorite?.(session._id); }} className="flex items-center text-sol-yellow hover:opacity-70">
                 <Mark id="inbox.favorite"><Star className="w-3 h-3" fill="currentColor" /></Mark>

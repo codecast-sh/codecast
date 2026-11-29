@@ -1,4 +1,4 @@
-import { awaitingOkIds } from "../../lib/decisionQueue";
+import { awaitingOkIds, typedDecisionDraftConvIds } from "../../lib/decisionQueue";
 import React, { useCallback, useMemo, useRef, memo } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -208,6 +208,9 @@ export const SessionCard = memo(function SessionCard({
     // Modern only: a pending `cast decide` on this session, so the card in
     // Decisions says Needs you. Constant (false) in Classic and Minimal.
     (s) => (modern && !hosted ? awaitingOkIds(s.sessionDecisions).has(cardId) : false),
+    // A pending decision of this session holding an unsent typed answer, as
+    // a boolean (memoized on the two collections, so not a scan per card).
+    (s) => typedDecisionDraftConvIds(s.sessionDecisions, s.drafts as never).has(cardId),
     // The rail's split for a Dormant row drawn outside a section (splitHere):
     // a wake signal only, read at publish time; the body reads it again at the
     // card's coarse clock.
@@ -410,6 +413,7 @@ export const SessionCard = memo(function SessionCard({
         // mode files it under Your turn with the replies.
         // The pending decision row is the one home for that (awaitingOkIds).
         asksOk: hosted && awaitingOkIds(st.sessionDecisions).has(cardId),
+        decisionDraft: typedDecisionDraftConvIds(st.sessionDecisions, st.drafts as never).has(cardId),
         ...(modern ? { asking: !hosted && awaitingOkIds(st.sessionDecisions).has(cardId) } : {}),
       }}
       viewerId={meId}
