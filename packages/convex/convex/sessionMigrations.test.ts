@@ -17,6 +17,8 @@ import {
 } from "./sessionMigrations";
 import { isStaleMigration, planMigration, STALE_MIGRATION_MS, summarizeBatch } from "./lib/sessionMigrationPlan";
 import { canDaemonSeePendingMessage } from "./pendingMessages";
+import { templateMoveRefusal } from "./lib/templateHost";
+import { performReassignToDevice } from "./devices";
 
 // The bulk-migration rail, end to end on the fake db: planning, the fence,
 // the quiesce target, the one-transaction flip, and the reaper. Transfers
@@ -624,5 +626,52 @@ describe("summarizeBatch", () => {
     expect(s(["failed", "failed"]).state).toBe("failed");
     expect(s(["cancelled", "cancelled"]).state).toBe("cancelled");
     expect(s(["done", "cancelled"])).toMatchObject({ state: "partial", done: 1, cancelled: 1 });
+  });
+});
+
+// A role hired from a template runs from one checkout on one machine: its
+// release, its receipt and its bound secrets live there. Its standing session
+// may move only back to that machine.
+describe("a template role's standing session stays with its template", () => {
+  const home = { machine: "MacBook.local", dir: "/Users/me/src/repo" };
+  const standing = (over: any = {}) => ({ _id: "c1", short_id: "c1short", session_id: "s1", user_id: ME, owner_device_id: LAPTOP, agent_type: "claude_code", status: "active", project_path: "/Users/me/src/repo", title: "CMO", standing_role_id: "role-1", ...over });
+  const withInstance = (conv: any, instance: any) => {
+    const db = fixtures({ conversations: [conv] });
+    db._tables.org_template_instances = [{ _id: "inst-1", role_id: "role-1", phase: "ready", ...instance }];
+    return db;
+  };
+
+  test("the planner refuses any machine but the instance's home, and allows the move back", () => {
+    const devices = [
+      { device_id: LAPTOP, last_seen: ONLINE, label: "MacBook", hostname: "MacBook" },
+      { device_id: BOX, is_remote: true, last_seen: ONLINE, label: "Linux box", hostname: "ip-172-31-1-2" },
+    ];
+    const base = { session_id: "s", agent_type: "claude_code", status: "active" };
+    const out = planMigration({ conversations: [{ ...base, _id: "x", owner_device_id: LAPTOP, template_host: { ...home, device_id: LAPTOP } }], devices, targetDeviceId: BOX, now: NOW });
+    expect(out.rows).toEqual([]);
+    expect(out.skipped[0].reason).toBe("its template role runs from /Users/me/src/repo on MacBook; it can only move back there");
+    const back = planMigration({ conversations: [{ ...base, _id: "x", owner_device_id: BOX, template_host: { ...home, device_id: LAPTOP } }], devices, targetDeviceId: LAPTOP, now: NOW });
+    expect(back.rows.map((r) => r.direction)).toEqual(["to_local"]);
+    // An instance recorded before it named its device: the host name, without its domain, finds the home.
+    const older = planMigration({ conversations: [{ ...base, _id: "x", owner_device_id: BOX, template_host: home }], devices, targetDeviceId: LAPTOP, now: NOW });
+    expect(older.rows).toHaveLength(1);
+  });
+
+  test("a batch to a cloud host skips the standing session; a retired instance no longer holds it", async () => {
+    let db = withInstance(standing(), { host: { ...home, device_id: LAPTOP } });
+    let res = await performCreateBatch({ db }, ME as any, { conversation_ids: ["c1"], to_device_id: BOX }, NOW);
+    expect(res.batch_id).toBeNull();
+    expect(res.skipped[0].reason).toContain("it can only move back there");
+    db = withInstance(standing(), { host: { ...home, device_id: LAPTOP }, phase: "retired" });
+    res = await performCreateBatch({ db }, ME as any, { conversation_ids: ["c1"], to_device_id: BOX }, NOW);
+    expect(res.rows.map((r) => r.conversation_id)).toEqual(["c1"]);
+  });
+
+  test("the single-session moves refuse the same way", async () => {
+    const db = withInstance(standing(), { host: { ...home, device_id: LAPTOP } });
+    expect(await templateMoveRefusal({ db }, standing(), BOX)).toContain("it can only move back there");
+    expect(await templateMoveRefusal({ db }, standing(), LAPTOP)).toBeNull();
+    expect(await templateMoveRefusal({ db }, standing({ standing_role_id: undefined }), BOX)).toBeNull();
+    await expect(performReassignToDevice({ db }, ME as any, { conversation_id: "c1" as any, device_id: LAPTOP2 })).rejects.toThrow("This session can't move: its template role runs from /Users/me/src/repo on MacBook");
   });
 });

@@ -5,6 +5,7 @@ import { useInboxStore, type ForkChild } from "../store/inboxStore";
 import { branchSizeOf, originSizeSinceFork } from "../lib/branchCounts";
 import { attemptLineLabel, familyHeading, isAttemptFamily } from "../hooks/useForkTree";
 import { HoverCardsOff } from "../lib/hoverCardsOff";
+import type { MainLine } from "../lib/cleanThread";
 
 // Sentinel loadingBranchId for the origin-line chip, which has no fork id.
 const MAIN_BRANCH = "main";
@@ -50,14 +51,14 @@ export function BranchSelector({
   activeBranchId,
   onSwitchBranch,
   loadingBranchId,
-  mainDivergentPreview,
+  mainLine,
   onFork,
 }: {
   forkChildren: ForkChild[];
   activeBranchId: string | null;
   onSwitchBranch: (convId: string | null) => void;
   loadingBranchId?: string | null;
-  mainDivergentPreview?: string;
+  mainLine?: MainLine;
   onFork?: () => void;
 }) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -75,7 +76,8 @@ export function BranchSelector({
   const originMessageCount = useInboxStore((s) =>
     originId ? s.sessions[originId]?.message_count ?? s.conversations[originId]?.message_count : undefined,
   );
-  const mainSize = originSizeSinceFork(forkChildren, originMessageCount) ?? 0;
+  // A clean thread sizes the line by the rows it draws (cleanMainLines).
+  const mainSize = (mainLine?.drawnSize !== undefined ? mainLine.drawnSize : originSizeSinceFork(forkChildren, originMessageCount)) ?? 0;
 
   useEffect(() => {
     if (!hoveredId || hoveredId === MAIN_BRANCH) {
@@ -106,7 +108,7 @@ export function BranchSelector({
     {
       key: MAIN_BRANCH,
       id: null as string | null,
-      label: (attempts ? attemptLineLabel(true, null) : mainDivergentPreview) || "main",
+      label: (attempts ? attemptLineLabel(true, null) : mainLine?.preview) || "main",
       size: mainSize,
       unread: 0,
       isActive: !activeBranchId,
@@ -131,7 +133,7 @@ export function BranchSelector({
       <div className="flex items-center gap-1.5 mb-1.5">
         <BranchIcon className="w-3.5 h-3.5 text-sol-cyan" />
         <span className="text-mark text-sol-text-dim uppercase tracking-wider font-medium">
-          {familyHeading(forkChildren)}
+          {familyHeading(forkChildren, branches.length)}
         </span>
       </div>
       <div className="flex flex-wrap gap-1.5">

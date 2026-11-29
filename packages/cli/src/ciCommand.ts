@@ -28,8 +28,11 @@ async function uploadLog(deps: PublishDeps, file: string): Promise<string> {
   return r.upload_id;
 }
 
-/** Read verdict.json, upload each job's log beside it, and store the verdict. */
-export async function recordVerdict(deps: PublishDeps, file: string, log: (line: string) => void = console.log) {
+/**
+ * Read verdict.json, upload each job's log beside it, and store the verdict. `logs: false` stores the verdict alone
+ * (a running verdict's heartbeat, which keeps its row fresh without uploading logs still being written).
+ */
+export async function recordVerdict(deps: PublishDeps, file: string, log: (line: string) => void = console.log, o: { logs?: boolean } = {}) {
   const parsed = parseRunnerVerdict(JSON.parse(fs.readFileSync(file, "utf-8")));
   if ("problems" in parsed) throw new Error(`${file} breaks the verdict contract:\n  ${parsed.problems.join("\n  ")}`);
   const v: RunnerVerdict = parsed.verdict;
@@ -37,8 +40,8 @@ export async function recordVerdict(deps: PublishDeps, file: string, log: (line:
   const jobs = [];
   for (const j of v.jobs) {
     const logFile = j.log ? path.join(dir, j.log) : null;
-    const has = !!logFile && fs.existsSync(logFile);
-    if (logFile && !has) log(`${j.name}: no log at ${j.log}; recording the job without one`);
+    const has = o.logs !== false && !!logFile && fs.existsSync(logFile);
+    if (o.logs !== false && logFile && !has) log(`${j.name}: no log at ${j.log}; recording the job without one`);
     const { log: _l, ...rest } = j;
     jobs.push({ ...rest, ...(has ? { log_storage_id: await uploadLog(deps, logFile!) } : {}) });
   }
@@ -83,6 +86,66 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
         if (opts.json) console.log(JSON.stringify(r));
         else console.log(r.written ? `Recorded ${r.sha.slice(0, 12)}: ${r.status === "completed" ? r.conclusion : r.status}` : `Not recorded: the stored run ${r.run_id} on ${r.sha.slice(0, 12)} (${r.status === "completed" ? r.conclusion : r.status}) stands, since this one is older or the same run still in progress`);
         if (!r.written) process.exit(NOT_RECORDED_EXIT);
+      } catch (err) { fail(err); }
+    });
+
+  ci.command("run")
+    .description("Run a commit's CI here, the jobs its ci.yml runs for the event (with .codecast/ci.toml), and record the verdict (exit 0 green, 1 red, 2 infra)")
+    .argument("<sha>", "The commit (a sha or a ref the repository resolves)")
+    .option("--repo <dir>", "The repository's checkout (default: this directory)")
+    .option("--event <event>", "push (a push to main, the default), pull_request (a landing candidate merged onto main), or workflow_dispatch (with --workflow)")
+    .option("--workflow <file>", "Run this workflow (repo-relative) on workflow_dispatch instead of ci.toml's, never recorded as the commit's CI (a CLI release)")
+    .option("--input <name=value>", "A workflow_dispatch input; repeat for each", (kv: string, acc: string[] = []) => [...acc, kv])
+    .option("--before <sha>", "A push's previous head (default: the commit's first parent)")
+    .option("--base <sha>", "A pull request's base (default: main's tip)")
+    .option("--landing <branch>", "A landing candidate's branch; implies --event pull_request")
+    .option("--only <jobs>", "Only these jobs and what they need (a partial run, never recorded)")
+    .option("--os <os>", "The lane: linux or darwin (default: this machine's)")
+    .option("--unsandboxed", "Run the steps as you, in a temp HOME, with no isolation (a laptop, or the macOS lane)")
+    .option("--out <dir>", "The verdict directory (default: ~/ci/runs/<sha>-<os> on a host, a temp dir unsandboxed)")
+    .option("--no-record", "Leave the verdict on disk; record nothing")
+    .option("--config <file>", "A ci.toml to use instead of the repository's own (before the repository commits one)")
+    .option("--repository <owner/name>", "The repository, when ci.toml does not name it and --repo is not its checkout")
+    .option("--lease <run-id>", "Run under a CI pool lease (the daemon's duty claims it): heartbeat it and finish it")
+    .action(async (sha, opts) => {
+      try {
+        const { runCi } = await import("./ciRun/command.js");
+        const { readSecrets } = await import("./secrets/command.js");
+        const { primaryValue } = await import("./secrets/inject.js");
+        const inputs: Record<string, string> = {};
+        for (const kv of (opts.input ?? []) as string[]) {
+          const eq = kv.indexOf("=");
+          if (eq < 1) throw new Error(`--input ${kv} is not name=value`);
+          inputs[kv.slice(0, eq)] = kv.slice(eq + 1);
+        }
+        const dispatch = !!opts.workflow || opts.event === "workflow_dispatch";
+        if (dispatch && !opts.workflow) throw new Error("--event workflow_dispatch needs --workflow <file>");
+        const { input: _input, ...rest } = opts;
+        const code = await runCi(sha, { ...rest, ...(dispatch ? { event: "workflow_dispatch", inputs } : {}), record: dispatch ? false : opts.record }, {
+          log: (l) => console.log(l),
+          post: (route, body) => apiPost(deps, route, body, { exitOnError: false, retries: 2 }),
+          repositoryOf: (dir) => checkoutRepository(dir),
+          record: async (file, o) => recordVerdict(deps, file, () => {}, o),
+          readVault: async (names) => {
+            const out: Record<string, string> = {};
+            for (const s of await readSecrets(deps, names, "run", "codecast CI run")) {
+              const v = primaryValue(s);
+              if ("value" in v) out[s.name] = v.value;
+            }
+            return out;
+          },
+        });
+        process.exit(code);
+      } catch (err) { fail(err); }
+    });
+
+  ci.command("run-inner", { hidden: true })
+    .description("The root half of a sandboxed run (cast ci run starts it)")
+    .argument("<job>", "The root-only job file")
+    .action(async (job) => {
+      try {
+        const { runInner } = await import("./ciRun/command.js");
+        process.exit(await runInner(job));
       } catch (err) { fail(err); }
     });
 
