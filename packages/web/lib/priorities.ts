@@ -84,9 +84,16 @@ export function withLiveRanks(rows: readonly PriorityRow[]): PriorityRow[] {
     if (!r.mine) return r;
     const rank = positions.get(String(r._id)) ?? null;
     const rank_source = rankSourceOf(r);
-    return rank === r.rank && rank_source === r.rank_source ? r : { ...r, rank, rank_source };
+    if (rank === r.rank && rank_source === r.rank_source) return r;
+    // The same object for the same row and rank, so a list keyed on row identity (the page's memoized rows) keeps it.
+    const was = reranked.get(r);
+    if (was && was.rank === rank && was.rank_source === rank_source) return was;
+    const next = { ...r, rank, rank_source };
+    reranked.set(r, next);
+    return next;
   });
 }
+const reranked = new WeakMap<PriorityRow, PriorityRow>();
 
 /** Where the person moves a priority: a position (1 = first), or one up or down. */
 export type PriorityMove = number | "up" | "down";
@@ -276,9 +283,9 @@ function takeSession(s: PaintState, row: PriorityRow, session: string, stays: bo
 }
 
 /** The person puts one of their sessions on a priority, on a milestone of it or none: the pass never moves it. */
-export function paintSessionMove(s: PaintState, session: string, from: PriorityRow, to: PriorityRow, stepKey: string | null, now: number): void {
+export function paintSessionMove(s: PaintState, session: string, from: PriorityRow, to: PriorityRow, stepKey: string | null): void {
   const { linked, held } = takeSession(s, from, session, from === to);
-  const entry = { short_id: session, title: held?.title ?? linked?.title ?? "", step_key: stepKey, updated_at: held?.updated_at ?? now, set_by_person: true };
+  const entry = { short_id: session, title: held?.title ?? linked?.title ?? "", step_key: stepKey, set_by_person: true };
   const kept = to.sessions.find((x) => x.short_id === session);
   if (kept) Object.assign(kept, entry);
   else {
@@ -409,7 +416,7 @@ export function milestoneLinksOf(row: Pick<PriorityRow, "links" | "mapped_links"
 
 /** What a priority row paints, for the store reader's wake signature. */
 export function prioritySig(r: PriorityRow): string {
-  const steps = r.steps.map((s) => `${s.key}:${s.tier}:${s.done ? 1 : 0}:${s.refs.length}:${s.title}`).join(",");
+  const steps = r.steps.map((s) => `${s.key}:${s.tier}:${s.done ? 1 : 0}:${s.refs.map((x) => `${x.kind}.${x.id}`).join("+")}:${s.title}`).join(",");
   const sessions = r.sessions.map((s) => `${s.short_id}:${s.step_key ?? ""}:${s.title}`).join(",");
   const planSig = (p: PriorityPlanRef | null | undefined) => (p ? `${p.short_id}.${p.title}.${p.done}/${p.total}/${p.size}` : "");
   const links = milestoneLinksOf(r).map((l) => [

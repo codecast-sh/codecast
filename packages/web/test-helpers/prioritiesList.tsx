@@ -74,11 +74,12 @@ export const at = (n: number) => days.map((_, i) => (i === days.length - 1 ? n :
 export const HISTORY = {
   days,
   lanes: [
-    { key: "pri-1", short_id: "pri-1", title: "Cam's eval requests flow", status: "active", counts: at(4), total: 4 },
-    { key: "pri-2", short_id: "pri-2", title: "One simple ship flow", status: "active", counts: at(1), total: 1 },
-    { key: "pri-4", short_id: "pri-4", title: "Priorities for Union", status: "active", counts: at(1), total: 1 },
+    { key: "pri-1", short_id: "pri-1", title: "Cam's eval requests flow", status: "active", workspace: `team:${TEAM_ID}`, counts: at(4), total: 4 },
+    { key: "pri-2", short_id: "pri-2", title: "One simple ship flow", status: "active", workspace: `team:${TEAM_ID}`, counts: at(1), total: 1 },
+    { key: "pri-4", short_id: "pri-4", title: "Priorities for Union", status: "active", workspace: `team:${TEAM_ID}`, counts: at(1), total: 1 },
     { key: "unassigned", short_id: null, title: "Unassigned", status: null, counts: at(4), total: 4 },
   ],
+  unassigned_by_workspace: { [`team:${TEAM_ID}`]: at(4) },
   sessions: { jx7crflo: at(4) },
   unassigned_today: [
     { short_id: "jx7jamie", conversation_id: fixtureId("jamie"), title: "Jamie's workflow review", last_active_at: NOW - 60_000, count: 3 },
@@ -90,7 +91,7 @@ export const listOf = (priorities: unknown[], timing: { next_pass_at?: number | 
   ({ priorities, own_truncated: false, teammates_truncated: false, next_pass_at: null, behind_by_ms: null, ...timing });
 export const mount = (node: React.ReactNode, path = "/priorities") => mountSurface(<MemoryRouter initialEntries={[path]}>{node}</MemoryRouter>);
 export const order = (el: HTMLElement) => [...el.querySelectorAll("li[data-priority]")].map((n) => n.getAttribute("data-priority"));
-export const view = (over: Record<string, unknown> = {}) => <PrioritiesView rows={ROWS as any} history={HISTORY as any} now={NOW} layout="wide" {...over} />;
+export const view = (over: Record<string, unknown> = {}) => <PrioritiesView rows={ROWS as any} history={HISTORY as any} layout="wide" {...over} />;
 export const block = (el: HTMLElement, id: string) => el.querySelector(`li[data-priority="${id}"]`) as HTMLElement;
 /** Each milestone line's state, by key. */
 export const states = (b: HTMLElement) => Object.fromEntries([...b.querySelectorAll("li[data-milestone]")].map((li) => [li.getAttribute("data-milestone"), li.getAttribute("data-state")]));

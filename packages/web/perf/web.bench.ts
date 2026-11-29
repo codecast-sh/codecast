@@ -41,6 +41,21 @@ const WORKLOAD: Record<string, string> = {
   "open the command palette": "palette-open",
   // Typing "sync review" into it, a key at a time.
   "type into the command palette": "palette-type",
+  // /priorities over 150 priorities in four workspaces with 300 linked
+  // sessions beside 2,000 unrelated ones (prioritiesHarness setupPriorities).
+  "load priorities": "priorities-load",
+  "priorities chip toggle": "priorities-chip",
+  "priorities group by switch": "priorities-groupby",
+  "priorities compact toggle": "priorities-compact",
+  "priorities compact off": "priorities-compact-off",
+  "priorities heartbeat on an unrelated session": "priorities-heartbeat",
+  "priorities heartbeat on a linked session": "priorities-heartbeat-linked",
+  "priorities clock tick": "priorities-clock",
+  "priorities push of one renamed row": "priorities-push",
+  "priorities push nothing drawn changed": "priorities-push-unseen",
+  "priorities filter by a person": "priorities-filter",
+  "priorities sort change": "priorities-sort",
+  "priorities typing a search": "priorities-type",
 };
 
 export default bench({
@@ -60,5 +75,17 @@ export default bench({
     "open a long diff": harnessCase(["diffLines"]),
     "open the command palette": harnessCase(),
     "type into the command palette": harnessCase(),
+    "load priorities": harnessCase(["priorities", "domNodes"]),
+    "priorities chip toggle": harnessCase(["priorities", "domNodes"]),
+    "priorities group by switch": harnessCase(["priorities", "domNodes"]),
+    "priorities compact toggle": harnessCase(["priorities", "domNodes"]),
+    "priorities heartbeat on an unrelated session": harnessCase(),
+    "priorities heartbeat on a linked session": harnessCase(),
+    "priorities clock tick": harnessCase(),
+    "priorities push of one renamed row": harnessCase(),
+    "priorities push nothing drawn changed": harnessCase(),
+    "priorities filter by a person": harnessCase(["priorities", "domNodes"]),
+    "priorities sort change": harnessCase(["priorities", "domNodes"]),
+    "priorities typing a search": harnessCase(["priorities", "domNodes"]),
   },
 });

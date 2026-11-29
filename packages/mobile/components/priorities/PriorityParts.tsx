@@ -15,6 +15,7 @@ import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { codeFont } from '@/constants/fonts';
 import { CODECAST_BASE_URL } from '@codecast/shared/entities';
 import type { PriorityRow, PriorityStep } from '@codecast/shared/contracts/priorities';
+import type { MilestoneStateKind } from '@codecast/shared/contracts/priorityDerive';
 import { milestonesByState, sessionRowStatus, type MilestoneModel, type PriorityModel, type SessionLine } from '@codecast/web/lib/priorityList';
 import { SESSION_STATUS } from '@codecast/web/lib/sessionStatus';
 import { milestoneLinksOf, priorityHref } from '@codecast/web/lib/priorities';
@@ -146,7 +147,15 @@ export function PendingMark() {
  * milestone in one list by state (milestonesByState), each open, its
  * sessions unfolded.
  */
-export function Milestones({ model, now, lookups, own, expand = false }: { model: PriorityModel; now: number; lookups: LinkLookups; own: OwnOf; expand?: boolean }) {
+export function Milestones({ model, now, lookups, own, expand = false, dim }: {
+  model: PriorityModel;
+  now: number;
+  lookups: LinkLookups;
+  own: OwnOf;
+  expand?: boolean;
+  /** A milestone-state filter is on (the list's): milestones in none of these states are dimmed, still listed. */
+  dim?: readonly MilestoneStateKind[];
+}) {
   const [openSections, setOpenSections] = useState<ReadonlySet<SectionKind>>(new Set());
   if (expand) {
     return (
@@ -156,7 +165,10 @@ export function Milestones({ model, now, lookups, own, expand = false }: { model
     );
   }
   const { open, sections } = milestoneSections(model);
-  const line = (m: MilestoneModel) => <MilestoneLine key={m.key} model={model} m={m} now={now} lookups={lookups} own={own} defaultOpen={false} />;
+  const line = (m: MilestoneModel) => {
+    const el = <MilestoneLine key={m.key} model={model} m={m} now={now} lookups={lookups} own={own} defaultOpen={false} />;
+    return dim && !dim.includes(m.state.kind) ? <RNView key={m.key} style={styles.dimmed} testID={`priorities-dimmed-${model.row.short_id}-${m.key}`}>{el}</RNView> : el;
+  };
   const toggle = (kind: SectionKind) => setOpenSections((s) => {
     const next = new Set(s);
     if (!next.delete(kind)) next.add(kind);
@@ -474,6 +486,7 @@ function DeployRow({ d, now }: { d: ReturnType<LinkLookups['deploysOf']>[number]
 }
 
 const styles = themedStyles((Theme) => StyleSheet.create({
+  dimmed: { opacity: 0.45 },
   listStrip: { flexDirection: 'row', alignItems: 'flex-end', gap: 2 },
   listDay: { width: 6, justifyContent: 'flex-end' },
   pageStrip: { flexDirection: 'row', alignItems: 'flex-end', gap: 4 },

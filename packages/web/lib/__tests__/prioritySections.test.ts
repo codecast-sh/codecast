@@ -3,7 +3,8 @@
 // Run: bun test lib/__tests__/prioritySections.test.ts
 import { describe, expect, test } from "bun:test";
 import type { PriorityRow } from "../priorities";
-import { buildSections, effectiveGroupBy, pageControls, rankDraggable, visibleCount, type RankedRow } from "../prioritySections";
+import { buildSections, effectiveGroupBy, itemRows, pageControls, rankDraggable, sectionItems, visibleCount, type RankedRow, type SectionItem, type SectionView } from "../prioritySections";
+import { DEFAULT_FILTERS, type PriorityFilters } from "../priorityFilters";
 
 const ME = "u-me";
 const workspaceNames: Record<string, string> = { "team:codecast": "Codecast", "team:union": "union", "team:alpha": "Alpha" };
@@ -265,5 +266,116 @@ describe("rankDraggable", () => {
     expect(rankDraggable("workspace", mine)).toBe(false);
     expect(rankDraggable("workspace_person", row({ user_id: "ashot" }))).toBe(false);
     expect(rankDraggable("workspace_person", row({ status: "done" }))).toBe(false);
+  });
+});
+
+describe("sectionItems: one flat keyed list", () => {
+  const items = (groupBy: string, hidden: string[] = [], rows = ROWS) => {
+    const o = opts({ groupBy, hidden });
+    const controls = pageControls(rows, o);
+    return sectionItems(buildSections(rows, o), { headings: controls.showSectionHeadings, people: controls.showGroupBy });
+  };
+  const said = (list: SectionItem[]) => list.map((i) =>
+    i.kind === "heading" ? `${i.level === "section" ? "#" : "-"} ${i.key}${i.count != null ? ` ${i.count}` : ""}`
+    : i.kind === "past" ? `${i.key} [${i.under.join(" ")}] ${i.rows.length}`
+    : `${i.key}${i.face ? " @" : ""} [${i.under.join(" ")}]`);
+
+  test("Workspace, then person: ws: headings, person groups nested under them, each fold keyed by its group", () => {
+    expect(said(items("workspace_person", ["team:alpha", `user:${ME}`]))).toEqual([
+      "# ws:team:union 2", "- ws:team:union/person:u-me", "me-u1 [ws:team:union ws:team:union/person:u-me]",
+      "- ws:team:union/person:ashot", "ash-u1 [ws:team:union ws:team:union/person:ashot]",
+      "# ws:team:codecast 6",
+      "- ws:team:codecast/person:u-me", "me-c1 [ws:team:codecast ws:team:codecast/person:u-me]", "me-c2 [ws:team:codecast ws:team:codecast/person:u-me]", "me-c3 [ws:team:codecast ws:team:codecast/person:u-me]",
+      "ws:team:codecast/person:u-me/past [ws:team:codecast ws:team:codecast/person:u-me] 3",
+      "- ws:team:codecast/person:ashot", "ash-c1 [ws:team:codecast ws:team:codecast/person:ashot]", "ash-c2 [ws:team:codecast ws:team:codecast/person:ashot]",
+      "ws:team:codecast/person:ashot/past [ws:team:codecast ws:team:codecast/person:ashot] 1",
+      "- ws:team:codecast/person:Zoe", "zoe-c1 [ws:team:codecast ws:team:codecast/person:Zoe]",
+    ]);
+  });
+
+  test("Person, then workspace: person: sections, ws: groups inside; heading marks are the person's face and the workspace", () => {
+    const list = items("person_workspace", ["team:alpha", `user:${ME}`]);
+    expect(said(list)).toEqual([
+      "# person:u-me 4", "- person:u-me/ws:team:union", "me-u1 [person:u-me person:u-me/ws:team:union]",
+      "- person:u-me/ws:team:codecast", "me-c1 [person:u-me person:u-me/ws:team:codecast]", "me-c2 [person:u-me person:u-me/ws:team:codecast]", "me-c3 [person:u-me person:u-me/ws:team:codecast]",
+      "person:u-me/ws:team:codecast/past [person:u-me person:u-me/ws:team:codecast] 3",
+      "# person:ashot 3", "- person:ashot/ws:team:union", "ash-u1 [person:ashot person:ashot/ws:team:union]",
+      "- person:ashot/ws:team:codecast", "ash-c1 [person:ashot person:ashot/ws:team:codecast]", "ash-c2 [person:ashot person:ashot/ws:team:codecast]",
+      "person:ashot/ws:team:codecast/past [person:ashot person:ashot/ws:team:codecast] 1",
+      "# person:Zoe 1", "- person:Zoe/ws:team:codecast", "zoe-c1 [person:Zoe person:Zoe/ws:team:codecast]",
+    ]);
+    expect(list[0]).toMatchObject({ mark: { face: { owner: "Jason" } }, name: "You" });
+    expect(list[1]).toMatchObject({ mark: { workspace: "team:union" }, name: "union" });
+  });
+
+  test("Workspace grouping: every row and fold carries the face, under its workspace heading", () => {
+    expect(said(items("workspace", ["team:alpha", `user:${ME}`, "team:union"]))).toEqual([
+      "me-c1 @ []", "ash-c1 @ []", "zoe-c1 @ []", "me-c2 @ []", "ash-c2 @ []", "me-c3 @ []", "ws:team:codecast/past [] 4",
+    ]);
+  });
+
+  test("a row keeps its key across groupings, so it keeps its identity; folded rows are in itemRows", () => {
+    const keys = (list: SectionItem[]) => list.filter((i) => i.kind === "row").map((i) => i.key).sort();
+    expect(keys(items("workspace_person"))).toEqual(keys(items("person_workspace")));
+    expect(keys(items("workspace"))).toEqual(keys(items("workspace_person")));
+    expect(itemRows(items("workspace")).map((r) => r.short_id).sort()).toEqual(ids(ROWS.filter((r) => r.status !== "merged")).sort());
+  });
+
+  test("the viewer alone in one workspace: no heading, rows under nothing", () => {
+    expect(said(items("workspace_person", [], ROWS.filter((r) => r.mine && r.workspace === "team:alpha")))).toEqual(["me-a1 []"]);
+  });
+});
+
+describe("filters and sorts (lib/priorityFilters)", () => {
+  const F = (over: Partial<PriorityFilters> = {}): PriorityFilters => ({ ...DEFAULT_FILTERS, ...over });
+  const withView = (groupBy: string, view: SectionView, hidden: string[] = []) => buildSections(ROWS, { ...opts({ groupBy, hidden }), ...view });
+
+  test("filtered rows first: a workspace or person left with nothing has no section or group", () => {
+    const s = withView("workspace_person", { filters: F({ people: ["ashot"] }) });
+    if (s.groupBy !== "workspace_person") throw new Error(s.groupBy);
+    expect(s.sections.map((x) => x.key)).toEqual(["team:union", "team:codecast"]);
+    expect(s.sections.map((x) => x.people.map((p) => p.owner))).toEqual([["ashot"], ["ashot"]]);
+    // No status filter: the fold keeps the person's past rows that pass.
+    expect(ids(s.sections[1].people[0].past)).toEqual(["ash-cdone"]);
+  });
+
+  test("the grouping is chosen over the chips' rows, so filtering to one person keeps it", () => {
+    expect(withView("workspace", { filters: F({ people: [ME] }) }).groupBy).toBe("workspace");
+  });
+
+  test("a status filter lists every matching row, active by rank first then the past order, and drops the fold", () => {
+    const s = withView("workspace_person", { filters: F({ statuses: ["active", "done", "quiet"] }) });
+    if (s.groupBy !== "workspace_person") throw new Error(s.groupBy);
+    const me = s.sections.find((x) => x.key === "team:codecast")!.people[0];
+    expect(ids(me.active)).toEqual(["me-c1", "me-c2", "me-c3", "me-cdone", "me-cquiet"]);
+    expect(me.past).toEqual([]);
+    const w = withView("workspace", { filters: F({ statuses: ["active", "done"] }) });
+    if (w.groupBy !== "workspace") throw new Error(w.groupBy);
+    expect(ranked(w.sections.find((x) => x.key === "team:codecast")!.active)).toEqual(["me-c1#1", "ash-c1#1", "zoe-c1#1", "me-c2#2", "ash-c2#2", "me-c3#3", "me-cdone#null", "ash-cdone#null"]);
+    expect(w.sections.every((x) => x.past.length === 0)).toBe(true);
+  });
+
+  test("a sort other than rank orders each group's list; the rank shown stays the owner's", () => {
+    const at: Record<string, number> = { "me-c1": 1, "me-c2": 3, "me-c3": 2, "ash-c1": 5, "ash-c2": 9, "zoe-c1": 7 };
+    const rows = ROWS.map((r) => ({ ...r, last_active_at: at[r.short_id] ?? 0 }));
+    const s = buildSections(rows, { ...opts(), sort: "recent" });
+    if (s.groupBy !== "workspace_person") throw new Error(s.groupBy);
+    const codecast = s.sections.find((x) => x.key === "team:codecast")!;
+    expect(codecast.people.map((p) => ids(p.active))).toEqual([["me-c2", "me-c3", "me-c1"], ["ash-c2", "ash-c1"], ["zoe-c1"]]);
+    // In Workspace grouping the whole section sorts by the key, no interleave by rank.
+    const w = buildSections(rows, { ...opts({ groupBy: "workspace" }), sort: "recent" });
+    if (w.groupBy !== "workspace") throw new Error(w.groupBy);
+    expect(ranked(w.sections.find((x) => x.key === "team:codecast")!.active)).toEqual(["ash-c2#2", "zoe-c1#1", "ash-c1#1", "me-c2#null", "me-c3#null", "me-c1#null"]);
+  });
+
+  test("drag to rank only under rank sort with no status filter", () => {
+    const mine = row({});
+    expect(rankDraggable("workspace_person", mine, { sort: "rank", filters: F({ people: [ME] }) })).toBe(true);
+    expect(rankDraggable("workspace_person", mine, { sort: "recent" })).toBe(false);
+    expect(rankDraggable("workspace_person", mine, { filters: F({ statuses: ["active"] }) })).toBe(false);
+  });
+
+  test("chips count what the filters would list in each workspace", () => {
+    expect(pageControls(ROWS, { ...opts(), workspaceCounts: { "team:codecast": 2 } }).workspaces.find((w) => w.key === "team:codecast")!.count).toBe(2);
   });
 });

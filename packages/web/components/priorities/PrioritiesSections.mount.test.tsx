@@ -68,8 +68,8 @@ test("a section per workspace, the active one first, then by name; chips hide a 
     expect(chips(page.container)).toEqual(["Degrade Co:true", "Aardvark:false", "Personal:true"]);
     expect(page.container.querySelector(`[data-workspace-chip="${AARD}"]`)!.className).toContain("border-dashed");
     expect(order(page.container)).toEqual(["pri-1", "pri-2", "pri-5", "pri-6", "pri-4"]);
-    // Kept as a list of the workspaces turned off, in the ui prefs that follow the viewer to every device.
-    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ hidden: [AARD] });
+    // Kept as a list of the workspaces turned off, in the ui prefs that follow the viewer to every device, beside the filters and sort.
+    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ hidden: [AARD], filters: { people: [], statuses: [], milestones: [], critical: false, plan: false }, sort: "rank" });
     await press(page.container.querySelector(`[data-workspace-chip="${AARD}"]`)!);
     expect(order(page.container)).toContain("pri-3");
   } finally {
@@ -95,7 +95,7 @@ test("a page holding one workspace has no chips and no section heading", async (
   }
 }, 60_000);
 
-test("the header count counts the active priorities in the sections shown", async () => {
+test("the header count counts the active priorities, and what a hidden workspace leaves of them", async () => {
   answers["priorities:history"] = HISTORY;
   answers["priorities:list"] = listOf(ROWS);
   const page = await mount(
@@ -106,7 +106,7 @@ test("the header count counts the active priorities in the sections shown", asyn
     await page.waitFor(() => !!page.container.querySelector('li[data-priority="pri-7"]'));
     expect(count()).toBe("7");
     await press(page.container.querySelector(`[data-workspace-chip="${AARD}"]`)!);
-    expect(count()).toBe("5");
+    expect(count()).toBe("5 of 7");
   } finally {
     await page.unmount();
     answers["priorities:list"] = listOf([]);
@@ -120,6 +120,9 @@ test("Group by: Workspace interleaves by rank with each owner's face; Person the
     expect(c.querySelector("[data-priorities]")!.getAttribute("data-group-by")).toBe("workspace_person");
     expect(block(c, "pri-1").querySelector("[data-rank-handle]")).not.toBeNull();
     expect(block(c, "pri-5").querySelector("[data-rank-handle]")).toBeNull();
+    // Each grouping moves the same row elements: no block mounts afresh.
+    const before = ["pri-1", "pri-5", "pri-7"].map((id) => block(c, id));
+    const kept = () => ["pri-1", "pri-5", "pri-7"].map((id, i) => block(c, id) === before[i]);
 
     setView({ group_by: "workspace" });
     await act(async () => {});
@@ -131,6 +134,7 @@ test("Group by: Workspace interleaves by rank with each owner's face; Person the
     expect(c.querySelector("[data-rank-handle]")).toBeNull();
     // Its fold starts at the title edge, past the face column.
     expect(c.querySelector("[data-past-toggle]")!.parentElement!.className).toContain("pl-[60px]");
+    expect(kept()).toEqual([true, true, true]);
 
     setView({ group_by: "person_workspace" });
     await act(async () => {});
@@ -138,8 +142,17 @@ test("Group by: Workspace interleaves by rank with each owner's face; Person the
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-3", "pri-4", "pri-5", "pri-6", "pri-7"]);
     expect(block(c, "pri-1").querySelector("[data-rank-handle]")).not.toBeNull();
     // Sam's set-aside priority is the last row of his group in the active workspace, folded.
-    const fold = c.querySelector(`[data-priority-group="user-sam/${TEAM}"] [data-past-toggle]`)!;
+    const fold = c.querySelector(`[data-priority-group="person:user-sam/ws:${TEAM}"] [data-past-toggle]`)!;
     expect(fold.textContent).toBe("Done and set aside 1");
+    expect(kept()).toEqual([true, true, true]);
+    // The list's items are its priorities: headings are headings (a person's, then a workspace's under it), the fold is neither.
+    const list = c.querySelector("[data-priority-list]")!;
+    const items = [...list.children].filter((el) => el.tagName === "LI" || el.getAttribute("role") === "listitem");
+    expect(items.map((el) => el.getAttribute("data-priority"))).toEqual(order(c).filter((id) => list.querySelector(`:scope > [data-priority="${id}"]`)));
+    expect(c.querySelector('[data-person-heading="user-sam"]')!.getAttribute("role")).toBe("heading");
+    expect(c.querySelector('[data-person-heading="user-sam"]')!.getAttribute("aria-level")).toBe("2");
+    expect(c.querySelector(`[data-workspace-label="${TEAM}"]`)!.getAttribute("aria-level")).toBe("3");
+    expect(list.querySelector("[data-past-priorities]")!.getAttribute("role")).toBe("presentation");
   } finally {
     await page.unmount();
   }
@@ -157,6 +170,9 @@ test("the Group by field offers Person then workspace only with more than one wo
     expect(c.querySelector("[data-group-by-picker]")!.textContent).toBe("Workspace, then person");
     const options = await open();
     expect(options.map((o) => o.getAttribute("data-group-by-option"))).toEqual(["workspace_person", "person_workspace", "workspace"]);
+    // Not modal: no scroll lock or pointer block on the body, each of which restyles the whole page (~180ms on a busy account) when it comes and goes.
+    expect(document.body.hasAttribute("data-scroll-locked")).toBe(false);
+    expect(document.body.style.pointerEvents).toBe("");
     await press(options[2]);
     expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ group_by: "workspace" });
     expect(c.querySelector("[data-group-by-picker]")!.textContent).toBe("Workspace");
@@ -179,22 +195,30 @@ const oneLine = (root: Element) => [...root.querySelectorAll("[data-priority-tit
 test("Compact folds every priority to one line, in every grouping", async () => {
   const page = await mount(view({ rows: ROWS }));
   const c = page.container;
+  // Compact hides drawn milestones and keeps them mounted (PriorityBlock), so off shows the same elements again.
+  const shown = () => [...c.querySelectorAll("li[data-milestone]")].filter((li) => !li.closest("[hidden]"));
   try {
-    expect(c.querySelectorAll("li[data-milestone]").length).toBeGreaterThan(0);
+    const first = shown()[0];
+    expect(first).toBeDefined();
     await press(c.querySelector("[data-compact-toggle]")!);
     expect(c.querySelector("[data-compact-toggle]")!.getAttribute("aria-pressed")).toBe("true");
     expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ compact: true });
-    expect(c.querySelectorAll("li[data-milestone]")).toHaveLength(0);
+    expect(shown()).toHaveLength(0);
     expect(order(c)).toHaveLength(7);
     // One line per title at every width and pointer: truncated, never wrapping to two.
     expect(oneLine(c)).toBe(true);
     for (const g of ["workspace", "person_workspace"]) {
       setView({ compact: true, group_by: g });
       await act(async () => {});
-      expect(c.querySelectorAll("li[data-milestone]")).toHaveLength(0);
+      expect(shown()).toHaveLength(0);
       expect(order(c)).toHaveLength(7);
       expect(oneLine(c)).toBe(true);
     }
+    setView({ compact: false });
+    await act(async () => {});
+    expect(shown()).toContain(first);
+    setView({ compact: true });
+    await act(async () => {});
   } finally {
     await page.unmount();
   }
@@ -263,16 +287,25 @@ test("on a phone, Group by is a 44px square in every style; the first section si
     expect(picker.className.split(/\s+/)).toEqual(expect.arrayContaining(["size-11", "modern:size-11"]));
     expect(picker.className).not.toMatch(/(^|\s)modern:h-6(\s|$)/);
     // Sections space themselves from each other, never from the toolbar before the first.
-    const first = page.container.querySelector("section[data-section]")!;
-    expect(first.className.split(/\s+/)).toEqual(expect.arrayContaining(["mt-6", "first-of-type:mt-0"]));
-    expect(first.previousElementSibling?.hasAttribute("data-priorities-toolbar")).toBe(true);
+    const [first, second] = [...page.container.querySelectorAll("[data-section-heading]")];
+    expect(first.className.split(/\s+/)).not.toContain("mt-6");
+    expect(second.className.split(/\s+/)).toContain("mt-6");
+    expect(first.parentElement!.previousElementSibling?.hasAttribute("data-priorities-toolbar")).toBe(true);
+    expect(first.previousElementSibling).toBeNull();
   } finally {
     await page.unmount();
   }
 }, 60_000);
 
-test("the chips' edge fades follow the scroll: none while every chip fits", async () => {
-  const page = await mount(view({ rows: ROWS }));
+test("on the phone the chips scroll, their edge fades following the scroll: none while every chip fits; a wide list wraps them", async () => {
+  const wide = await mount(view({ rows: ROWS }));
+  try {
+    expect(wide.container.querySelector("[data-workspace-chips]")).toBeNull();
+    expect(wide.container.querySelector("[data-filter-row]")!.className).toContain("flex-wrap");
+  } finally {
+    await wide.unmount();
+  }
+  const page = await mount(view({ rows: ROWS, layout: "phone" }));
   try {
     const chips = page.container.querySelector("[data-workspace-chips]") as HTMLElement;
     // jsdom lays nothing out: the row reads as fitting, so neither edge fades.

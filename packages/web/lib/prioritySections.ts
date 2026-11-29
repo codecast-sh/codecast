@@ -1,8 +1,10 @@
 // /priorities across every workspace the viewer belongs to, as pure functions
 // over the list's rows: the sections each grouping draws, the page's controls
 // (chips, Group by, headings), the header count and where drag to rank works.
-// Within one person in one workspace the order is lib/priorities ownerGroups.
+// Within one person in one workspace the order is lib/priorities ownerGroups;
+// lib/priorityFilters narrows the rows and gives the other sorts.
 import { ownerGroups, type OwnerGroup, type PriorityRow } from "./priorities";
+import { DEFAULT_FILTERS, DEFAULT_SORT, effectiveHidden, filterRows, noKinds, pageRows, sortRows, type KindsOf, type PriorityFilters, type PrioritySort } from "./priorityFilters";
 
 export type GroupBy = "workspace_person" | "person_workspace" | "workspace";
 
@@ -24,8 +26,8 @@ export type SectionOptions = {
   workspaceNames: Readonly<Record<string, string>>;
 };
 
-/** A row in Workspace grouping, with its place in its owner's list; its owner is `row.owner`. */
-export type RankedRow = { row: PriorityRow; rank: number };
+/** A row in Workspace grouping, with its place in its owner's list (null for a done or set-aside one a status filter lists); its owner is `row.owner`. */
+export type RankedRow = { row: PriorityRow; rank: number | null };
 
 /** Each person's `active` is in rank order; `past` is the "Done and set aside" fold. */
 export type WorkspacePersonSection = { key: string; name: string; people: OwnerGroup[] };
@@ -44,13 +46,6 @@ export type Sections =
 
 export function workspaceLabel(key: string, workspaceNames: Readonly<Record<string, string>>): string {
   return key.startsWith("user:") ? "Personal" : workspaceNames[key] ?? key;
-}
-
-const pageRows = (rows: readonly PriorityRow[]) => rows.filter((r) => r.status !== "merged");
-
-/** The workspaces turned off, except that a page holding one workspace never hides it into an empty page. */
-function effectiveHidden(rows: readonly PriorityRow[], hidden: readonly string[]): readonly string[] {
-  return new Set(pageRows(rows).map((r) => r.workspace)).size > 1 ? hidden : [];
 }
 
 /** The rows a page draws: merged ones never, hidden workspaces' never. */
@@ -98,22 +93,43 @@ function interleave(people: readonly OwnerGroup[]): RankedRow[] {
   return ranked.map(({ row, rank }) => ({ row, rank }));
 }
 
-export function buildSections(rows: readonly PriorityRow[], opts: SectionOptions & { groupBy: unknown }): Sections {
+/** What narrows and orders the sections (lib/priorityFilters); absent, the page as it is unfiltered, by rank. */
+export type SectionView = { filters?: PriorityFilters; sort?: PrioritySort; kindsOf?: KindsOf };
+
+/**
+ * The sections a grouping draws. The grouping is chosen over the rows the
+ * chips show; the filters then narrow them, so a workspace or person with
+ * nothing left has no heading. A status filter lists every matching row
+ * (active by rank, then the rest in ownerGroups' past order) and drops the
+ * fold. A sort other than rank orders each group's list by its key; in
+ * Workspace grouping it orders the whole section, with no interleave by rank.
+ */
+export function buildSections(rows: readonly PriorityRow[], opts: SectionOptions & SectionView & { groupBy: unknown }): Sections {
+  const { filters = DEFAULT_FILTERS, sort = DEFAULT_SORT, kindsOf = noKinds } = opts;
   const shown = shownRows(rows, opts.hidden);
-  const workspaces = byWorkspace(shown, opts);
-  const groupBy = effectiveGroupBy(opts.groupBy, { workspaces: workspaces.length, teammates: shown.some((r) => !r.mine) });
+  const groupBy = effectiveGroupBy(opts.groupBy, { workspaces: new Set(shown.map((r) => r.workspace)).size, teammates: shown.some((r) => !r.mine) });
+  const workspaces = byWorkspace(filterRows(rows, filters, opts.hidden, kindsOf), opts);
+  const flat = filters.statuses.length > 0;
+  // A group's listed rows and its fold under the filters and sort.
+  const ordered = (g: OwnerGroup): OwnerGroup => (flat || sort !== "rank"
+    ? { ...g, active: sortRows(flat ? [...g.active, ...g.past] : g.active, sort, kindsOf), past: flat ? [] : g.past }
+    : g);
 
   if (groupBy === "workspace") {
     return {
       groupBy,
       sections: workspaces.map(({ key, name, rows }) => {
         const people = ownerGroups(rows);
-        return { key, name, active: interleave(people), past: people.flatMap((p) => p.past) };
+        const past = people.flatMap((p) => p.past);
+        const active: RankedRow[] = sort === "rank"
+          ? [...interleave(people), ...(flat ? past.map((row) => ({ row, rank: row.rank })) : [])]
+          : sortRows(people.flatMap((p) => (flat ? [...p.active, ...p.past] : p.active)), sort, kindsOf).map((row) => ({ row, rank: row.rank }));
+        return { key, name, active, past: flat ? [] : past };
       }),
     };
   }
 
-  const perWorkspace = workspaces.map(({ key, name, rows }) => ({ key, name, people: ownerGroups(rows) }));
+  const perWorkspace = workspaces.map(({ key, name, rows }) => ({ key, name, people: ownerGroups(rows).map(ordered) }));
   if (groupBy === "workspace_person") return { groupBy, sections: perWorkspace };
 
   const people = ownerGroups(workspaces.flatMap((w) => w.rows));
@@ -144,8 +160,9 @@ export type PageControls = {
   showSectionHeadings: boolean;
 };
 
-export function pageControls(rows: readonly PriorityRow[], opts: SectionOptions): PageControls {
-  const workspaces = byWorkspace(pageRows(rows), opts).map(({ key, name, rows }) => ({ key, name, count: rows.filter((r) => r.status === "active").length }));
+/** `workspaceCounts`: each chip's count when filters narrow the page (lib/priorityFilters facetCounts), else its active priorities. */
+export function pageControls(rows: readonly PriorityRow[], opts: SectionOptions & { workspaceCounts?: Readonly<Record<string, number>> }): PageControls {
+  const workspaces = byWorkspace(pageRows(rows), opts).map(({ key, name, rows }) => ({ key, name, count: opts.workspaceCounts?.[key] ?? rows.filter((r) => r.status === "active").length }));
   const shown = shownRows(rows, opts.hidden);
   const visible = new Set(shown.map((r) => r.workspace)).size;
   return {
@@ -162,7 +179,80 @@ export function visibleCount(rows: readonly PriorityRow[], hidden: readonly stri
   return shownRows(rows, hidden).filter((r) => r.status === "active").length;
 }
 
-/** Drag to rank: the viewer's own active priorities, in the two nested groupings only. `groupBy` is the one buildSections used. */
-export function rankDraggable(groupBy: GroupBy, row: Pick<PriorityRow, "mine" | "status">): boolean {
-  return groupBy !== "workspace" && row.mine && row.status === "active";
+/**
+ * Drag to rank: the viewer's own active priorities, in the two nested
+ * groupings only, while the list is in rank order with no status filter.
+ * `groupBy` is the one buildSections used.
+ */
+export function rankDraggable(groupBy: GroupBy, row: Pick<PriorityRow, "mine" | "status">, view: { sort?: PrioritySort; filters?: Pick<PriorityFilters, "statuses"> } = {}): boolean {
+  return groupBy !== "workspace" && row.mine && row.status === "active" && (view.sort ?? DEFAULT_SORT) === "rank" && !view.filters?.statuses.length;
 }
+
+/** A heading's mark: a workspace's icon, or a person's face (their first row carries it). */
+export type HeadingMark = { workspace: string } | { face: Pick<PriorityRow, "owner" | "owner_image" | "mine"> } | null;
+
+/**
+ * What the list draws, top to bottom, as one flat keyed list, so a row keeps
+ * its identity (web: its mounted block) when Group by moves it under another
+ * heading. Heading keys: `ws:<workspace key>`, `person:<user id>`, a group
+ * inside a section `<outer>/<inner>` (`ws:team:abc/person:u1`). A row is
+ * keyed by its short id, a fold by `<its group's key>/past`. `under` names
+ * the drawn headings a row or fold sits under, outermost first. `face` puts
+ * the owner's face after the rank (Workspace grouping; its folds too).
+ */
+export type SectionItem =
+  | { kind: "heading"; key: string; level: "section" | "group"; mark: HeadingMark; name: string; count?: number }
+  | { kind: "row"; key: string; row: PriorityRow; under: string[]; face?: boolean }
+  | { kind: "past"; key: string; under: string[]; rows: PriorityRow[] };
+
+const wsKey = (workspace: string) => `ws:${workspace}`;
+const personKey = (userId: string) => `person:${userId}`;
+
+/**
+ * buildSections' layout as items: `headings` (more than one workspace shown,
+ * pageControls showSectionHeadings) gives each workspace its heading,
+ * `people` (a teammate is on the page, showGroupBy) labels each person inside
+ * one. Person then workspace always draws both.
+ */
+export function sectionItems(sections: Sections, { headings, people }: { headings: boolean; people: boolean }): SectionItem[] {
+  const out: SectionItem[] = [];
+  const heading = (key: string, level: "section" | "group", mark: HeadingMark, name: string, count?: number) =>
+    out.push({ kind: "heading", key, level, mark, name, ...(count != null ? { count } : {}) });
+  const group = (key: string, under: string[], active: readonly PriorityRow[], past: PriorityRow[], face?: boolean) => {
+    for (const row of active) out.push({ kind: "row", key: row.short_id, row, under, ...(face ? { face } : {}) });
+    if (past.length) out.push({ kind: "past", key: `${key}/past`, under, rows: past });
+  };
+  const faceOf = (rows: readonly PriorityRow[]): HeadingMark => (rows[0] ? { face: rows[0] } : null);
+  if (sections.groupBy === "workspace") {
+    for (const s of sections.sections) {
+      const key = wsKey(s.key);
+      if (headings) heading(key, "section", { workspace: s.key }, s.name, s.active.length);
+      group(key, headings ? [key] : [], s.active.map((x) => x.row), s.past, true);
+    }
+  } else if (sections.groupBy === "person_workspace") {
+    for (const p of sections.sections) {
+      const key = personKey(p.user_id);
+      heading(key, "section", faceOf(p.workspaces.flatMap((w) => [...w.active, ...w.past])), p.mine ? "You" : p.owner, p.workspaces.reduce((n, w) => n + w.active.length, 0));
+      for (const w of p.workspaces) {
+        const inner = `${key}/${wsKey(w.key)}`;
+        heading(inner, "group", { workspace: w.key }, w.name);
+        group(inner, [key, inner], w.active, w.past);
+      }
+    }
+  } else {
+    for (const s of sections.sections) {
+      const key = wsKey(s.key);
+      if (headings) heading(key, "section", { workspace: s.key }, s.name, s.people.reduce((n, p) => n + p.active.length, 0));
+      for (const p of s.people) {
+        const inner = `${key}/${personKey(p.user_id)}`;
+        if (people) heading(inner, "group", faceOf([...p.active, ...p.past]), p.mine ? "You" : p.owner);
+        group(inner, [...(headings ? [key] : []), ...(people ? [inner] : [])], p.active, p.past);
+      }
+    }
+  }
+  return out;
+}
+
+/** Every priority the items draw, open or folded: their models share one scale. */
+export const itemRows = (items: readonly SectionItem[]): PriorityRow[] =>
+  items.flatMap((i) => (i.kind === "row" ? [i.row] : i.kind === "past" ? i.rows : []));

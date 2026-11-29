@@ -3,21 +3,23 @@
 // counts a run must hold exactly. Two callers load it, both under plain bun:
 //   - strobe (perf/web.bench.ts) in a fresh Bun process per block, timing
 //     `run` as cpu.work and comparing the counts between base and head. In a
-//     git ref's worktree strobe places this file at the same path, so its
-//     imports reach that ref's code; that is why it stays one file and imports
-//     only app code.
+//     git ref's worktree strobe runs head's bench folder (perf/, this file and
+//     its siblings) against that ref's code, so these files import only app
+//     code and each other.
 //   - perf/budgets.ts, which asserts each count's exact value.
 // Never under `bun test`: the test preload stands in for the diff viewer, and
 // mock.module is a no-op outside it, so everything here is a real module.
 import { JSDOM } from "jsdom";
 import { indexedDB, IDBKeyRange } from "fake-indexeddb";
+import { freezeCoarseClocks } from "./clocks";
+import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities, type Lent, type PrioritiesWorkload } from "./prioritiesHarness";
 
 // The -modern workloads are the same inbox with the Modern style on (its
 // session card, ModernSessionCardView, and section header): the same budgets.
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -146,8 +148,10 @@ console.error = (...args: unknown[]) => { if (String(args[0]).includes("not wrap
 
 // Which components rendered in each commit, through the hook React DevTools
 // attaches by (read by react-dom when it loads): a fiber that did work in a
-// commit carries the PerformedWork flag (1).
+// commit carries the PerformedWork flag (1). A fiber with no alternate that
+// was not in the last commit's tree mounted in this one.
 let rendered = new Map<string, number>();
+let mounted = new Map<string, number>();
 let lastCurrent = new WeakSet<object>();
 const typeName = (t: any) => typeof t === "string" ? null : t?.displayName || t?.name || t?.type?.displayName || t?.type?.name || null;
 // A lazy component's elementType is the lazy wrapper, which has no name; its
@@ -165,6 +169,7 @@ const fiberName = (f: any) => typeName(f.elementType) ?? typeName(f.type);
       const f = stack.pop();
       seen.add(f);
       if (f.alternate && f.flags & 1 && !lastCurrent.has(f)) { const name = fiberName(f); if (name) rendered.set(name, (rendered.get(name) ?? 0) + 1); }
+      else if (!f.alternate && !lastCurrent.has(f)) { const name = fiberName(f); if (name) mounted.set(name, (mounted.get(name) ?? 0) + 1); }
       if (f.child) stack.push(f.child);
       if (f.sibling) stack.push(f.sibling);
     }
@@ -216,24 +221,27 @@ let convexAsked: { subscribe: string[]; query: string[]; mutation: string[]; act
 const openQueries = new Map<string, number>();
 const nameOf = (q: any) => { try { return getFunctionName(q); } catch { return String(q); } };
 const convex = {
-  clearAuth() {}, setAuth() {},
+  clearAuth() {},
+  setAuth(_fetch: unknown, onChange?: (ok: boolean) => void) { if (server.confirmAuth) queueMicrotask(() => onChange?.(true)); },
   watchQuery(q: any, args?: unknown) {
     const name = nameOf(q);
     const key = `${name} ${JSON.stringify(args ?? {})}`;
     return {
-      onUpdate: () => {
+      onUpdate: (cb?: () => void) => {
         const n = openQueries.get(key) ?? 0;
         if (n === 0) convexAsked.subscribe.push(name);
         openQueries.set(key, n + 1);
+        if (cb) { if (!server.listeners.has(name)) server.listeners.set(name, new Set()); server.listeners.get(name)!.add(cb); }
         let open = true;
         return () => {
           if (!open) return;
           open = false;
+          if (cb) server.listeners.get(name)?.delete(cb);
           const left = (openQueries.get(key) ?? 1) - 1;
           if (left > 0) openQueries.set(key, left); else openQueries.delete(key);
         };
       },
-      localQueryResult: () => undefined, localQueryLogs: () => undefined, journal: () => undefined,
+      localQueryResult: () => server.answers.get(name), localQueryLogs: () => undefined, journal: () => undefined,
     };
   },
   query: (q: any) => { convexAsked.query.push(nameOf(q)); return new Promise(() => {}); },
@@ -243,7 +251,11 @@ const convex = {
   subscribeToConnectionState: () => () => {},
   prewarmQuery() {},
 } as any;
-const useAuth = () => ({ isLoading: false, isAuthenticated: true, fetchAccessToken: async () => "perf" });
+// One token callback for the process, as a real auth provider hands back: a
+// new one each render makes ConvexProviderWithAuth set auth again, and once a
+// workload confirms the caller that loops.
+const fetchAccessToken = async () => "perf";
+const useAuth = () => ({ isLoading: false, isAuthenticated: true, fetchAccessToken });
 
 // --- Synthetic cache --------------------------------------------------------
 
@@ -321,6 +333,10 @@ async function seedStore(sessions: number, owners = false) {
 
 // --- Mounting and measuring ------------------------------------------------
 
+// Shadow roots already on the page are found by walking every element before an
+// action; on a page of 11,000 nodes with none (/priorities) that walk is most of
+// the run's CPU, so those workloads turn it off.
+let scanShadowRoots = true;
 let commits = 0;
 // Time React spent rendering in those commits (the Profiler's actualDuration).
 let renderMs = 0;
@@ -380,6 +396,7 @@ async function measure(action: () => Promise<void>): Promise<Report> {
   renderMs = 0;
   commitMs = [];
   rendered = new Map();
+  mounted = new Map();
   layoutReads = [];
   convexAsked = { subscribe: [], query: [], mutation: [], action: [] };
   let storeWrites = 0;
@@ -395,7 +412,7 @@ async function measure(action: () => Promise<void>): Promise<Report> {
   const mo = new w.MutationObserver((records: MutationRecord[]) => { mutations += records.length; });
   const watch = (node: Node) => { if (observed.has(node)) return; observed.add(node); mo.observe(node, { subtree: true, childList: true, attributes: true, characterData: true }); };
   watch(host);
-  for (const el of host.querySelectorAll("*")) if (el.shadowRoot) watch(el.shadowRoot);
+  if (scanShadowRoots) for (const el of host.querySelectorAll("*")) if (el.shadowRoot) watch(el.shadowRoot);
   onShadowRoot = watch;
   await action();
   onShadowRoot = null;
@@ -409,7 +426,7 @@ async function measure(action: () => Promise<void>): Promise<Report> {
       convexSubscribes: convexAsked.subscribe.length, convexQueries: convexAsked.query.length,
       convexMutations: convexAsked.mutation.length, convexActions: convexAsked.action.length,
     },
-    detail: { renderMs: [renderMs.toFixed(2)], commitMs: commitMs.map((ms) => ms.toFixed(1)), layoutReads: [...new Set(reads)], layoutReadKinds: tally(reads.map((r) => r.split(" ")[0])), storeKeys: [...storeKeys], rendered: [...rendered].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), ...convexAsked },
+    detail: { renderMs: [renderMs.toFixed(2)], commitMs: commitMs.map((ms) => ms.toFixed(1)), layoutReads: [...new Set(reads)], layoutReadKinds: tally(reads.map((r) => r.split(" ")[0])), storeKeys: [...storeKeys], rendered: [...rendered].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), mounted: [...mounted].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), ...convexAsked },
   };
 }
 
@@ -478,22 +495,9 @@ async function setupAppend(): Promise<Bench> {
 const INBOX_SESSIONS = 5000;
 const cards = () => host.querySelectorAll("[data-session-id]").length;
 
-// The coarse clocks (engine useCoarseNow: 15 s and up) tick on real time, so a
-// run that crosses a tick re-renders every relative time on the cards
-// (WakeWhen, CardBars) whatever the action did. The owners variants set up
-// longest and crossed one: they freeze those clocks, so a run counts only what
-// its action caused. Shorter timers (settling, the feeder's) still run.
-const COARSE_CLOCK_MS = 5_000;
-function freezeCoarseClocks(): void {
-  const real = globalThis.setInterval;
-  const frozen = ((fn: (...args: any[]) => void, ms?: number, ...rest: any[]) =>
-    (ms ?? 0) >= COARSE_CLOCK_MS ? (0 as unknown as ReturnType<typeof setInterval>) : real(fn, ms, ...rest)) as typeof setInterval;
-  globalThis.setInterval = frozen;
-  w.setInterval = frozen;
-}
 
 async function inboxPanel(modern = false, owners = false) {
-  if (owners) freezeCoarseClocks();
+  if (owners) freezeCoarseClocks(w);
   const { SessionListPanel } = await import("../components/GlobalSessionPanel");
   const { ThemeContext } = await import("../components/ThemeProvider");
   await seedStore(INBOX_SESSIONS, owners);
@@ -748,7 +752,15 @@ async function setupPalette(mode: "open" | "type" | "idle"): Promise<Bench> {
     : { run: () => measure(open), reset: async () => { await close(); await churn(); } };
 }
 
+// What the /priorities workloads (perf/prioritiesHarness) build their world with.
+const lent: Lent = {
+  w, act, useInboxStore, ME, convId, sessionRows, measure, settle, until, inboxPanel,
+  mount: () => { mount(); return host; }, render: (node) => render(node), clear: () => act(async () => { root.render(null); }),
+  skipShadowScan: () => { scanShadowRoots = false; },
+};
+
 const setups: Record<Workload, () => Promise<Bench>> = {
+  ...(Object.fromEntries(PRIORITIES_WORKLOADS.map((m) => [m, () => setupPriorities(m, lent)])) as Record<PrioritiesWorkload, () => Promise<Bench>>),
   "palette-open": () => setupPalette("open"),
   "palette-type": () => setupPalette("type"),
   "palette-idle": () => setupPalette("idle"),
@@ -761,6 +773,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "inbox-load-owners": () => setupInboxLoad(false, true),
   "inbox-heartbeat-owners": () => setupInboxHeartbeat(false, true),
   "inbox-owners-push": setupInboxOwnersPush,
+  "inbox-priorities-pref": () => setupInboxPrioritiesPref(lent),
   diff: setupDiff,
 };
 

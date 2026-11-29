@@ -456,6 +456,8 @@ test("a double-click on a milestone's title renames it in place: Enter saves, Es
   const { act } = React as any;
   const title = () => block(page.container, "pri-3").querySelector('[data-milestone="s1"] [data-milestone-title]') as HTMLElement;
   const input = () => block(page.container, "pri-3").querySelector("[data-rename-input]") as HTMLInputElement;
+  // Ending a rename by key puts focus back on the row on the next task (controls.tsx returnFocus); let it land before the next double-click, as any person's would.
+  const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
   try {
     await act(async () => { title().dispatchEvent(new (window as any).MouseEvent("dblclick", { bubbles: true })); });
     await act(async () => {
@@ -463,6 +465,7 @@ test("a double-click on a milestone's title renames it in place: Enter saves, Es
       input().dispatchEvent(new (window as any).KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     expect(input()).toBeNull();
+    await settle();
     const renamed = (Object.values(useInboxStore.getState().priorities) as any[]).find((r) => r.short_id === "pri-3");
     expect(renamed.steps[0].title).toBe("Deploy drops the eval job for good");
     await act(async () => { title().dispatchEvent(new (window as any).MouseEvent("dblclick", { bubbles: true })); });
@@ -471,6 +474,7 @@ test("a double-click on a milestone's title renames it in place: Enter saves, Es
       input().dispatchEvent(new (window as any).KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     expect(input()).toBeNull();
+    await settle();
   } finally {
     await page.unmount();
     useInboxStore.getState().syncTable("priorities", ROWS as any);

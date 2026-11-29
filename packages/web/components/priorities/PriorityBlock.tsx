@@ -6,21 +6,26 @@
 // Done/Undone and the rest of the owner's controls (controls), and a
 // double-click on its title renames it. On a desktop list the owner's rank is
 // a drag handle (arrow keys step it).
-import { useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { memo, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { pastBadge, priorityHref, rankProvenance, type PriorityRow } from "../../lib/priorities";
 import type { ListLayout, MilestoneModel, PriorityModel } from "../../lib/priorityList";
+import type { MilestoneFacet } from "../../lib/priorityFilters";
 import { TOUCH_AREA, milestonesByState } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { useMountEffect } from "../../hooks/useMountEffect";
-import type { LinkLookups } from "../../hooks/usePriorityModels";
 import { usePriorityWrites } from "../../hooks/usePriorities";
 import { DayStrip, MilestoneStateMark } from "./parts";
 import { Connected } from "./Connected";
 import { LooksDone, MilestoneMenu, MilestoneTitleInput, PriorityMenu } from "./controls";
+import { OwnerFace } from "./PrioritySections";
 
-/** A desktop drag of the owner's rank (PrioritiesView): this row's part in it. */
+/**
+ * A desktop drag of the owner's rank (PrioritiesView): this row's part in it.
+ * It names no row (the callbacks take the row), so rows in the same part
+ * share one object and a drag re-renders only the rows whose part moved.
+ */
 export type RankDrag = {
   /** This row is the one being dragged. */
   dragging: boolean;
@@ -28,10 +33,10 @@ export type RankDrag = {
   accepts: boolean;
   /** Where the dragged one would land against this row. */
   over: "before" | "after" | null;
-  start: () => void;
+  start: (row: PriorityRow) => void;
   end: () => void;
-  hover: (after: boolean) => void;
-  drop: (after: boolean) => void;
+  hover: (row: PriorityRow, after: boolean) => void;
+  drop: (row: PriorityRow, after: boolean) => void;
 };
 
 const lowerHalf = (e: DragEvent<HTMLElement>) => {
@@ -45,7 +50,12 @@ const C_RANK = "text-center text-ui tabular-nums text-sol-text-dim";
 const COARSE_WRAP = "[@media(pointer:coarse)]:line-clamp-2 [@media(pointer:coarse)]:whitespace-normal";
 const LABEL = "text-mark font-semibold uppercase tracking-wide tabular-nums text-sol-text-dim";
 
-export function PriorityBlock({ model, layout, days, todayIndex, peak, typingPending, now, lookups, drag, compact, face }: {
+/**
+ * Memoized: every prop is stable while its row has nothing new to draw
+ * (PrioritiesView keeps each row's model, the days, the lookups and the drag
+ * parts), so a render of the page re-renders only the rows that changed.
+ */
+export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, todayIndex, peak, typingPending, drag, compact, face, dim }: {
   model: PriorityModel;
   layout: ListLayout;
   days: readonly string[];
@@ -54,14 +64,14 @@ export function PriorityBlock({ model, layout, days, todayIndex, peak, typingPen
   peak: number;
   /** The typing per day has not arrived: the strip draws its baseline (DayStrip pending). */
   typingPending?: boolean;
-  now: number;
-  lookups: LinkLookups;
   /** Set on the owner's own active rows of a desktop list. */
   drag?: RankDrag;
   /** One line: the head alone, no milestones. */
   compact?: boolean;
   /** The owner's face after the rank (Workspace grouping), in the column the milestones' state marks use. */
-  face?: ReactNode;
+  face?: boolean;
+  /** A milestone-state filter is on: milestones in none of these states are dimmed, still listed. */
+  dim?: readonly MilestoneFacet[];
 }) {
   const { row } = model;
   const wide = layout === "wide";
@@ -69,21 +79,41 @@ export function PriorityBlock({ model, layout, days, todayIndex, peak, typingPen
   // The row's own correction, when no milestone line carries it.
   const pending = row.correction_pending && !model.milestones.some((m) => m.correctionPending);
   const [renaming, setRenaming] = useState(false);
+  // Milestones stay mounted once drawn and are hidden while compact: Compact off then shows them without building every
+  // row again (Milestones is memoized, so the press re-renders none of them). A display:none subtree adds nothing to the
+  // row's height, so the size content-visibility remembers for a compact row is its head's.
+  const [drawn, setDrawn] = useState(!compact);
+  if (!compact && !drawn) setDrawn(true);
+  // The row's own style never changes with Compact: in Chrome any change to a drawn row's style (even its outline
+  // colour) restyles much of its subtree, ~55 elements a row, 30-45 ms over a screen of rows. So the extra spacing a
+  // full row has lives in a spacer and the milestones' wrap, and the size an undrawn row reserves is the one it mounted
+  // with (a drawn row remembers its own height anyway).
+  const [mountedCompact] = useState(compact);
   return (
     <li
       data-priority={row.short_id}
       data-status={row.status}
       data-dragging={drag?.dragging || undefined}
-      onDragOver={drag?.accepts ? (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; drag.hover(lowerHalf(e)); } : undefined}
-      onDrop={drag?.accepts ? (e) => { e.preventDefault(); drag.drop(lowerHalf(e)); } : undefined}
-      className={cn("relative border-b border-sol-border/50 last:border-b-0", compact ? "py-1" : "pb-2 pt-3", drag?.dragging && "opacity-40")}
+      onDragOver={drag?.accepts ? (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; drag.hover(row, lowerHalf(e)); } : undefined}
+      onDrop={drag?.accepts ? (e) => { e.preventDefault(); drag.drop(row, lowerHalf(e)); } : undefined}
+      // The rule between rows is the top border of a row that follows another (PrioritySections draws one flat list).
+      // A row off screen skips its style, layout and paint (content-visibility), sized by its last drawn height, else a
+      // typical row's; its containment clips paint at the row's edge, so a touch area or focus ring past the edge keeps 12px.
+      className={cn(
+        "relative border-sol-border/50 py-1 [[data-priority]+&]:border-t [content-visibility:auto] [overflow-clip-margin:12px]",
+        mountedCompact ? "[contain-intrinsic-size:auto_36px]" : wide ? "[contain-intrinsic-size:auto_136px]" : "[contain-intrinsic-size:auto_160px]",
+        drag?.dragging && "opacity-40",
+      )}
     >
-      {drag?.over && <span aria-hidden data-drop-at={drag.over} className={cn("pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded-full bg-sol-blue", drag.over === "before" ? "-top-px" : "-bottom-px")} />}
+      {/* Inside the row's box: its containment clips anything drawn past its edge, and the next row paints over it. */}
+      {drag?.over && <span aria-hidden data-drop-at={drag.over} className={cn("pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded-full bg-sol-blue", drag.over === "before" ? "top-0" : "bottom-0")} />}
+      {/* A full row's 12px top (4 of the row's own, 8 here); its 8px bottom is the row's 4 and the wrap's 4. */}
+      <div aria-hidden data-row-spacer hidden={compact || undefined} className="h-2" />
       <div data-priority-head className={cn("grid items-center gap-x-2", face
         ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)_auto]")
         : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)_auto]"))}>
         <Rank row={row} drag={drag} />
-        {face && <span data-priority-face className="flex justify-center">{face}</span>}
+        {face && <span data-priority-face className="flex justify-center"><OwnerFace row={row} /></span>}
         <span className="group/head flex min-w-0 items-center gap-1">
           {renaming ? (
             <PriorityTitleInput row={row} onDone={() => setRenaming(false)} className={wide ? "font-semibold sm:text-body" : "font-semibold"} />
@@ -101,14 +131,14 @@ export function PriorityBlock({ model, layout, days, todayIndex, peak, typingPen
         </span>
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} />
       </div>
-      {!compact && (
-        <div className={wide ? "ml-[28px] mt-1" : "ml-[24px] mt-1"}>
-          <Milestones model={model} layout={layout} now={now} lookups={lookups} />
+      {drawn && (
+        <div data-milestones-wrap hidden={compact || undefined} className={wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1"}>
+          <Milestones model={model} layout={layout} dim={dim} />
         </div>
       )}
     </li>
   );
-}
+});
 
 /**
  * The rank, with who placed it on hover ("ranked by AI" or "you placed it";
@@ -136,7 +166,7 @@ function Rank({ row, drag }: { row: PriorityRow; drag?: RankDrag }) {
       data-rank-source={row.rank_source}
       title={`${said}. Drag to move, or use the arrow keys.`}
       aria-label={`Rank ${row.rank}, ${why}: drag to move, or use the arrow keys`}
-      onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", row.short_id); drag.start(); }}
+      onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", row.short_id); drag.start(row); }}
       onDragEnd={drag.end}
       onKeyDown={(e) => {
         if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
@@ -249,14 +279,15 @@ type Section = { kind: string; label: string; count: string; open: boolean; togg
  * its milestones; `focus` opens the one a link named, and the section that
  * holds it. On the priority's page (`expand`): no sections, every milestone
  * in one list by state (lib/priorityList milestonesByState), each open.
+ * Memoized: a block that re-renders for its head alone (its rank becoming a
+ * drag handle or not) leaves its milestones be.
  */
-export function Milestones({ model, layout, now, lookups, expand, focus }: {
+export const Milestones = memo(function Milestones({ model, layout, expand, focus, dim }: {
   model: PriorityModel;
   layout: ListLayout;
-  now: number;
-  lookups: LinkLookups;
   expand?: boolean;
   focus?: string | null;
+  dim?: readonly MilestoneFacet[];
 }) {
   // A milestone that reads Needs you, whatever its tier and whether done, sits with the open ones, never folded.
   // DONE n counts its fold; POLISH x/y counts every polish milestone; a head with an empty fold is hidden (lib/priorityList).
@@ -265,8 +296,8 @@ export function Milestones({ model, layout, now, lookups, expand, focus }: {
   const done = model.milestones.filter((m) => m.tier === "critical" && !unfolded(m));
   const [doneOpen, setDoneOpen] = useState(() => done.some((m) => m.key === focus));
   const [polishOpen, setPolishOpen] = useState(() => polish.some((m) => m.key === focus));
-  if (expand) return <ul data-milestone-list>{milestonesByState(model.milestones).map((m) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} now={now} lookups={lookups} defaultOpen page />)}</ul>;
-  const line = (m: MilestoneModel) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} now={now} lookups={lookups} defaultOpen={m.key === focus} />;
+  if (expand) return <ul data-milestone-list>{milestonesByState(model.milestones).map((m) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen page />)}</ul>;
+  const line = (m: MilestoneModel) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen={m.key === focus} dimmed={!!dim && !(dim as readonly string[]).includes(m.state.kind)} />;
   const sections: Section[] = [];
   if (done.length) sections.push({ kind: "done", label: "Done", count: `${done.length}`, open: doneOpen, toggle: () => setDoneOpen((o) => !o), rows: done });
   const polishFolded = polish.filter((m) => !unfolded(m));
@@ -289,15 +320,15 @@ export function Milestones({ model, layout, now, lookups, expand, focus }: {
       )}
     </>
   );
-}
+});
 
-function MilestoneRow({ model, m, layout, now, lookups, defaultOpen = false, page = false }: {
+function MilestoneRow({ model, m, layout, defaultOpen = false, page = false, dimmed = false }: {
   model: PriorityModel;
   m: MilestoneModel;
   layout: ListLayout;
-  now: number;
-  lookups: LinkLookups;
   defaultOpen?: boolean;
+  /** Outside the milestone-state filter: drawn faint. */
+  dimmed?: boolean;
   /** On the priority's own page: room above it, a polish one says so beside its title, and its sessions are not folded. */
   page?: boolean;
 }) {
@@ -311,7 +342,7 @@ function MilestoneRow({ model, m, layout, now, lookups, defaultOpen = false, pag
   // Whether the row was open before a double-click's first click: the rename starts with the row exactly as it was.
   const openBeforeClick = useRef(open);
   return (
-    <li data-milestone={m.key} data-state={m.state.kind} data-tier={m.tier} className={page ? "mt-3 first:mt-0" : undefined}>
+    <li data-milestone={m.key} data-state={m.state.kind} data-tier={m.tier} data-dimmed={dimmed || undefined} className={cn(page && "mt-3 first:mt-0", dimmed && "opacity-45")}>
       <div
         role="button"
         tabIndex={0}
@@ -364,7 +395,7 @@ function MilestoneRow({ model, m, layout, now, lookups, defaultOpen = false, pag
         </span>
         <ChevronRight aria-hidden data-line-chevron className={cn("size-3.5 shrink-0 text-sol-text-dim opacity-0 transition group-hover/line:opacity-100", open && "rotate-90 opacity-100")} />
       </div>
-      {open && <Connected model={model} m={m} now={now} lookups={lookups} flat={page} />}
+      {open && <Connected model={model} m={m} flat={page} />}
     </li>
   );
 }

@@ -45,6 +45,18 @@ export function splitDays(history: PriorityHistory | undefined, rank: ReadonlyMa
   });
 }
 
+/**
+ * The one history answer over every workspace narrowed to `workspace`: its
+ * priorities' lanes, and its share of the unassigned lane.
+ */
+export function workspaceHistory(history: PriorityHistory | undefined, workspace: string): PriorityHistory | undefined {
+  if (!history) return undefined;
+  const unassigned = history.unassigned_by_workspace?.[workspace];
+  const lanes = history.lanes.filter((l) => l.short_id && l.workspace === workspace);
+  if (unassigned) lanes.push({ key: "unassigned", short_id: null, title: "Unassigned", status: null, counts: unassigned, total: unassigned.reduce((a, b) => a + b, 0) });
+  return { days: history.days, lanes };
+}
+
 /** The workspaces to draw: those with messages in the window, busiest first. */
 export function busiestFirst(spaces: readonly WorkspaceDays[]): WorkspaceDays[] {
   return spaces.filter((s) => s.total > 0).sort((a, b) => b.total - a.total);
@@ -92,8 +104,20 @@ export function percent(part: number, whole: number): number {
   return whole > 0 ? Math.round((part / whole) * 100) : 0;
 }
 
-/** "Wed, Nov 25" for a local day key. */
-export const dayDate = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+const dayDates = new Map<string, string>();
+/**
+ * "Wed, Nov 25" for a local day key. Formatted once per key: each call of
+ * toLocaleDateString with options builds an Intl formatter, and every strip
+ * on /priorities asks for its ten days on each render.
+ */
+export function dayDate(day: string): string {
+  let label = dayDates.get(day);
+  if (label === undefined) {
+    label = new Date(`${day}T12:00:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+    dayDates.set(day, label);
+  }
+  return label;
+}
 
 /** A day column's accessible text: "Wed, Nov 25: 12 messages, 1–3 6, 4+ 4, no priority 2". */
 export function dayAriaLabel(label: string, day: BreakdownDay): string {

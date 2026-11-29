@@ -1,48 +1,48 @@
-// Priorities (convex priorities.ts): the feeder and reader of the `priorities`
+// Priorities (convex priorities.ts): the feeders and reader of the `priorities`
 // collection, and the person's controls with their put-back on a refusal.
-// One subscription feeds it: priorities.list over every workspace the viewer
-// holds; the active workspace's pass timing is its own small query.
-// /priorities mounts it, and so do the sync host's feeders wherever the
-// active workspace has Priorities on (useSyncInboxPriorities).
-import { useCallback, useMemo, useState } from "react";
+// priorities.list over every workspace the viewer holds feeds it: live while
+// /priorities is open (useSyncPriorities), polled by the sync host's feeders
+// otherwise (useSyncInboxPriorities; hooks/usePriorityFeeds says why). The
+// active workspace's pass timing is its own small query.
+import { createContext, useCallback, useContext, useDeferredValue, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { serverErrorText } from "../lib/errorCause";
-import { listMeta, listRows, prioritySig, withLiveRanks, type PriorityListMeta, type PriorityRow, type PriorityWrites } from "../lib/priorities";
+import { listMeta, prioritySig, withLiveRanks, type PriorityListMeta, type PriorityRow, type PriorityWrites } from "../lib/priorities";
 import { priorityWrites } from "../lib/priorityWrites";
 import { DEFAULT_GROUP_BY, type GroupBy } from "../lib/prioritySections";
+import {
+  DEFAULT_FILTERS, DEFAULT_SORT, FILTER_PARAMS, filterParams, namesFilters, parseFilterParams, rememberedFilters, storedFilters, storedSort,
+  type PriorityFilters, type PrioritySort,
+} from "../lib/priorityFilters";
+import { useMountEffect } from "./useMountEffect";
+import { useWatchEffect } from "./useWatchEffect";
 import { useInboxStore } from "../store/inboxStore";
 import { useAnyWorkspaceFeature } from "../lib/teamFeatures";
 import { isRefusedDispatchError } from "../store/mutativeMiddleware";
 // Installs sonner as the undo notifier, which raises a check-off's Undo receipt (lib/priorityWrites).
 import "../store/undoStack";
-import { useSyncCollection } from "./useSyncCollection";
+import { usePollPriorities } from "./usePriorityFeeds";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useServerAuthSettled } from "./useServerAuthSettled";
-import { useCoarseNow } from "./useCoarseNow";
+import { useNowWhen } from "./useCoarseNow";
 import { useActiveWorkspaceKey, useWorkspacesCollection } from "./useWorkspaceCollection";
 
 const api = _api as any;
 
-/** The list's args, the same object for every caller: every workspace, one subscription. */
-const EVERY_WORKSPACE = {};
-
-/** Feeder: the priorities the viewer can read in every workspace they hold, a snapshot of all of them. */
-export function useSyncPriorities(on = true) {
-  return useSyncCollection("priorities", api.priorities.list, on ? EVERY_WORKSPACE : "skip", { select: listRows });
-}
-
 /**
  * The priorities the inbox sorts by in its Priorities view and filters by in
  * its Top 3 / 5 / 10, while any workspace the viewer holds has the feature on:
- * the filter is offered in every view, so the ranks it reads stay live in
- * every view. Mounted in the sync host's feeders (DashboardLayout
- * HostFeeders), so the host feeds them whether or not its own window draws
- * the inbox panel; followers read the replicated rows. The same call as
- * /priorities, so neither one's snapshot drops the other's rows.
+ * the filter is offered in every view, so the ranks it reads stay fresh in
+ * every view, a minute at most behind (polled, usePollPriorities). Mounted in
+ * the sync host's feeders (DashboardLayout HostFeeders), so the host feeds
+ * them whether or not its own window draws the inbox panel; followers read the
+ * replicated rows. The same call as /priorities, so neither one's snapshot
+ * drops the other's rows.
  */
 export function useSyncInboxPriorities() {
-  useSyncPriorities(useAnyWorkspaceFeature("priorities"));
+  usePollPriorities(useAnyWorkspaceFeature("priorities"));
 }
 
 /** When the active workspace's pass runs (priorities.timing): its own small subscription, so a workspace switch never re-runs the list. It only enriches the header. */
@@ -66,9 +66,9 @@ export function usePriorities(): PriorityRow[] {
   return useMemo(() => withLiveRanks(rows), [rows]);
 }
 
-/** The viewer's view of /priorities (components/priorities/PrioritiesToolbar): workspaces turned off, the grouping as stored, Compact. */
-export type PrioritiesViewPrefs = { hidden: string[]; groupBy: unknown; compact: boolean };
-type PrioritiesViewPatch = Partial<{ hidden: string[]; group_by: GroupBy; compact: boolean }>;
+/** The viewer's view of /priorities (components/priorities/PrioritiesToolbar): the grouping as stored, Compact. The workspaces turned off, the filters and the sort are the address's (usePriorityFiltersState). */
+export type PrioritiesViewPrefs = { groupBy: unknown; compact: boolean };
+type PrioritiesViewPatch = Partial<{ hidden: string[]; group_by: GroupBy; compact: boolean; filters: Omit<PriorityFilters, "q">; sort: PrioritySort }>;
 
 const NO_HIDDEN: string[] = [];
 
@@ -76,12 +76,132 @@ const NO_HIDDEN: string[] = [];
 export function usePrioritiesView(): [PrioritiesViewPrefs, (patch: PrioritiesViewPatch) => void] {
   const stored = useInboxStore((s) => s.clientState.ui?.priorities_view);
   const updateClientUI = useInboxStore((s) => s.updateClientUI);
-  const view = useMemo(() => ({ hidden: stored?.hidden ?? NO_HIDDEN, groupBy: stored?.group_by ?? DEFAULT_GROUP_BY, compact: !!stored?.compact }), [stored]);
+  const groupBy = stored?.group_by ?? DEFAULT_GROUP_BY;
+  const compact = !!stored?.compact;
+  const view = useMemo(() => ({ groupBy, compact }), [groupBy, compact]);
   const set = useCallback((patch: PrioritiesViewPatch) => {
     const current = useInboxStore.getState().clientState.ui?.priorities_view;
     updateClientUI({ priorities_view: { ...current, ...patch } });
   }, [updateClientUI]);
   return [view, set];
+}
+
+/** A change to the filters: only the facets named are replaced; `sort` and `hidden` (the workspaces turned off) too. */
+export type PriorityFiltersPatch = Partial<PriorityFilters> & { sort?: PrioritySort; hidden?: string[] };
+
+/** The filters as /priorities draws them (lib/priorityFilters), with what the toolbar needs beside them. */
+export type PriorityFiltersState = {
+  /** `q` follows the search box a beat behind (useDeferredValue), so a key never waits on the list. */
+  filters: PriorityFilters;
+  /** The search box's own text, as typed. */
+  text: string;
+  sort: PrioritySort;
+  hidden: string[];
+  set: (patch: PriorityFiltersPatch) => void;
+};
+
+/** Every facet cleared and every workspace shown; the sort stays. */
+export const CLEAR_ALL_FILTERS: PriorityFiltersPatch = { ...DEFAULT_FILTERS, hidden: [] };
+
+const NO_FILTERS: PriorityFiltersState = { filters: DEFAULT_FILTERS, text: "", sort: DEFAULT_SORT, hidden: NO_HIDDEN, set: () => {} };
+const PriorityFiltersContext = createContext<PriorityFiltersState | null>(null);
+/** Provided by the list (components/priorities/PrioritiesPage PrioritiesView) to everything under it. */
+export const PriorityFiltersProvider = PriorityFiltersContext.Provider;
+
+/**
+ * The list's filters and their setter: `setFilters({ people: [uid] })`
+ * replaces only the facets it names, and writes the address and the pref.
+ * The third item holds the sort, the hidden workspaces and the box's text.
+ */
+export function usePriorityFilters(): [PriorityFilters, (patch: PriorityFiltersPatch) => void, PriorityFiltersState] {
+  const state = useContext(PriorityFiltersContext) ?? NO_FILTERS;
+  return [state.filters, state.set, state];
+}
+
+/** How long the search box waits after the last key before it writes its text into the address. */
+export const SEARCH_ADDRESS_MS = 400;
+
+/**
+ * The filters' one home on web, for the list that provides them. The address
+ * is the truth (/priorities?person=…&sort=…; lib/priorityFilters
+ * parseFilterParams). An address naming none of them opens the viewer's
+ * remembered view (priorities_view.filters, .sort, .hidden) and is rewritten
+ * in place to name it, through the router, so a hidden pane rewrites only
+ * its own tab. A link's params apply for the visit and write no pref; every
+ * change the viewer makes writes both, except the search text, which is
+ * never remembered and reaches the address only after a pause in typing.
+ * The workspaces turned off are written to the pref only by a change that
+ * names them, so a link's `hide` never becomes the viewer's.
+ */
+export function usePriorityFiltersState(): PriorityFiltersState {
+  const search = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const address = search.toString();
+  const stored = useInboxStore((s) => s.clientState.ui?.priorities_view);
+  // Keyed on what each source says, so a pref write that changes none of it (Compact) keeps the same objects.
+  const fromAddress = namesFilters(new URLSearchParams(address));
+  const sourceKey = fromAddress ? `a|${address}` : `p|${JSON.stringify([stored?.filters ?? null, stored?.sort ?? null, stored?.hidden ?? null])}`;
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- sourceKey spells out what the view is read from
+  const opened = useMemo(() => (fromAddress
+    ? parseFilterParams(new URLSearchParams(address))
+    : { filters: storedFilters(stored?.filters), sort: storedSort(stored?.sort), hidden: stored?.hidden ?? NO_HIDDEN }), [sourceKey]);
+
+  // The box's text: the address's q on arrival, and again whenever the address's q moves under the page.
+  const [text, setText] = useState(opened.filters.q);
+  const seenQ = useRef(opened.filters.q);
+  if (seenQ.current !== opened.filters.q) {
+    seenQ.current = opened.filters.q;
+    if (text !== opened.filters.q) setText(opened.filters.q);
+  }
+  const q = useDeferredValue(text);
+  const filters = useMemo(() => (q === opened.filters.q ? opened.filters : { ...opened.filters, q }), [opened.filters, q]);
+
+  const latest = useRef({ opened, text, address, pathname, router, fromAddress });
+  latest.current = { opened, text, address, pathname, router, fromAddress };
+  const writeAddress = useCallback((f: PriorityFilters, sort: PrioritySort, hidden: readonly string[]) => {
+    const { address, pathname, router, fromAddress } = latest.current;
+    const params = new URLSearchParams(address);
+    for (const k of FILTER_PARAMS) params.delete(k);
+    for (const [k, v] of filterParams(f, sort, hidden)) params.set(k, v);
+    // A view the address names stays named while a bare address would reopen remembered hidden workspaces mid-visit.
+    if (fromAddress && !namesFilters(params) && useInboxStore.getState().clientState.ui?.priorities_view?.hidden?.length) params.set("hide", "");
+    const next = params.toString();
+    seenQ.current = f.q;
+    if (next !== address) router.replace(pathname + (next ? `?${next}` : ""), { scroll: false });
+  }, []);
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useMountEffect(() => () => { if (pending.current) clearTimeout(pending.current); });
+
+  const set = useCallback((patch: PriorityFiltersPatch) => {
+    const { opened, text } = latest.current;
+    const { sort = opened.sort, hidden = opened.hidden, ...facets } = patch;
+    const next: PriorityFilters = { ...opened.filters, q: text, ...facets };
+    if (pending.current) clearTimeout(pending.current);
+    pending.current = null;
+    if (patch.q !== undefined) setText(patch.q);
+    // Typing: the address follows after a pause, and q is never remembered.
+    if (Object.keys(patch).every((k) => k === "q")) {
+      pending.current = setTimeout(() => {
+        pending.current = null;
+        const { opened } = latest.current;
+        writeAddress({ ...opened.filters, q: next.q }, opened.sort, opened.hidden);
+      }, SEARCH_ADDRESS_MS);
+      return;
+    }
+    writeAddress(next, sort, hidden);
+    const current = useInboxStore.getState().clientState.ui?.priorities_view;
+    useInboxStore.getState().updateClientUI({ priorities_view: { ...current, filters: rememberedFilters(next), sort, ...(patch.hidden !== undefined ? { hidden } : {}) } });
+  }, [writeAddress]);
+
+  // A bare address names the remembered view.
+  useWatchEffect(() => {
+    if (fromAddress) return;
+    writeAddress({ ...opened.filters, q: latest.current.text }, opened.sort, opened.hidden);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opened]);
+
+  return useMemo(() => ({ filters, text, sort: opened.sort, hidden: opened.hidden, set }), [filters, text, opened.sort, opened.hidden, set]);
 }
 
 const WRITES = priorityWrites((message) => toast.error(message));
@@ -102,7 +222,8 @@ const RUN_SHOWN_MS = 5 * 60_000;
 export function useRunPriorities(rowCount: number): { running: boolean; run: (() => void) | null } {
   const workspace = useActiveWorkspaceKey();
   const [since, setSince] = useState<number | null>(null);
-  const now = useCoarseNow(30_000);
+  // Re-rendered by the clock only when "running" would flip.
+  const now = useNowWhen((t) => (since != null && rowCount === 0 && t - since < RUN_SHOWN_MS ? "running" : ""), 30_000);
   const run = useCallback(() => {
     if (!workspace) return;
     setSince(Date.now());

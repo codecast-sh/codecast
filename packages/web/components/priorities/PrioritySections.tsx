@@ -1,14 +1,14 @@
-// /priorities' sections as lib/prioritySections buildSections lays them out:
-// a heading per workspace or person, a subheading per person or workspace
-// inside it, each group's priorities, and "Done and set aside n" as each
-// group's last row. Faces, workspace icons and ranks share the rank column;
+// /priorities' sections as lib/prioritySections sectionItems lays them out,
+// one flat keyed list: a heading per workspace or person, a subheading per
+// person or workspace inside it, each group's priorities, and "Done and set
+// aside n" as each group's last row. Faces, workspace icons and ranks share the rank column;
 // every heading and priority title starts at the text edge after it
 // (lib/priorityList RANK_COLUMN, TEXT_EDGE).
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import type { PriorityRow } from "../../lib/priorities";
 import { FACE_TEXT_EDGE, RANK_COLUMN, TEXT_EDGE, type ListLayout } from "../../lib/priorityList";
-import type { Sections } from "../../lib/prioritySections";
+import { sectionItems, type SectionItem, type Sections } from "../../lib/prioritySections";
 import { AvatarImg } from "../../lib/avatarCache";
 import { cn } from "../../lib/utils";
 import { WorkspaceMark } from "./PrioritiesToolbar";
@@ -45,9 +45,10 @@ export function OwnerFace({ row }: { row: Pick<PriorityRow, "owner" | "owner_ima
  * `top` is a section's own heading (a workspace, or a person grouped first);
  * otherwise it is a group's small-caps label inside one.
  */
-function Heading({ mark, name, count, top, layout, ...data }: { mark: ReactNode; name: string; count?: number; top?: boolean; layout: ListLayout } & Record<`data-${string}`, string>) {
+function Heading({ mark, name, count, top, gap, level, layout, ...data }: { mark: ReactNode; name: string; count?: number; top?: boolean; gap?: boolean; level: number; layout: ListLayout } & Record<`data-${string}`, string>) {
+  // A heading among the rows, never one of them: the list counts priorities alone.
   return (
-    <div {...data} className={cn(RANK_COLUMN[layout], "items-center", top ? "border-b border-sol-border/60 pb-2 pt-1" : "pt-2")}>
+    <div role="heading" aria-level={level} {...data} className={cn(RANK_COLUMN[layout], "items-center", top ? "border-b border-sol-border/60 pb-2 pt-1" : "pt-2", gap && "mt-6")}>
       <span className="flex justify-center">{mark}</span>
       <span className={cn("flex min-w-0 items-baseline gap-2", top ? "text-ui font-semibold text-sol-text" : LABEL)}>
         <span data-heading-name className="truncate">{name}</span>
@@ -57,12 +58,12 @@ function Heading({ mark, name, count, top, layout, ...data }: { mark: ReactNode;
   );
 }
 
-/** The last row of a group: its done and set-aside priorities, folded, starting at the title edge (past the face column in Workspace grouping). */
-function PastFold({ rows, block, layout, face }: { rows: PriorityRow[]; block: BlockOf; layout: ListLayout; face?: boolean }) {
+/** A group's done and set-aside priorities, folded, starting at the title edge (past the face column in Workspace grouping). */
+function PastFold({ rows, block, layout, face, group }: { rows: PriorityRow[]; block: BlockOf; layout: ListLayout; face?: boolean; group: string }) {
   const [open, setOpen] = useState(false);
-  if (!rows.length) return null;
   return (
-    <div data-past-priorities>
+    // Not a priority: the list counts its rows, the fold's own list counts what it holds.
+    <div role="presentation" data-past-priorities data-priority-group={group}>
       <div className={cn(face ? FACE_TEXT_EDGE[layout] : TEXT_EDGE[layout], "py-1")}>
         <button
           type="button"
@@ -80,18 +81,23 @@ function PastFold({ rows, block, layout, face }: { rows: PriorityRow[]; block: B
   );
 }
 
-/** One person's priorities in one workspace: in rank order, then the fold. */
-function Group({ active, past, block, layout }: { active: PriorityRow[]; past: PriorityRow[]; block: BlockOf; layout: ListLayout }) {
-  return (
-    <>
-      <ol data-active>{active.map((r) => block(r))}</ol>
-      <PastFold rows={past} block={block} layout={layout} />
-    </>
-  );
-}
-
 const WORKSPACE_ICON = "size-3.5 shrink-0";
 
+/** A heading item's data attribute, by what it heads: a section's workspace or person, a group's workspace or person label. */
+function headingData(item: Extract<SectionItem, { kind: "heading" }>): Record<`data-${string}`, string> {
+  const inner = item.key.slice(item.key.lastIndexOf("/") + 1);
+  const workspace = inner.startsWith("ws:");
+  const id = inner.slice(inner.indexOf(":") + 1);
+  if (item.level === "section") return workspace ? { "data-section": id, "data-section-heading": id } : { "data-section": id, "data-person-heading": id };
+  return workspace ? { "data-workspace-label": id } : { "data-person-label": id };
+}
+
+/**
+ * lib/prioritySections sectionItems drawn as siblings of one list, each keyed
+ * (a row by its short id), so Group by moves a row's block instead of
+ * mounting it afresh under a new parent. A row draws a top border only after
+ * another row, which is where each group's own list drew one between rows.
+ */
 export function PrioritySections({ sections, block, layout, headings, people }: {
   sections: Sections;
   block: BlockOf;
@@ -101,58 +107,23 @@ export function PrioritySections({ sections, block, layout, headings, people }: 
   /** A teammate is on the page: each person in a workspace gets their label. */
   people: boolean;
 }) {
-  // Between sections only: the toolbar is the list's first child, so the first section is the first of its type.
-  const gap = "mt-6 first-of-type:mt-0";
-  if (sections.groupBy === "workspace") {
-    return (
-      <>
-        {sections.sections.map((s) => (
-          <section key={s.key} data-section={s.key} className={gap}>
-            {headings && <Heading data-section-heading={s.key} top layout={layout} mark={<WorkspaceMark workspace={s.key} className={WORKSPACE_ICON} />} name={s.name} count={s.active.length} />}
-            <ol data-active>{s.active.map(({ row }) => block(row, { face: true }))}</ol>
-            <PastFold rows={s.past} block={block} layout={layout} face />
-          </section>
-        ))}
-      </>
-    );
-  }
-  if (sections.groupBy === "person_workspace") {
-    return (
-      <>
-        {sections.sections.map((p) => {
-          const first = p.workspaces[0]?.active[0] ?? p.workspaces[0]?.past[0];
-          const count = p.workspaces.reduce((n, w) => n + w.active.length, 0);
-          return (
-            <section key={p.user_id} data-section={p.user_id} className={gap}>
-              <Heading data-person-heading={p.user_id} top layout={layout} mark={first ? <OwnerFace row={first} /> : null} name={p.mine ? "You" : p.owner} count={count} />
-              {p.workspaces.map((w) => (
-                <div key={w.key} data-priority-group={`${p.user_id}/${w.key}`}>
-                  <Heading data-workspace-label={w.key} layout={layout} mark={<WorkspaceMark workspace={w.key} className={WORKSPACE_ICON} />} name={w.name} />
-                  <Group active={w.active} past={w.past} block={block} layout={layout} />
-                </div>
-              ))}
-            </section>
-          );
-        })}
-      </>
-    );
-  }
+  const items = useMemo(() => sectionItems(sections, { headings, people }), [sections, headings, people]);
+  const face = sections.groupBy === "workspace";
+  // The page title is the h1; a group's label sits a level under its section's heading when one is drawn.
+  const nested = items.some((i) => i.kind === "heading" && i.level === "section");
+  let firstSection = true;
   return (
-    <>
-      {sections.sections.map((s) => (
-        <section key={s.key} data-section={s.key} className={gap}>
-          {headings && <Heading data-section-heading={s.key} top layout={layout} mark={<WorkspaceMark workspace={s.key} className={WORKSPACE_ICON} />} name={s.name} count={s.people.reduce((n, p) => n + p.active.length, 0)} />}
-          {s.people.map((p) => {
-            const first = p.active[0] ?? p.past[0];
-            return (
-              <div key={p.user_id} data-priority-group={`${s.key}/${p.user_id}`}>
-                {people && <Heading data-person-label={p.user_id} layout={layout} mark={first ? <OwnerFace row={first} /> : null} name={p.mine ? "You" : p.owner} />}
-                <Group active={p.active} past={p.past} block={block} layout={layout} />
-              </div>
-            );
-          })}
-        </section>
-      ))}
-    </>
+    <div role="list" data-priority-list>
+      {items.map((item) => {
+        if (item.kind === "row") return block(item.row, item.face ? { face: true } : undefined);
+        if (item.kind === "past") return <PastFold key={item.key} rows={item.rows} block={block} layout={layout} face={face} group={item.key.slice(0, -"/past".length)} />;
+        const top = item.level === "section";
+        // Sections space themselves from each other, never from the toolbar before the first.
+        const gap = top && !firstSection;
+        if (top) firstSection = false;
+        const mark = item.mark == null ? null : "workspace" in item.mark ? <WorkspaceMark workspace={item.mark.workspace} className={WORKSPACE_ICON} /> : <OwnerFace row={item.mark.face} />;
+        return <Heading key={item.key} {...headingData(item)} top={top} gap={gap} level={top || !nested ? 2 : 3} layout={layout} mark={mark} name={item.name} count={item.count} />;
+      })}
+    </div>
   );
 }

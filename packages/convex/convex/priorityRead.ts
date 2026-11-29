@@ -97,14 +97,19 @@ export function criticalCounts(p: Priority): { critical_done: number; critical_t
   return { critical_done: critical.filter((s) => s.done).length, critical_total: critical.length };
 }
 
-/** Mapped sessions, newest started first (by_priority); null where one is not listed to the viewer. */
+/**
+ * Mapped sessions, newest started first (by_priority); null where one is not
+ * listed to the viewer. No activity stamp: every streamed message batch moves
+ * a conversation's updated_at, and carrying it changed the list's answer (a
+ * push to every subscriber) on each one.
+ */
 type Mapped = Array<PrioritySession | null>;
 
 async function mappedSessions(r: Reader, p: Priority, read: number): Promise<Mapped> {
   const out: Mapped = [];
   for (const c of await r.sessionsOf(p, read)) {
     out.push((await r.listed(c)) ? {
-      short_id: c.short_id ?? String(c._id), title: c.title ?? "", step_key: c.priority_step_key ?? null, updated_at: c.updated_at,
+      short_id: c.short_id ?? String(c._id), title: c.title ?? "", step_key: c.priority_step_key ?? null,
       ...(c.priority_set_by === "person" ? { set_by_person: true } : {}),
     } : null);
   }

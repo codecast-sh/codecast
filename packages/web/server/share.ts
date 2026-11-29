@@ -15,9 +15,9 @@ import { fetchShared } from "./shareData";
  * 1. CONTENT at first byte — it runs the same public share query the client
  *    would run (it already holds a ConvexHttpClient for bot unfurls) and
  *    renders the page into #root with the SSR bundle (dist-ssr/share-ssr.mjs,
- *    built by vite.prerender.config.ts). The shell's #root:not(:empty) rule
- *    hides the boot loader on its own. The visitor reads the message before a
- *    byte of JavaScript has arrived.
+ *    built by vite.prerender.config.ts), and the boot loader after it goes
+ *    out already hidden (BOOT_SHELL_HIDDEN). The visitor reads the message
+ *    before a byte of JavaScript has arrived.
  *
  * 2. No DATA wait — the same payload (and the clock it was rendered with) is
  *    inlined as window.__SHARE_PRELOAD__, so the client hydrates the markup
@@ -61,11 +61,20 @@ interface Shell {
   pre: string;
   /** From the root's closing tag to </body>: after the rendered markup. */
   mid: string;
+  /** `mid` with the boot loader already hidden: after markup that drew. */
+  midHidden: string;
   /** </body> onward: after the payload script. */
   tail: string;
 }
 
 const SHARE_ENTRY = "src/shareBoot.tsx";
+
+/** The boot loader as index.html writes it, and as it goes out after rendered
+ * markup. index.html hides it by script once #root holds anything, never by a
+ * sibling rule (see the note there), so markup that draws before any script
+ * runs says so itself. scripts/prerender.mjs does the same. */
+export const BOOT_SHELL_TAG = '<div id="boot-shell">';
+export const BOOT_SHELL_HIDDEN = '<div id="boot-shell" data-hidden="true">';
 
 /** modulepreload hints for the share entry and everything it statically
  * imports, from dist/.vite/manifest.json (build.manifest in vite.config.ts).
@@ -101,10 +110,11 @@ async function loadShell(): Promise<Shell | null> {
     const rootTag = '<div id="root">';
     const rootAt = html.indexOf(rootTag);
     const bodyEnd = html.lastIndexOf("</body>");
-    if (rootAt === -1 || bodyEnd === -1) return { html, pre: html, mid: "", tail: "" };
+    if (rootAt === -1 || bodyEnd === -1) return { html, pre: html, mid: "", midHidden: "", tail: "" };
     const preEnd = rootAt + rootTag.length;
     const pre = html.slice(0, preEnd).replace("</head>", `${await sharePreloadLinks()}</head>`);
-    return { html, pre, mid: html.slice(preEnd, bodyEnd), tail: html.slice(bodyEnd) };
+    const mid = html.slice(preEnd, bodyEnd);
+    return { html, pre, mid, midHidden: mid.replace(BOOT_SHELL_TAG, BOOT_SHELL_HIDDEN), tail: html.slice(bodyEnd) };
   } catch {
     return null;
   }
@@ -212,7 +222,7 @@ function shareHandler(kind: SharedObjectKind) {
           }
         }
       }
-      await out.write(markup + shell.mid);
+      await out.write(markup + (markup ? shell.midHidden : shell.mid));
       if (json) await out.write(`<script>window.__SHARE_PRELOAD__=${json}</script>`);
       await out.write(shell.tail);
     });

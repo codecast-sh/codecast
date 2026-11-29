@@ -14,10 +14,11 @@
 import { deepStrictEqual } from "node:assert/strict";
 import type { Report, Workload } from "./harness";
 
+const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type"];
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "diff"]) {
+  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -135,6 +136,14 @@ await test("inbox-heartbeat-modern", "in the Modern style a heartbeat on a drawn
   }
 });
 
+await test("inbox-priorities-pref", "a /priorities view press writes its pref and the inbox beside it commits nothing", async () => {
+  await setup("inbox-priorities-pref");
+  for (const r of await twice()) {
+    // Before the panel signed ui without page-local prefs: 1 commit, 51 CardBars re-rendered.
+    expect({ ...pick(r, ["storeWrites", "commits", "domMutations", "layoutReads"]), rendered: r.detail.rendered, storeKeys: r.detail.storeKeys }).toEqual({ storeKeys: ["clientState"], storeWrites: 1, commits: 0, domMutations: 0, layoutReads: 0, rendered: [] });
+  }
+});
+
 await test("inbox-heartbeat-modern", "in the Modern style a rename that arrives through the feed reaches its card", async () => {
   const { act } = await import("react");
   const { useInboxStore } = await import("../store/inboxStore");
@@ -196,6 +205,218 @@ await test("diff", "opening a long diff draws its first 150 rows in 2 commits an
       // scroller's height and scrollHeight and the file's offset in it.
       layoutReads: 32,
       reads: ["getBoundingClientRect x23", "scrollHeight x4", "getComputedStyle x3", "offsetHeight x2"],
+    });
+  }
+});
+
+// /priorities over a busy account (harness setupPriorities: 150 priorities in
+// four workspaces, 112 of them active and drawn, 300 linked sessions beside
+// 2,000 unrelated ones). Recorded as a baseline on 2026-11-28 (pl-1154 wave
+// 0), then tightened as wave 1 landed: PriorityBlock is memoized and every
+// prop it takes keeps its identity while its row has nothing new to draw
+// (usePriorityModels useRowModels, shared drag parts, `now` and the link
+// lookups read only by an opened milestone), and the list's feeder renders
+// apart from the page; the sections are one flat keyed list, so Group by
+// moves rows. Counts still marked "wave 1" are the plan's to tighten. Change
+// them in the change that moves them, and say why.
+const renders = (r: Report, names: string[]) => Object.fromEntries(names.map((n) => [n, Number(r.detail.rendered.find((x) => x.startsWith(`${n} x`))?.split(" x")[1] ?? 0)]));
+const mounts = (r: Report, names: string[]) => Object.fromEntries(names.map((n) => [n, Number(r.detail.mounted?.find((x) => x.startsWith(`${n} x`))?.split(" x")[1] ?? 0)]));
+const ROWS = ["PrioritiesView", "PriorityBlock", "MilestoneRow", "DayStrip"];
+
+// domNodes count one spacer per priority (PriorityBlock data-row-spacer): a full row's extra top space, so Compact
+// never restyles the row itself.
+await test("priorities-load", "/priorities mounts 112 active priorities with one history subscription beside the list", async () => {
+  await setup("priorities-load");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["commits", "storeWrites", "convexSubscribes", "convexQueries", "convexMutations", "priorities", "domNodes"]), rendered: renders(r, ROWS), radix: mounts(r, ["Popper", "HoverCard", "DropdownMenu"]) }).toEqual({
+      // The first paint, then the page once each for the feeder saying its
+      // first answer landed, the pass timing (the header) and the history
+      // answer, with empty commits between. Only the history gives the list
+      // anything new (each strip's typing): the memoized list renders once
+      // (was 3), every row once.
+      commits: 6,
+      rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 299, DayStrip: 112 },
+      storeWrites: 0,
+      // priorities.list, priorities.timing and priorities.history: one
+      // history answer over every workspace serves the strips and "Where
+      // your messages went" (was 7: a history read per workspace besides).
+      convexSubscribes: 3, convexQueries: 0, convexMutations: 0,
+      priorities: 112,
+      // wave 1: about 100 nodes per expanded priority, nothing windowed.
+      // One flat list (was 11,481: a section, a group and a list per group).
+      // "Where your messages went" draws each workspace's own lanes and its
+      // share of unassigned typing (was every lane in every workspace, 11,454).
+      // The search box, Filter and Sort add 20 (was 11,506).
+      domNodes: 11638,
+      // Radix roots mounted: the 66 day parts of "Where your messages went"
+      // and the toolbar's four (Filter, Sort and Group by are three; was two
+      // before Filter and Sort). Every strip shares one day card (parts
+      // DayCardHost) and each ⋯, its Correct… and the strip's tap card mount
+      // theirs when first used (was 1,758 Poppers: 1,120 day cards, 241
+      // menus, 240 Correct… popovers, 116 strip cards).
+      radix: { Popper: 70, HoverCard: 66, DropdownMenu: 3 },
+    });
+  }
+});
+
+await test("priorities-chip", "turning one workspace chip off re-renders none of the priorities still shown", async () => {
+  await setup("priorities-chip");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
+      // The pref write (clientState.ui.priorities_view).
+      storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
+      // Clear all, the line saying what narrows the page and the foot saying
+      // what it hides join while a workspace is hidden, and the off chip's × (was 8,400 before the filter bar).
+      priorities: 80, domNodes: 8521,
+      // The 80 rows still shown keep every prop (was 80 renders: the link
+      // lookups changed whenever the set of shown sessions did). The list
+      // renders for the pref write and again for the address (the hidden
+      // workspaces ride /priorities?hide=…; react-router lands its replace in a
+      // transition of its own; in the app's tabs both are store writes).
+      rendered: { PrioritiesView: 2, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+    });
+  }
+});
+
+await test("priorities-groupby", "switching Group by to person moves every priority without mounting or re-rendering one", async () => {
+  await setup("priorities-groupby");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
+      storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
+      // +1: the picker's off-default dot (PrioritiesToolbar).
+      priorities: 112, domNodes: 11670,
+      // The sections are one flat keyed list (PrioritySections), so each
+      // block keeps its identity and only moves; only headings mount (was
+      // 112 PriorityBlock, 299 MilestoneRow and 112 DayStrip mounts).
+      rendered: { PrioritiesView: 1, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+    });
+  }
+});
+
+// Compact hides every drawn row's milestones and keeps them mounted
+// (PriorityBlock), so both presses mount nothing once drawn: Compact off
+// mounted all 299 MilestoneRows again (~150-240 ms in Chrome).
+for (const [workload, what] of [["priorities-compact", "Compact hides every priority's milestones in one render"], ["priorities-compact-off", "Compact off shows every priority's milestones without mounting one"]] as const) {
+  await test(workload, what, async () => {
+    await setup(workload);
+    for (const r of await twice()) {
+      expect({ ...pick(r, ["storeWrites", "domMutations", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
+        // Each block's classes and its milestones' hidden flag (340, as when they mounted and unmounted); the
+        // milestones stay in the DOM, hidden (was 5,527 nodes compact).
+        storeWrites: 1, keys: ["clientState"], domMutations: 340,
+        priorities: 112, domNodes: 11638,
+        // Every block's shape changes; its milestones and strip are memoized and keep (was 112 DayStrip).
+        rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 0, DayStrip: 0 },
+        mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      });
+    }
+  });
+}
+
+// A heartbeat or a streamed message, on an unrelated session or a linked one
+// whose mark it leaves alone: the store takes the row, the page renders
+// nothing (usePriorityLiveStates wakes on its signatures alone).
+for (const [workload, what] of [["priorities-heartbeat", "a heartbeat on an unrelated session"], ["priorities-heartbeat-linked", "a heartbeat on a linked session"], ["priorities-stream", "a message streaming into a linked session"]] as const) {
+  await test(workload, `${what} re-renders nothing on /priorities`, async () => {
+    await setup(workload);
+    for (const r of await twice()) {
+      expect({ ...pick(r, ["storeWrites", "commits", "domMutations", "layoutReads"]), keys: r.detail.storeKeys, rendered: r.detail.rendered }).toEqual({ storeWrites: 1, keys: ["sessions"], commits: 0, domMutations: 0, layoutReads: 0, rendered: [] });
+    }
+  });
+}
+
+for (const [workload, what] of [["priorities-clock", "the 30 s page clock"], ["priorities-clock-inbox", "the 15 s inbox clock"]] as const) await test(workload, `a tick of ${what} commits nothing on /priorities`, async () => {
+  await setup(workload);
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "commits", "domMutations"]), rendered: renders(r, ROWS) }).toEqual({
+      storeWrites: 0, commits: 0, domMutations: 0,
+      // The list reads the clock only for the local day (useNowWhen), and
+      // the live marks place again on each inbox tick and re-render only
+      // when a mark would change (was 1 commit: the page, ~11 ms of React).
+      rendered: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+    });
+  }
+});
+
+await test("priorities-push", "a priorities.list push that renames one priority re-renders the page once and that priority alone", async () => {
+  await setup("priorities-push");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "domMutations", "convexSubscribes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
+      storeWrites: 1, keys: ["priorities"], convexSubscribes: 0,
+      // The title's text node and its link's title attribute.
+      domMutations: 3,
+      // Once, for the store write; only pri-41's block has anything new (was
+      // the page twice, the feeder's query state lived in it, and 224 rows:
+      // withLiveRanks made the viewer's re-ranked rows new objects on each call).
+      rendered: { PrioritiesView: 1, PriorityBlock: 1, MilestoneRow: 3, DayStrip: 1 },
+    });
+  }
+});
+
+await test("priorities-push-unseen", "a priorities.list push that changes nothing drawn renders only the feeder", async () => {
+  await setup("priorities-push-unseen");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "domMutations", "commits"]), keys: r.detail.storeKeys, rendered: renders(r, [...ROWS, "PrioritiesPage", "PrioritiesFeed"]) }).toEqual({
+      // Only a mapped session's updated_at moved (row.sessions): the store
+      // takes it; usePriorities' signature does not wake.
+      storeWrites: 1, keys: ["priorities"], domMutations: 0,
+      // One commit: the feeder's own query state, in a child that draws
+      // nothing (was PrioritiesPage and every block). On Jason's account such
+      // pushes land ~15 times a minute.
+      commits: 1,
+      rendered: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0, PrioritiesPage: 0, PrioritiesFeed: 1 },
+    });
+  }
+});
+
+// The filter bar (pl-1154 wave 2): a Filter pick, a sort change and typing a
+// search, each through the real control. A row that stays keeps its element.
+await test("priorities-filter", "picking a person in the Filter menu renders and mounts none of the priorities that stay", async () => {
+  await setup("priorities-filter");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
+      // The pref write (priorities_view.filters); the address rides the router.
+      storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
+      // Mate 1's eight active priorities stay; the other 104 go.
+      priorities: 8, domNodes: 1078,
+      // The list renders for the pref and again for the address (as for a
+      // chip); the eight rows that stay keep every prop.
+      rendered: { PrioritiesView: 2, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+    });
+  }
+});
+
+await test("priorities-sort", "a sort change moves every priority without mounting one", async () => {
+  await setup("priorities-sort");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
+      storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
+      // +1: the picker's off-default dot (PrioritiesToolbar).
+      priorities: 112, domNodes: 11639,
+      // Only the viewer's 48 active rows render: their rank stops being a
+      // drag handle (drag needs rank order). Their milestones are memoized
+      // and keep (was 128 MilestoneRow renders, 14.6 ms of React).
+      rendered: { PrioritiesView: 2, PriorityBlock: 48, MilestoneRow: 0, DayStrip: 0 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+    });
+  }
+});
+
+await test("priorities-type", "typing a search writes nothing to the store and renders none of the priorities that stay", async () => {
+  await setup("priorities-type");
+  for (const r of await twice()) {
+    // Commits are left to the A/B comparison: the address write waits for a
+    // 400 ms pause in typing, which a loaded machine can reach between keys.
+    expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS), mounted: mounts(r, ROWS) }).toEqual({
+      storeWrites: 0, keys: [], convexSubscribes: 0,
+      // The 28 active titles holding "broker fix" stay.
+      priorities: 28, domNodes: 3212,
+      // Each key renders the list twice (the box's text, then the deferred
+      // filter); no row that stays renders or mounts.
+      rendered: { PrioritiesView: 20, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
     });
   }
 });

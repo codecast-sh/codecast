@@ -61,7 +61,7 @@ const row = (id: number, title: string, rank: number, steps: any[], extra: Recor
 const FEED = sess("feed01", "Eval feed redesign", "dormant");
 const rows = () => [
   row(1, "Cam's eval requests flow", 1, [step("s1", "Work the open eval requests", "critical"), step("s2", "Change request flow design", "critical")], {
-    sessions: [{ short_id: FEED.short_id, title: FEED.title, step_key: "s1", updated_at: NOW - HOUR }],
+    sessions: [{ short_id: FEED.short_id, title: FEED.title, step_key: "s1" }],
     links: [links("s1", [FEED]), links("s2", [])],
   }),
   row(2, "One simple ship flow", 2, [step("s1", "Auto-deploy from main", "critical"), step("p1", "Deploy notes", "polish")]),
@@ -87,7 +87,7 @@ afterAll(() => (useInboxStore.getState() as any)._clearRuntimeBindings?.());
 /** The list as /priorities draws it, read from the store so each paint shows. */
 function Live({ layout = "wide" }: { layout?: "wide" | "phone" }) {
   const live = usePriorities();
-  return <PrioritiesView rows={live} history={{ days, lanes: [] } as any} now={NOW} layout={layout} />;
+  return <PrioritiesView rows={live} history={{ days, lanes: [] } as any} layout={layout} />;
 }
 const mount = (node: React.ReactNode) => mountSurface(<MemoryRouter initialEntries={["/priorities"]}>{node}</MemoryRouter>);
 
@@ -148,6 +148,29 @@ test("the row's ⋯ says who placed it, and Move down, Move up and Move to # pai
   }
 }, 60_000);
 
+test("a ⋯ mounts its menu only when used: a tap opens it at once, a mouse arms it on hover, focus keeps the button focused", async () => {
+  const page = await mount(<Live />);
+  try {
+    // Drawn as a bare button until touched: no Radix trigger state on it.
+    expect(priorityMenu("pri-1").hasAttribute("aria-haspopup")).toBe(false);
+    // A tap (touch sends no hover first) opens the menu with that same press.
+    const tap = Object.assign(new window.MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }), { pointerType: "touch" });
+    await act(async () => { priorityMenu("pri-1").dispatchEvent(tap); });
+    expect(item('[data-act="copy-link"]')).not.toBeNull();
+    expect(priorityMenu("pri-1").getAttribute("aria-expanded")).toBe("true");
+    await key(document.querySelector('[role="menu"]')!, "Escape");
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    // Focus arms it and stays on the (now Radix) button; Enter is Radix's own.
+    await act(async () => { (priorityMenu("pri-2") as HTMLElement).focus(); });
+    expect(priorityMenu("pri-2").getAttribute("aria-haspopup")).toBe("menu");
+    expect(document.activeElement).toBe(priorityMenu("pri-2"));
+    await key(priorityMenu("pri-2"), "Enter");
+    expect(item('[data-act="copy-link"]')).not.toBeNull();
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
 test("a drag of the rank number drops the priority where it is let go, and rides movePriority", async () => {
   const page = await mount(<Live />);
   try {
@@ -157,6 +180,11 @@ test("a drag of the rank number drops the priority where it is let go, and rides
     expect(block("pri-3").getAttribute("data-dragging")).toBe("true");
     await act(async () => { block("pri-1").dispatchEvent(dragEvent("dragover")); });
     expect(block("pri-1").querySelector("[data-drop-at]")?.getAttribute("data-drop-at")).toBe("before");
+    // A row skips its paint off screen (content-visibility), which clips at its edge: the line is drawn inside the row's box.
+    expect(block("pri-1").className).toContain("[content-visibility:auto]");
+    const line = block("pri-1").querySelector("[data-drop-at]")!.className.split(/\s+/);
+    expect(line).toContain("top-0");
+    expect(line.some((c) => /^-(top|bottom)-/.test(c))).toBe(false);
     await act(async () => { block("pri-1").dispatchEvent(dragEvent("drop")); });
     expect(ranks().slice(0, 3)).toEqual(["pri-3#1", "pri-1#2", "pri-2#3"]);
     expect(await dispatched("movePriority")).toEqual([["pri-3", 1]]);
