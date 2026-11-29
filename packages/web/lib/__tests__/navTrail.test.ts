@@ -77,9 +77,20 @@ describe("stepTrail", () => {
     // Left empty and unsent, the blank is not a place to come back to; left
     // with a draft or sent, it is.
     expect(paths(stepTrail(opened, "/tasks/ct-1", "push", 9))).toEqual(["/inbox", `/inbox?s=${A}`, "/tasks/ct-1"]);
-    expect(paths(stepTrail(opened, "/tasks/ct-1", "push", 9, undefined, true))).toEqual(["/inbox", `/inbox?s=${A}`, "/inbox?s=stub-1", "/tasks/ct-1"]);
+    expect(paths(stepTrail(opened, "/tasks/ct-1", "push", 9, undefined, { keptBlank: true }))).toEqual(["/inbox", `/inbox?s=${A}`, "/inbox?s=stub-1", "/tasks/ct-1"]);
     // Back to the session it was opened from, empty: the step back, not [A, A].
     expect(paths(stepTrail(opened, `/conversation/${A}`, "push", 9))).toEqual(["/inbox", `/conversation/${A}`]);
+  });
+
+  test("a blank New Session reused under a real id stacks the same way, never as the inbox's next row", () => {
+    const X = "x".padEnd(32, "0");
+    const opened = stepTrail(walk([["/inbox", "push"], [`/inbox?s=${A}`, "push"]]), `/inbox?s=${X}`, "push", 9, undefined, { toBlank: true });
+    expect(paths(opened)).toEqual(["/inbox", `/inbox?s=${A}`, `/inbox?s=${X}`]);
+    expect(backEntry(opened, `/inbox?s=${X}`)?.path).toBe(`/inbox?s=${A}`);
+    // Left empty it gives way; sent or drafted it stays; back to A is the step back.
+    expect(paths(stepTrail(opened, `/inbox?s=${B}`, "push", 10))).toEqual(["/inbox", `/inbox?s=${A}`, `/inbox?s=${B}`]);
+    expect(paths(stepTrail(opened, "/tasks/ct-1", "push", 10, undefined, { keptBlank: true }))).toEqual(["/inbox", `/inbox?s=${A}`, `/inbox?s=${X}`, "/tasks/ct-1"]);
+    expect(paths(stepTrail(opened, `/inbox?s=${A}`, "push", 10))).toEqual(["/inbox", `/inbox?s=${A}`]);
   });
 
   test("a subtask opened from a task opened elsewhere pushes: Back returns to the task", () => {
