@@ -4,7 +4,7 @@ import type { CSSProperties } from "react";
 import Link from "next/link";
 import { BlogNav, SOL } from "./blogChrome";
 import { useRouteMeta } from "../pageMeta";
-import { POSTS, type BlogPost } from "./posts";
+import { POSTS, postDateLabel, type BlogPost } from "./posts";
 
 // Cards rise in one staggered wave on load; reduced motion shows them at rest.
 const CSS = `
@@ -29,7 +29,7 @@ function Cover({ post, className }: { post: BlogPost; className: string }) {
 function Meta({ post }: { post: BlogPost }) {
   return (
     <div className="flex items-center gap-3 font-mono text-xs" style={{ color: SOL.base1 }}>
-      <time dateTime={post.date}>{post.dateLabel}</time>
+      <time dateTime={post.date}>{postDateLabel(post)}</time>
       <span aria-hidden>&middot;</span>
       <span>{post.readingMinutes} min read</span>
     </div>
