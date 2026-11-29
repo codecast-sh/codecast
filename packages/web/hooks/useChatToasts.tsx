@@ -241,6 +241,7 @@ export function useChatToasts(): void {
         activeChannelId: onScreen ? channelId : undefined,
         activeThreadRootId: onScreen ? threadRootId ?? undefined : undefined,
         threadRootId,
+        broadcast: !!full.broadcast,
         viewerInThread,
         answersViewer: last.author_kind === "agent" && !!viewerInThread,
         windowFocused,
