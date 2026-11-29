@@ -129,6 +129,22 @@ export const criticalDone = (steps: PriorityStep[]) => {
   return critical.length > 0 && critical.every((s) => s.done);
 };
 
+/** When the critical path finished: its last milestone's done time (null when none carries one). */
+export const criticalDoneAt = (steps: PriorityStep[]): number | null =>
+  Math.max(0, ...steps.filter((s) => s.tier === "critical" && !s.dropped).map((s) => s.done_at ?? 0)) || null;
+
+/**
+ * The status a priority's critical path gives it: done once every critical
+ * milestone is done, active again once one reopens. Null when the status
+ * stands: set aside, merged, or the person's own (their done, or their
+ * reopening of one the pass marked done).
+ */
+export function pathStatus(p: { status: string; status_set_by?: string | null }, steps: PriorityStep[]): "done" | "active" | null {
+  if (p.status === "set_aside" || p.status === "merged" || p.status_set_by === "person") return null;
+  if (criticalDone(steps)) return p.status === "done" ? null : "done";
+  return p.status === "done" ? "active" : null;
+}
+
 /** A step carrying something the person set (its tier, title or done state, or its drop), or a done state evidence set. */
 export const isPersonHeld = (s: PriorityStep): boolean =>
   s.tier_set_by === "person" || s.title_set_by === "person" || doneHeld(s) || !!s.dropped;
