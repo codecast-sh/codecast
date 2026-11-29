@@ -9874,7 +9874,9 @@ function advanceSelection(draft: any, newSessionId: string | null) {
 // The focused session fell out of the list the panel renders — a filter changed
 // under it, so nothing was hidden, the view simply stopped containing it. The
 // highlight cannot stay on a row that isn't there, so it lands on the top of the
-// new order: the row Ctrl+J would walk to first. An emptied order clears the
+// new order: the row Ctrl+J would walk to first. When every row left sits in a
+// folded section, the top of the unfolded order opens and peeks out of its
+// fold (a chip that counts a session opens it). An emptied order clears the
 // pointer the same way a dismiss-and-advance with nothing left to advance to
 // does. WHICH pointer is the rail's own three-way answer (sessionFocusKind) —
 // the working pages highlight currentSessionId like the inbox, so treating them
@@ -9891,9 +9893,13 @@ function evictFocusOutsideOrderInDraft(draft: Draft, focusKind: SessionFocusKind
     draft.sidePanelSessionId = top;
     return;
   }
+  // Every visible row sits in a folded section (the chip counted it, the fold
+  // hides it): open the top row the folds hide instead of emptying the pane.
+  // The open session peeks out of its fold, so the row it lands on is drawn.
+  const opened = top ?? computeVisualOrder({ ...draft, collapsedSections: {} })[0]?._id ?? null;
   declareViewNav("gesture");
-  if (top) {
-    commitCurrentSession(draft, top);
+  if (opened) {
+    commitCurrentSession(draft, opened);
     return;
   }
   draft.currentSessionId = null;
