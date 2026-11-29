@@ -3,11 +3,13 @@
 // hooks/usePriorityFeeds, which the inbox's polled feeder shares), read across
 // every workspace, each rank read live from its place; the active workspace's pass
 // timing from its own small query (priorities.timing); and the viewer's view
-// of the list (hidden workspaces, Group by, Compact) from
-// clientState.ui.priorities_view, so it follows them to every device. Web's
-// hooks/usePriorities is the twin, with the same args and prefs key, but
-// imports sonner, which the phone lacks.
-import { useCallback, useMemo } from 'react';
+// of the list (Group by, Compact, and the filters, sort and hidden
+// workspaces) from clientState.ui.priorities_view, so it follows them to every
+// device. The phone has no address: the pref is the filters' truth, and the
+// search text alone is the screen's own, never remembered. Web's
+// hooks/usePriorities is the twin, with the same args, prefs key and
+// usePriorityFilters, but imports sonner, which the phone lacks.
+import { createContext, useCallback, useContext, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { api as _api } from '@codecast/convex/convex/_generated/api';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import type { useSyncCollection } from '@codecast/web/hooks/useSyncCollection';
@@ -16,7 +18,9 @@ import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { useActiveWorkspaceKey, useWorkspacesCollection } from '@codecast/web/hooks/useWorkspaceCollection';
 import { listMeta, prioritySig, withLiveRanks, type PriorityListMeta } from '@codecast/web/lib/priorities';
 import { DEFAULT_GROUP_BY, type GroupBy } from '@codecast/web/lib/prioritySections';
+import { DEFAULT_FILTERS, DEFAULT_SORT, type PriorityFilters, type PrioritySort } from '@codecast/web/lib/priorityFilters';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { prefAfter, viewOfPref, type PriorityFiltersPatch } from '@/lib/prioritiesList';
 
 const api = _api as any;
 
@@ -37,20 +41,74 @@ export function usePriorityList(): { feed: ReturnType<typeof useSyncCollection>;
   return { feed, rows, meta };
 }
 
-/** The viewer's view of the list: workspaces turned off, the grouping as stored, Compact. */
-export type PrioritiesViewPrefs = { hidden: string[]; groupBy: unknown; compact: boolean };
-export type PrioritiesViewPatch = Partial<{ hidden: string[]; group_by: GroupBy; compact: boolean }>;
-
-const NO_HIDDEN: string[] = [];
+/** The viewer's view of the list: the grouping as stored, Compact. The workspaces turned off, the filters and the sort are usePriorityFilters'. */
+export type PrioritiesViewPrefs = { groupBy: unknown; compact: boolean };
+export type PrioritiesViewPatch = Partial<{ group_by: GroupBy; compact: boolean }>;
 
 /** The viewer's view and its setter, from the ui prefs bag (one stamped key, written whole), the key web's /priorities reads. */
 export function usePrioritiesView(): [PrioritiesViewPrefs, (patch: PrioritiesViewPatch) => void] {
   const stored = useInboxStore((s) => s.clientState.ui?.priorities_view);
   const updateClientUI = useInboxStore((s) => s.updateClientUI);
-  const view = useMemo(() => ({ hidden: stored?.hidden ?? NO_HIDDEN, groupBy: stored?.group_by ?? DEFAULT_GROUP_BY, compact: !!stored?.compact }), [stored]);
+  const groupBy = stored?.group_by ?? DEFAULT_GROUP_BY;
+  const compact = !!stored?.compact;
+  const view = useMemo(() => ({ groupBy, compact }), [groupBy, compact]);
   const set = useCallback((patch: PrioritiesViewPatch) => {
     const current = useInboxStore.getState().clientState.ui?.priorities_view;
     updateClientUI({ priorities_view: { ...current, ...patch } });
   }, [updateClientUI]);
   return [view, set];
+}
+
+/** The filters as the list draws them (web lib/priorityFilters), with what the toolbar needs beside them. */
+export type PriorityFiltersState = {
+  /** `q` follows the search field a beat behind (useDeferredValue), so a key never waits on the list. */
+  filters: PriorityFilters;
+  /** The search field's own text, as typed. */
+  text: string;
+  sort: PrioritySort;
+  hidden: string[];
+  set: (patch: PriorityFiltersPatch) => void;
+};
+
+const NO_HIDDEN: string[] = [];
+const NO_FILTERS: PriorityFiltersState = { filters: DEFAULT_FILTERS, text: '', sort: DEFAULT_SORT, hidden: NO_HIDDEN, set: () => {} };
+const PriorityFiltersContext = createContext<PriorityFiltersState | null>(null);
+/** Provided by the list (app/priorities.tsx PrioritiesView) to everything under it. */
+export const PriorityFiltersProvider = PriorityFiltersContext.Provider;
+
+/**
+ * The list's filters and their setter, web's shape: `setFilters({ people: [uid] })`
+ * replaces only the facets it names and writes the pref. The third item
+ * holds the sort, the hidden workspaces and the field's text.
+ */
+export function usePriorityFilters(): [PriorityFilters, (patch: PriorityFiltersPatch) => void, PriorityFiltersState] {
+  const state = useContext(PriorityFiltersContext) ?? NO_FILTERS;
+  return [state.filters, state.set, state];
+}
+
+/**
+ * The filters' one home on the phone, for the list that provides them: the
+ * pref (priorities_view.filters, .sort, .hidden; lib/prioritiesList
+ * viewOfPref) is the truth, so a change on web shows here and back. Every
+ * change but the search text writes it; the text is this screen's state,
+ * never stored, and the list filters on it a beat behind.
+ */
+export function usePriorityFiltersState(): PriorityFiltersState {
+  const stored = useInboxStore((s) => s.clientState.ui?.priorities_view);
+  // Keyed on what the pref says of the filters, so a write that changes none of it (Compact) keeps the same objects.
+  const prefKey = JSON.stringify([stored?.filters ?? null, stored?.sort ?? null, stored?.hidden ?? null]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- prefKey spells out what the view is read from
+  const opened = useMemo(() => viewOfPref(stored), [prefKey]);
+  const [text, setText] = useState('');
+  const q = useDeferredValue(text);
+  const filters = useMemo(() => (q ? { ...opened.filters, q } : opened.filters), [opened.filters, q]);
+  const latest = useRef(opened);
+  latest.current = opened;
+  const set = useCallback((patch: PriorityFiltersPatch) => {
+    if (patch.q !== undefined) setText(patch.q);
+    const current = useInboxStore.getState().clientState.ui?.priorities_view;
+    const next = prefAfter(current, latest.current, patch);
+    if (next) useInboxStore.getState().updateClientUI({ priorities_view: next });
+  }, []);
+  return useMemo(() => ({ filters, text, sort: opened.sort, hidden: opened.hidden, set }), [filters, text, opened.sort, opened.hidden, set]);
 }
