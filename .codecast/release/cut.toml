@@ -1,0 +1,40 @@
+# The CLI release's macOS half on codecast's own machines: `cast ci run <sha> --workflow
+# .github/workflows/cut-cli-release.yml --config .codecast/release/cut.toml --os darwin --unsandboxed`, started by
+# scripts/cut-cli-release.sh on the signing Mac. The workflow is the one GitHub ran; this file says what a Mac that is
+# not a throwaway runner provides. Schema: packages/shared/contracts/ciConfig.ts. A dispatched run is never recorded
+# as the commit's CI.
+
+repository = "codecast-sh/codecast"
+name = "codecast-release-cut"
+workflow = ".github/workflows/cut-cli-release.yml"
+
+# The workflow leaves finalize to the driver here, and restores the keychain settings it changes.
+[vars]
+CLI_RELEASE_RUNNER = "codecast"
+
+# The signing identity, only for the job that signs. Where these live is decided in sd-5228; the names are the vault's.
+[secrets.MACOS_SIGN_CERT_P12]
+vault = "cli-release-sign-cert-p12"
+jobs = ["build"]
+
+[secrets.MACOS_SIGN_CERT_PASSPHRASE]
+vault = "cli-release-sign-cert-passphrase"
+jobs = ["build"]
+
+# The staging upload (the builder's five objects, which finalize checks against the manifest).
+[secrets.R2_ACCESS_KEY_ID]
+vault = "cli-release-r2-access-key-id"
+jobs = ["build"]
+
+[secrets.R2_SECRET_ACCESS_KEY]
+vault = "cli-release-r2-secret-access-key"
+jobs = ["build"]
+
+[secrets.R2_ENDPOINT]
+vault = "r2-endpoint"
+jobs = ["build"]
+
+# What the driver hands finalize: the builder's manifest and when its uploads began.
+[jobs.build]
+os = "darwin"
+keep = ["$RUNNER_TEMP/release-manifest.json", "$RUNNER_TEMP/uploaded-after"]

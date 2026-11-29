@@ -9,7 +9,15 @@
 # never get the verdict finalize waits for. With no such commit yet it waits too.
 # The release goes live when dl.codecast.sh/latest.json names its commit; the
 # deploy run waits for that.
+#
+# --runner codecast (or CLI_RELEASE_RUNNER=codecast) cuts it on codecast's own
+# machines instead, with no GitHub Actions in it: the same two workflows run by
+# `cast ci run --workflow`, the cut on the signing Mac and finalize on a Linux
+# host, gated on codecast's own CI verdict (scripts/cli-release-codecast.ts).
+# Any other argument goes to that driver (--dry-run, --mac, --linux).
 set -euo pipefail
+RUNNER=${CLI_RELEASE_RUNNER:-github}
+if [[ "${1:-}" == "--runner" ]]; then RUNNER=$2; shift 2; fi
 REPO=codecast-sh/codecast
 WAIT_SECONDS=${CUT_WAIT_SECONDS:-4800}
 POLL_SECONDS=${CUT_POLL_SECONDS:-60}
@@ -37,6 +45,19 @@ green_source() {
   done < <(git rev-list --first-parent -n 300 origin/main)
   return 1
 }
+
+if [[ "$RUNNER" == "codecast" ]]; then
+  git fetch --quiet origin main
+  if already_live; then
+    echo "CLI $live_version (${live_sha:0:10}) already carries ${CAST_DEPLOY_SHA:0:10}: no new release cut"
+    cast ship mark --surface cli --sha "$live_sha" --version "$live_version" --deploy "$CAST_DEPLOY_ID"
+    exit 0
+  fi
+  exec bun "$(dirname "$0")/cli-release-codecast.ts" --repo "$(git rev-parse --show-toplevel)" "$@"
+elif [[ "$RUNNER" != "github" ]]; then
+  echo "--runner is github or codecast, not $RUNNER" >&2
+  exit 2
+fi
 
 while :; do
   busy=""
