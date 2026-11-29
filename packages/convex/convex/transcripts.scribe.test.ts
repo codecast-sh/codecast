@@ -417,21 +417,18 @@ test("the live call says whether it is one person's own: a solo room is, a room 
   expect(live.personal).toBe(true);
 });
 
-test("Scribe's arrival makes the call's board without pinning it; another agent's still pins", async () => {
-  const { t, ana, room, anaAgent, benAgent, as, seat, call } = await seed();
+test("Scribe's arrival makes the call's board and pins it on the stage, as any first agent's does", async () => {
+  const { t, ana, room, anaAgent, as, seat, call } = await seed();
   const scheduled = () =>
     t.run(async (ctx: any) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes("ensureBoardForFeed")).map((f: any) => f.args[0]));
   const claim = await as(String(ana)).mutation(api.transcriptsScribe.inviteScribe, { room_key: room });
   await seat(String(ana), String(anaAgent), claim.claim_id);
   const [forScribe] = await scheduled();
-  expect(forScribe).toMatchObject({ conversation_id: anaAgent, pin: false });
+  expect(forScribe).toMatchObject({ conversation_id: anaAgent });
+  expect(forScribe.pin).toBeUndefined();
   await t.mutation(internal.callStage.ensureBoardForFeed, forScribe);
-  const pins = () => t.run(async (ctx: any) => await ctx.db.query("call_stage_pins").collect());
-  expect((await call()).board_doc_id).toBeDefined();
-  expect(await pins()).toEqual([]);
-  // The rule for any other first agent is unchanged: made and pinned.
-  const callId = (await call())._id;
-  await t.run(async (ctx: any) => ctx.db.patch(callId, { board_doc_id: undefined }));
-  await t.mutation(internal.callStage.ensureBoardForFeed, { transcript_id: callId, user_id: ana, conversation_id: benAgent });
-  expect(await pins()).toHaveLength(1);
+  const board = (await call()).board_doc_id;
+  expect(board).toBeDefined();
+  const pins = await t.run(async (ctx: any) => await ctx.db.query("call_stage_pins").collect());
+  expect(pins.map((p: any) => p.ref)).toEqual([`doc:${board}`]);
 });

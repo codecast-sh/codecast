@@ -340,7 +340,9 @@ export const joinRoom = mutation({
     deliberate: v.optional(v.boolean()),
     // Start this huddle private (call_room_state.private). Counts only for
     // the seat that starts a new huddle, and never in a channel's room,
-    // which is that channel's own space with its own wall.
+    // which is that channel's own space with its own wall. Absent means the
+    // room's default: private for a people room of two or more, team
+    // otherwise.
     private: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
@@ -387,7 +389,11 @@ export const joinRoom = mutation({
       // A lock belongs to the huddle that set it, and so do the knocks at its
       // door: the next huddle in this room starts open, with nobody waiting.
       await clearRoomState(ctx, args.room_key);
-      if (args.private && auth.parsed.kind !== "channel") {
+      // A people huddle (a DM or a group DM) starts private unless the
+      // starter chose Team: it is a conversation between the people named
+      // in its key, and a client that says nothing gets the private one.
+      const people = auth.parsed.kind === "dm" && auth.parsed.users.length > 1;
+      if (auth.parsed.kind !== "channel" && (args.private ?? people)) {
         await upsertRoomState(ctx, args.room_key, { team_id: auth.teamId, user_id: userId }, { locked: true, private: true }, now);
       }
     }
@@ -1200,12 +1206,16 @@ export const getLiveRooms = query({
       const parsed = parseRoomKey(roomKey);
       const redacted = parsed?.kind === "session" && !membership.ok;
       let title: string | undefined;
+      // A private channel's or group thread's room admits its members and
+      // nobody else (openRoomDoor), whatever its door says.
+      let membersOnly = false;
       if (parsed?.kind === "session" && !redacted) {
         const conv = await ctx.db.get(parsed.conversationId as Id<"conversations">);
         title = conv?.title;
       } else if (parsed?.kind === "channel") {
         const channel = await ctx.db.get(parsed.channelId as Id<"chat_channels">);
         title = channel?.name;
+        membersOnly = !!channel && isRestricted(channel);
       }
       // Join or Knock is a question about the VIEWER, not about the room.
       // The lock shuts the OPEN DOOR and nothing else, so a member of the
@@ -1230,9 +1240,11 @@ export const getLiveRooms = query({
         // Only its owner may enter (callRoomOwnership.isOwnerOnlyRoom): private
         // whatever its door says, and no door opens it.
         owner_only: ownerOnly,
-        // Started private, or one person's alone: listed only to the people
-        // it admits.
-        private: !!state?.private || ownerOnly,
+        // A private channel's room: its members only, and no door opens it.
+        members_only: membersOnly,
+        // Started private, one person's alone, or a private channel's:
+        // listed only to the people it admits.
+        private: !!state?.private || ownerOnly || membersOnly,
         // The huddle said "don't transcribe": what keeps every seated client's
         // auto-scribe from starting it again.
         transcribe_off: !!state?.transcribe_off,
