@@ -175,8 +175,8 @@ export async function findingRoots(cwd: string, worktree: string | undefined): P
   return [...new Set([cwd, at].filter((p): p is string => !!p).flatMap((p) => [p, real(p)]))];
 }
 
-/** How a run ended, said to the session it came from. */
-export function runEndMessage(graph: WorkflowGraph, opts: { taskId?: string; endLabel: string; failed: boolean; failReason?: string; lastOutput?: string; landed?: boolean; whole?: boolean }): string {
+/** How a run ended, said to the session it came from; `detail` (what the last round found) follows the stop's words. */
+export function runEndMessage(graph: WorkflowGraph, opts: { taskId?: string; endLabel: string; failed: boolean; failReason?: string; lastOutput?: string; landed?: boolean; whole?: boolean; detail?: string }): string {
   const flow = graph.label || graph.name;
   const on = opts.taskId ? ` on ${opts.taskId}` : "";
   const handed = opts.failed ? null : handedRole(opts.lastOutput);
@@ -197,7 +197,7 @@ export function runEndMessage(graph: WorkflowGraph, opts: { taskId?: string; end
   const personal = graph.name === PERSONAL_FLOW_SLUG;
   const after = opts.landed ? "The change is on the default branch; nothing after this stage ran."
     : `The change was not ${personal ? "landed" : "merged"}. Run it again with \`cast flow run ${personal ? "change" : graph.name}\` once it is ready.`;
-  return `The ${flow} run${on} stopped at ${opts.endLabel}: ${why}. ${after}`;
+  return `The ${flow} run${on} stopped at ${opts.endLabel}: ${why}. ${after}${opts.detail ? `\n\n${opts.detail}` : ""}`;
 }
 
 /** The runner's banner for a run that completed: handed to the role behind it, or complete. */

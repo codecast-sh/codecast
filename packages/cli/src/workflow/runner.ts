@@ -28,7 +28,7 @@ import { spawnSync } from "../proc.js";
 import { argvOnLaunchAccount } from "../ccAccounts.js";
 import { deviceId } from "../remote/device.js";
 import { LineProfileError, lineProfileVars, loadLineProfile } from "../lineProfile.js";
-import { deadEndReason, handedBack, profileFailure, quotedTitle, taskStopCard } from "./runFailure.js";
+import { deadEndReason, handedBack, profileFailure, quotedTitle, roundsOut, taskStopCard } from "./runFailure.js";
 import { claimRun, clearVisits, fanoutOf, readCheckpoint, resumePoint, runnerStamp, withOptionWords, writeCheckpoint, type ResumePoint, type ResumeRow } from "./runResume.js";
 import { buildNodePrompt, expandAgentPrompt, expandPromptVars, presentsDecision, resolveModel, stationBrief } from "./nodePrompt";
 import * as fs from "fs";
@@ -711,8 +711,7 @@ async function retireSubject(options: RunOptions, context: Record<string, string
   const keep = (why: string) => { console.log(`${c.dim}  ${subject.shortId} stays: ${why}${c.reset}`); return null; };
   // A person who wrote to it while the run went on took it over (subjectPark.ts): it is theirs to end.
   if (context["subject_kept"] === "1") return keep("a person wrote to it while the run went on");
-  const { landedCommit } = await import("./awaitDeploy.js");
-  const landed = await landedCommit(cwd, branch, base, (context["change_files"] || "").split(" ").filter(Boolean)).catch(() => null);
+  const landed = await (await import("./awaitDeploy.js")).landedChange(cwd, context);
   if (!landed) return keep(`its change is not on ${base}`);
   // Merged is not live: a flow that ends at its merge leaves the deploy to come, and the session's end message is
   // where that reach shows. A flow that ends at Deploy already waited for live.
@@ -1551,13 +1550,13 @@ function inRepo(question: string, graph: Pick<WorkflowGraph, "nodes">, context: 
   // A run lands a change when its graph has a station that lands one (the change flow's Merge, the line's and the
   // personal Ship's Ship, a land segment's Land), not an exit named so; a review, intent or check run takes a branch
   // too, and lands nothing.
-  if (!repo || !landsChange(graph) || !context["branch"] || new RegExp(`(^|[^\\w-])${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w-]|$)`, "i").test(question.split("\n")[0])) return question;
+  if (!repo || !landingIds(graph).length || !context["branch"] || new RegExp(`(^|[^\\w-])${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w-]|$)`, "i").test(question.split("\n")[0])) return question;
   return `In ${repo}: ${question}`;
 }
 
 const LANDING_STATIONS = new Set(["merge", "ship", "land"]);
-const landsChange = (graph: Pick<WorkflowGraph, "nodes">) =>
-  [...graph.nodes.values()].some((n) => n.type !== "exit" && LANDING_STATIONS.has(n.id.split("__").pop() ?? ""));
+const landingIds = (graph: Pick<WorkflowGraph, "nodes">) =>
+  [...graph.nodes.values()].filter((n) => n.type !== "exit" && LANDING_STATIONS.has(n.id.split("__").pop() ?? "")).map((n) => n.id);
 
 /** The repository a checkout is of, as its origin names it (owner/name's name), else its directory's name. */
 function repoNameOf(cwd: string): string {
@@ -2592,10 +2591,11 @@ async function driveRun(
     const requeued = diskFull && options.taskId ? await requeueAfterDiskFull((route, body) => cliCall(options, route, body), options.taskId) : null;
     if (requeued) console.log(requeued.text);
     if (!requeued?.queued) await returnTaskOnFailure(options, graph, state); // a refused requeue (a trial's) fails as usual
-    // A run that got past a ship step's success landed its change, whatever stopped it after.
-    const landed = state.completed.some((id) => /(^|__)(shipped|landed)$/.test(id));
+    // Landed is git's to say (changeLanded), never a station's name: onefix's `shipped` is its card's Ship answer (ct-97798).
+    const landed = !options.dryRun && await (await import("./awaitDeploy.js")).changeLanded(cwd, landingIds(graph), state.context);
+    const rounds = /^max_visits=/.test(state.failReason ?? "") ? roundsOut(graph, state) : null; // out of rounds: name what sent the last one back
     await parker?.stop();
-    await tellSubject(options, state.context, runEndMessage(graph, { taskId: options.taskId, endLabel: current.label, failed: true, failReason: state.failReason, landed, whole: !!current.whole_stop }), { key: "end" });
+    await tellSubject(options, state.context, runEndMessage(graph, { taskId: options.taskId, endLabel: current.label, failed: true, failReason: rounds ? `it ${rounds.ran}` : state.failReason, detail: rounds?.detail, landed, whole: !!current.whole_stop }), { key: "end" });
     return "failed";
   }
   return "completed";

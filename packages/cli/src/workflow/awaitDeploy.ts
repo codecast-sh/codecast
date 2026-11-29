@@ -103,6 +103,23 @@ export async function landedCommit(cwd: string, branch: string, base: string, kn
   return null;
 }
 
+/** The commit on its default branch carrying a run's change (landedCommit on its `branch`); null if not there or unread. */
+export async function landedChange(cwd: string, context: Record<string, string>): Promise<{ sha: string; files: string[] } | null> {
+  if (!context["branch"]) return null;
+  return landedCommit(cwd, context["branch"], context["default_branch"] || "main", (context["change_files"] || "").split(" ").filter(Boolean)).catch(() => null);
+}
+
+/** Whether a run whose landing stations are `ids` put its change on the default branch, as git reads it: a sha one of them
+ *  recorded in its JSON, on origin's branch (still read after a merge took the branch away), else landedChange. */
+export async function changeLanded(cwd: string, ids: readonly string[], context: Record<string, string>): Promise<boolean> {
+  for (const id of ids) {
+    let sha: unknown;
+    try { sha = JSON.parse(context[`${id}.json`] ?? "null")?.sha; } catch {}
+    if (typeof sha === "string" && sha && "sha" in (await mergedCommit(cwd, sha, context["default_branch"] || "main", [], { tries: 1, delayMs: 0 }))) return true;
+  }
+  return ids.length > 0 && !!(await landedChange(cwd, context));
+}
+
 /**
  * Whether a target ships any of these files: one under its paths (every path when it names none) that its `unless`
  * does not exempt, read as the server reads it (fileShipsTo). A change of only tests under its paths sends no deploy.
