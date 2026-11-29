@@ -28,6 +28,17 @@ describe("resolveComposeProjectPath", () => {
     ).toBe("/Users/j/code/conv");
   });
 
+  it("passes on no folder from a session in the home or ~/.claude", () => {
+    const home = "/Users/thesocietylibrary";
+    for (const projectPath of [home, `${home}/.claude`]) {
+      expect(resolveComposeProjectPath({ conversation: { projectPath }, recentProjects })).toBe("/Users/j/code/recent");
+    }
+    // A ~/.claude kept under git is a checkout like any other.
+    expect(
+      resolveComposeProjectPath({ conversation: { projectPath: `${home}/.claude`, gitRoot: `${home}/.claude` }, recentProjects }),
+    ).toBe(`${home}/.claude`);
+  });
+
   it("uses the filtered project when the conversation lives elsewhere", () => {
     expect(
       resolveComposeProjectPath({

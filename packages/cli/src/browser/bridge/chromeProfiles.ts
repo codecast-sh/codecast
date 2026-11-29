@@ -1,5 +1,9 @@
 /**
- * Which of the human's Chrome profiles the bridge works in.
+ * Which of the human's Chrome profiles the bridge works in. "Chrome" here is
+ * any of HUMAN_BROWSERS (Chrome, Brave, Edge): each loads the Web Store
+ * extension under the same id and keeps its profiles the same way, so every
+ * installed one is read and a profile is named by its browser and directory
+ * together (profileRef).
  *
  * Chrome opens a URL handed to it on the command line in its last-used
  * profile unless `--profile-directory` names one. The extension lives in
@@ -15,16 +19,41 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { chromeUserDataRoot, listRealProfiles, type RealProfile } from "../profile.js";
+import { listRealProfiles, type RealProfile } from "../profile.js";
+import { browserUserDataRoot, CHROMIUM_BROWSERS, HUMAN_BROWSERS, type HumanBrowser } from "../chromiumBrowsers.js";
 import { BRIDGE_EXTENSION_ID } from "./protocol.js";
 
+/**
+ * A profile's name across browsers, as the bridge stores it (pairing codes,
+ * the pinned default, a connected profile's `dir`): the bare directory for
+ * Chrome, which is every name written before other browsers, and
+ * `<browser>:<dir>` for the rest. No profile directory holds a colon.
+ */
+export function profileRef(p: Pick<RealProfile, "browser" | "dir">): string {
+  return p.browser === "chrome" ? p.dir : `${p.browser}:${p.dir}`;
+}
+
+/** The browser a stored profile name belongs to; Chrome when it names none. */
+export function browserOfRef(ref: string | undefined): HumanBrowser {
+  const prefix = ref?.match(/^([a-z]+):/)?.[1];
+  return HUMAN_BROWSERS.find((b) => b === prefix) ?? "chrome";
+}
+
+/** Each human browser's user-data root on this machine (null when it is not installed). */
+export function humanBrowserRoots(): Record<HumanBrowser, string | null> {
+  return Object.fromEntries(HUMAN_BROWSERS.map((b) => [b, browserUserDataRoot(b)])) as Record<HumanBrowser, string | null>;
+}
+
+/** A profile of one of the human browsers. */
+export type BrowserProfile = RealProfile & { browser: HumanBrowser };
+
 export interface ExtensionProfiles {
-  /** False when Chrome's profile list could not be read (no Chrome here, WSL, an unreadable Local State): callers then fall back to Chrome's own choice. */
+  /** False when no browser's profile list could be read (none installed, WSL, an unreadable Local State): callers then fall back to Chrome's own choice. */
   known: boolean;
-  /** Every profile, in Chrome's order (last used first). */
-  all: RealProfile[];
+  /** Every profile, browser by browser in HUMAN_BROWSERS order, each browser's last used first. */
+  all: BrowserProfile[];
   /** The profiles with the extension installed and enabled. */
-  withExtension: RealProfile[];
+  withExtension: BrowserProfile[];
 }
 
 function extensionEnabledIn(profileDir: string): boolean {
@@ -44,22 +73,34 @@ function extensionEnabledIn(profileDir: string): boolean {
   return false;
 }
 
-export function extensionProfiles(root: string | null = chromeUserDataRoot()): ExtensionProfiles {
-  const all = root ? listRealProfiles("chrome", root) : [];
-  if (!root || all.length === 0) return { known: false, all: [], withExtension: [] };
-  return { known: true, all, withExtension: all.filter((p) => extensionEnabledIn(path.join(root, p.dir))) };
+export function extensionProfiles(roots: Partial<Record<HumanBrowser, string | null>> = humanBrowserRoots()): ExtensionProfiles {
+  const all: BrowserProfile[] = [];
+  const withExtension: BrowserProfile[] = [];
+  for (const browser of HUMAN_BROWSERS) {
+    const root = roots[browser];
+    if (!root) continue;
+    const profiles = listRealProfiles(browser, root) as BrowserProfile[];
+    all.push(...profiles);
+    withExtension.push(...profiles.filter((p) => extensionEnabledIn(path.join(root, p.dir))));
+  }
+  if (all.length === 0) return { known: false, all: [], withExtension: [] };
+  return { known: true, all, withExtension };
 }
 
 /**
  * The profile the bridge uses, deterministically: the one pinned at the last
- * successful pairing while it still has the extension, else Chrome's
- * last-used profile if it has it, else the first by directory name
- * ("Default", "Profile 1", "Profile 2", …). Null when none has it.
+ * successful pairing (a profileRef) while it still has the extension, else,
+ * in the first browser (HUMAN_BROWSERS order) with the extension anywhere,
+ * that browser's last-used profile if it has it, else its first by directory
+ * name ("Default", "Profile 1", "Profile 2", …). Null when none has it.
  */
-export function pickBridgeProfile(found: ExtensionProfiles, pinned?: string): RealProfile | null {
-  const candidates = found.withExtension;
+export function pickBridgeProfile(found: ExtensionProfiles, pinned?: string): BrowserProfile | null {
+  const pin = found.withExtension.find((p) => profileRef(p) === pinned);
+  if (pin) return pin;
+  // One browser only: a last-used profile in a second browser is no reason
+  // to leave the first, where the extension may already be paired.
+  const candidates = found.withExtension.filter((p) => p.browser === found.withExtension[0]?.browser);
   return (
-    candidates.find((p) => p.dir === pinned) ??
     candidates.find((p) => p.lastUsed) ??
     [...candidates].sort((a, b) => a.dir.localeCompare(b.dir, undefined, { numeric: true }))[0] ??
     null
@@ -67,18 +108,19 @@ export function pickBridgeProfile(found: ExtensionProfiles, pinned?: string): Re
 }
 
 /** Chrome's last-used profile, when it has the extension and is not connected: the one a person clicking Pair is looking at. */
-export function unconnectedLastUsed(found: ExtensionProfiles, isLive: (p: RealProfile) => boolean): RealProfile | null {
-  const p = found.withExtension.find((c) => c.lastUsed);
-  return p && !isLive(p) ? p : null;
+export function unconnectedLastUsed(found: ExtensionProfiles, isLive: (p: BrowserProfile) => boolean): BrowserProfile | null {
+  // Each browser has its own last-used profile: the one not connected yet is where the Pair click came from.
+  return found.withExtension.find((c) => c.lastUsed && !isLive(c)) ?? null;
 }
 
-/** A `--profile` argument matched against a profile's name, directory or signed-in email (case-insensitive). */
-export function matchProfile(profiles: RealProfile[], query: string): RealProfile | null {
+/** A `--profile` argument matched against a profile's name, directory, profileRef or signed-in email (case-insensitive). */
+export function matchProfile(profiles: BrowserProfile[], query: string): BrowserProfile | null {
   const q = query.trim().toLowerCase();
-  return profiles.find((p) => p.dir.toLowerCase() === q || p.name.toLowerCase() === q || p.email?.toLowerCase() === q) ?? null;
+  return profiles.find((p) => p.dir.toLowerCase() === q || profileRef(p).toLowerCase() === q || p.name.toLowerCase() === q || p.email?.toLowerCase() === q) ?? null;
 }
 
-/** How a profile reads in output: `"Work" (alex@x.com, Profile 2)`. */
+/** How a profile reads in output: `"Work" (alex@x.com, Profile 2)`, with the browser named when it is not Chrome: `"Work" (Brave, Profile 2)`. */
 export function describeProfile(p: RealProfile): string {
-  return `"${p.name}" (${p.email ? `${p.email}, ` : ""}${p.dir})`;
+  const browser = p.browser === "chrome" ? "" : `${CHROMIUM_BROWSERS[p.browser].name}, `;
+  return `"${p.name}" (${browser}${p.email ? `${p.email}, ` : ""}${p.dir})`;
 }
