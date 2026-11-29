@@ -50,6 +50,7 @@ function setup(recordings: string[]) {
     mayResume: async () => true,
     resumeAccount: async (_c, saved) => saved,
     resumeModelEffort: () => ({ model: [], effort: [] }),
+    resumeCwd: async (_c, _s, cwd) => ({ cwd }),
     transcriptExists: () => true,
   };
   const backend = new ClaudeSdkBackend(deps, world.hostDir, { noLaunchd: true, startTimeoutMs: 240_000, initTimeoutMs: 240_000 });
