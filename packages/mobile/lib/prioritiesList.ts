@@ -4,13 +4,19 @@
 // milestone's mark, the list's DONE and POLISH sections (the priority's screen
 // lists every milestone by state instead: milestonesByState), an open milestone's
 // connected groups, the ten-day bars, the owner's ⋯ menus as sheet rows
-// whose presses are web's writes (lib/priorityWrites), and the list's
-// sections per workspace and person as the rows it draws in order.
+// whose presses are web's writes (lib/priorityWrites), the list's
+// sections per workspace and person as the rows it draws in order, and its
+// filters and sort (web lib/priorityFilters) as the pref keeps them and the
+// Filter and Sort sheets offer them.
 import type { PriorityPlanRef, PriorityRow, PriorityStep } from '@codecast/shared/contracts/priorities';
 import type { MilestoneStateKind } from '@codecast/shared/contracts/priorityDerive';
 import { MILESTONE_STATE_WORD, ago, sessionRows, type MilestoneModel, type PriorityModel, type SessionLine } from '@codecast/web/lib/priorityList';
 import { milestoneStart, rankProvenance, type PriorityWrites } from '@codecast/web/lib/priorities';
-import { GROUP_BY_LABEL, type GroupBy, type Sections } from '@codecast/web/lib/prioritySections';
+import { GROUP_BY_LABEL, type GroupBy, type PageControls, type Sections } from '@codecast/web/lib/prioritySections';
+import {
+  DEFAULT_FILTERS, MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, rememberedFilters, storedFilters, storedSort,
+  type FacetCounts, type FilterPerson, type FilterState, type MilestoneFacet, type PriorityFilters, type PrioritySort,
+} from '@codecast/web/lib/priorityFilters';
 import type { SessionStatus } from '@codecast/web/lib/sessionStatus';
 import type { SessionStart } from '@codecast/web/store/composeSlice';
 import type { ComposeTask } from './compose';
@@ -246,4 +252,106 @@ export const toggleHidden = (hidden: readonly string[], key: string): string[] =
 /** Group by as a picker sheet: the options pageControls offers, the current one checked. */
 export function groupBySheet(options: readonly GroupBy[], value: GroupBy, choose: (g: GroupBy) => void): SheetItem[] {
   return options.map((g) => ({ label: GROUP_BY_LABEL[g], selected: g === value, onPress: () => { if (g !== value) choose(g); } }));
+}
+
+// ── Filters and sort ────────────────────────────────────────────────────
+
+/** A change to the filters: only the facets named are replaced; `sort` and `hidden` (the workspaces turned off) too. Web's hooks/usePriorities twin. */
+export type PriorityFiltersPatch = Partial<PriorityFilters> & { sort?: PrioritySort; hidden?: string[] };
+
+/** Every facet cleared and every workspace shown; the sort stays. */
+export const CLEAR_ALL_FILTERS: PriorityFiltersPatch = { ...DEFAULT_FILTERS, hidden: [] };
+
+/** The pref's bag (clientState.ui.priorities_view) as far as the filters read and write it. */
+type ViewPref = { filters?: unknown; sort?: unknown; hidden?: string[] } & Record<string, unknown>;
+
+const NO_HIDDEN: string[] = [];
+
+/** The view the pref holds, read with defaults: unknown values dropped, never a search text (the phone has no address; the pref is the truth). */
+export function viewOfPref(stored: ViewPref | null | undefined): FilterState {
+  return { filters: storedFilters(stored?.filters), sort: storedSort(stored?.sort), hidden: Array.isArray(stored?.hidden) ? stored.hidden : NO_HIDDEN };
+}
+
+/**
+ * The pref after a change, written whole (one stamped key): the facets the
+ * patch names replaced, the rest as `opened` holds them, the other keys of
+ * the bag (Group by, Compact, folds) kept. Null when only the search text
+ * changed: it is never remembered.
+ */
+export function prefAfter(current: ViewPref | null | undefined, opened: FilterState, patch: PriorityFiltersPatch): ViewPref | null {
+  const { sort = opened.sort, hidden = opened.hidden, q: _q, ...facets } = patch;
+  if (Object.keys(patch).every((k) => k === 'q')) return null;
+  return { ...current, filters: rememberedFilters({ ...opened.filters, ...facets, q: '' }), sort, hidden };
+}
+
+/** One checkbox row of the Filter sheet: its mark, its name, its faceted count, and the change a press makes. */
+export type FilterSheetRow = {
+  id: string;
+  label: string;
+  checked: boolean;
+  count: number;
+  patch: PriorityFiltersPatch;
+  mark?: { person: FilterPerson } | { workspace: string } | { milestone: MilestoneFacet };
+};
+export type FilterSheetSection = { title: string; rows: FilterSheetRow[] };
+
+const toggled = <T,>(list: readonly T[], v: T): T[] => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+
+/**
+ * The Filter sheet (web's FilterMenu): Person, Workspace, Status, Milestones
+ * and More, each option with its faceted count. A person whose count is 0 is
+ * left out unless picked; every workspace is listed (they are the chips),
+ * while the page holds more than one.
+ */
+export function filterSheetSections({ counts, filters, hidden, people, workspaces, showWorkspaces }: {
+  counts: FacetCounts;
+  filters: PriorityFilters;
+  hidden: readonly string[];
+  people: readonly FilterPerson[];
+  workspaces: PageControls['workspaces'];
+  showWorkspaces: boolean;
+}): FilterSheetSection[] {
+  const out: FilterSheetSection[] = [];
+  const listed = people.filter((p) => (counts.people[p.user_id] ?? 0) > 0 || filters.people.includes(p.user_id));
+  if (listed.length) {
+    out.push({
+      title: 'Person',
+      rows: listed.map((p) => ({ id: `person:${p.user_id}`, label: p.name, checked: filters.people.includes(p.user_id), count: counts.people[p.user_id] ?? 0, patch: { people: toggled(filters.people, p.user_id) }, mark: { person: p } })),
+    });
+  }
+  if (showWorkspaces) {
+    out.push({
+      title: 'Workspace',
+      rows: workspaces.map((w) => ({ id: `ws:${w.key}`, label: w.name, checked: !hidden.includes(w.key), count: counts.workspaces[w.key] ?? 0, patch: { hidden: toggleHidden(hidden, w.key) }, mark: { workspace: w.key } })),
+    });
+  }
+  out.push({
+    title: 'Status',
+    rows: STATUS_FACETS.map((s) => ({ id: `status:${s}`, label: STATUS_LABEL[s], checked: filters.statuses.includes(s), count: counts.statuses[s], patch: { statuses: toggled(filters.statuses, s) } })),
+  });
+  out.push({
+    title: 'Milestones',
+    rows: MILESTONE_FACETS.map((m) => ({ id: `ms:${m}`, label: MILESTONE_LABEL[m], checked: filters.milestones.includes(m), count: counts.milestones[m], patch: { milestones: toggled(filters.milestones, m) }, mark: { milestone: m } })),
+  });
+  out.push({
+    title: 'More',
+    rows: [
+      { id: 'critical', label: 'Open critical milestones', checked: filters.critical, count: counts.critical, patch: { critical: !filters.critical } },
+      { id: 'plan', label: 'Has a plan', checked: filters.plan, count: counts.plan, patch: { plan: !filters.plan } },
+    ],
+  });
+  return out;
+}
+
+/** How many filters are on (the Filter control's badge): search text and workspaces aside. */
+export const filtersOn = (f: PriorityFilters) => f.people.length + f.statuses.length + f.milestones.length + Number(f.critical) + Number(f.plan);
+
+/** Sort as a picker sheet, like Group by: the five sorts, the current one checked. */
+export function sortSheet(value: PrioritySort, choose: (s: PrioritySort) => void): SheetItem[] {
+  return SORTS.map((s) => ({ label: SORT_LABEL[s], selected: s === value, onPress: () => { if (s !== value) choose(s); } }));
+}
+
+/** "121 more hidden by filters", the "· 3 need you" beside it its own part. `more` is left out where nothing is listed. */
+export function hiddenByFiltersText(count: number, needsYou: number, more = true): { hidden: string; needsYou: string | null } {
+  return { hidden: `${count} ${more ? 'more ' : ''}hidden by filters`, needsYou: needsYou > 0 ? `${needsYou} ${needsYou === 1 ? 'needs' : 'need'} you` : null };
 }

@@ -15,10 +15,10 @@ import { useInboxStore } from "../../store/inboxStore";
 import { workspaceMarkOf } from "../../store/priorityOrder";
 import { DEFAULT_GROUP_BY, GROUP_BY_LABEL, type GroupBy, type PageControls } from "../../lib/prioritySections";
 import {
-  DEFAULT_SORT, MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, hasFilters,
-  type FacetCounts, type FilterPerson, type MilestoneFacet, type PriorityFilters, type PrioritySort,
+  DEFAULT_SORT, MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, filterPills, hasFilters, narrowedBy,
+  type FacetCounts, type FilterPerson, type FilterPill, type MilestoneFacet, type PriorityFilters, type PrioritySort,
 } from "../../lib/priorityFilters";
-import { CLEAR_ALL_FILTERS, type PrioritiesViewPrefs, type PriorityFiltersPatch, type PriorityFiltersState, type usePrioritiesView } from "../../hooks/usePriorities";
+import { CLEAR_ALL_FILTERS, type PrioritiesViewPrefs, type PriorityFiltersState, type usePrioritiesView } from "../../hooks/usePriorities";
 import { COARSE_TALL, TOUCH_AREA, type ListLayout } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { sameEdges, scrollEdges, type ScrollEdges } from "../../lib/scrollEdges";
@@ -62,9 +62,9 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const { filters, hidden, set } = filtering;
   const toggleHidden = (key: string) => set({ hidden: hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key] });
   const narrowed = hasFilters({ ...filters, q: filtering.text }) || controls.workspaces.some((w) => hidden.includes(w.key));
-  const pills = pillsOf(filters, people);
+  const pills = filterPills(filters, people);
   const chips = controls.showChips && controls.workspaces.map((w) => <WorkspaceChip key={w.key} name={w.name} workspace={w.key} on={!hidden.includes(w.key)} onToggle={() => toggleHidden(w.key)} />);
-  const pillEls = pills.map((p) => <FilterPill key={p.key} pill={p} onRemove={() => set(p.remove)} />);
+  const pillEls = pills.map((p) => <FilterPillButton key={p.key} pill={p} onRemove={() => set(p.remove)} />);
   const clear = narrowed && (
     <button type="button" data-clear-filters onClick={() => set(CLEAR_ALL_FILTERS)} className={cn("shrink-0 whitespace-nowrap rounded px-1.5 text-meta font-medium text-sol-text-muted hover:bg-sol-text/[0.06] hover:text-sol-text", phone ? "h-11" : cn("h-7", TOUCH_AREA))}>
       Clear all
@@ -111,19 +111,6 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   );
 }
 
-/** A filter that is on, as a removable pill. */
-type Pill = { key: string; label: string; remove: PriorityFiltersPatch };
-
-function pillsOf(filters: PriorityFilters, people: readonly FilterPerson[]): Pill[] {
-  const out: Pill[] = [];
-  for (const uid of filters.people) out.push({ key: `person:${uid}`, label: people.find((p) => p.user_id === uid)?.name ?? uid, remove: { people: filters.people.filter((x) => x !== uid) } });
-  for (const s of filters.statuses) out.push({ key: `status:${s}`, label: STATUS_LABEL[s], remove: { statuses: filters.statuses.filter((x) => x !== s) } });
-  for (const m of filters.milestones) out.push({ key: `ms:${m}`, label: MILESTONE_LABEL[m], remove: { milestones: filters.milestones.filter((x) => x !== m) } });
-  if (filters.critical) out.push({ key: "critical", label: "Open critical", remove: { critical: false } });
-  if (filters.plan) out.push({ key: "plan", label: "Has a plan", remove: { plan: false } });
-  return out;
-}
-
 function WorkspaceChip({ workspace, name, on, onToggle }: { workspace: string; name: string; on: boolean; onToggle: () => void }) {
   return (
     <button
@@ -148,7 +135,7 @@ function WorkspaceChip({ workspace, name, on, onToggle }: { workspace: string; n
 }
 
 /** A filter that is on: square-cornered and filled in the text colour, unlike any round chip, with its × always drawn. */
-function FilterPill({ pill, onRemove }: { pill: Pill; onRemove: () => void }) {
+function FilterPillButton({ pill, onRemove }: { pill: FilterPill; onRemove: () => void }) {
   return (
     <span data-filter-pill={pill.key} className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] border border-sol-text bg-sol-text pl-2 pr-0.5 text-meta font-semibold text-sol-bg">
       {pill.label}
@@ -173,11 +160,7 @@ export function FilterSummary({ listed, total, filters, hiddenNames, people, onC
   people: readonly FilterPerson[];
   onClear: () => void;
 }) {
-  const what = [
-    ...pillsOf(filters, people).map((p) => p.label),
-    ...(filters.q.trim() ? [`‘${filters.q.trim()}’`] : []),
-    ...hiddenNames.map((n) => `${n} hidden`),
-  ];
+  const what = narrowedBy(filters, people, hiddenNames);
   return (
     <div data-filter-summary role="status" className="mb-1 mt-2 flex min-w-0 items-center gap-2 rounded-control border border-sol-text/30 bg-sol-bg-alt px-2.5 py-1.5 text-meta text-sol-text">
       <Filter className="size-3.5 shrink-0" aria-hidden />
