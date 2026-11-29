@@ -31,9 +31,11 @@ const OTHER_TEAM = "team-aardvark";
 useInboxStore.getState().syncTable("teams", [
   { _id: TEAM_ID, name: "Degrade Co", role: "admin", features: { priorities: true } },
   { _id: OTHER_TEAM, name: "Aardvark", role: "member", icon: "rocket", features: { priorities: true } },
+  { _id: "team-gamma", name: "Gamma", role: "member", features: { priorities: true } },
 ] as any);
 const TEAM = `team:${TEAM_ID}`;
 const AARD = `team:${OTHER_TEAM}`;
+const GAMMA = "team:team-gamma";
 const sam = { mine: false, user_id: "user-sam", owner: "Sam Teammate", owner_image: null, person_pos: null, ai_rank: null, rank_source: null };
 const kim = { ...sam, user_id: "user-kim", owner: "Kim Teammate" };
 
@@ -85,7 +87,9 @@ test("person: each option counts what it would list; a person with nothing liste
     expect(pills(c)).toEqual(["person:user-sam"]);
     expect(c.querySelector('[data-filter-pill="person:user-sam"]')!.textContent).toBe("Sam Teammate");
     expect(params()).toEqual({ person: "user-sam" });
-    expect(pref()).toMatchObject({ filters: { people: ["user-sam"] }, sort: "rank", hidden: [] });
+    expect(pref()).toMatchObject({ filters: { people: ["user-sam"] }, sort: "rank" });
+    // A change that leaves the workspaces alone leaves the pref's hidden alone.
+    expect(pref()).not.toHaveProperty("hidden");
     // Its own facet still counts everyone; the others count Sam's.
     expect([countOf(`person:${VIEWER_ID}`), countOf("status:active"), countOf("status:done")]).toEqual(["3", "1", "0"]);
     expect(counted).toBe("1 of 4");
@@ -185,7 +189,7 @@ test("search: titles and milestone titles; the address follows after a pause, th
 }, 60_000);
 
 test("Clear all clears every facet, the text and the hidden workspaces, and keeps the sort", async () => {
-  const p = await page(`/priorities?person=user-sam&ws=${encodeURIComponent(TEAM)}&q=engine&sort=recent&critical=1`);
+  const p = await page(`/priorities?person=user-sam&hide=${encodeURIComponent(AARD)}&q=engine&sort=recent&critical=1`);
   const c = p.container;
   try {
     expect(order(c)).toEqual(["pri-5"]);
@@ -212,7 +216,7 @@ test("empty states: nothing matches, and every workspace hidden, each with its w
   } finally {
     await p.unmount();
   }
-  const hidden = await page("/priorities?ws=");
+  const hidden = await page(`/priorities?hide=${encodeURIComponent(`${TEAM},${AARD}`)}`);
   try {
     expect(hidden.container.textContent).toContain("Every workspace is hidden");
     expect(hidden.container.textContent).not.toContain("No priorities match");
@@ -267,7 +271,7 @@ test("sorts: each orders within its group, drag only under rank, rank numbers un
 
 test("a link opens its slice and writes no pref", async () => {
   setPref({ group_by: "workspace_person" });
-  const p = await page(`/priorities?person=user-sam&ws=${encodeURIComponent(TEAM)}`);
+  const p = await page(`/priorities?person=user-sam&hide=${encodeURIComponent(AARD)}`);
   try {
     expect(order(p.container)).toEqual(["pri-5"]);
     expect(pref()).toEqual({ group_by: "workspace_person" });
@@ -281,7 +285,7 @@ test("a change rewrites the address and the pref; the link's other params ride a
   const p = await page("/priorities?sort=recent");
   try {
     await press(p.container.querySelector(`[data-workspace-chip="${AARD}"]`)!);
-    expect(params()).toEqual({ ws: TEAM, sort: "recent" });
+    expect(params()).toEqual({ hide: AARD, sort: "recent" });
     expect(pref()).toMatchObject({ hidden: [AARD], sort: "recent" });
     expect(order(p.container)).toEqual(["pri-2", "pri-1", "pri-5"]);
     expect(counted).toBe("3 of 4");
@@ -295,7 +299,54 @@ test("a bare address opens the remembered view and is rewritten to name it", asy
   const p = await page();
   try {
     expect(order(p.container)).toEqual(["pri-2", "pri-1"]);
-    expect(params()).toEqual({ person: VIEWER_ID, ws: TEAM, sort: "recent" });
+    expect(params()).toEqual({ person: VIEWER_ID, hide: AARD, sort: "recent" });
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
+// The page with rows that can change under it, as a priorities push changes them.
+let pushRows: (rows: unknown[]) => void = () => {};
+function LiveRows({ initial }: { initial: unknown[] }) {
+  const [rows, setRows] = React.useState(initial);
+  pushRows = setRows;
+  return view({ rows, onCount: (c: string | null) => { counted = c; } });
+}
+const sortTo = async (c: Element, sort: string) => {
+  await openMenu(c, "[data-sort-picker]");
+  await press(document.querySelector(`[data-sort-option="${sort}"]`)!);
+};
+
+test("a workspace whose priorities land after the address is written starts shown, and a sort change keeps the pref's hidden", async () => {
+  setPref({ hidden: [AARD] });
+  const p = await mount(<><Probe /><LiveRows initial={ROWS} /></>, "/priorities");
+  const c = p.container;
+  try {
+    expect(params()).toEqual({ hide: AARD });
+    // Gamma's first priority lands (a new team turns Priorities on).
+    await act(async () => { pushRows([...ROWS, row(11, "Gamma kickoff", 1, [step("s1", "Pick a lead", "critical")], { workspace: GAMMA })]); });
+    expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-11"]);
+    expect(c.querySelector(`[data-workspace-chip="${GAMMA}"]`)!.getAttribute("aria-pressed")).toBe("true");
+    await sortTo(c, "recent");
+    expect(params()).toEqual({ hide: AARD, sort: "recent" });
+    expect(pref()).toMatchObject({ hidden: [AARD], sort: "recent" });
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
+test("a sort change after a link with hide= leaves the pref's hidden as it was", async () => {
+  setPref({ hidden: [TEAM] });
+  const p = await page(`/priorities?hide=${encodeURIComponent(AARD)}`);
+  const c = p.container;
+  try {
+    expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5"]);
+    await sortTo(c, "recent");
+    expect(params()).toEqual({ hide: AARD, sort: "recent" });
+    expect(pref()).toMatchObject({ hidden: [TEAM], sort: "recent" });
+    // A chip press names the hidden workspaces, so it writes them.
+    await press(c.querySelector(`[data-workspace-chip="${AARD}"]`)!);
+    expect(pref()).toMatchObject({ hidden: [], sort: "recent" });
   } finally {
     await p.unmount();
   }
@@ -370,7 +421,7 @@ test("the foot says what the filters hide and how many of those need you; one pr
 }, 60_000);
 
 test("a filter that is on never looks like a chip that is merely there: filled, square-cornered, with its ×; a chip turned off is struck through", async () => {
-  const p = await page(`/priorities?person=user-sam&ws=${encodeURIComponent(TEAM)}`);
+  const p = await page(`/priorities?person=user-sam&hide=${encodeURIComponent(AARD)}`);
   const c = p.container;
   try {
     const pill = c.querySelector('[data-filter-pill="person:user-sam"]')!;
@@ -388,3 +439,4 @@ test("a filter that is on never looks like a chip that is merely there: filled, 
     await p.unmount();
   }
 }, 60_000);
+

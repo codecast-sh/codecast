@@ -243,7 +243,7 @@ export function sortRows<T extends PriorityRow>(list: T[], sort: PrioritySort, k
 // ── Address ──────────────────────────────────────────────────────────────
 
 /** Every param the filters own; an address naming none of them opens the remembered view. */
-export const FILTER_PARAMS = ["person", "ws", "status", "ms", "critical", "plan", "q", "sort"] as const;
+export const FILTER_PARAMS = ["person", "hide", "status", "ms", "critical", "plan", "q", "sort"] as const;
 
 export type FilterState = { filters: PriorityFilters; sort: PrioritySort; hidden: string[] };
 
@@ -255,13 +255,11 @@ const known = <T extends string>(values: string[], allowed: readonly T[]): T[] =
 export const namesFilters = (search: Params) => FILTER_PARAMS.some((k) => search.get(k) != null);
 
 /**
- * The view an address names. `ws` lists the workspaces shown (present only
- * when some are hidden): every page workspace it leaves out is hidden.
+ * The view an address names. `hide` lists the workspaces turned off, the same
+ * negative list as the pref, so a workspace that appears later starts shown.
  * Unknown values are dropped; an absent param is its default.
  */
-export function parseFilterParams(search: Params, pageWorkspaces: readonly string[]): FilterState {
-  const ws = search.get("ws");
-  const shown = list(ws);
+export function parseFilterParams(search: Params): FilterState {
   const sort = SORTS.find((s) => s === search.get("sort")) ?? DEFAULT_SORT;
   return {
     filters: {
@@ -273,15 +271,15 @@ export function parseFilterParams(search: Params, pageWorkspaces: readonly strin
       q: search.get("q") ?? "",
     },
     sort,
-    hidden: ws == null ? [] : pageWorkspaces.filter((w) => !shown.includes(w)),
+    hidden: [...new Set(list(search.get("hide")))],
   };
 }
 
-/** The address's params for a view, defaults left out; `ws` only when a page workspace is hidden. */
-export function filterParams(f: PriorityFilters, sort: PrioritySort, hidden: readonly string[], pageWorkspaces: readonly string[]): URLSearchParams {
+/** The address's params for a view, defaults left out. */
+export function filterParams(f: PriorityFilters, sort: PrioritySort, hidden: readonly string[]): URLSearchParams {
   const out = new URLSearchParams();
   if (f.people.length) out.set("person", f.people.join(","));
-  if (pageWorkspaces.some((w) => hidden.includes(w))) out.set("ws", pageWorkspaces.filter((w) => !hidden.includes(w)).join(","));
+  if (hidden.length) out.set("hide", hidden.join(","));
   if (f.statuses.length) out.set("status", f.statuses.join(","));
   if (f.milestones.length) out.set("ms", f.milestones.join(","));
   if (f.critical) out.set("critical", "1");
