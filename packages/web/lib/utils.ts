@@ -232,7 +232,8 @@ export function buildProjectPathOptions(opts: {
   diskLimit?: number;
   /** The daemon's folders-by-name answer (fsBrowse useDirSearch): its query is the
    *  text it answered, which trails the typed text while a search is in flight;
-   *  null when no search runs (another machine, a cloud host). */
+   *  null when no search runs (a cloud host). Another machine's daemon can't
+   *  be asked, which answers as nothing found. */
   found?: { query: string; dirs: DiskDir[] } | null;
 }): ProjectPathOption[] {
   const { query, recentPaths, home, base, currentPath, defaultLimit = 8, listing, diskLimit = 12, found } = opts;

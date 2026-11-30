@@ -289,7 +289,7 @@ describe("buildProjectPathOptions with folders found by name", () => {
     ]);
   });
 
-  test("with no search running (another machine), create is offered as before", () => {
+  test("with no search running (a cloud host), create is offered as before", () => {
     expect(build("weekend-hack", null)).toEqual([{ path: "/Users/ashot/.claude/weekend-hack", custom: true, create: true }]);
   });
 

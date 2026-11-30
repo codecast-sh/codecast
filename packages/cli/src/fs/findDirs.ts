@@ -2,9 +2,10 @@
  * Folder search for the project picker: the directories under home whose name
  * holds the typed text, for a person who knows a project's name but not where
  * it lives. The walk covers MAX_DEPTH levels under home (~/code/x,
- * ~/src/org/x, ~/Documents/a/b/x), skips dot folders, Library, media and
- * dependency folders, and is kept for a minute so every keystroke of one
- * search reuses it. On a laptop home it is a few thousand folders in ~0.1s.
+ * ~/src/org/x), skips dot folders, Library, media and dependency folders (and
+ * on macOS the prompt-guarded Desktop, Documents and Downloads), and is kept
+ * for a minute so every keystroke of one search reuses it. On a laptop home it
+ * is a few thousand folders in ~0.1s.
  */
 
 import * as fs from "fs";
@@ -18,6 +19,11 @@ const SKIP = new Set([
   "Library", "Applications", "Pictures", "Music", "Movies",
   "node_modules", "dist", "build", "target", "vendor", "__pycache__",
 ]);
+// macOS guards these three behind a privacy prompt per app: reading one from the
+// daemon would raise up to three "codecast wants to access…" dialogs on the
+// first name typed, and stall the walk until they are answered. A project in
+// one stays reachable by typing its path, which the person chose to open.
+const PROMPTED = process.platform === "darwin" ? new Set(["Desktop", "Documents", "Downloads"]) : new Set<string>();
 
 export interface FoundDir {
   name: string;
@@ -42,6 +48,7 @@ async function walkHome(home: string): Promise<string[]> {
       }
       for (const e of entries) {
         if (!e.isDirectory() || e.name.startsWith(".") || SKIP.has(e.name)) continue;
+        if (depth === 1 && PROMPTED.has(e.name)) continue;
         const child = path.join(dir, e.name);
         out.push(child);
         next.push(child);
@@ -93,7 +100,7 @@ export async function findDirs(query: string, home: string): Promise<FoundDir[]>
     .slice(0, LIMIT);
 }
 
-/** Forget the cached walk (tests, and after a folder is created). */
+/** Forget the cached walk (tests). */
 export function resetFindDirs(): void {
   walk = null;
 }

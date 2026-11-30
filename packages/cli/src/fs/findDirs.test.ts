@@ -44,6 +44,17 @@ test("skips Library, dot folders and folders deeper than four levels", async () 
   expect(names).not.toContain("legislative-too-deep");
 });
 
+test.skipIf(process.platform !== "darwin")("on macOS, never reads the prompt-guarded Desktop, Documents and Downloads", async () => {
+  for (const d of ["Desktop/legislative-a", "Documents/legislative-b", "Downloads/legislative-c", "code/Documents/legislative-d"]) {
+    fs.mkdirSync(path.join(home, d), { recursive: true });
+  }
+  const names = (await findDirs("legislative-", home)).map((d) => d.name);
+  expect(names).not.toContain("legislative-a");
+  expect(names).not.toContain("legislative-b");
+  expect(names).not.toContain("legislative-c");
+  expect(names).toContain("legislative-d");
+});
+
 test("a path or empty text is not a name search", async () => {
   expect(await findDirs("code/legislative", home)).toEqual([]);
   expect(await findDirs("  ", home)).toEqual([]);
