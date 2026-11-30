@@ -1,8 +1,13 @@
-// Fix work never becomes priority material (ct-103717): a session the fix
-// flow runs, or one working a bug, goes to unassigned the way a standing role
-// or a one-off does, decided here in code rather than left to the prompt.
-// The pass's inputs (priorityPassInputs.ts) and the per-session classifier
-// (priorityClassifier.ts, lib/priorityClassifierHook.ts) both ask it.
+// What never becomes priority material (ct-103717): fix work (a session the
+// fix flow runs, or one working a bug) and a workflow's station agents. Both
+// go to unassigned the way a standing role or a one-off does, decided here in
+// code rather than left to the prompt. The pass's inputs
+// (priorityPassInputs.ts) and the per-session classifier
+// (priorityClassifier.ts, lib/priorityClassifierHook.ts) skip either; the
+// backfill (priorityFixSessionBackfill.ts) releases only fix work, since a
+// station's placement can carry a milestone's evidence. Only what the pass
+// and classifier read is filtered: a milestone's tasks and pull requests
+// count toward done through its refs, whoever carried them.
 //
 // Leaf: reads rows only.
 
@@ -12,17 +17,22 @@ import { isRunLog } from "@codecast/shared/contracts";
 /** The most live flows one workspace is read for. */
 const LIVE_FLOWS_READ = 20;
 
-type FixFields = "active_task_id" | "workflow_run_id" | "parent_conversation_id" | "parent_message_uuid";
+type Fields = "active_task_id" | "workflow_run_id" | "is_workflow_sub" | "parent_conversation_id" | "parent_message_uuid";
+
+/** Why a session is never priority material: fix work, or a workflow's station. */
+export type NotMaterial = "fix" | "station";
 
 /**
- * Whether a session is fix work: it is working a bug (its active task's type
- * is bug), or it belongs to a workflow run of the fix flow, its own run or,
- * for a station agent, its parent run log's. A run is the fix flow's when its
- * workflow is a live flow of its workspace (the flow that works the team's
- * open problems, on or off now) or its task is a bug. Memoized per call of
- * fixSessions, so one transaction reads each run, task and workspace once.
+ * Whether a session is never priority material, and why. Fix work: it is
+ * working a bug (its active task's type is bug), or it belongs to a workflow
+ * run of the fix flow, its own run or its parent run log's; a run is the fix
+ * flow's when its workflow is a live flow of its workspace (the flow that
+ * works the team's open problems, on or off now) or its task is a bug. A
+ * station: a workflow's station agent, stored with its run's log as parent
+ * (or marked a workflow sub). Memoized per call of notMaterial, so one
+ * transaction reads each run, task and workspace once.
  */
-export function fixSessions(ctx: { db: any }): (conv: Pick<Doc<"conversations">, FixFields>) => Promise<boolean> {
+export function notMaterial(ctx: { db: any }): (conv: Pick<Doc<"conversations">, Fields>) => Promise<NotMaterial | null> {
   const memo = <T,>(cache: Map<string, Promise<T>>, key: string, read: () => Promise<T>): Promise<T> => {
     if (!cache.has(key)) cache.set(key, read());
     return cache.get(key)!;
@@ -44,13 +54,18 @@ export function fixSessions(ctx: { db: any }): (conv: Pick<Doc<"conversations">,
       return !!run.workflow_id && !!run.workspace && (await liveFlowWorkflows(run.workspace)).has(String(run.workflow_id));
     });
   return async (conv) => {
-    if (conv.active_task_id && (await isBug(conv.active_task_id))) return true;
+    if (conv.active_task_id && (await isBug(conv.active_task_id))) return "fix";
     let runId = conv.workflow_run_id;
+    let station = !!conv.is_workflow_sub;
     // A station agent carries no run id of its own: its parent is the run's log.
     if (!runId && conv.parent_conversation_id && !conv.parent_message_uuid) {
       const parent: Doc<"conversations"> | null = await ctx.db.get(conv.parent_conversation_id);
-      if (parent && isRunLog(parent)) runId = parent.workflow_run_id;
+      if (parent && isRunLog(parent)) {
+        runId = parent.workflow_run_id;
+        station = true;
+      }
     }
-    return !!runId && (await fixRun(runId));
+    if (runId && (await fixRun(runId))) return "fix";
+    return station ? "station" : null;
   };
 }

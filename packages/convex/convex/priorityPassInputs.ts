@@ -14,7 +14,7 @@ import { sessionVisibility, type SessionVisibility } from "./lib/prioritySession
 import { canReadCall } from "./transcripts";
 import { isRestricted } from "./chatAccess";
 import { isStandingSession } from "./lib/orgOwnership";
-import { fixSessions } from "./lib/priorityFixSessions";
+import { notMaterial } from "./lib/priorityFixSessions";
 import { isRunLog, parseRoomKey } from "@codecast/shared/contracts";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -448,13 +448,13 @@ export const passInputs = internalQuery({
 
     // Touched sessions: the person's own, in this workspace.
     const convs = new Map<string, Doc<"conversations"> | null>();
-    const isFix = fixSessions(ctx);
+    const excluded = notMaterial(ctx);
     const convOf = async (id: Id<"conversations">) => {
       const key = String(id);
       if (!convs.has(key)) {
         const conv: Doc<"conversations"> | null = await ctx.db.get(id);
-        // A workflow's run log is machine output, not the person's work, and fix work is never a priority's: neither is an input (nor a stray).
-        convs.set(key, conv && !isRunLog(conv) && (await inWorkspace(vis, conv, args.user_id, args.workspace)) && !(await isFix(conv)) && (await mayRead(conv)) ? conv : null);
+        // A workflow's run log is machine output, not the person's work, and fix work and stations are never a priority's material: none is an input (nor a stray).
+        convs.set(key, conv && !isRunLog(conv) && (await inWorkspace(vis, conv, args.user_id, args.workspace)) && !(await excluded(conv)) && (await mayRead(conv)) ? conv : null);
       }
       return convs.get(key)!;
     };

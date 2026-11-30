@@ -15,7 +15,7 @@ import { sessionTasks } from "./priorityPassInputs";
 import { linkSession } from "./lib/priorityLinks";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { classifierOn, classifierReads, rerunUnassigned } from "./lib/priorityClassifierHook";
-import { fixSessions } from "./lib/priorityFixSessions";
+import { notMaterial } from "./lib/priorityFixSessions";
 import { passSoon } from "./lib/priorityPassSchedule";
 import {
   CLASSIFIER_CAPS,
@@ -115,7 +115,7 @@ type Prep =
   | { skip: string }
   | { input: ClassifierInput; workspace: string; budgeted: boolean; model: string };
 
-/** What a pending ask reads, or why it stands down: the feature off, the session gone, mapped since, one the classifier never reads, or fix work. */
+/** What a pending ask reads, or why it stands down: the feature off, the session gone, mapped since, one the classifier never reads, fix work or a workflow station. */
 export const classifierInput = internalQuery({
   args: { classification_id: v.id("priority_classifications") },
   handler: async (ctx, args): Promise<Prep> => {
@@ -125,7 +125,8 @@ export const classifierInput = internalQuery({
     if (!conv) return { skip: "session gone" };
     if (conv.priority_id) return { skip: "mapped since it was asked" };
     if (!classifierReads(conv)) return { skip: "not a session the classifier reads" };
-    if (await fixSessions(ctx)(conv)) return { skip: "fix work" };
+    const why = await notMaterial(ctx)(conv);
+    if (why) return { skip: why === "fix" ? "fix work" : "a workflow station" };
     if ((await sessionVisibility(ctx).workspaceOf(conv)) !== row.workspace) return { skip: "left the workspace" };
     if (!(await classifierOn(ctx, row.user_id, row.workspace))) return { skip: "the classifier is off here" };
     const priorities = await candidatesFor(ctx, row.user_id, row.workspace);
