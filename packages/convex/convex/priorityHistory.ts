@@ -7,12 +7,40 @@ import { getOwnerMembership } from "./privacy";
 import { TEAM_VISIBILITY_RANK, effectiveMembershipVisibility } from "./teamVisibility";
 import type { PriorityHistory, PriorityHistoryLane, PriorityLooseSession } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
-import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SENDS_CAP, LOOSE_SESSIONS, MAX_HISTORY_DAYS, type Priority, STATUS_ORDER, ownerNames, visiblePriorities } from "./priorityRead";
+import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SENDS_CAP, LOOSE_SESSIONS, MAX_HISTORY_DAYS, type Priority, STATUS_ORDER, owners, visiblePriorities } from "./priorityRead";
+import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+
+/**
+ * The sessions the viewer's own priorities reach without holding them: a
+ * milestone names the session, or names a task it worked (the links a row
+ * draws, priorityRead linksFor). A session two priorities reach maps to null:
+ * it stays unassigned, so a message never counts in two lanes.
+ */
+async function reachedSessions(ctx: Ctx, own: Priority[]): Promise<Map<string, Priority | null>> {
+  const reached = new Map<string, Priority | null>();
+  const reach = (cid: string, p: Priority) => reached.set(cid, reached.has(cid) && String(reached.get(cid)?._id) !== String(p._id) ? null : p);
+  for (const p of own) {
+    for (const s of p.steps) {
+      if (s.dropped) continue;
+      for (const ref of s.refs) {
+        if (ref.kind === "session") {
+          const conv = await findConversationByAnyRefWhere(ctx, ref.id, (c) => String(c.user_id) === String(p.user_id), (c) => c._creationTime);
+          if (conv) reach(String(conv._id), p);
+        } else if (ref.kind === "task") {
+          const task: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
+          for (const cid of task?.conversation_ids ?? []) reach(String(cid), p);
+        }
+      }
+    }
+  }
+  return reached;
+}
 
 /**
  * Typed messages per local day: one lane per priority the viewer can read and
  * one ("unassigned") for the viewer's sessions no priority holds. A lane counts
- * its owner's typing: the viewer's own for their priorities; a teammate's for
+ * its owner's typing: the viewer's own for their priorities, in the sessions
+ * each holds and the ones only it reaches (reachedSessions); a teammate's for
  * theirs, each message only in a session listed to that team
  * (lib/prioritySessionVisibility) and only if the teammate shared at least
  * their activity with the team when they typed it. Option picks on a decision
@@ -21,7 +49,10 @@ import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SENDS_CAP, LOOSE_SESSI
  * messages, HISTORY_CONVERSATION_CAP sessions): the viewer's own takes at most
  * half when there are teammates' lanes, all of it when not; the teammates
  * split the rest. When a person's share runs out, every visible lane of theirs
- * (and the viewer's unassigned) says `truncated`.
+ * (and the viewer's unassigned) says `truncated`. Each priority lane names its
+ * workspace and the unassigned lane is split by workspace too, so one answer
+ * over every workspace serves a per-workspace view (the web's "Where your
+ * messages went") without a read per workspace.
  */
 export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: number; workspace?: string; tz_offset_minutes?: number }): Promise<PriorityHistory> {
   const days = Math.min(MAX_HISTORY_DAYS, Math.max(1, Math.floor(args.days ?? 15)));
@@ -86,17 +117,25 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
   const half = byOwner.size ? 2 : 1;
   /** Today's unassigned sessions, by conversation; typed newest first, so the first send seen is the session's last. */
   const loose = new Map<string, PriorityLooseSession>();
+  const unassignedBy: Record<string, number[]> = {};
   const mine = await typedBy(viewer, { sends: HISTORY_SENDS_CAP / half, convs: HISTORY_CONVERSATION_CAP / half });
+  const reached = await reachedSessions(ctx, [...own.values()]);
   for (const { send, day, conv } of mine.typed) {
     if (conv.priority_id) {
       const p = own.get(String(conv.priority_id));
       if (p) await countInto(p, null, conv, day);
       continue;
     }
+    const via = reached.get(String(conv._id));
+    if (via) {
+      await countInto(via, null, conv, day);
+      continue;
+    }
     const key = await r.vis.workspaceOf(conv);
     if (!r.held.has(key) || (args.workspace && key !== args.workspace)) continue;
     if (!(await featureOn(key))) continue;
     laneFor("unassigned", null, null).counts[day]++;
+    (unassignedBy[key] ??= new Array(days).fill(0))[day]++;
     if (day !== days - 1) continue;
     const cid = String(conv._id);
     const had = loose.get(cid);
@@ -109,10 +148,10 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
   }
 
   // Teammates' priorities they let the viewer read, each owner's own typing in an even share of what is left.
-  const names = await ownerNames(ctx, [...byOwner.values()].map((owned) => owned[0]));
+  const names = await owners(ctx, [...byOwner.values()].map((owned) => owned[0]));
   const share = { sends: Math.floor(sendsLeft / Math.max(1, byOwner.size)), convs: Math.floor(convsLeft / Math.max(1, byOwner.size)) };
   for (const [ownerId, owned] of byOwner) {
-    const owner = names.get(ownerId) ?? "";
+    const owner = names.get(ownerId)?.name ?? "";
     const byId = new Map(owned.map((p) => [String(p._id), p]));
     const memberships = new Map<string, Promise<any>>();
     const typed = await typedBy(owned[0].user_id, share);
@@ -139,12 +178,14 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
       short_id: p?.short_id ?? null,
       title: p?.title ?? "Unassigned",
       status: p?.status ?? null,
+      ...(p ? { workspace: p.workspace } : {}),
       counts,
       total: counts.reduce((a, b) => a + b, 0),
       ...(owner !== null ? { owner } : {}),
       ...(truncated ? { truncated: true } : {}),
     })),
     sessions,
+    unassigned_by_workspace: unassignedBy,
     unassigned_today: [...loose.values()].sort((a, b) => b.last_active_at - a.last_active_at).slice(0, LOOSE_SESSIONS),
   };
 }
