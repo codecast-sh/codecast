@@ -7,13 +7,14 @@ import { toast } from "sonner";
 import { isForeignSession } from "../lib/liveEntities";
 import { resolvePaletteTarget } from "../lib/paletteTarget";
 
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
+import { useEventListener } from "../hooks/useEventListener";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useOpenSession } from "../hooks/useOpenSession";
 import { goBackInTrail } from "../hooks/useNavTrail";
 import { isModernStyle } from "../lib/visualStyle";
 import { usePathname, useRouter } from "next/navigation";
-import { useInboxStore, selectCommentRailOpen, selectNavCollapsed, resolveInboxViewMode, type InboxWalk } from "../store/inboxStore";
+import { useInboxStore, selectCommentRailOpen, selectNavCollapsed, type InboxWalk } from "../store/inboxStore";
 import { walkPick } from "../store/priorityOrder";
 import { useInboxSelection } from "../lib/inboxSelection";
 import { isInboxRoute, isInboxSessionView } from "../lib/inboxRouting";
@@ -163,14 +164,21 @@ export function useGlobalShortcutActions() {
   // (walkOrder): the store hands back exactly the cards the panel files there,
   // whatever view mode or old-session toggle is up. Ctrl+I is NEEDS YOU, then
   // DONE when nothing needs you; it never lands on a decision, which has its
-  // own key. In the Priorities view each press walks on from the open session
-  // (walkPick), so repeated presses visit every row in rank order.
+  // own key. Repeated presses walk on from the session the last press opened
+  // (walkPick), so they visit every row in order; a click anywhere, or opening
+  // some other session, ends the streak and the next press starts at the top.
+  const jumpStreak = useRef<string | null>(null);
+  useEventListener("pointerdown", () => { jumpStreak.current = null; }, undefined, { capture: true });
   const jumpTo = useCallback((...walks: InboxWalk[]) => {
     const store = useInboxStore.getState();
-    const walkOn = resolveInboxViewMode(store) === "priorities";
+    const current = store.currentSessionId;
+    const walking = jumpStreak.current !== null && jumpStreak.current === current;
     for (const walk of walks) {
-      const pick = walkPick(store.walkOrder(walk), store.currentSessionId, walkOn);
-      if (pick) return openSession(pick._id);
+      const pick = walkPick(store.walkOrder(walk), current, walking);
+      if (pick) {
+        jumpStreak.current = pick._id;
+        return openSession(pick._id);
+      }
     }
   }, [openSession]);
   useShortcutAction('session.jumpIdle', useCallback(() => jumpTo("needsYou", "done"), [jumpTo]));

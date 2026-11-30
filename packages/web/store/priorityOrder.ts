@@ -155,16 +155,15 @@ export function sortQueueByPriority<T extends { conversationId: string }>(items:
 }
 
 /**
- * Ctrl+I's pick from one walk (walkOrder). Every view takes its first row. The
- * Priorities view walks on: the first row after the open session, wrapping,
- * and never the open session itself (so a walk holding only it falls through
- * to the next one).
+ * Ctrl+I's pick from one walk (walkOrder). A fresh press takes the first row;
+ * a press that continues a streak of presses (`walking`) takes the first row
+ * after the open session, wrapping. Neither ever picks the open session itself,
+ * so a walk holding only it gives nothing and Ctrl+I falls through to the next.
  */
-export function walkPick<T extends { _id: string }>(order: readonly T[], currentId: string | null | undefined, walkOn: boolean): T | undefined {
-  if (!walkOn || !currentId) return order[0];
-  const at = order.findIndex((s) => s._id === currentId);
-  const pick = at === -1 ? order[0] : order[(at + 1) % order.length];
-  return pick?._id === currentId ? undefined : pick;
+export function walkPick<T extends { _id: string }>(order: readonly T[], currentId: string | null | undefined, walking: boolean): T | undefined {
+  const at = walking && currentId ? order.findIndex((s) => s._id === currentId) : -1;
+  const from = at === -1 ? order : [...order.slice(at + 1), ...order.slice(0, at)];
+  return from.find((s) => s._id !== currentId);
 }
 
 // What the order reads, as digests for a list's wake deps: each session's
