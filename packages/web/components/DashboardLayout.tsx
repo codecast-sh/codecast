@@ -68,6 +68,7 @@ import { useSyncTeamExternalEvents } from "../hooks/useSyncExternalEvents";
 import { useSyncIssueSyncSources } from "../hooks/useSyncIssueSyncSources";
 import { useAdoptTimezone } from "../hooks/useAdoptTimezone";
 import { useSyncAgentDefinitions } from "../hooks/useSyncAgentDefinitions";
+import { useSyncWorkQueuePlaces } from "../hooks/useWorkQueue";
 import { useSyncSecrets } from "../hooks/useSyncSecrets";
 import { useSyncInitiatives } from "../hooks/useInitiatives";
 import { useSyncOrgProposals } from "../hooks/useSyncOrgProposals";
@@ -488,7 +489,14 @@ function HostFeeders() {
   // live; a leaf of its own, so its wakes re-render nothing here.
   // Machine resource reports (one feeder per device): the pressure notice and /resources read them.
   // Installed apps: each one's page facts (version, relation, policy) handed to the desktop's main process, which has no sign-in.
-  return <><LiveRunsCheck /><PendingAgentFeatures /><MachineResourceFeeders /><SessionCardPullRequestsFeeder /><InstalledAppsFacts /><DecisionPagesFeeder /><CallsAheadFeeder /><PlanDetailsAheadFeeder /></>;
+  // The work queue's places: every inbox card's "Queued · Nth" reads them.
+  return <><LiveRunsCheck /><PendingAgentFeatures /><MachineResourceFeeders /><SessionCardPullRequestsFeeder /><InstalledAppsFacts /><DecisionPagesFeeder /><CallsAheadFeeder /><PlanDetailsAheadFeeder /><WorkQueuePlacesFeeder /></>;
+}
+
+// A leaf, so each change of place re-renders nothing else.
+function WorkQueuePlacesFeeder() {
+  useSyncWorkQueuePlaces();
+  return null;
 }
 
 // The pull requests every session card draws as chips (lib/sessionPullRequests):
