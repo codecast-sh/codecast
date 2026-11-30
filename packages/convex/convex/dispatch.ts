@@ -1190,7 +1190,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     });
   },
 
-  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; priority_step?: string; plan?: string }]) => {
+  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; priority_step?: string; plan?: string }]) => {
     // A hosted conversation (the simple lane's assistant) runs in this
     // backend: no device, no daemon command. Its start queues the first
     // message in the same transaction, idempotent on session_id like below.
@@ -1525,11 +1525,11 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       // worktree" toggle silently did nothing until a later project switch.
       ...(opts.isolated ? { isolated: true } : {}),
       ...(opts.worktree_name ? { worktreeName: opts.worktree_name } : {}),
-      // The machine picked on the new-session page. Web creates are deferred to
-      // the first send, so the pick rides the create itself — there is no blank
-      // conversation to reconfigure beforehand (reconfigureSession serves the
-      // eager-create surfaces, e.g. mobile).
-      ...(opts.target_device_id ? { targetDeviceId: opts.target_device_id } : {}),
+      // The machine on the new-session page. Web creates are deferred to the first send, so it rides the create
+      // itself: there is no blank conversation to reconfigure beforehand (reconfigureSession serves the eager-create
+      // surfaces, e.g. mobile). target_picked false is the picker's untouched default, which the work queue does not
+      // pin to; an older tab sends none, a pin as before.
+      ...(opts.target_device_id ? { targetDeviceId: opts.target_device_id, ...(opts.target_picked === false ? { targetIsDefault: true } : {}) } : {}),
       ...(requestedModel ? { model: requestedModel } : {}),
       ...(effortOk ? { effort: opts.effort } : {}),
       ...(opts.stable_mode ? { stableMode: opts.stable_mode } : {}),
