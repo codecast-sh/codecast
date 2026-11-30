@@ -1,40 +1,38 @@
-// /prompts: one day of what each person typed into sessions, a column each,
-// oldest prompt at the top. The day lives in the query string (`d=`, the
-// viewer's local YYYY-MM-DD), so a link lands on the same day.
-import { Check, ChevronLeft, ChevronRight } from "lucide-react";
+// /prompts: one day of what each person typed into sessions, a column each.
+// The day lives in the query string (`d=`, the viewer's local YYYY-MM-DD), so
+// a link lands on the same day; so do the filters, sorts and Show chips
+// (promptFilters), which a bare address fills from the viewer's last choice.
+// Prompts in a row to one session share a header naming the session and the
+// facts the Show chips pick (its priority, task, PR, project, branch).
+import { Check, ChevronLeft, ChevronRight, Folder, GitBranch } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { addDays } from "@codecast/convex/convex/lib/teamDay";
 import { stripPastedContent } from "@codecast/shared/contracts";
 import { localDay, parseDay } from "../../lib/changesDay";
 import { activeTeamIdOf } from "../../lib/activeTeam";
+import { rememberFilters, useRememberedFilters } from "../../lib/rememberedFilters";
 import { useInboxStore } from "../../store/inboxStore";
 import { useTeamRosterIdentity, useViewerIdentity, type RosterIdentity } from "../../hooks/useTeamRoster";
 import { usePromptDay, useSyncPromptDay, type PromptRow } from "../../hooks/useSyncPrompts";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useOverflows } from "../../hooks/useOverflows";
 import { MessageMarkdown } from "../conversation/markdown";
+import { EntityIdPill } from "../EntityIdPill";
 import { Avatar } from "../tasks/TaskCommentStream";
 import { PageHeader } from "../ui/page-header";
+import { badgeVariants } from "../ui/badge";
+import { PromptsToolbar } from "./PromptsToolbar";
+import {
+  FILTER_KEYS, columnsOf, dayFacets, facetCounts, filterParams, filterRows, isNarrowed, readFilters, runsOf,
+  type PromptColumn, type PromptFilters, type PromptRun, type ShowKind,
+} from "./promptFilters";
 
 const PROMPT_MAX_HEIGHT = 220;
 
-type Column = { userId: string; person: RosterIdentity | undefined; rows: PromptRow[]; words: number };
-
-function columnsOf(rows: PromptRow[], roster: RosterIdentity[], viewerId: string | undefined): Column[] {
-  const byUser = new Map<string, Column>();
-  for (const r of rows) {
-    const id = String(r.user_id);
-    let col = byUser.get(id);
-    if (!col) byUser.set(id, (col = { userId: id, person: roster.find((m) => m._id === id), rows: [], words: 0 }));
-    col.rows.push(r);
-    col.words += r.words;
-  }
-  // The viewer first, then whoever typed the most.
-  return [...byUser.values()].sort((a, b) => Number(b.userId === viewerId) - Number(a.userId === viewerId) || b.rows.length - a.rows.length);
-}
-
+type Column = PromptColumn<RosterIdentity>;
+const nameOf = (p: RosterIdentity | undefined) => p?.name || p?.github_username || "Someone";
 const timeOf = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 export function PromptsPage() {
@@ -44,17 +42,55 @@ export function PromptsPage() {
   const today = localDay(0, now);
   const asked = params.get("d");
   const date = asked && parseDay(asked) && asked <= today ? asked : today;
-  const go = (d: string) => router.replace(d === today ? "/prompts" : `/prompts?d=${d}`);
+
+  const opened = useRememberedFilters("prompts", FILTER_KEYS, params);
+  const filters = useMemo(() => readFilters(opened), [opened]);
+  const hrefFor = useCallback((f: PromptFilters, d: string) => {
+    const q = new URLSearchParams(params.toString());
+    for (const [k, v] of Object.entries(filterParams(f))) {
+      if (v === null) q.delete(k);
+      else q.set(k, v);
+    }
+    if (d === today) q.delete("d");
+    else q.set("d", d);
+    const s = q.toString();
+    return s ? `/prompts?${s}` : "/prompts";
+  }, [params, today]);
+  const go = (d: string) => router.replace(hrefFor(filters, d));
+  const setFilters = useCallback((f: PromptFilters) => {
+    rememberFilters("prompts", filterParams(f));
+    router.replace(hrefFor(f, date));
+  }, [router, hrefFor, date]);
+  const [search, setSearch] = useState("");
 
   const teamId = useInboxStore((s) => activeTeamIdOf(s));
   const feed = useSyncPromptDay(teamId, date);
   const rows = usePromptDay(teamId, date);
   const roster = useTeamRosterIdentity();
   const viewer = useViewerIdentity();
-  const columns = useMemo(() => columnsOf(rows, viewer ? [viewer, ...roster] : roster, viewer?._id), [rows, roster, viewer]);
+  const personOf = useMemo(() => {
+    const all = viewer ? [viewer, ...roster] : roster;
+    return (id: string) => all.find((m) => m._id === id);
+  }, [roster, viewer]);
+  const shown = useMemo(() => filterRows(rows, filters, search), [rows, filters, search]);
+  const columns = useMemo(() => columnsOf(shown, personOf, nameOf, viewer?._id, filters), [shown, personOf, viewer?._id, filters]);
+  const facets = useMemo(() => dayFacets(rows), [rows]);
+  const counts = useMemo(() => facetCounts(rows, filters, search), [rows, filters, search]);
+  // The day's typers and anyone the filter names, so a remembered pick who typed nothing today keeps their name and can be unpicked.
+  const people = useMemo(
+    () => [...new Set([...facets.people, ...filters.people])]
+      .sort((a, b) => Number(b === viewer?._id) - Number(a === viewer?._id) || nameOf(personOf(a)).localeCompare(nameOf(personOf(b))))
+      .map((id) => { const p = personOf(id); return { userId: id, name: nameOf(p), image: p?.image || p?.github_avatar_url }; }),
+    [facets.people, filters.people, personOf, viewer?._id],
+  );
+  // A day with nothing typed reads "0 prompts", whatever filter carried over.
+  const narrowed = rows.length > 0 && isNarrowed(filters, search);
 
   // The day's controls and tally, drawn by whichever header is up.
-  const tally = `${rows.length} ${rows.length === 1 ? "prompt" : "prompts"} · ${columns.length} ${columns.length === 1 ? "person" : "people"}`;
+  const peopleCount = `${columns.length} ${columns.length === 1 ? "person" : "people"}`;
+  const tally = narrowed
+    ? `${shown.length} of ${rows.length} prompts · ${peopleCount}`
+    : `${rows.length} ${rows.length === 1 ? "prompt" : "prompts"} · ${peopleCount}`;
   const dayNav = (
         <div className="flex items-center gap-1">
           <button type="button" aria-label="Previous day" onClick={() => go(addDays(date, -1))} className="rounded p-1 text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text">
@@ -95,13 +131,18 @@ export function PromptsPage() {
         count={tally}
         tabs={dayNav}
       />
+      {teamId && rows.length > 0 && (
+        <PromptsToolbar filters={filters} onChange={setFilters} onSearch={setSearch} people={people} projects={facets.projects} counts={counts} />
+      )}
       {!teamId ? (
         <Empty>Prompts shows a team's day. Switch to a team to see it.</Empty>
-      ) : columns.length === 0 ? (
+      ) : rows.length === 0 ? (
         <Empty>{feed.ready || feed.refused ? "Nobody typed a prompt this day." : "Loading…"}</Empty>
+      ) : columns.length === 0 ? (
+        <Empty>No prompts match.</Empty>
       ) : (
         <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto p-3">
-          {columns.map((c) => <PersonColumn key={c.userId} column={c} />)}
+          {columns.map((c) => <PersonColumn key={c.userId} column={c} show={filters.show} />)}
         </div>
       )}
     </div>
@@ -112,11 +153,12 @@ function Empty({ children }: { children: React.ReactNode }) {
   return <div className="flex flex-1 items-center justify-center text-sm text-sol-text-muted">{children}</div>;
 }
 
-function PersonColumn({ column }: { column: Column }) {
-  const name = column.person?.name || column.person?.github_username || "Someone";
+function PersonColumn({ column, show }: { column: Column; show: readonly ShowKind[] }) {
+  const name = nameOf(column.person);
   const image = column.person?.image || column.person?.github_avatar_url;
+  const runs = useMemo(() => runsOf(column.rows), [column.rows]);
   return (
-    <section className="flex w-[380px] min-w-[300px] shrink-0 flex-col rounded-lg border border-sol-border/40 bg-sol-bg-alt/40">
+    <section data-prompts-column={column.userId} className="flex w-[380px] min-w-[300px] shrink-0 flex-col rounded-lg border border-sol-border/40 bg-sol-bg-alt/40">
       <div className="flex shrink-0 items-center gap-2 border-b border-sol-border/30 px-3 py-2">
         <Avatar name={name} image={image} size="md" />
         <span className="truncate text-[13px] font-medium text-sol-text">{name}</span>
@@ -124,12 +166,46 @@ function PersonColumn({ column }: { column: Column }) {
           {column.rows.length} · {column.words.toLocaleString()}w
         </span>
       </div>
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2">
-        {column.rows.map((r) => <PromptCard key={r._id} row={r} />)}
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2">
+        {runs.map((run) => <RunBlock key={run.key} run={run} show={show} />)}
       </div>
     </section>
   );
 }
+
+const CHIP = `${badgeVariants({ variant: "neutral" })} min-w-0 max-w-[12rem] gap-1 overflow-hidden`;
+
+/** Prompts in a row to one session: a header naming the session and the facts the Show chips pick, then each prompt. */
+const RunBlock = memo(function RunBlock({ run, show }: { run: PromptRun; show: readonly ShowKind[] }) {
+  const first = run.rows[0];
+  const on = (k: ShowKind) => show.includes(k);
+  const chips = [
+    on("priority") && first.priority && <EntityIdPill key="priority" shortId={first.priority} compact />,
+    on("task") && first.task && <EntityIdPill key="task" shortId={first.task} compact />,
+    on("pr") && first.pr && <EntityIdPill key="pr" shortId={first.pr} certain compact />,
+    on("project") && first.project && <span key="project" data-prompt-chip="project" className={CHIP}><Folder className="size-3 shrink-0" aria-hidden /><span className="truncate">{first.project}</span></span>,
+    on("branch") && first.branch && <span key="branch" data-prompt-chip="branch" className={CHIP} title={first.branch}><GitBranch className="size-3 shrink-0" aria-hidden /><span className="truncate">{first.branch}</span></span>,
+  ].filter(Boolean);
+  const head = on("session") || chips.length > 0;
+  return (
+    <div data-prompt-run={run.conversation_id}>
+      {head && (
+        // Wraps: the session's title first, its chips after it while they fit, else on the line below.
+        <div data-prompt-run-head className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-1 pb-1 text-meta">
+          {on("session") && (
+            <Link href={`/conversation/${first.conversation_id}#msg-${first.message_id}`} className="min-w-0 max-w-full truncate font-medium text-sol-text-muted hover:text-sol-blue">
+              {first.session_title}
+            </Link>
+          )}
+          {chips.map((chip, i) => <span key={i} className="inline-flex min-w-0 max-w-[14rem] shrink-0 overflow-hidden">{chip}</span>)}
+        </div>
+      )}
+      <div className="space-y-1.5">
+        {run.rows.map((r) => <PromptCard key={r._id} row={r} />)}
+      </div>
+    </div>
+  );
+});
 
 const PromptCard = memo(function PromptCard({ row }: { row: PromptRow }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -138,9 +214,8 @@ const PromptCard = memo(function PromptCard({ row }: { row: PromptRow }) {
   const overflows = useOverflows(ref, PROMPT_MAX_HEIGHT, [text]);
   const href = `/conversation/${row.conversation_id}#msg-${row.message_id}`;
   const header = (
-    <Link href={href} className="group flex items-baseline gap-2 text-meta">
-      <span className="shrink-0 font-mono tabular-nums text-sol-text-dim">{timeOf(row.timestamp)}</span>
-      <span className="truncate text-sol-text-muted group-hover:text-sol-blue">{row.session_title}</span>
+    <Link href={href} title="Open in the session" className="font-mono text-meta tabular-nums text-sol-text-dim hover:text-sol-blue">
+      {timeOf(row.timestamp)}
     </Link>
   );
   if (row.decision) return <DecisionCard row={row} decision={row.decision} header={header} text={text} />;
