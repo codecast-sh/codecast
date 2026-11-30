@@ -421,10 +421,14 @@ export const list = query({
     const rows = (await queuedRows(ctx, userId)).filter((r) => !leftForGood(r));
     const startsOn = await drainPreview(ctx, userId, rows, machines, now);
     const liveRanks = new Map<string, number | null>();
+    // A chip only for a priority the viewer owns or may read (a worker's parent's may be a teammate's); its rank and order stay.
+    let reader: Promise<Reader> | null = null;
+    const mayRead = async (p: Doc<"priorities">) => String(p.user_id) === String(userId) || (await (reader ??= readerFor(ctx as any, userId))).canRead(p);
     const out: QueueRow[] = [];
     for (const [i, r] of rows.entries()) {
       const priorityId = await rankPriorityId(ctx, r);
-      const p: Doc<"priorities"> | null = priorityId ? await ctx.db.get(priorityId) : null;
+      const linked: Doc<"priorities"> | null = priorityId ? await ctx.db.get(priorityId) : null;
+      const p = linked && (await mayRead(linked)) ? linked : null;
       if (p && !liveRanks.has(String(p._id))) liveRanks.set(String(p._id), await startRank(ctx, r));
       const startDevice = startsOn.get(String(r._id)) ?? null;
       const pin = r.start_queue?.device ?? null;

@@ -143,6 +143,25 @@ describe("picked vs defaulted machine on a stub", () => {
     expect(createOpts(calls).target_device_id).toBe("host");
   });
 
+  it("the create says whether the machine was picked: false for the picker's untouched default, true for a chip click or a launcher's machine", async () => {
+    let { calls } = installFakeDispatch();
+    seedStub(null);
+    useInboxStore.getState().setSessionTargetDevice(STUB, "laptop");
+    await useInboxStore.getState().createSessionFromStub(STUB);
+    expect(createOpts(calls)).toMatchObject({ target_device_id: "laptop", target_picked: false });
+
+    ({ calls } = installFakeDispatch());
+    seedStub(null);
+    useInboxStore.getState().setSessionTargetDevice(STUB, "laptop", { picked: true });
+    await useInboxStore.getState().createSessionFromStub(STUB);
+    expect(createOpts(calls)).toMatchObject({ target_device_id: "laptop", target_picked: true });
+
+    ({ calls } = installFakeDispatch());
+    seedStub(null);
+    await useInboxStore.getState().createSessionFromStub(STUB, { targetDeviceId: "desktop" });
+    expect(createOpts(calls)).toMatchObject({ target_device_id: "desktop", target_picked: true });
+  });
+
   it("a plain stamp is never taken for a pick", () => {
     seedStub(null);
     useInboxStore.getState().setSessionTargetDevice(STUB, "laptop");
