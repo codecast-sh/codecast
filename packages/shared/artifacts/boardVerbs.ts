@@ -25,6 +25,7 @@ import {
 import {
   bottomZ,
   clearOffset,
+  cruxMapOps,
   frameAround,
   freeSpot,
   gridPositions,
@@ -33,6 +34,7 @@ import {
   matrixOps,
   parseItem,
   parseItems,
+  parseCruxMap,
   parseMatrix,
   resizeItem,
   parseThemes,
@@ -50,9 +52,11 @@ import {
   foldedCount,
   frameCollapsed,
   growToHoldOps,
+  isMapFrame,
   hiddenKeys,
   moveFrameOps,
   organizeOps,
+  isPersonElement,
   personTouched,
   reflowFrameOps,
 } from "./boardFrames";
@@ -267,6 +271,42 @@ const matrix: ArtifactVerb = {
   },
 };
 
+const map: ArtifactVerb = {
+  summary: "Lay out a disagreement as a crux map: the question, its cruxes, each side with the faces of who holds it, then Agreed and Ways to settle it",
+  usage: "map <doc> [--at x,y | --in <frame>] [--title \"...\"] [--frame-ref pri-N|in-N|pl-N|ct-N] < tree (question; indented cruxes, ★ for the named one; sides indented under each, ending in @handles; then `Agreed:` and `Settle:` with indented lines)",
+  stdin: true,
+  run(view, args, stdin) {
+    const { flags } = parseVerbArgs(args);
+    const tree = parseCruxMap(stdin ?? "");
+    const ref = frameRefArg(flags["frame-ref"], "--frame-ref");
+    const into = str(flags.in);
+    const old = into ? requireKeys(view, [into])[0] : null;
+    if (old && !isMapFrame(old)) throw new Error(`${old.key} is not a crux map: \`map --in\` redraws a frame \`map\` drew`);
+    // A redraw replaces what this map drew and keeps what a person added or changed.
+    const drawn = old ? view.elements.filter((e) => e.map === old.key) : [];
+    const kept = drawn.filter(isPersonElement);
+    const gone = drawn.filter((e) => !isPersonElement(e));
+    const at = old ? { x: Number(old.x), y: Number(old.y) } : point(flags.at, "--at") ?? freeSpot(view);
+    const title = str(flags.title) ?? (typeof old?.title === "string" ? old.title : "Crux map");
+    const frameRef = ref ?? (typeof old?.ref === "string" ? old.ref : undefined);
+    const laid = cruxMapOps(tree, { at, frame: old?.key ?? newElementKey("el"), z: nextZ(view), zFrame: old && typeof old.z === "number" ? old.z : bottomZ(view), title, ref: frameRef });
+    const f = (laid.frame as { put: Record<string, Json> }).put;
+    const keptBox = unionBox(kept.map(elementBox));
+    if (keptBox) {
+      f.w = Math.max(Number(f.w), Math.round(keptBox.x + keptBox.w + 40 - at.x));
+      f.h = Math.max(Number(f.h), Math.round(keptBox.y + keptBox.h + 40 - at.y));
+    }
+    const ops: ArtifactOp[] = [...gone.map((e) => ({ k: e.key, del: true as const })), laid.frame, ...laid.ops];
+    const sides = tree.cruxes.reduce((n, c) => n + c.sides.length, 0);
+    const status = [
+      `${old ? "redrew" : "laid out"} a crux map: ${tree.cruxes.length} crux${tree.cruxes.length === 1 ? "" : "es"}, ${sides} sides, ${laid.faces} faces`,
+      kept.length ? `kept ${kept.length} element${kept.length === 1 ? "" : "s"} a person changed: ${kept.map((e) => (typeof e.text === "string" ? `${e.key} "${e.text}"` : e.key)).join(", ")} (fold their words into the tree; never delete them)` : null,
+      `frame: ${laid.frame.k} (redraw with \`map <doc> --in ${laid.frame.k}\`)`,
+    ].filter(Boolean).join("\n");
+    return done(ops, [laid.frame.k], status, view, boxesOf([laid.frame]));
+  },
+};
+
 const edit: ArtifactVerb = {
   summary: "Change an element's words (and illustration or color) in place; its key and arrows stay",
   usage: "edit <doc> <key> [text | more lines] [--icon name|emoji|none] [--color c]   frames also: [--ref pri-N|in-N|pl-N|ct-N|none]",
@@ -465,6 +505,8 @@ const frame: ArtifactVerb = {
     const [title, ...keys] = str(flags.title) ? [str(flags.title)!, ...pos] : ref && pos[0] && view.get(pos[0]) ? [ref, ...pos] : pos;
     if (!title) throw new Error("give the frame a title");
     const els = requireKeys(view, keys);
+    const inMap = ctx?.agent ? els.find((e) => typeof e.map === "string") : undefined;
+    if (inMap) throw new Error(`${inMap.key} is part of crux map ${inMap.map}: a map is never folded into working notes. Redraw it with \`map <doc> --in ${inMap.map}\`.`);
     const op = frameAround(els.map(elementBox), title, bottomZ(view), insetPad(view, els, count(flags.pad, "--pad", 40)))!;
     if ("put" in op) {
       if (str(flags.color)) op.put.color = str(flags.color)!;
@@ -602,6 +644,7 @@ function foldVerb(fold: "collapse" | "expand"): ArtifactVerb {
       const { pos } = parseVerbArgs(args);
       const [el] = requireKeys(view, pos.slice(0, 1));
       if (el.kind !== "frame") throw new Error(`${el.key} is a ${el.kind}, not a frame`);
+      if (fold === "collapse" && ctx?.agent && isMapFrame(el)) throw new Error(`${el.key} is a crux map: it stays open and in view until the people in it agree. Redraw it with \`map <doc> --in ${el.key}\`.`);
       const { ops, note } = fold === "collapse" ? collapseOps(view, el.key, ctx) : { ops: expandFrameOps(view, el.key), note: null };
       if (fold === "expand") refuseForPeople(view, ops, [el.key], ctx);
       // The holds: the fold's new `collapsed`, or the one an expand clears.
@@ -622,6 +665,7 @@ const reflow: ArtifactVerb = {
     if (key) {
       const [el] = requireKeys(view, [key]);
       if (el.kind !== "frame") throw new Error(`${el.key} is a ${el.kind}, not a frame`);
+      if (isMapFrame(el)) throw new Error(`${el.key} is a crux map, which lays itself out: redraw it with \`map <doc> --in ${el.key}\``);
     }
     const ops = key ? reflowFrameOps(view, key) : organizeOps(view);
     refuseForPeople(view, ops, key ? [key] : [], ctx);
@@ -632,5 +676,5 @@ const reflow: ArtifactVerb = {
 };
 
 export const BOARD_VERBS: Record<string, ArtifactVerb> = {
-  add, place, template, matrix, edit, clear, timeline, connect, arrange, align, distribute, move, frame, collapse: foldVerb("collapse"), expand: foldVerb("expand"), reflow, themes, group, card, page, order,
+  add, place, template, matrix, map, edit, clear, timeline, connect, arrange, align, distribute, move, frame, collapse: foldVerb("collapse"), expand: foldVerb("expand"), reflow, themes, group, card, page, order,
 };

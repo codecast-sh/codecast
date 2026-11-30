@@ -521,3 +521,172 @@ export function matrixOps(rows: readonly MatrixRow[], opts: MatrixOpts): { ops: 
   }
   return { ops, keys: ops.map((o) => o.k) };
 }
+
+// ── Crux map ──────────────────────────────────────────────────────────────
+
+/** A disagreement as a tree: the question, the cruxes under it, each crux's sides with the faces of who holds them. */
+export type CruxMap = {
+  root: string;
+  cruxes: { text: string; named: boolean; sides: { text: string; who: string[] }[] }[];
+  agreed: { text: string; who: string[] }[];
+  settle: string[];
+};
+
+const CRUX_SECTION = /^(agreed|settle|ways to settle it)\s*:\s*$/i;
+const CRUX_REF = /^(?:(?:ct|pl|pri|in)-\d+|jx[0-9a-z]{5,}|doc:\S+|#\d+)$/i;
+
+/** Trailing `@handle`s off a line: the words and the lowercased handles. */
+function faces(line: string): { text: string; who: string[] } {
+  const who: string[] = [];
+  let text = line;
+  for (let m = /\s+@([a-z0-9][\w.-]*)\s*$/i.exec(text); m; m = /\s+@([a-z0-9][\w.-]*)\s*$/i.exec(text)) {
+    who.unshift(m[1].toLowerCase());
+    text = text.slice(0, m.index);
+  }
+  return { text: text.trim(), who: [...new Set(who)] };
+}
+
+/**
+ * Read a crux map from indented lines:
+ *
+ *   Commit to a launch date now, or launch once it works?
+ *     Is it good enough today?
+ *       Yes: people get value now @ashot
+ *       Not yet: half the evals fail @jasonbenn @samvit
+ *   Agreed:
+ *     We all want a full launch @ashot @jasonbenn
+ *   Settle:
+ *     Give it to four people today
+ *     ct-96006
+ *     Open: would a four-person test settle it?
+ *
+ * The first unindented line is the question; lines under it are cruxes (★ marks
+ * the one the room named), lines under a crux are its sides. Errors say what to change.
+ */
+export function parseCruxMap(input: string): CruxMap {
+  const map: CruxMap = { root: "", cruxes: [], agreed: [], settle: [] };
+  let section: "tree" | "agreed" | "settle" = "tree";
+  let cruxIndent = -1;
+  for (const raw of input.split("\n")) {
+    if (!raw.trim() || raw.trim().startsWith("#")) continue;
+    const indent = raw.replace(/\t/g, "  ").search(/\S/);
+    const line = raw.trim().replace(/^[-*]\s+/, "");
+    const head = CRUX_SECTION.exec(line);
+    if (indent === 0 && head) { section = head[1].toLowerCase() === "agreed" ? "agreed" : "settle"; continue; }
+    if (section === "agreed") { map.agreed.push(faces(line)); continue; }
+    if (section === "settle") { map.settle.push(faces(line).text); continue; }
+    if (indent === 0) {
+      if (map.root) throw new Error(`one question per map: "${line}" is a second unindented line (indent it under the question, or start Agreed: or Settle:)`);
+      map.root = line;
+      continue;
+    }
+    if (!map.root) throw new Error("start with the question in dispute on an unindented line");
+    if (cruxIndent < 0) cruxIndent = indent;
+    if (indent <= cruxIndent) {
+      const named = line.startsWith("★");
+      map.cruxes.push({ text: named ? `★ ${line.slice(1).trim()}` : line, named, sides: [] });
+    } else map.cruxes[map.cruxes.length - 1].sides.push(faces(line));
+  }
+  if (!map.root) throw new Error("no question: the first unindented line is the question in dispute");
+  if (map.cruxes.length === 0) throw new Error("no cruxes: indent under the question each underlying question whose answer would change someone's mind");
+  if (map.cruxes.length > 4) throw new Error(`merge cruxes: at most 4 (this has ${map.cruxes.length})`);
+  for (const c of map.cruxes) if (c.sides.length < 2) throw new Error(`a crux needs at least two sides, indented under it: "${c.text}"`);
+  if (map.agreed.length > 3) throw new Error(`merge agreements: at most 3 under Agreed: (this has ${map.agreed.length})`);
+  const open = map.settle.filter((s) => /^open:/i.test(s));
+  if (open.length > 1) throw new Error("one Open: line under Settle:");
+  if (map.settle.length - open.length > 4) throw new Error(`at most 4 ways to settle it (this has ${map.settle.length - open.length})`);
+  // The Open line reads last.
+  map.settle = [...map.settle.filter((s) => !/^open:/i.test(s)), ...open];
+  return map;
+}
+
+export type CruxMapOpts = { at: Pt; frame: string; z: number; zFrame: number; title: string; ref?: string };
+
+const MAP = { pad: 40, band: 24, gap: 40, row: 60, side: 260, minCol: 360, face: 56, faceStep: 64, card: { w: 320, h: 168 } };
+
+function shapeHeight(text: string, w: number): number {
+  return Math.max(100, textHeight(text, 20, w - 48) + 40);
+}
+
+/**
+ * Lay a crux map out inside one frame (key `opts.frame`) at `opts.at`: the
+ * question across the top, a column per crux with its sides under it and the
+ * faces of who holds each on the sticky's bottom edge, then Agreed and Ways to
+ * settle it. Every element carries `map: <frame>` so `map --in` can redraw it,
+ * and the frame `layout: "map"` so nothing else re-lays it. Returns the frame's put last.
+ */
+export function cruxMapOps(map: CruxMap, opts: CruxMapOpts): { ops: ArtifactOp[]; keys: string[]; frame: ArtifactOp; faces: number } {
+  const ops: ArtifactOp[] = [];
+  let z = opts.z;
+  const tag = { map: opts.frame };
+  const put = (fields: Record<string, Json>): string => {
+    const k = newElementKey("el");
+    ops.push({ k, put: { ...fields, ...tag, z: z++ } as any });
+    return k;
+  };
+  const arrow = (from: string, to: string) => put({ kind: "connector", from, to, arrow: "end", curve: "elbow" });
+  let nFaces = 0;
+  const stamp = (s: { x: number; y: number; h: number }, who: readonly string[]) =>
+    who.forEach((w, i) => { nFaces++; put({ kind: "stamp", who: w, size: MAP.face, x: s.x + 8 + MAP.faceStep * i, y: s.y + s.h - MAP.face / 2 }); });
+  const sticky = (text: string, color: string, w = MAP.side) => ({ text, color, w, h: stickyFitHeight(text, w, 160, 0) });
+
+  const ox = opts.at.x + MAP.pad, oy = opts.at.y + MAP.pad + MAP.band;
+  const cols = map.cruxes.map((c) => Math.max(MAP.minCol, c.sides.length * MAP.side + (c.sides.length - 1) * MAP.gap));
+  const width = cols.reduce((a, b) => a + b, 0) + (cols.length - 1) * MAP.gap;
+
+  const rootH = shapeHeight(map.root, width);
+  const root = put({ kind: "shape", shape: "rect", color: "violet", text: map.root, x: ox, y: oy, w: width, h: rootH });
+
+  const cruxY = oy + rootH + MAP.row;
+  const cruxH = Math.max(...map.cruxes.map((c, i) => shapeHeight(c.text, cols[i])));
+  const sideY = cruxY + cruxH + MAP.row;
+  const sideH = Math.max(...map.cruxes.flatMap((c) => c.sides.map((s) => sticky(s.text, "blue").h)));
+  let x = ox;
+  map.cruxes.forEach((c, i) => {
+    const crux = put({ kind: "shape", shape: "rect", color: c.named ? "orange" : "yellow", text: c.text, x, y: cruxY, w: cols[i], h: cruxH });
+    arrow(root, crux);
+    const span = c.sides.length * MAP.side + (c.sides.length - 1) * MAP.gap;
+    let sx = x + (cols[i] - span) / 2;
+    for (const s of c.sides) {
+      const k = put({ kind: "sticky", color: "blue", text: s.text, x: sx, y: sideY, w: MAP.side, h: sideH });
+      arrow(crux, k);
+      stamp({ x: sx, y: sideY, h: sideH }, s.who);
+      sx += MAP.side + MAP.gap;
+    }
+    x += cols[i] + MAP.gap;
+  });
+
+  // Agreed on the left, ways to settle it on the right, each under its own label.
+  const lowY = sideY + sideH + MAP.face / 2 + MAP.row;
+  let right = ox + width, bottom = sideY + sideH + MAP.face / 2;
+  let lx = ox;
+  const block = (label: string, items: { kind: string; fields: Record<string, Json>; w: number; h: number; who?: string[] }[]) => {
+    if (!items.length) return;
+    put({ kind: "text", text: `**${label}**`, size: 24, x: lx, y: lowY });
+    const y = lowY + 48;
+    let ix = lx;
+    for (const it of items) {
+      put({ kind: it.kind, ...it.fields, x: ix, y, w: it.w, h: it.h });
+      if (it.who) stamp({ x: ix, y, h: it.h }, it.who);
+      bottom = Math.max(bottom, y + it.h + (it.who?.length ? MAP.face / 2 : 0));
+      ix += it.w + MAP.gap;
+    }
+    right = Math.max(right, ix - MAP.gap);
+    lx = ix - MAP.gap + MAP.gap * 2;
+  };
+  const agreedH = Math.max(0, ...map.agreed.map((a) => sticky(a.text, "green").h));
+  block("Agreed", map.agreed.map((a) => ({ kind: "sticky", fields: { text: a.text, color: "green" }, w: MAP.side, h: agreedH, who: a.who })));
+  block("Ways to settle it", map.settle.map((s) =>
+    CRUX_REF.test(s)
+      ? { kind: "card", fields: { ref: s.toLowerCase() }, w: MAP.card.w, h: MAP.card.h }
+      : { kind: "sticky", fields: { text: s, color: /^open:/i.test(s) ? "violet" : "blue" }, ...sticky(s, "blue") }));
+
+  const frame: ArtifactOp = {
+    k: opts.frame,
+    put: {
+      kind: "frame", layout: "map", title: opts.title, ...(opts.ref ? { ref: opts.ref } : {}),
+      x: opts.at.x, y: opts.at.y, w: Math.round(right + MAP.pad - opts.at.x), h: Math.round(bottom + MAP.pad - opts.at.y), z: opts.zFrame,
+    },
+  };
+  return { ops, keys: ops.map((o) => o.k), frame, faces: nFaces };
+}

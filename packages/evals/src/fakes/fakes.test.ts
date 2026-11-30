@@ -6,6 +6,8 @@ import { join } from 'node:path';
 
 import { fixturesDir, GUARD_CAST } from '../paths';
 import { answer } from './cast';
+import { wantsStdin } from './cast/index';
+import { BOARD_VERBS } from '@codecast/shared/artifacts/board';
 import { readTree, type Tree } from './cast/tree';
 import { loadWorld, newWorld } from './cast/world';
 import { answerOf, applyPipe, callOf, capturesFrom, pairsFromJsonl, type Capture } from './capture';
@@ -257,5 +259,12 @@ describe('the guard asks the fake', () => {
     writeFileSync(join(served, 'reads', 'a.out'), JSON.stringify({ anchors: [{ anchor_id: 'x1', short_id: 'jx7docs' }], roles: [{ handle: 'docs', name: 'Docs lead', anchor_id: 'x1' }], people: [{ handle: 'mara', name: 'Mara Lind' }] }));
     writeFileSync(join(served, 'reads', 'b.out'), JSON.stringify({ role: { handle: 'docs' }, narrative: 'the brief' }));
     expect(seedFor(served, { handle: '@docs' }, 'jx7bil3 asks about ct-418')).toEqual({ roles: { docs: { session: 'jx7docs', title: 'Docs lead' } }, people: { mara: 'Mara Lind' }, self: 'jx7docs', brief: 'the brief', known: ['ct-418', 'jx7bil3', 'jx7docs'] });
+  });
+});
+
+describe('wantsStdin', () => {
+  test('every board verb whose spec reads stdin gets it, as the real CLI decides', () => {
+    for (const [name, verb] of Object.entries(BOARD_VERBS)) expect(wantsStdin(['board', name, 'doc:x'])).toBe(!!verb.stdin || name === 'apply');
+    expect(wantsStdin(['board', 'map', 'doc:x', '--at', '0,0'])).toBe(true);
   });
 });

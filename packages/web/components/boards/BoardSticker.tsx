@@ -1,0 +1,50 @@
+import { memo } from "react";
+import { matchHandle } from "@codecast/shared/chat/handles";
+import { elementBox } from "@codecast/shared/artifacts/boardGeometry";
+import { useInboxStore } from "../../store/inboxStore";
+import { teamMembersOf } from "../../lib/activeTeam";
+import { memberAvatarUrl, memberDisplayName } from "../../lib/liveEntities";
+import { AvatarImg } from "../../lib/avatarCache";
+import { RoleFace } from "../org/RoleFace";
+import type { BoardEl } from "./boardTypes";
+
+type Who = { kind: "person"; name: string; image?: string } | { kind: "role"; name: string } | { kind: "unknown"; name: string };
+
+/** Who a sticker's `@handle` names on this team: a teammate (by the handle chat
+ *  mentions resolve), else a role of the active workspace, else just the handle. */
+function whoOf(s: any, handle: string): Who {
+  const member = matchHandle(teamMembersOf(s), handle);
+  if (member && !member.is_bot) return { kind: "person", name: memberDisplayName(member, handle).split(/\s+/)[0], image: memberAvatarUrl(member) };
+  const role = (s.orgTree?.roles as { handle: string; name?: string; given_name?: string }[] | undefined)?.find((r) => r.handle === handle);
+  if (role) return { kind: "role", name: role.given_name || role.name || handle };
+  return { kind: "unknown", name: handle };
+}
+
+/** A face sticker (`stamp @handle`): the person's photo or the role's face in a circle, their name under it. */
+export const BoardSticker = memo(function BoardSticker({ el }: { el: BoardEl }) {
+  const handle = String(el.who);
+  // A signature of what the face shows, so roster churn elsewhere re-renders nothing.
+  const sig = useInboxStore((s) => {
+    const w = whoOf(s, handle);
+    return `${w.kind}|${w.name}|${w.kind === "person" ? w.image ?? "" : ""}`;
+  });
+  const [kind, name, image] = sig.split("|");
+  const size = elementBox(el).w;
+  const initial = (
+    <span className="board-sticker-initial" style={{ fontSize: size * 0.42 }}>
+      {name.charAt(0).toUpperCase()}
+    </span>
+  );
+  return (
+    <div className="board-sticker-face" style={{ width: size, height: size }}>
+      {kind === "person" ? (
+        <AvatarImg src={image || undefined} alt={name} draggable={false} fallback={initial} />
+      ) : kind === "role" ? (
+        <RoleFace role={{ handle }} size={size - 6} title={name} />
+      ) : (
+        initial
+      )}
+      <span className="board-sticker-name">{name}</span>
+    </div>
+  );
+});
