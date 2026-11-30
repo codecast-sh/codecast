@@ -1,7 +1,7 @@
 "use client";
 
 import { gateDoc } from "@codecast/shared/contracts/changeCard";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, Check, MessageSquare, MessagesSquare } from "lucide-react";
 import { useInboxStore, type SessionDecisionItem, type DecisionDetailItem } from "../../store/inboxStore";
@@ -49,6 +49,18 @@ export function DecisionDocument({ id, pager = true, nav }: { id: string; pager?
   return <DocumentBody decision={page.decision} detail={page.detail} answerable={page.answerable} pager={pager} nav={nav} />;
 }
 
+// An ask's own write can trail its created_at by a moment; past this, the row was changed after it was asked.
+const EDIT_GRACE_MS = 5_000;
+
+/** The parts of an open decision's wording that changed since this page first drew it. */
+function useChangedWhileOpen(decision: SessionDecisionItem): string[] {
+  const words = { question: decision.question, details: decision.context_md ?? "", options: JSON.stringify(decision.options.map((o) => [o.label, o.description ?? ""])) };
+  const seen = useRef<{ id: string; words: typeof words } | null>(null);
+  if (!seen.current || seen.current.id !== decision._id) seen.current = { id: decision._id, words };
+  const first = seen.current.words;
+  return (["question", "details", "options"] as const).filter((k) => first[k] !== words[k]);
+}
+
 function Empty({ text }: { text: string }) {
   return (
     <div className="flex flex-col items-center justify-center h-full gap-3 text-center px-6">
@@ -78,6 +90,11 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   const jumpToAsk = useJumpToDecisionAsk(decision.conversation_id, decision._id, decision.question);
   // Read before the answer, so the slot this decision held is known once it leaves the list.
   const step = useDecisionStep([decision.short_id, decision._id]);
+  // `cast decide edit` rewrites an open decision in place, keeping its age
+  // (ct-103803): the header says the words moved, and which, so a reader
+  // never answers a version they did not read.
+  const changed = useChangedWhileOpen(decision);
+  const edited = pending && (decision.updated_at ?? 0) - decision.created_at > EDIT_GRACE_MS;
 
   // Who asked, who may answer, who holds it. A change card leads with the
   // change and its proof, so for one these facts follow the card.
@@ -121,6 +138,8 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
               </span>
             )}
             <span>{!outcome && !banner && !(priorityCard && !pending) && "· "}asked {formatTimeAgo(decision.created_at, now)}</span>
+            {pending && changed.length > 0 && <span className="text-sol-yellow" data-decision-changed>· {changed.join(", ")} changed while open</span>}
+            {pending && !changed.length && edited && <span data-decision-updated>· updated {formatTimeAgo(decision.updated_at!, now)}</span>}
             {decision.resolved_at && !outcome && !banner && <span>· resolved {formatTimeAgo(decision.resolved_at, now)}</span>}
             {/* A line card answered Ship: the deploy that put its fix live (deploys.md). */}
             {decision.workflow_run_id && decision.status === "answered" && <DeployedIn taskId={decision.task_id} />}
