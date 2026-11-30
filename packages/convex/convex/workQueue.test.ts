@@ -3,72 +3,16 @@
 // order onto the machine with the most free memory, holds its messages while
 // it waits, and changes nothing with the feature off.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { convexTest } from "convex-test";
-import schema from "./schema";
-import { allModules } from "./testModules.testkit";
 import { api } from "./_generated/api";
-import { hashToken } from "./apiTokens";
-import { enqueueStartSession } from "./devices";
-import { drainStartQueue } from "./workQueue";
 import { canDaemonSeePendingMessage, enqueuePendingMessage } from "./pendingMessages";
 import { drainFleet } from "./subagentFleet";
 import { applyHideTransition } from "./cleanup";
 import { QUEUE_START_SPACING_MS } from "@codecast/shared/contracts";
 import { linkSession } from "./lib/priorityLinks";
 import type { Id } from "./_generated/dataModel";
+import { GB, TOKEN, snapshot, world } from "./workQueue.testkit";
 
 setDefaultTimeout(60_000);
-
-const GB = 1024 ** 3;
-const TOKEN = "work-queue-token";
-
-type MachineSpec = { id: string; roots?: string[]; total?: number; free?: number; pressure?: "normal" | "elevated"; online?: boolean; reported?: boolean };
-
-const snapshot = (device: string, at: number, m: MachineSpec) => ({
-  version: 1 as const, deviceId: device, platform: "darwin", collectionDurationMs: 4, limitations: [], processes: [], groups: [], omittedProcessCount: 0,
-  sample: { at, memoryTotal: m.total ?? 64 * GB, memoryAvailable: m.free ?? 32 * GB, memoryAvailableIsEstimate: true, load1: 1, logicalCpus: 8, pressure: m.pressure ?? "normal" },
-});
-
-async function world(opts: { flag?: boolean; machines?: MachineSpec[] } = {}) {
-  const t = convexTest(schema, allModules);
-  const now = Date.now();
-  const machines = opts.machines ?? [{ id: "mac" }];
-  const ids = await t.run(async (ctx) => {
-    const user = await ctx.db.insert("users", { name: "Ada" } as any);
-    const team = await ctx.db.insert("teams", { name: "Union", created_at: now, features: { work_queue: opts.flag !== false, priorities: true } } as any);
-    await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "member", joined_at: 1 } as any);
-    await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(TOKEN), name: "test", created_at: now, last_used_at: now } as any);
-    for (const m of machines) {
-      await ctx.db.insert("devices", { user_id: user, device_id: m.id, label: m.id, platform: "darwin", last_seen: m.online === false ? now - 3_600_000 : now, local_project_roots: m.roots ?? ["/repo"] } as any);
-      if (m.reported !== false) await ctx.db.insert("machine_resources", { user_id: user, device_id: m.id, received_at: now, snapshot: snapshot(m.id, now - 5_000, m), history: [] } as any);
-    }
-    return { user, team };
-  });
-  const user = ids.user as Id<"users">;
-  const conv = (title: string, extra: Record<string, unknown> = {}) => t.run((ctx) => ctx.db.insert("conversations", {
-    user_id: user, agent_type: "claude_code", session_id: `s-${title}`, short_id: title.slice(0, 7), title, project_path: "/repo", git_root: "/repo",
-    started_at: now, updated_at: now, message_count: 0, status: "active", ...extra,
-  } as any)) as Promise<Id<"conversations">>;
-  const start = (id: Id<"conversations">, extra: Record<string, unknown> = {}) =>
-    t.run((ctx) => enqueueStartSession(ctx, user, { conversationId: id, agentType: "claude", projectPath: "/repo", gitRoot: "/repo", queueable: true, ...extra } as any));
-  const starts = () => t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect())
-    .filter((c: any) => c.command === "start_session")
-    .map((c: any) => ({ conversation: JSON.parse(c.args).conversation_id as string, device: c.target_device_id as string | undefined })));
-  const row = (id: Id<"conversations">) => t.run((ctx) => ctx.db.get(id)) as Promise<any>;
-  const setMachine = (device: string, m: Partial<MachineSpec> & { at?: number }) => t.run(async (ctx) => {
-    const r = await ctx.db.query("machine_resources").withIndex("by_user_device", (q) => q.eq("user_id", user).eq("device_id", device)).unique();
-    await ctx.db.patch(r!._id, { snapshot: snapshot(device, m.at ?? Date.now() - 5_000, { id: device, ...m }) as any });
-  });
-  const drain = (at = Date.now()) => t.run(async (ctx) => { await drainStartQueue(ctx, user, at); });
-  const priority = (short_id: string, ai_rank: number, workspace = `team:${ids.team}`) => t.run((ctx) => ctx.db.insert("priorities", {
-    user_id: user, workspace, short_id, title: short_id, summary: "", status: "active", ai_rank,
-    steps: [], first_seen_at: now, last_active_at: now, pass_at: now,
-  } as any));
-  const asUser = t.withIdentity({ subject: `${user}|session` });
-  const startArgs = () => t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect())
-    .filter((c: any) => c.command === "start_session").map((c: any) => JSON.parse(c.args)));
-  return { t, user, team: ids.team, now, conv, start, starts, startArgs, row, setMachine, drain, priority, asUser };
-}
 
 describe("flag off", () => {
   test("a queueable start on a full machine starts at once and writes no queue field", async () => {
@@ -79,6 +23,8 @@ describe("flag off", () => {
     const r = await w.row(id);
     expect(r.start_queue_key).toBeUndefined();
     expect(r.start_queue).toBeUndefined();
+    // The list says the feature is off, so `cast queue` leaves its section out.
+    expect((await w.asUser.query(api.workQueue.list, {})).on).toBe(false);
   });
   test("rows left in the queue when the flag goes off start on the next drain instead of waiting forever", async () => {
     const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
@@ -130,6 +76,26 @@ describe("joining the queue", () => {
 });
 
 describe("the drain", () => {
+  test("skips a row under a migration fence, and starts it once the fence lifts", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const a = await w.conv("fenced");
+    expect(await w.start(a)).toBeNull();
+    await w.t.run(async (ctx) => {
+      const migration_id = await ctx.db.insert("session_migrations", {
+        user_id: w.user, batch_id: "mg-1", conversation_id: a, direction: "to_cloud", to_device_id: "box", executor_device_id: "mac",
+        status: "queued", position: 0, attempt: 0, created_at: w.now, updated_at: w.now,
+      } as any);
+      await ctx.db.patch(a, { migration: { batch_id: "mg-1", migration_id, to_device_id: "box", started_at: w.now } });
+    });
+    await w.setMachine("mac", { free: 40 * GB });
+    expect((await w.asUser.query(api.workQueue.list, {})).rows[0].starts_on).toBeNull();
+    await w.drain();
+    expect(await w.starts()).toEqual([]);
+    await w.t.run((ctx) => ctx.db.patch(a, { migration: undefined }));
+    await w.drain();
+    expect(await w.starts()).toEqual([{ conversation: a, device: "mac" }]);
+  });
+
   test("orders by rank, then arrival, with no-priority rows last, and starts the top on the freest machine", async () => {
     const w = await world({ machines: [{ id: "small", free: 2 * GB }, { id: "big", free: 2 * GB }] });
     const p1 = await w.priority("pri-1", 1);
@@ -141,6 +107,7 @@ describe("the drain", () => {
     const firstEarlier = await w.conv("firstearlier", { priority_id: p1 });
     expect(await w.start(firstEarlier)).toBeNull();
     const list = await w.asUser.query(api.workQueue.list, {});
+    expect(list.on).toBe(true);
     expect(list.rows.map((r: any) => r.title)).toEqual(["firstlate", "firstearlier", "second", "none"]);
     expect(list.rows.map((r: any) => r.rank)).toEqual([1, 1, 2, null]);
     expect(list.rows[0].priority).toEqual({ id: "pri-1", title: "pri-1", rank: 1 });
@@ -163,6 +130,9 @@ describe("the drain", () => {
     const worker = await w.conv("worker", { parent_conversation_id: parent, is_subagent: true });
     await w.start(worker);
     expect((await w.row(worker)).start_queue.rank).toBe(2);
+    // Its row's chip names the parent's priority too.
+    const row = (await w.asUser.query(api.workQueue.list, {})).rows.find((r: any) => r.id === String(worker));
+    expect(row.priority).toEqual({ id: "pri-2", title: "pri-2", rank: 2 });
   });
 
   test("a pinned row goes only to its machine, and a row nobody has room for is skipped while the rest drain", async () => {
@@ -245,18 +215,20 @@ describe("typecheck asks served by rank", () => {
     expect(other.ranks).toEqual({ [elsewhere]: 1 });
   });
 
-  test("a report whose process capture timed out still answers the ranks, from the process list it carries over", async () => {
+  test("reports whose process capture timed out, twice in a row, still answer the ranks from the process list they carry over", async () => {
     const { w, a, b } = await seed(true);
     await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: reportOf("mac", ["s-a", "s-b"]) as any });
-    // Past the once-a-minute throttle; the next capture misses its budget and sends no processes.
-    await w.t.run(async (ctx) => {
-      const r = await ctx.db.query("machine_resources").withIndex("by_user_device", (q) => q.eq("user_id", w.user).eq("device_id", "mac")).unique();
-      await ctx.db.patch(r!._id, { received_at: Date.now() - 120_000 });
-    });
-    const timedOut = { ...snapshot("mac", Date.now() + 1, { id: "mac" }), limitations: ["Process capture failed or timed out; process totals and session attribution are unavailable."] };
-    const reply: any = await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: timedOut as any });
-    expect(reply.accepted).toBe(true);
-    expect(reply.ranks).toEqual({ [b]: 1, [a]: 2 });
+    for (const step of [1, 2]) {
+      // Past the once-a-minute throttle; the next capture misses its budget and sends no processes.
+      await w.t.run(async (ctx) => {
+        const r = await ctx.db.query("machine_resources").withIndex("by_user_device", (q) => q.eq("user_id", w.user).eq("device_id", "mac")).unique();
+        await ctx.db.patch(r!._id, { received_at: Date.now() - 120_000 });
+      });
+      const timedOut = { ...snapshot("mac", Date.now() + step, { id: "mac" }), limitations: ["Process capture failed or timed out; process totals and session attribution are unavailable."] };
+      const reply: any = await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: timedOut as any });
+      expect(reply.accepted).toBe(true);
+      expect(reply.ranks).toEqual({ [b]: 1, [a]: 2 });
+    }
   });
 
   test("with the feature off the answer carries no ranks", async () => {
@@ -460,6 +432,30 @@ describe("cast spawn", () => {
     const list = await w.t.query(api.workQueue.list, { api_token: TOKEN });
     expect(list.rows.map((r: any) => r.place)).toEqual([1, 2]);
   });
+
+  test("a saved default machine is not a pin: the spawn starts on another machine with room, while an explicit --device waits", async () => {
+    const w = await world({ machines: [{ id: "jb-m5-max", free: 2 * GB }, { id: "mini", free: 40 * GB }] });
+    await w.t.run((ctx) => ctx.db.insert("client_state", { user_id: w.user, ui: { default_device: "jb-m5-max" } } as any));
+    const spawn = (extra: Record<string, unknown> = {}) => w.t.mutation(api.spawn.createSessionFromCli, { api_token: TOKEN, prompt: "go", agent_type: "claude_code", project_path: "/repo", git_root: "/repo", ...extra });
+    const byDefault = await spawn();
+    expect(byDefault.start_queue_place ?? null).toBeNull();
+    expect(await w.starts()).toEqual([{ conversation: byDefault.conversation_id, device: "mini" }]);
+    // mini is now spaced; the explicit pick waits for jb-m5-max, pinned there.
+    const picked = await spawn({ device: "jb-m5-max" });
+    expect(picked.start_queue_place).toBe(1);
+    expect((await w.row(picked.conversation_id)).start_queue.device).toBe("jb-m5-max");
+    expect(await w.starts()).toHaveLength(1);
+  });
+
+  test("a default-device spawn that waits is pinned nowhere, and Start now still sends it to the default", async () => {
+    const w = await world({ machines: [{ id: "jb-m5-max", free: 2 * GB }, { id: "mini", free: 6 * GB }] });
+    await w.t.run((ctx) => ctx.db.insert("client_state", { user_id: w.user, ui: { default_device: "jb-m5-max" } } as any));
+    const res = await w.t.mutation(api.spawn.createSessionFromCli, { api_token: TOKEN, prompt: "go", agent_type: "claude_code", project_path: "/repo", git_root: "/repo" });
+    expect(res.start_queue_place).toBe(1);
+    expect((await w.row(res.conversation_id)).start_queue.device).toBeNull();
+    expect((await w.t.mutation(api.workQueue.startNow, { api_token: TOKEN, id: res.conversation_id })).device).toBe("jb-m5-max");
+    expect(await w.starts()).toEqual([{ conversation: res.conversation_id, device: "jb-m5-max" }]);
+  });
 });
 
 describe("a start asked for a row still in the queue", () => {
@@ -615,185 +611,5 @@ describe("follow-ups", () => {
     await w.setMachine("mac", { free: 30 * GB });
     expect(await w.start(fresh)).not.toBeNull();
     expect((await w.row(bad)).session_error).toBeTruthy();
-  });
-});
-
-describe("a reconfigure keeps the pin", () => {
-  test("a row pinned to one machine still starts there after a model change", async () => {
-    const w = await world({ machines: [{ id: "macA", free: 2 * GB }, { id: "macB", free: 2 * GB }] });
-    const a = await w.conv("a");
-    await w.start(a, { targetDeviceId: "macA" });
-    await w.asUser.mutation(api.conversations.reconfigureSession, { conversation_id: a, model: "opus" });
-    const r = await w.row(a);
-    expect(r.start_queue.device).toBe("macA");
-    expect(r.start_queue.start.targetDeviceId).toBe("macA");
-    await w.setMachine("macB", { free: 40 * GB });
-    await w.drain();
-    expect(await w.starts()).toEqual([]);
-    await w.setMachine("macA", { free: 30 * GB });
-    await w.drain();
-    expect(await w.starts()).toEqual([{ conversation: a, device: "macA" }]);
-    expect((await w.startArgs())[0].model).toBe("opus");
-  });
-
-  test("a real device in a reconfigure re-pins", async () => {
-    const w = await world({ machines: [{ id: "macA", free: 2 * GB }, { id: "macB", free: 2 * GB }] });
-    const a = await w.conv("a");
-    await w.start(a, { targetDeviceId: "macA" });
-    await w.asUser.mutation(api.conversations.reconfigureSession, { conversation_id: a, target_device_id: "macB" });
-    expect((await w.row(a)).start_queue.device).toBe("macB");
-  });
-});
-
-describe("moving a queued row starts it there, never resumes it", () => {
-  const commands = (w: any, name: string) => w.t.run(async (ctx: any) => (await ctx.db.query("daemon_commands").collect()).filter((c: any) => c.command === name));
-  async function queuedWithMessage(machines: MachineSpec[]) {
-    const w = await world({ machines });
-    const a = await w.conv("a");
-    await w.start(a);
-    await w.t.run(async (ctx) => enqueuePendingMessage(ctx, await ctx.db.get(a), w.user, { content: "brief" }));
-    return { w, a };
-  }
-  async function expectStartedOn(w: any, a: Id<"conversations">, device: string) {
-    expect(await w.starts()).toEqual([{ conversation: a, device }]);
-    expect(await commands(w, "resume_session")).toEqual([]);
-    expect(await commands(w, "move_to_device")).toEqual([]);
-    const r = await w.row(a);
-    expect(r.start_queue_key).toBeUndefined();
-    expect(r.start_queue).toBeUndefined();
-    const deliverable = await w.t.run(async (ctx: any) => {
-      const conv = await ctx.db.get(a);
-      return (await ctx.db.query("pending_messages").collect()).filter((m: any) => canDaemonSeePendingMessage(m, conv, w.user, device)).map((m: any) => m.content);
-    });
-    expect(deliverable).toEqual(["brief"]);
-    const stamped = await w.t.run(async (ctx: any) => (await ctx.db.query("devices").collect()).find((d: any) => d.device_id === device).queue_started_at);
-    expect(stamped).toBeGreaterThan(0);
-  }
-
-  test("Run here (reassignToDevice) on a full machine", async () => {
-    const { w, a } = await queuedWithMessage([{ id: "mac", free: 2 * GB }, { id: "mini", free: 2 * GB }]);
-    const res = await w.asUser.mutation(api.devices.reassignToDevice, { conversation_id: a, device_id: "mini", request_id: "req-1" });
-    expect(res.device_id).toBe("mini");
-    await expectStartedOn(w, a, "mini");
-    // The move's request id rides the start: a replay answers from it and moves nothing again.
-    await w.asUser.mutation(api.devices.reassignToDevice, { conversation_id: a, device_id: "mini", request_id: "req-1" });
-    expect(await w.starts()).toHaveLength(1);
-    expect(await commands(w, "resume_session")).toEqual([]);
-  });
-
-  test("the web's Run here through sessionMigrations.runHere", async () => {
-    const { w, a } = await queuedWithMessage([{ id: "mac", free: 2 * GB }, { id: "mini", free: 2 * GB }]);
-    await w.asUser.mutation(api.sessionMigrations.runHere, { conversation_id: a, device_id: "mini" });
-    await expectStartedOn(w, a, "mini");
-  });
-
-  test("a reparent (cast pull)", async () => {
-    const { w, a } = await queuedWithMessage([{ id: "mac", free: 2 * GB }, { id: "mini", free: 2 * GB }]);
-    await w.asUser.mutation(api.devices.reparentSessionToDevice, { session_id: a, device_id: "mini" });
-    await expectStartedOn(w, a, "mini");
-  });
-
-  test("move to a remote box (moveToRemote)", async () => {
-    const { w, a } = await queuedWithMessage([{ id: "mac", free: 2 * GB }, { id: "box", free: 2 * GB }]);
-    await w.t.run(async (ctx) => {
-      const box = (await ctx.db.query("devices").collect()).find((d: any) => d.device_id === "box")!;
-      await ctx.db.patch(box._id, { is_remote: true });
-    });
-    const res = await w.asUser.mutation(api.devices.moveToRemote, { conversation_id: a, to_device_id: "box" });
-    expect(res).toMatchObject({ source: null, dest: "box" });
-    await expectStartedOn(w, a, "box");
-  });
-
-  test("cast remote move (moveSessionToDevice) starts in the folder it names", async () => {
-    const { w, a } = await queuedWithMessage([{ id: "mac", free: 2 * GB }, { id: "box", roots: ["/home/u/repo"], free: 2 * GB }]);
-    await w.t.mutation(api.devices.moveSessionToDevice, { api_token: TOKEN, conversation_id: a, owner_device_id: "box", project_path: "/home/u/repo" });
-    await expectStartedOn(w, a, "box");
-    expect((await w.startArgs())[0].project_path).toBe("/home/u/repo");
-  });
-});
-
-describe("a restart, repair or resume of a queued row starts it and never resumes it", () => {
-  const cmds = (w: any, name: string) => w.t.run(async (ctx: any) => (await ctx.db.query("daemon_commands").collect()).filter((c: any) => c.command === name));
-  async function queued(machines: MachineSpec[] = [{ id: "mac", free: 2 * GB }, { id: "mini", free: 6 * GB }], pin?: string) {
-    const w = await world({ machines });
-    const a = await w.conv("a");
-    await w.start(a, pin ? { targetDeviceId: pin } : {});
-    return { w, a };
-  }
-  async function expectOneStart(w: any, a: Id<"conversations">, device: string) {
-    expect(await w.starts()).toEqual([{ conversation: a, device }]);
-    expect(await cmds(w, "resume_session")).toEqual([]);
-    expect(await cmds(w, "kill_session")).toEqual([]);
-    const r = await w.row(a);
-    expect(r.start_queue_key).toBeUndefined();
-    expect(r.start_queue).toBeUndefined();
-  }
-
-  test("the header's Restart (restartSession) starts it on the freest able machine", async () => {
-    const { w, a } = await queued();
-    await w.asUser.mutation(api.conversations.restartSession, { conversation_id: a, request_id: "r-1" });
-    await expectOneStart(w, a, "mini");
-    // A replayed click starts nothing more.
-    await w.asUser.mutation(api.conversations.restartSession, { conversation_id: a, request_id: "r-1" });
-    expect(await w.starts()).toHaveLength(1);
-  });
-
-  test("Repair (repairSession) on a pinned row starts it on its pin", async () => {
-    const { w, a } = await queued(undefined, "mac");
-    await w.asUser.mutation(api.conversations.repairSession, { conversation_id: a });
-    await expectOneStart(w, a, "mac");
-  });
-
-  test("cast restart (cliRestartSession)", async () => {
-    const { w, a } = await queued();
-    await w.t.mutation(api.conversations.cliRestartSession, { session: String(a), api_token: TOKEN });
-    await expectOneStart(w, a, "mini");
-  });
-
-  test("cast resume --tmux (cliResumeSession)", async () => {
-    const { w, a } = await queued();
-    await w.t.mutation(api.conversations.cliResumeSession, { session: String(a), api_token: TOKEN });
-    await expectOneStart(w, a, "mini");
-  });
-
-  test("a foreground cast resume is refused and starts nothing", async () => {
-    const { w, a } = await queued();
-    expect(await w.t.query(api.devices.getConversationOwner, { api_token: TOKEN, conversation_id: a })).toMatchObject({ start_queued: true });
-    await expect(w.t.mutation(api.devices.moveSessionToDevice, { api_token: TOKEN, conversation_id: a, owner_device_id: "mac", project_path: "/repo", resume: false }))
-      .rejects.toThrow("waiting in the work queue");
-    expect(await w.starts()).toEqual([]);
-    expect(await cmds(w, "resume_session")).toEqual([]);
-    expect((await w.row(a)).start_queue_key).toBeDefined();
-  });
-
-  test("a project switch on a queued row writes no kill", async () => {
-    const { w, a } = await queued([{ id: "mac", roots: ["/repo", "/other"], free: 2 * GB }]);
-    await w.asUser.mutation(api.conversations.switchSessionProject, { conversation_id: a, project_path: "/other" });
-    await w.asUser.mutation(api.dispatch.dispatch, { action: "switchProject", args: [a, "/other/app"] });
-    expect(await cmds(w, "kill_session")).toEqual([]);
-    expect((await w.row(a)).start_queue_key).toBeDefined();
-  });
-});
-
-describe("a folder move of a queued row", () => {
-  test("starts it once, in the new folder, on the machine that holds it", async () => {
-    const w = await world({ machines: [{ id: "mac", roots: ["/repo"], free: 2 * GB }, { id: "mini", roots: ["/other"], free: 2 * GB }] });
-    const a = await w.conv("a");
-    await w.start(a);
-    const { performFolderMove } = await import("./lib/folderMove");
-    await w.t.run(async (ctx) => { await performFolderMove(ctx as any, (await ctx.db.get(a))!, { dir: "/other/app", git_root: "/other" }, null, w.user); });
-    expect(await w.starts()).toEqual([{ conversation: a, device: "mini" }]);
-    expect((await w.startArgs())[0].project_path).toBe("/other/app");
-    const cmds = await w.t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect()).map((c: any) => c.command));
-    expect(cmds).toEqual(["start_session"]);
-    expect((await w.row(a)).start_queue_key).toBeUndefined();
-  });
-
-  test("a restart without a new folder keeps the stored one (an isolated start's own path)", async () => {
-    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
-    const a = await w.conv("a");
-    await w.start(a, { projectPath: "/repo/.codecast/worktrees/w1", isolated: true });
-    await w.asUser.mutation(api.conversations.restartSession, { conversation_id: a });
-    expect((await w.startArgs())[0].project_path).toBe("/repo/.codecast/worktrees/w1");
   });
 });
