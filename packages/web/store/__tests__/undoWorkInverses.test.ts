@@ -271,6 +271,45 @@ describe("conversation inverses", () => {
       expect(convLocks()).toEqual([]);
     });
   });
+
+  describe("Move to workspace", () => {
+    const OTHER = "o".repeat(32);
+    beforeEach(() => useInboxStore.setState({ teams: [{ _id: TEAM, name: "Society Library" }, { _id: OTHER, name: "Union" }] } as any));
+
+    it("a Personal session moved into a team is shared with it at once; blind undo takes it back to Personal", () => {
+      seed({ is_private: true, team_visibility: "private" });
+      s().moveSessionToWorkspace(CONV, TEAM);
+      expect(label()).toBe("Moved “Auth fix” to Society Library");
+      expect(s().conversations[CONV]).toMatchObject({ is_private: false, team_id: TEAM });
+      expect(s().conversations[CONV].team_visibility).toBeUndefined();
+      expect(getUndoHistory().items[0]?.confirm).toBeUndefined();
+      calls = [];
+      performUndo();
+      expect(calls).toEqual([["moveSessionToWorkspace", [CONV, null]]]);
+      expect(s().conversations[CONV]).toMatchObject({ is_private: true, team_visibility: "private" });
+    });
+
+    it("moving to Personal is undone into the prior team at its prior level, offered only from the toast", () => {
+      seed({ is_private: false, team_id: TEAM, team_visibility: "summary" });
+      s().moveSessionToWorkspace(CONV, null);
+      expect(label()).toBe("Moved “Auth fix” to Personal");
+      calls = [];
+      performUndo();
+      expect(calls).toEqual([]);
+      undoEntry(getUndoHistory().items[0]!.id);
+      expect(calls).toEqual([["moveSessionToWorkspace", [CONV, TEAM]], ["setTeamVisibility", [CONV, "summary"]]]);
+      expect(s().conversations[CONV]).toMatchObject({ is_private: false, team_id: TEAM, team_visibility: "summary" });
+    });
+
+    it("a move between teams keeps the level and is undone back to the first team", () => {
+      seed({ is_private: false, team_id: TEAM, team_visibility: "full" });
+      expect(undoOf(() => s().moveSessionToWorkspace(CONV, OTHER))).toEqual([
+        ["moveSessionToWorkspace", [CONV, TEAM]],
+        ["setTeamVisibility", [CONV, "full"]],
+      ]);
+      expect(s().conversations[CONV]).toMatchObject({ is_private: false, team_id: TEAM, team_visibility: "full" });
+    });
+  });
 });
 
 describe("initiatives owned by a role", () => {

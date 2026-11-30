@@ -35,6 +35,7 @@ import {
   Hourglass,
   Link2,
   Lock,
+  Users,
 } from "lucide-react";
 import { toast } from "sonner";
 import { CtxItem, CtxHeader, CtxMenuClose, CtxSeparator, CtxSub, CtxSubTrigger, CtxSubContent } from "../ui/context-menu";
@@ -60,7 +61,7 @@ import {
 import { setTaskParent, updateTasksAsOne } from "../../lib/taskActions";
 import { animatedCloseSessions, animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../../store/undoActions";
 import { gestureToast } from "../../store/undoStack";
-import { hideFromTeam } from "../../hooks/useTeamShareActions";
+import { workspaceChoices } from "../../lib/sessionWorkspace";
 import { counted } from "../../store/undo/labels";
 import { copyToClipboard, shareOrigin, cn } from "../../lib/utils";
 import { openForwardToChat } from "../../lib/forwardToChat";
@@ -93,6 +94,37 @@ export function ForwardCtxItem({ url, label }: { url: string; label: string }) {
     <CtxItem icon={Forward} onSelect={() => openForwardToChat({ url, label })}>
       Send to chat…
     </CtxItem>
+  );
+}
+
+/** "Move to workspace": Personal and each of the owner's teams, the current one
+ *  checked. Only on the viewer's own session; the server checks the rest. */
+function MoveToWorkspaceSubmenu({ session }: { session: InboxSession }) {
+  // One-shot snapshot, like the labels: teams don't churn while a menu is open.
+  const choices = React.useMemo(() => {
+    const s = useInboxStore.getState();
+    return workspaceChoices(session, s.teams as any, s.currentUser?._id);
+  }, [session]);
+  if (!choices || choices.length < 2) return null;
+  return (
+    <CtxSub>
+      <CtxSubTrigger icon={Users}>Move to workspace</CtxSubTrigger>
+      <CtxSubContent className="min-w-[190px]">
+        {choices.map((c) => (
+          <CtxItem
+            key={c.teamId ?? "personal"}
+            icon={c.teamId ? Users : Lock}
+            trailing={c.current ? <Check className="size-3.5 text-sol-cyan" /> : undefined}
+            onSelect={() => {
+              if (c.current) return;
+              gestureToast(`Moved to ${c.name}`, () => useInboxStore.getState().moveSessionToWorkspace(session._id, c.teamId));
+            }}
+          >
+            {c.name}
+          </CtxItem>
+        ))}
+      </CtxSubContent>
+    </CtxSub>
   );
 }
 
@@ -549,6 +581,7 @@ export function SessionMenuItems({
         </CtxSubContent>
       </CtxSub>
       {extra}
+      <MoveToWorkspaceSubmenu session={session} />
       {canControlModel(session.agent_type, session.session_id, session.model) && (
         <CtxItem icon={Cpu} onSelect={() => openPaletteMode([session], "session", "model")}>
           Change model &amp; effort…
@@ -568,9 +601,6 @@ export function SessionMenuItems({
       </CtxItem>
       <CtxItem icon={LinkIcon} shortcut="conv.copyLink" onSelect={copyLink}>Copy link</CtxItem>
       <ForwardCtxItem url={`${shareOrigin()}/conversation/${id}`} label="session" />
-      {session.is_private === false && !!session.team_id && (
-        <CtxItem icon={Lock} onSelect={() => hideFromTeam(id)}>Hide from team</CtxItem>
-      )}
       <CtxSeparator />
       {isSessionSetAside(session) ? (
         <CtxItem icon={RefreshCw} onSelect={() => { useInboxStore.getState().restoreSession(id); toast.success("Restored to inbox"); }}>
