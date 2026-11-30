@@ -141,6 +141,16 @@ async function verify() {
   fx.dirsIn = { "/Users/me/code": [{ name: "garden", path: "/Users/me/code/garden", repo: true }] };
   await act(async () => { setValue("~/code/ga"); });
   assert.match(text(), /~\/code\/garden/);
+  // A folder not made yet can be added beside one its name starts: after the match.
+  assert.equal(addButtons().length, 2);
+  assert.match(text(), /Not on this Mac/);
+  await act(async () => { addButtons()[1].click(); });
+  assert.equal(calls.pop(), 'updateSyncSettings:{"sync_projects":["/Users/me/code/ga"]}');
+  toasts.pop();
+  // The folder's own path is its row alone, not offered twice.
+  await act(async () => { setValue("~/code/garden"); });
+  assert.equal(addButtons().length, 1);
+  assert.ok(!/Not on this Mac/.test(text()));
   // A trailing "/" browses into the folder, and offers the folder itself first:
   // it is on this Mac, so it is not labelled otherwise.
   await act(async () => { setValue("~/code/"); });

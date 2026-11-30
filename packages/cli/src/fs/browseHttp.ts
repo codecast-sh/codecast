@@ -61,6 +61,7 @@ export interface BrowseDeps {
   home: () => string;
   readdir: (dir: string) => Promise<fs.Dirent[]>;
   isDir: (p: string) => Promise<boolean>;
+  gitInfo: (p: string) => Promise<{ repo: boolean; checkout?: string }>;
   mkdir: (p: string) => Promise<void>;
   gitInit: (p: string) => Promise<void>;
   localSessions: () => Promise<LocalSessionsSummary>;
@@ -90,6 +91,7 @@ export const defaultBrowseDeps: BrowseDeps = {
   home: () => os.homedir(),
   readdir: (dir) => fs.promises.readdir(dir, { withFileTypes: true }),
   isDir: isDirectory,
+  gitInfo: gitInfoOf,
   mkdir: async (p) => {
     await fs.promises.mkdir(p, { recursive: true });
   },
@@ -141,7 +143,7 @@ export async function listDirectories(
       const full = path.join(dir, name);
       // A symlink is listed only when it points at a directory.
       if (!(await deps.isDir(full))) return null;
-      return { name, path: full, ...(await gitInfoOf(full)) };
+      return { name, path: full, ...(await deps.gitInfo(full)) };
     }),
   );
   return { home, path: dir, exists: true, dirs: dirs.filter((d): d is DirEntry => d !== null) };

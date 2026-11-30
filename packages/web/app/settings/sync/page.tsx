@@ -616,13 +616,15 @@ export default function SyncPage() {
   const listedPaths = new Set(shareRows.flatMap((row) => row.checkouts.map((checkout) => checkout.path)));
   const { rows: diskRows, worktreeHits } = foldDiskDirs(diskDirs ?? [], listedPaths);
   const worktreeMatchOf = (row: ShareRow) => row.checkouts.flatMap((checkout) => worktreeHits.get(checkout.path) ?? []);
-  // The typed path itself is offered when browsing into it, or when nothing
-  // here matched: its rule then waits for the folder to appear (another
-  // machine, a clone not made yet). Its label says only what the daemon said.
-  const offerTyped = !!typedPath && diskDirs !== null && !listedPaths.has(typedPath)
-    && !diskRows.some((r) => r.path === typedPath) && (browsingTyped || diskDirs.length === 0);
+  // The typed path itself is offered unless a row already stands for it: when
+  // browsing into it (first), or as a folder not made yet beside the ones its
+  // name starts (last), whose rule waits for it to appear. Its label says only
+  // what the daemon said.
+  const typedOnDisk = !!typedPath && (diskDirs ?? []).some((d) => d.path.toLowerCase() === typedPath.toLowerCase());
+  const offerTyped = !!typedPath && diskDirs !== null && !typedOnDisk && !listedPaths.has(typedPath)
+    && !diskRows.some((r) => r.path === typedPath);
   const typedMissing = localFolders !== null && !!listing
-    && (browsingTyped ? listing.path === typedPath && !listing.exists : diskDirs !== null && diskDirs.length === 0);
+    && (!browsingTyped || (listing.path === typedPath && !listing.exists));
 
   const filteredProjects = shareRows.filter((row) => {
     if (!query) return true;
@@ -888,7 +890,7 @@ export default function SyncPage() {
           <NotListedFolders
             key={query}
             rows={diskRows}
-            typed={offerTyped ? { path: typedPath!, missing: typedMissing } : null}
+            typed={offerTyped ? { path: typedPath!, missing: typedMissing, first: browsingTyped } : null}
             looking={diskDirs === null}
             emptyLabel={diskDirs !== null && !diskRows.length && !offerTyped
               ? localFolders === null
