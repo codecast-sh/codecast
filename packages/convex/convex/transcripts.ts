@@ -2851,6 +2851,7 @@ export const deliverRoutes = internalAction({
       let fullBrief: boolean | undefined;
       let contextLane = false;
       let askLane = false;
+      let endQueued = false;
       try {
         if (route.kind === "session") {
           const target = pacing[route.target] ?? null;
@@ -2894,13 +2895,16 @@ export const deliverRoutes = internalAction({
                 client_id: deliveryClientId(transcript._id, route.target, maxSeq),
               })
             : { fresh: false };
+          // Only a stop that queued the end owes Scribe its fold: a retry
+          // whose end was already queued must not re-open one already paid.
+          endQueued = scribeEnd && sent.fresh;
           if (scribeEnd && !sent.fresh) {
-            await ctx.runMutation(internal.transcripts.deliverToSession, {
+            endQueued = (await ctx.runMutation(internal.transcripts.deliverToSession, {
               as_user: asUser,
               to: route.target,
               body: scribeChunkHeader({ ...headerOpts, ended: true }),
               client_id: `${deliveryClientId(transcript._id, route.target, maxSeq)}:end`,
-            });
+            })).fresh;
           }
         } else if (route.kind === "doc") {
           await ctx.runMutation(internal.transcripts.deliverToDoc, {
@@ -2933,7 +2937,7 @@ export const deliverRoutes = internalAction({
           full_brief: fullBrief,
           ...(contextLane ? { context_at: now } : {}),
           ...(askLane ? { addressed_at: now } : {}),
-          ...(scribeEnd ? { scribe_end: true } : {}),
+          ...(endQueued ? { scribe_end: true } : {}),
         });
         if (contextLane) contextSent = true;
       } catch (err) {

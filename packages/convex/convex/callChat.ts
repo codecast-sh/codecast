@@ -523,11 +523,11 @@ export async function scheduleScribeFold(ctx: any, conversationId: Id<"conversat
   return true;
 }
 
-/** The one fold a finished Scribe gets. While it is busy again (the final
- *  pass, words queued for it) the debt waits for the next settle; otherwise
- *  it is paid once, and the session is stashed only when that turn ended
- *  clean and nobody pinned it. A later turn never folds it again, and a
- *  Scribe that errored stays in the inbox. */
+/** The one fold a finished Scribe gets. A person writing to it after the end
+ *  cancels it. While it is busy again (the final pass, words queued for it)
+ *  the debt waits for the next settle; otherwise it is paid once, and the
+ *  session is stashed only when that turn ended clean and nobody pinned it.
+ *  A later turn never folds it again, and a Scribe that errored stays. */
 export const foldScribe = internalMutation({
   args: { conversation_id: v.id("conversations") },
   handler: async (ctx, args) => {
@@ -542,6 +542,18 @@ export const foldScribe = internalMutation({
       .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", args.conversation_id))
       .first();
     if (!conv || !session) return { folded: false, reason: "gone" };
+    // A person wrote to it after the end (a question, a queued ask): the
+    // thread is theirs now, and the turn answering them stays in the inbox.
+    const endAt = Math.min(...owed.map((l: any) => l.scribe_end_at));
+    const asked = await ctx.db
+      .query("pending_messages")
+      .withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", conv._id).gt("created_at", endAt))
+      .filter((q: any) => q.eq(q.field("human"), true))
+      .first();
+    if (asked) {
+      for (const link of owed) await ctx.db.patch(link._id, { scribe_end_at: undefined });
+      return { folded: false, reason: "person_engaged" };
+    }
     const status = session.agent_status ?? "";
     if (ACTIVE_AGENT_STATUSES.has(status) || conv.has_pending_messages) return { folded: false, reason: "busy" };
     for (const link of owed) await ctx.db.patch(link._id, { scribe_end_at: undefined });
