@@ -43,7 +43,7 @@ function useOwnActive(row: PriorityRow): PriorityRow[] {
 }
 
 /**
- * A ⋯ button. `touch`: 44px, the phone layout's size. Otherwise it looks
+ * A ⋯ button. `touch`: the phone layout's, 24px on a mouse and 44px under a coarse pointer. Otherwise it looks
  * 24px, and a coarse pointer (Daylight's desktop grid) presses a 44px area
  * around it. `reveal`: on a mouse it shows while its line is hovered (the
  * class names that group); on a touch screen and while its menu is open it
@@ -53,7 +53,7 @@ function useOwnActive(row: PriorityRow): PriorityRow[] {
 function menuButtonClass(touch?: boolean, reveal?: string, gutter?: boolean) {
   return cn(
     "flex shrink-0 items-center justify-center rounded text-sol-text-dim hover:bg-sol-bg-highlight hover:text-sol-text focus-visible:opacity-100 data-[state=open]:opacity-100",
-    touch ? "size-11" : cn(
+    touch ? "size-6 [@media(pointer:coarse)]:size-11" : cn(
       "relative size-6 [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:content-['']",
       gutter ? "[@media(pointer:coarse)]:after:-inset-y-2.5 [@media(pointer:coarse)]:after:-left-5 [@media(pointer:coarse)]:after:right-0" : "[@media(pointer:coarse)]:after:-inset-2.5",
     ),

@@ -326,7 +326,7 @@ function PriorityHeader({ model, layout, compact, filters, todayIndex, peak, pol
       {!wide && (!compact || pending) && (
         <div data-meta className={cn(C_META, "flex min-h-6 items-center gap-3")}>
           {polish && !compact && (
-            <button type="button" data-polish aria-expanded={polish.open} onClick={polish.toggle} className="-ml-2 inline-flex h-11 items-center gap-0.5 whitespace-nowrap rounded px-2 text-meta text-sol-text-dim hover:bg-sol-bg-alt">
+            <button type="button" data-polish aria-expanded={polish.open} onClick={polish.toggle} className="-ml-2 inline-flex h-7 items-center gap-0.5 [@media(pointer:coarse)]:h-11 whitespace-nowrap rounded px-2 text-meta text-sol-text-dim hover:bg-sol-bg-alt">
               Polish <span className="tabular-nums">{polish.done}/{polish.total}</span>
               <ChevronRight className={cn("size-3 transition-transform", polish.open && "rotate-90")} />
             </button>
@@ -520,7 +520,7 @@ function MilestoneLine({ model, m, layout, filters, rail, open, onToggle, now, l
           Where the title can wrap (a coarse pointer, a phone) the press area starts 8px above the title and runs 52px, drawing the box 15px down,
           beside the first line; it takes 28px of the line's height, and the line clips it to its own rows. */}
       {row.mine
-        ? <MilestoneToggle row={row} step={step} className={wide ? "-ml-[34px] h-8 pl-[34px] [@media(pointer:coarse)]:-mt-2 [@media(pointer:coarse)]:-mb-4 [@media(pointer:coarse)]:h-[52px] [@media(pointer:coarse)]:items-start [@media(pointer:coarse)]:pt-[15px]" : "-mb-4 -ml-[30px] -mt-2 h-[52px] items-start pl-[30px] pt-[15px]"} />
+        ? <MilestoneToggle row={row} step={step} className={wide ? "-ml-[34px] h-8 pl-[34px] [@media(pointer:coarse)]:-mt-2 [@media(pointer:coarse)]:-mb-4 [@media(pointer:coarse)]:h-[52px] [@media(pointer:coarse)]:items-start [@media(pointer:coarse)]:pt-[15px]" : "-ml-[30px] h-7 pl-[30px] [@media(pointer:coarse)]:-mt-2 [@media(pointer:coarse)]:-mb-4 [@media(pointer:coarse)]:h-[52px] [@media(pointer:coarse)]:items-start [@media(pointer:coarse)]:pt-[15px]"} />
         : <span className="flex h-7 shrink-0 items-center"><MilestoneMark done={step.done} /></span>}
       {wide ? (
         // Under a coarse pointer (Daylight) the marks go on a line of their own under the title, as on a phone.
@@ -551,7 +551,7 @@ function MilestoneLine({ model, m, layout, filters, rail, open, onToggle, now, l
         aria-expanded={open}
         onClick={onToggle}
         onKeyDown={(e) => { if (e.key === "Enter") onToggle(); }}
-        className={cn(LIST_GRID[layout], "group/line relative -mx-1.5 cursor-pointer rounded-control px-1.5 hover:bg-sol-bg-alt/60", wide ? "min-h-8 items-start [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:overflow-y-clip" : "min-h-11 overflow-y-clip", open && "bg-sol-bg-alt/60")}
+        className={cn(LIST_GRID[layout], "group/line relative -mx-1.5 cursor-pointer rounded-control px-1.5 hover:bg-sol-bg-alt/60", wide ? "min-h-8 items-start" : "min-h-7", "[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:overflow-y-clip", open && "bg-sol-bg-alt/60")}
       >
         {wide ? (
           <>

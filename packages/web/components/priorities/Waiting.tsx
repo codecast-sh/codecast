@@ -1,8 +1,8 @@
 // What waits on the person, above the list: every session asking on an open
 // milestone of their active priorities (lib/priorityList waitingOf). Wide,
 // up to five within two lines with how long each has waited, fewer when the
-// last one and "+N more" would wrap onto a third; phone, rows 44px tall,
-// three of them, the rest behind "+N more". Each opens its session. Nothing
+// last one and "+N more" would wrap onto a third; phone, full-width rows
+// (44px tall under a coarse pointer), three of them, the rest behind "+N more". Each opens its session. Nothing
 // waits, nothing shows.
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useMountEffect } from "../../hooks/useMountEffect";
@@ -26,7 +26,7 @@ export function WaitingRow({ item, now, full, tall }: { item: WaitingItem; now: 
       className={cn(
         "flex min-w-0 items-center gap-1.5 rounded-control px-1.5 text-meta hover:bg-sol-yellow/15",
         // An ask named "milestone · who" may take the box's width, so its two parts still read apart.
-        tall ? "h-11 w-full text-ui" : cn("h-7 [@media(pointer:coarse)]:h-11", item.who ? "max-w-full" : "max-w-[20rem]"),
+        tall ? "h-7 w-full text-ui [@media(pointer:coarse)]:h-11" : cn("h-7 [@media(pointer:coarse)]:h-11", item.who ? "max-w-full" : "max-w-[20rem]"),
         full && "w-full max-w-none",
       )}
     >
