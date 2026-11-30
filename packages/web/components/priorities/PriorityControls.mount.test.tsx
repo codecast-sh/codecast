@@ -249,7 +249,9 @@ test("Mark done, Set aside and Restore paint the row's status and ride their ove
   try {
     await openPast();
     await choose(priorityMenu("pri-3"), '[data-act="mark-done"]');
-    expect(block("pri-3").getAttribute("data-status")).toBe("done");
+    // Done, it leaves the list for the Completed timeline at once.
+    expect(block("pri-3")).toBeNull();
+    expect(document.querySelector('[data-timeline-entry="pri-3"]')!.getAttribute("data-status")).toBe("done");
     expect([stored("pri-3").status_set_by, stored("pri-3").ai_rank]).toEqual(["person", null]);
     expect(await dispatched("markPriorityDone")).toEqual([["pri-3"]]);
     await choose(priorityMenu("pri-2"), '[data-act="set-aside"]');
@@ -267,17 +269,17 @@ test("a check-off leaves the open milestones (or the active list), and its recei
   const { performUndo } = await import("../../store/undoStack");
   const page = await mount(<Live />);
   try {
-    // A milestone: into DONE, then back open and the pass's again.
-    await choose(line("pri-2", "s1").querySelector('[data-milestone-menu="s1"]')!, '[data-act="step-done"]');
-    expect(line("pri-2", "s1")).toBeNull();
-    expect(block("pri-2").querySelector('[data-section="done"]')!.textContent).toBe("Done 1");
-    const undoStep = undoButtons.get("Marked “Auto-deploy from main” done");
+    // A milestone (one of two critical ones): into DONE, then back open and the pass's again.
+    await choose(line("pri-1", "s1").querySelector('[data-milestone-menu="s1"]')!, '[data-act="step-done"]');
+    expect(line("pri-1", "s1")).toBeNull();
+    expect(block("pri-1").querySelector('[data-section="done"]')!.textContent).toBe("Done 1");
+    const undoStep = undoButtons.get("Marked “Work the open eval requests” done");
     expect(undoStep).toBeDefined();
     await act(async () => undoStep!());
-    expect(line("pri-2", "s1")).not.toBeNull();
-    expect(stored("pri-2").steps[0]).toMatchObject({ done: false });
-    expect(stored("pri-2").steps[0].done_set_by).toBeUndefined();
-    expect(await dispatched("undoPriorityStepDone")).toEqual([["pri-2", "s1", null]]);
+    expect(line("pri-1", "s1")).not.toBeNull();
+    expect(stored("pri-1").steps[0]).toMatchObject({ done: false });
+    expect(stored("pri-1").steps[0].done_set_by).toBeUndefined();
+    expect(await dispatched("undoPriorityStepDone")).toEqual([["pri-1", "s1", null]]);
 
     // A priority: gone from the active list into Past, then back at #1 by ⌘Z.
     await choose(priorityMenu("pri-1"), '[data-act="mark-done"]');
@@ -287,6 +289,35 @@ test("a check-off leaves the open milestones (or the active list), and its recei
     expect(ranks().slice(0, 3)).toEqual(["pri-1#1", "pri-2#2", "pri-3#3"]);
     expect([stored("pri-1").status, stored("pri-1").status_set_by]).toEqual(["active", "pass"]);
     expect(await dispatched("undoPriorityDone")).toEqual([["pri-1", { status: "active", ai_rank: 1 }]]);
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
+test("checking off a priority's last critical milestone moves it into the Completed timeline, where it stays actionable; unchecking it there brings it back to its rank on the same paint", async () => {
+  const page = await mount(<Live />);
+  const entry = () => document.querySelector('[data-timeline-entry="pri-3"]') as HTMLElement | null;
+  try {
+    await choose(line("pri-3", "s1").querySelector('[data-milestone-menu="s1"]')!, '[data-act="step-done"]');
+    // Out of the ranked list and into the timeline, the rest renumbered with no gap.
+    expect(block("pri-3")).toBeNull();
+    expect(entry()).not.toBeNull();
+    expect(ranks().slice(0, 3)).toEqual(["pri-1#1", "pri-2#2", "pri-4#1"]);
+    expect(entry()!.querySelector("[data-timeline-meta]")!.textContent).toContain("1 critical milestone");
+    // Its ⋯ and its page are there; its critical milestones fold behind the meta line.
+    expect(entry()!.querySelector('[data-priority-menu="pri-3"]')).not.toBeNull();
+    expect(entry()!.querySelector("a[data-priority-title]")!.getAttribute("href")).toBe("/priorities/pri-3");
+    expect(entry()!.querySelector('li[data-milestone="s1"]')).toBeNull();
+    await press(entry()!.querySelector("[data-timeline-critical]")!);
+    const s1 = entry()!.querySelector('li[data-milestone="s1"]') as HTMLElement;
+    expect(s1.hasAttribute("data-done")).toBe(true);
+    // Undone from its own ⋯: back in the list at #3 in the same act, and gone from the timeline.
+    await key(s1.querySelector('[data-milestone-menu="s1"]')!, "Enter");
+    expect(item('[data-act="step-done"]').textContent).toBe("Undone");
+    await act(async () => { item('[data-act="step-done"]').click(); });
+    expect(entry()).toBeNull();
+    expect(ranks().slice(0, 3)).toEqual(["pri-1#1", "pri-2#2", "pri-3#3"]);
+    expect(await dispatched("setPriorityStepDone")).toEqual([["pri-3", "s1", true], ["pri-3", "s1", false]]);
   } finally {
     await page.unmount();
   }
@@ -336,11 +367,11 @@ test("Correct… on a row saves the text, marks it correction pending, and rides
 test("a milestone's ⋯: Done, Rename in place, Move to polish and Correct… paint at once and ride their overrides", async () => {
   const page = await mount(<Live />);
   try {
-    const menu = () => line("pri-3", "s1").querySelector('[data-milestone-menu="s1"]')!;
+    const menu = () => line("pri-1", "s1").querySelector('[data-milestone-menu="s1"]')!;
     await choose(menu(), '[data-act="step-done"]');
-    expect(stored("pri-3").steps[0].done).toBe(true);
-    expect(block("pri-3").querySelector('[data-section="done"]')!.textContent).toBe("Done 1");
-    expect(await dispatched("setPriorityStepDone")).toEqual([["pri-3", "s1", true]]);
+    expect(stored("pri-1").steps[0].done).toBe(true);
+    expect(block("pri-1").querySelector('[data-section="done"]')!.textContent).toBe("Done 1");
+    expect(await dispatched("setPriorityStepDone")).toEqual([["pri-1", "s1", true]]);
 
     const ship = () => line("pri-2", "s1").querySelector('[data-milestone-menu="s1"]')!;
     // Rename in the ⋯ is for a coarse pointer; a mouse double-clicks the title.
@@ -632,9 +663,10 @@ test("Looks done? is the owner's button: it marks the milestone done through set
     expect(looks.querySelector("span")!.className).toContain("rounded-full");
     await press(looks);
     expect(stored("pri-3").steps[0].done).toBe(true);
-    // The press marks it done (the line leaves for DONE); it never opens the line.
-    expect(line("pri-3", "s1")).toBeNull();
-    expect(block("pri-3").querySelector("[data-connected]")).toBeNull();
+    // The press marks it done (its only critical milestone, so the priority leaves for the Completed timeline); it never opens the line.
+    expect(block("pri-3")).toBeNull();
+    expect(document.querySelector('[data-timeline-entry="pri-3"]')).not.toBeNull();
+    expect(document.querySelector("[data-connected]")).toBeNull();
     expect(await dispatched("setPriorityStepDone")).toEqual([["pri-3", "s1", true]]);
     await act(async () => { refuse(new Error("[CONVEX M(dispatch:dispatch)] [Request ID: x] Server Error\nUncaught Error: pri-3 changed under you")); });
     // The receipt's toast is up already: wait for the refusal's.
