@@ -165,3 +165,8 @@ export function ordinal(n: number): string {
   if (tens >= 11 && tens <= 13) return `${n}th`;
   return `${n}${({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th"}`;
 }
+
+/** "Queued · 2nd": a waiting session's reason, on its inbox card and under its `cast sessions` row. */
+export function queuedWords(place: number | null): string {
+  return place ? `Queued · ${ordinal(place)}` : "Queued";
+}

@@ -221,6 +221,7 @@ export interface WorkStateInput {
   /** conversations.pending_api_error — the latest turn is an unresolved auth / API-error banner; the CLI is parked on the user (or a limit reset). */
   pendingApiError?: boolean;
   sessionError?: boolean;
+  startQueued?: boolean;
 }
 
 // A single, coarse "who acts next on this session" label for CLI discovery,
@@ -361,7 +362,7 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // alone deliberately does NOT qualify — an ordinary finished session with a
   // queued message really is about to work on it.
   if (killed) return "idle";
-  if (input.snoozed) return "dormant";
+  if (input.snoozed || input.startQueued) return "dormant"; // startQueued: waiting in the work queue, whose drain starts it
   if (input.snoozeDue) return "needs_input";
   // The user filed this row themselves (setSessionRest / a drag between the
   // status sections). Their verdict outranks every signal below, hard blocks
@@ -369,7 +370,6 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // happens to it. The stamp expires on the next activity (userRestOf), so
   // nothing here can hide a NEW ask — only the one the user already saw.
   if (input.userRest) return input.userRest;
-
   // An unresolved API-error banner ("Please run /login", a usage limit) parks
   // the CLI on the user or on a reset: the agent cannot proceed, whatever its
   // daemon status claims. Rule the web inbox had and the server lacked.

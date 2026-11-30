@@ -154,6 +154,28 @@ describe("the drain", () => {
     expect(row.priority).toBeNull();
   });
 
+  test("a teammate's priority chip is numbered as the viewer sees their list, never counting the ones hidden from them", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const parent = await w.t.run(async (ctx) => {
+      const bea = await ctx.db.insert("users", { name: "Bea" } as any);
+      await ctx.db.insert("team_memberships", { user_id: bea, team_id: w.team, role: "member", joined_at: 1 } as any);
+      const priority = (short_id: string, ai_rank: number) => ctx.db.insert("priorities", {
+        user_id: bea, workspace: `team:${w.team}`, short_id, title: short_id, summary: "", status: "active", ai_rank, steps: [], first_seen_at: w.now, last_active_at: w.now, pass_at: w.now,
+      } as any);
+      await priority("pri-hidden", 1);
+      const shared = await priority("pri-shared", 2);
+      return ctx.db.insert("conversations", {
+        user_id: bea, team_id: w.team, is_private: false, team_visibility: "full", agent_type: "claude_code", session_id: "s-bea", title: "bea",
+        started_at: w.now, updated_at: w.now, message_count: 1, status: "active", priority_id: shared,
+      } as any);
+    });
+    const worker = await w.conv("worker", { parent_conversation_id: parent, is_subagent: true });
+    await w.start(worker);
+    const row = (await w.asUser.query(api.workQueue.list, {})).rows.find((r: any) => r.id === String(worker));
+    expect(row.rank).toBe(2);
+    expect(row.priority).toMatchObject({ id: "pri-shared", rank: 1 });
+  });
+
   test("a pinned row goes only to its machine, and a row nobody has room for is skipped while the rest drain", async () => {
     const w = await world({ machines: [{ id: "mac", free: 2 * GB }, { id: "mini", free: 2 * GB }] });
     const pinned = await w.conv("pinned");
@@ -474,6 +496,18 @@ describe("cast spawn", () => {
     expect((await w.row(res.conversation_id)).start_queue.device).toBeNull();
     expect((await w.t.mutation(api.workQueue.startNow, { api_token: TOKEN, id: res.conversation_id })).device).toBe("mini");
     expect(await w.starts()).toEqual([{ conversation: res.conversation_id, device: "mini" }]);
+  });
+
+  test("a workflow station's hand starts at once on a full machine, while a plain spawn there waits", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const spawn = (extra: Record<string, unknown> = {}) => w.t.mutation(api.spawn.createSessionFromCli, { api_token: TOKEN, prompt: "go", agent_type: "claude_code", project_path: "/repo", git_root: "/repo", device: "mac", ...extra });
+    const station = await spawn({ workflow_station: true });
+    expect(station.start_queue_place ?? null).toBeNull();
+    expect((await w.row(station.conversation_id)).start_queue_key).toBeUndefined();
+    expect(await w.starts()).toEqual([{ conversation: station.conversation_id, device: "mac" }]);
+    const plain = await spawn();
+    expect(plain.start_queue_place).toBe(1);
+    expect(await w.starts()).toHaveLength(1);
   });
 });
 

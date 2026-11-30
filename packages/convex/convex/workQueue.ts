@@ -303,6 +303,11 @@ function placesOf(rows: Doc<"conversations">[]): Map<string, number> {
   return out;
 }
 
+/** Every queued session's place in its runner's queue (1 = next), by conversation id. */
+export async function startQueuePlaces(ctx: Ctx, userId: Id<"users">): Promise<Map<string, number>> {
+  return placesOf(await queuedRows(ctx, userId));
+}
+
 /** A conversation's place in its runner's queue, or null when it is not queued. */
 export async function startQueuePlace(ctx: Ctx, conversationId: Id<"conversations">): Promise<number | null> {
   const conv: Doc<"conversations"> | null = await ctx.db.get(conversationId);
@@ -420,16 +425,17 @@ export const list = query({
     }
     const rows = (await queuedRows(ctx, userId)).filter((r) => !leftForGood(r));
     const startsOn = await drainPreview(ctx, userId, rows, machines, now);
-    const liveRanks = new Map<string, number | null>();
-    // A chip only for a priority the viewer owns or may read (a worker's parent's may be a teammate's); its rank and order stay.
+    // A chip only for a priority the viewer owns or may read (a worker's parent's may be a teammate's),
+    // numbered as they see the list (positionOf); the row's rank and order stay.
+    const memo: RankMemo = rankMemo();
     let reader: Promise<Reader> | null = null;
-    const mayRead = async (p: Doc<"priorities">) => String(p.user_id) === String(userId) || (await (reader ??= readerFor(ctx as any, userId))).canRead(p);
+    const ranks = { viewer: userId, canRead: async (p: Doc<"priorities">, narrow?: boolean) => (await (reader ??= readerFor(ctx as any, userId))).canRead(p, narrow) };
+    const mayRead = async (p: Doc<"priorities">) => String(p.user_id) === String(userId) || (await ranks.canRead(p));
     const out: QueueRow[] = [];
     for (const [i, r] of rows.entries()) {
       const priorityId = await rankPriorityId(ctx, r);
       const linked: Doc<"priorities"> | null = priorityId ? await ctx.db.get(priorityId) : null;
       const p = linked && (await mayRead(linked)) ? linked : null;
-      if (p && !liveRanks.has(String(p._id))) liveRanks.set(String(p._id), await startRank(ctx, r));
       const startDevice = startsOn.get(String(r._id)) ?? null;
       const pin = r.start_queue?.device ?? null;
       const author: Doc<"users"> | null = r.author_user_id && r.author_user_id !== userId ? await ctx.db.get(r.author_user_id) : null;
@@ -439,7 +445,7 @@ export const list = query({
         title: r.title ?? null,
         place: i + 1,
         rank: r.start_queue?.rank ?? null,
-        priority: p ? { id: p.short_id, title: p.title ?? null, rank: liveRanks.get(String(p._id)) ?? null } : null,
+        priority: p ? { id: p.short_id, title: p.title ?? null, rank: await positionOf(ctx, ranks, p, memo) } : null,
         project_path: r.project_path ?? r.git_root ?? null,
         author_user_id: r.author_user_id ? String(r.author_user_id) : null,
         author_name: author ? author.name ?? author.email ?? null : null,
@@ -517,6 +523,6 @@ export const places = query({
   handler: async (ctx): Promise<Record<string, number>> => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return {};
-    return Object.fromEntries(placesOf(await queuedRows(ctx, userId)));
+    return Object.fromEntries(await startQueuePlaces(ctx, userId));
   },
 });

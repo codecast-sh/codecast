@@ -7621,7 +7621,7 @@ program
       setTimeout(async () => {
         const last = await fetchSnapshot().catch(() => null);
         const pending = (last?.sessions ?? []).filter((r: any) => watched.has(r.id) && !settled.has(r.id));
-        console.error(`Still waiting after ${options.timeout ?? "9m"}: ${pending.map((r: any) => `${r.short_id} (${String(r.work_state).replace("_", " ")})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
+        console.error(`Still waiting after ${options.timeout ?? "9m"}: ${pending.map((r: any) => `${r.short_id} (${r.start_queued ? "queued" : String(r.work_state).replace("_", " ")})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
         process.exit(2);
       }, timeoutMs);
       for (;;) {
@@ -7709,7 +7709,7 @@ program
     // row's with_owner). Its change is a transition too: an agent passing a
     // wait up to its people moves nothing in work_state, which stays the
     // session's own for the agents watching it.
-    let prevRows: Record<string, { state: string; pin: string | null; owner: string | null; title: string | null; session_id: string | null }> = {};
+    let prevRows: Record<string, { state: string; pin: string | null; owner: string | null; queued: boolean; title: string | null; session_id: string | null }> = {};
     let firstFrame = true;
     let seenAny = false;
     const emit = (ev: { event: string; id: string; session_id: string | null; title: string | null; from: string | null; to: string | null; is_pinned?: boolean; is_live?: boolean; label?: string | null; with_owner?: string | null }) => {
@@ -7731,7 +7731,7 @@ program
         // state it left from.
         if (s.is_killed) continue;
         const owner = s.with_owner ?? null;
-        cur[s.id] = { state: s.work_state, pin: s.thread_state_status ?? null, owner, title: s.title ?? null, session_id: s.session_id ?? null };
+        cur[s.id] = { state: s.work_state, pin: s.thread_state_status ?? null, owner, queued: !!s.start_queued, title: s.title ?? null, session_id: s.session_id ?? null };
         if (firstFrame) continue;
         const prev = prevRows[s.id];
         const isNew = prev === undefined;

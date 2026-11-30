@@ -6,7 +6,7 @@
 // the one that says the most and leaves the rest to the line's tooltip.
 
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
-import { ordinal } from "@codecast/shared/contracts";
+import { queuedWords } from "@codecast/shared/contracts";
 import { NOTICE_ROW_WORD } from "./hostedNotice";
 import { sessionStartupState } from "./sessionLifecycle";
 import { statusFailure, type SessionStatus, type StatusLive, type StatusRow } from "./sessionStatus";
@@ -87,7 +87,7 @@ function reasonOf(input: CardLineInput): Reason {
   if (status !== "stashed" && status !== "killed") {
     if (live.restarting) return { reason: "Restarting", reasonTitle: "Kill and restart in flight" };
     // Its first message is held while it waits for a machine, so the queue outranks "Sending".
-    if (input.queuedPlace && row.subagent_slot !== "queued") return { reason: `Queued · ${ordinal(input.queuedPlace)}`, reasonTitle: "Waiting for a machine with room. Open the queue on Resources.", queuedPlace: input.queuedPlace };
+    if (input.queuedPlace && row.subagent_slot !== "queued") return { reason: queuedWords(input.queuedPlace), reasonTitle: "Waiting for a machine with room. Open the queue on Resources.", queuedPlace: input.queuedPlace };
     if (live.pendingSend && !input.hosted) return { reason: "Sending", reasonTitle: "Sent; waiting for the agent to confirm delivery" };
     if (row.subagent_slot === "queued") return { reason: "Queued", reasonTitle: "Waiting for a subagent slot" };
   }

@@ -144,7 +144,7 @@ export function rowVerifiedWake(
   );
 }
 
-export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired">;
+export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued">;
 
 // The wake and pin inputs of classifyWorkState, from the row. Every caller
 // (placeProjectableRow, cast sessions, the needs-input push) takes them from
@@ -155,7 +155,7 @@ export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" 
 // with no verified wake, quiet past DORMANT_CLAIM_TTL_MS.
 export function rowWakeInputs(
   row: Parameters<typeof rowVerifiedWake>[0] & Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "thread_state_status">
-    & Partial<Pick<ProjectableInboxRow, "last_turn_allows_park" | "last_message_preview" | "last_user_message">>,
+    & Partial<Pick<ProjectableInboxRow, "last_turn_allows_park" | "last_message_preview" | "last_user_message">> & { start_queue_key?: number | null },
   status: { trusted: string | null | undefined; raw: string | null | undefined },
   epoch: number,
   childProducing = false,
@@ -172,6 +172,8 @@ export function rowWakeInputs(
     pinPredatesTurn,
     pinSpeaks,
     dormantClaimExpired: claim && !verifiedWake && epoch - row.updated_at >= DORMANT_CLAIM_TTL_MS,
+    // Waiting in the work queue: no process yet, and the queue's drain starts it.
+    startQueued: row.start_queue_key != null,
   };
 }
 

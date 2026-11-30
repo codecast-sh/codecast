@@ -62,3 +62,23 @@ describe("settleRows", () => {
     expect(settleRows([{ id: "jx7aaaa1", work_state: "dormant", thread_state_status: "dormant" }], new Set(["jx7aaaa1"]), new Set(), wanted)).toEqual([]);
   });
 });
+
+describe("a worker waiting in the work queue", () => {
+  // A queued worker has no process yet and reads dormant (a machine wakes it).
+  // A wait that counted that as settled woke its orchestrator to an empty worker.
+  test("keeps the wait open in either mode until it starts, then settles as usual", () => {
+    const settled = parseUntilStates("settled");
+    const watched = new Set(["jx7aaaa1"]);
+    const done = new Set<string>();
+    // Eleven minutes in, still queued: nothing settles, even asked for dormant.
+    expect(settleRows([{ id: "jx7aaaa1", work_state: "dormant", start_queued: true }], watched, done, settled)).toEqual([]);
+    expect(settleRows([{ id: "jx7aaaa1", work_state: "dormant", start_queued: true }], watched, new Set(), parseUntilStates("dormant"))).toEqual([]);
+    expect(untilReached(settled, { a: { state: "dormant", queued: true } }, true)).toBe(false);
+    // Started and working, then settled.
+    expect(settleRows([{ id: "jx7aaaa1", work_state: "working", start_queued: false }], watched, done, settled)).toEqual([]);
+    expect(settleRows([{ id: "jx7aaaa1", work_state: "done", start_queued: false }], watched, done, settled).map((e) => e.to)).toEqual(["done"]);
+    expect(untilReached(settled, { a: { state: "done", queued: false } }, true)).toBe(true);
+    // A queued worker that is killed has nothing more to report.
+    expect(settleRows([{ id: "jx7aaaa1", work_state: "idle", is_killed: true, start_queued: true }], watched, new Set(), settled).map((e) => e.to)).toEqual(["killed"]);
+  });
+});
