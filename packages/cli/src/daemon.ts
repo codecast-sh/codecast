@@ -422,7 +422,7 @@ import { attachVaultServer, handleVaultHttp, vaultWatchHub, type VaultServerOpti
 // then their requests fall through to 404 and the editor retries.
 let codeRoutes: { handleCodeHttp: typeof import("./code/codeServer.js").handleCodeHttp; handleLspHttp: typeof import("./code/lsp/lspServer.js").handleLspHttp } | null = null;
 import { VaultMirror, httpMirrorTransport } from "./vault/vaultMirror.js";
-import { enumerateLocalRootsAsync, MAX_PROJECT_ROOTS } from "./projectRoots.js";
+import { enumerateLocalRootsAsync, MAX_PROJECT_ROOTS, recentSessionFolders } from "./projectRoots.js";
 import { buildStableContext, ensureStableHookForLaunch, prepareLaunchStableContext, recordStableContext, refreshStableCache, warmStableCaches, STABLE_WARM_EVERY_MS, type BuildStableContextOptions, type BuiltStableContext } from "./stableContext.js";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { writeStoredConfig } from "./config/storedConfig.js";
@@ -4150,11 +4150,11 @@ export function refreshLocalProjectRoots(): Promise<void> {
   const home = process.env.HOME || "";
   if (localRootsRefresh?.home === home) return localRootsRefresh.promise;
   const generation = ++localRootsGeneration;
-  // The folders the person chose to sync are their projects on every machine
-  // that has them, wherever under home they sit (folderOnThisMachine).
+  // The folders the person chose to sync are their projects on every machine that has them (folderOnThisMachine).
   const chosen = (activeConfig?.sync_mode === "selected" ? activeConfig.sync_projects ?? [] : []).map(f => folderOnThisMachine(f, home)).filter(f => f !== home);
-  const started = [...new Set([...startedSessionTmux.values()].map(s => s.projectPath).filter((p): p is string => !!p).concat(chosen))].slice(0, MAX_PROJECT_ROOTS);
+  const launched = [...startedSessionTmux.values()].map(s => s.projectPath).filter((p): p is string => !!p).concat(chosen);
   const promise = (async () => {
+    const started = [...new Set([...launched, ...(activeConfig ? await recentSessionFolders(home, (f) => !!activeConfig && !transcriptScopeRefusal(f, activeConfig)) : [])])].slice(0, MAX_PROJECT_ROOTS);
     let roots: string[];
     if (daemonWorkersEnabled()) {
       try {
