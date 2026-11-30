@@ -76,13 +76,15 @@ export function PromptsPage() {
   const columns = useMemo(() => columnsOf(shown, personOf, nameOf, viewer?._id, filters), [shown, personOf, viewer?._id, filters]);
   const facets = useMemo(() => dayFacets(rows), [rows]);
   const counts = useMemo(() => facetCounts(rows, filters, search), [rows, filters, search]);
+  // The day's typers and anyone the filter names, so a remembered pick who typed nothing today keeps their name and can be unpicked.
   const people = useMemo(
-    () => [...facets.people]
+    () => [...new Set([...facets.people, ...filters.people])]
       .sort((a, b) => Number(b === viewer?._id) - Number(a === viewer?._id) || nameOf(personOf(a)).localeCompare(nameOf(personOf(b))))
       .map((id) => { const p = personOf(id); return { userId: id, name: nameOf(p), image: p?.image || p?.github_avatar_url }; }),
-    [facets.people, personOf, viewer?._id],
+    [facets.people, filters.people, personOf, viewer?._id],
   );
-  const narrowed = isNarrowed(filters, search);
+  // A day with nothing typed reads "0 prompts", whatever filter carried over.
+  const narrowed = rows.length > 0 && isNarrowed(filters, search);
 
   // The day's controls and tally, drawn by whichever header is up.
   const peopleCount = `${columns.length} ${columns.length === 1 ? "person" : "people"}`;
