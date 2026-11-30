@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { artifactView, type VerbContext } from "./spec";
 import { foldOps, toElement, type ArtifactElement, type ElementState } from "./core";
 import { boardSpec, describeBoard } from "./board";
-import { parseCruxMap } from "./boardLayout";
+import { cloneOps, parseCruxMap } from "./boardLayout";
 import { elementBox, contains, type Box } from "./boardGeometry";
 
 const TREE = `Commit to a launch date now, or launch once it demonstrably works?
@@ -168,6 +168,75 @@ describe("map verb", () => {
       expect(solid.filter((o) => overlap(elementBox(st), elementBox(o)))).toHaveLength(1);
     }
     expect(overlap(elementBox(solid[0]), elementBox(solid[1]))).toBe(false);
+  });
+
+  describe("redraws find old pieces by what they said, not where they were", () => {
+    const base = "Q?\n  C1?\n    Side A @ashot\n    Side B @jasonbenn";
+    const start = () => {
+      const { view } = run(board([]), "map", ["--at", "0,0"], base);
+      const frame = view.elements.find((e) => e.kind === "frame")!;
+      return { view, frame, find: (t: string, v = view) => v.elements.find((e) => e.text === t || e.drawn === t)! };
+    };
+
+    test("a side added ahead of a person's edit is drawn, and their edit is not drawn over", () => {
+      const { view, frame, find } = start();
+      const a = find("Side A");
+      const touched = board([...view.elements.filter((e) => e.key !== a.key), { ...a, text: "Side A, as I'd put it", by: "u:ashot" }]);
+      const { res, view: after } = run(touched, "map", ["--in", frame.key], "Q?\n  C1?\n    Side Z @samvit\n    Side A @ashot\n    Side B @jasonbenn");
+      expect(after.elements.filter((e) => e.text === "Side Z")).toHaveLength(1);
+      expect(after.elements.some((e) => e.text === "Side A")).toBe(false);
+      expect(after.get(a.key)?.text).toBe("Side A, as I'd put it");
+      expect(res.status).toContain(`kept a person's version in place of yours: ${a.key} "Side A, as I'd put it" where you wrote "Side A"`);
+      // Samvit's face sits on Side Z, not on the person's sticky.
+      const z = elementBox(after.elements.find((e) => e.text === "Side Z")!);
+      const samvit = after.elements.find((e) => e.kind === "stamp" && e.who === "samvit")!;
+      expect(overlap(elementBox(samvit), z)).toBe(true);
+      expect(overlap(elementBox(samvit), elementBox(after.get(a.key)!))).toBe(false);
+    });
+
+    test("a crux added ahead keeps a person's arrow on the crux it pointed at", () => {
+      const { view, frame, find } = start();
+      const c1 = find("C1?");
+      const withArrow = board([...view.elements,
+        { key: "el_note", kind: "sticky", rev: 1, by: "u:jason", x: -400, y: 0, w: 200, h: 160, text: "note" } as ArtifactElement,
+        { key: "el_arrow", kind: "connector", rev: 1, by: "u:jason", from: "el_note", to: c1.key } as ArtifactElement]);
+      const { view: after } = run(withArrow, "map", ["--in", frame.key], "Q?\n  C0 new?\n    x\n    y\n  C1?\n    Side A @ashot\n    Side B @jasonbenn");
+      expect(after.get(after.get("el_arrow")!.to as string)?.text).toBe("C1?");
+    });
+
+    test("a person's duplicate of a side claims nothing, so the side still redraws", () => {
+      const { view, frame, find } = start();
+      const a = find("Side A");
+      const copy = cloneOps([a], 0, 900, 999).ops[0] as { k: string; put: Record<string, unknown> };
+      expect(copy.put.map).toBeUndefined();
+      expect(copy.put.slot).toBeUndefined();
+      const dup = board([...view.elements, { ...(copy.put as any), key: copy.k, rev: 1, by: "u:jason" } as ArtifactElement]);
+      const { view: after } = run(dup, "map", ["--in", frame.key], base.replace("Side A", "Side A sharpened"));
+      expect(after.elements.filter((e) => e.text === "Side A sharpened")).toHaveLength(1);
+      expect(after.get(copy.k)?.text).toBe("Side A");
+    });
+
+    test("copying the whole map frame makes a second map of its own", () => {
+      const { view, frame } = start();
+      const { ops, map } = cloneOps(view.elements, 0, 2000, 999);
+      const tagged = ops.filter((o) => "put" in o && (o.put as any).map);
+      expect(tagged.length).toBeGreaterThan(0);
+      for (const o of tagged) expect((o as any).put.map).toBe(map.get(frame.key));
+    });
+
+    test("faces on a person's kept sticky wrap onto its real edge", () => {
+      const { view, frame, find } = start();
+      const a = find("Side A");
+      const touched = board([...view.elements.filter((e) => e.key !== a.key), { ...a, text: "mine", by: "u:ashot" }]);
+      const { view: after } = run(touched, "map", ["--in", frame.key], "Q?\n  C1?\n    Side A @a1 @a2 @a3 @a4 @a5 @a6\n    Side B @jasonbenn");
+      const kept = elementBox(after.get(a.key)!);
+      for (const f of after.elements.filter((e) => e.kind === "stamp" && /^a\d$/.test(String(e.who)))) {
+        const b = elementBox(f);
+        expect(b.x).toBeGreaterThanOrEqual(kept.x);
+        expect(b.x + b.w).toBeLessThanOrEqual(kept.x + kept.w);
+      }
+      expect(contains(elementBox(after.get(frame.key)!), elementBox(after.elements.find((e) => e.who === "a6")!))).toBe(true);
+    });
   });
 
   test("--in refuses a frame map did not draw", () => {

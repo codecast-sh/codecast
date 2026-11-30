@@ -432,6 +432,11 @@ export function cloneOps(els: readonly ArtifactElement[], dx: number, dy: number
     if (kind === "frame" && fields.collapsed && Array.isArray(fields.collapsed.holds)) {
       out.collapsed = { ...fields.collapsed, holds: fields.collapsed.holds.filter((k: string) => keyMap.has(k)).map((k: string) => keyMap.get(k)!) };
     }
+    // A piece of a crux map belongs to the copy of its map, or to no map: never two claims on one place in the tree.
+    if (typeof fields.map === "string") {
+      if (keyMap.has(fields.map)) out.map = keyMap.get(fields.map)!;
+      else { delete out.map; delete out.slot; delete out.drawn; }
+    }
     if (typeof fields.group === "string") {
       if (!groupMap.has(fields.group)) groupMap.set(fields.group, newElementKey("g"));
       out.group = groupMap.get(fields.group)!;
@@ -609,11 +614,21 @@ export type CruxMapOpts = {
   zFrame: number;
   title: string;
   ref?: string;
-  /** A redraw: the key each slot had last time, so arrows into the map stay attached. */
+  /** A redraw: the key a slot reuses (its old piece, matched by what was drawn), so arrows into the map stay attached. */
   keys?: ReadonlyMap<string, string>;
-  /** A redraw: slots a person has edited. Their element stays as it is and the slot is not drawn again. */
-  people?: ReadonlySet<string>;
+  /** A redraw: slots whose old piece a person edited. Their element stays as it is (faces go on its real edge) and the slot is not drawn again. */
+  held?: ReadonlyMap<string, { key: string; box: Box }>;
 };
+
+/** The pieces of a map that say something, by slot, with the words each says: what a redraw matches old pieces against. */
+export function cruxMapSlots(map: CruxMap): { slot: string; text: string }[] {
+  return [
+    { slot: "root", text: map.root },
+    ...map.cruxes.flatMap((c, i) => [{ slot: `crux:${i}`, text: c.text }, ...c.sides.map((s, j) => ({ slot: `side:${i}:${j}`, text: s.text }))]),
+    ...map.agreed.map((a, i) => ({ slot: `agreed:${i}`, text: a.text })),
+    ...map.settle.map((s, i) => ({ slot: `settle:${i}`, text: s })),
+  ];
+}
 
 const MAP = { pad: 40, band: 24, gap: 40, row: 60, side: 260, minCol: 360, face: 56, faceStep: 64, card: { w: 320, h: 168 } };
 
@@ -639,18 +654,36 @@ export function cruxMapOps(map: CruxMap, opts: CruxMapOpts): { ops: ArtifactOp[]
   const slots = new Set<string>();
   const kept: string[] = [];
   let z = opts.z;
+  // A person's kept pieces stay where they are; a new piece that would land on one moves clear of it.
+  const heldBoxes = [...(opts.held?.values() ?? [])].map((h) => h.box);
+  const placed = new Map<string, Box>();
   const put = (slot: string, fields: Record<string, Json>): string => {
     slots.add(slot);
-    const old = opts.keys?.get(slot);
-    if (old && opts.people?.has(slot)) { kept.push(old); return old; }
-    const k = old ?? newElementKey("el");
-    ops.push({ k, put: { ...fields, map: opts.frame, slot, z: z++ } as any });
+    const held = opts.held?.get(slot);
+    if (held) { kept.push(held.key); placed.set(slot, held.box); return held.key; }
+    if (fields.kind !== "connector" && fields.kind !== "stamp" && typeof fields.x === "number" && typeof fields.y === "number") {
+      const box = { x: fields.x, y: fields.y, w: Number(fields.w ?? 0), h: Number(fields.h ?? 0) };
+      const off = heldBoxes.length ? clearOffset(box, heldBoxes) : { x: 0, y: 0 };
+      fields = { ...fields, x: box.x + off.x, y: box.y + off.y };
+      placed.set(slot, { ...box, x: box.x + off.x, y: box.y + off.y });
+    }
+    const k = opts.keys?.get(slot) ?? newElementKey("el");
+    // What this piece says as drawn: a redraw finds it again by these words even when the tree's order changes.
+    const drawn = typeof fields.text === "string" ? { drawn: fields.text } : typeof fields.ref === "string" ? { drawn: fields.ref } : {};
+    ops.push({ k, put: { ...fields, ...drawn, map: opts.frame, slot, z: z++ } as any });
     return k;
   };
   const arrow = (from: string, fromSlot: string, to: string, toSlot: string) => put(`arrow:${fromSlot}>${toSlot}`, { kind: "connector", from, to, arrow: "end", curve: "elbow" });
   let nFaces = 0;
-  const stamp = (host: string, s: { x: number; y: number; h: number }, who: readonly string[]) =>
-    who.forEach((w, i) => { nFaces++; put(`face:${host}:${w}`, { kind: "stamp", who: w, size: MAP.face, x: s.x + 8 + MAP.faceStep * i, y: s.y + s.h - MAP.face / 2 }); });
+  // Faces sit on the host's bottom edge (a person's kept sticky: its real edge), wrapping to a second row when the edge is full.
+  const stamp = (host: string, s: { x: number; y: number; w: number; h: number }, who: readonly string[]) => {
+    const b = placed.get(host) ?? s;
+    const perRow = Math.max(1, Math.floor((b.w - 8) / MAP.faceStep));
+    who.forEach((w, i) => {
+      nFaces++;
+      put(`face:${host}:${w}`, { kind: "stamp", who: w, size: MAP.face, x: b.x + 8 + MAP.faceStep * (i % perRow), y: b.y + b.h - MAP.face / 2 + Math.floor(i / perRow) * MAP.faceStep });
+    });
+  };
   const stickyH = (text: string, w: number) => stickyFitHeight(text, w, 160, 0);
 
   const ox = opts.at.x + MAP.pad, oy = opts.at.y + MAP.pad + MAP.band;
@@ -675,7 +708,7 @@ export function cruxMapOps(map: CruxMap, opts: CruxMapOpts): { ops: ArtifactOp[]
       const ss = `side:${i}:${j}`, w = faceWidth(s.who.length);
       const k = put(ss, { kind: "sticky", color: "blue", text: s.text, x: sx, y: sideY, w, h: sideH });
       arrow(crux, cs, k, ss);
-      stamp(ss, { x: sx, y: sideY, h: sideH }, s.who);
+      stamp(ss, { x: sx, y: sideY, w, h: sideH }, s.who);
       sx += w + MAP.gap;
     });
     x += cols[i] + MAP.gap;
@@ -693,7 +726,7 @@ export function cruxMapOps(map: CruxMap, opts: CruxMapOpts): { ops: ArtifactOp[]
     let ix = lx;
     for (const it of items) {
       put(it.slot, { kind: it.kind, ...it.fields, x: ix, y, w: it.w, h: it.h });
-      if (it.who) stamp(it.slot, { x: ix, y, h: it.h }, it.who);
+      if (it.who) stamp(it.slot, { x: ix, y, w: it.w, h: it.h }, it.who);
       bottom = Math.max(bottom, y + it.h + (it.who?.length ? MAP.face / 2 : 0));
       ix += it.w + MAP.gap;
     }
