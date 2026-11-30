@@ -1,8 +1,9 @@
-// Fix work stays off the priorities list (ct-103717, lib/priorityFixSessions):
-// a station of the fix flow (a live flow's workflow) and a session working a
-// bug never reach the pass or the per-session classifier; an ordinary session
-// and a /design session do; and the backfill lets go of the fix sessions the
-// pass or classifier placed before, keeping what the person placed.
+// Fix work and workflow stations stay off the priorities list (ct-103717,
+// lib/priorityFixSessions): a station of any flow and a session working a bug
+// never reach the pass or the per-session classifier; an ordinary session and
+// a /design session do; and the backfill lets go of the fix work the pass or
+// classifier placed before, keeping what the person placed and the stations
+// that are not fix work. A milestone's task still counts toward done.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -55,12 +56,39 @@ const touch = async (w: World, ids: Id<"conversations">[]) => {
 };
 
 describe("the pass", () => {
-  test("never reads a fix-flow station or a session working a bug; reads a /design session and ordinary ones", async () => {
+  test("never reads a station of any flow or a session working a bug; reads a /design session and ordinary ones", async () => {
     const w = await fixWorld();
     await touch(w, [w.fixStation, w.bugStation, w.bugSession, w.featureSession, w.design, w.plain, w.changeStation]);
     const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
     const read = input.sessions.map((s: { id: string }) => s.id).sort();
-    expect(read).toEqual(["jx7chg", "jx7design", "jx7feat", "jx7team"]);
+    expect(read).toEqual(["jx7design", "jx7feat", "jx7team"]);
+  });
+
+  test("a milestone's task a station carried still reaches the pass, with its status, through the milestone's refs", async () => {
+    const w = await fixWorld();
+    await w.t.run(async (ctx) => {
+      await ctx.db.insert("priorities", {
+        user_id: w.ana, workspace: w.team, short_id: "pri-1", title: "Trusted evals", summary: "going", status: "active", ai_rank: 1,
+        steps: [{ key: "s1", title: "Grader under 10%", tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: "ct-1" }], done: false }],
+        first_seen_at: 1, last_active_at: w.now, pass_at: 1, created_at: 1, updated_at: 1, session_count: 0,
+      } as any);
+    });
+    await touch(w, [w.changeStation]);
+    const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
+    expect(input.sessions).toEqual([]);
+    expect(input.step_tasks).toEqual([{ short_id: "ct-1", title: "Task ct-1", status: "in_progress" }]);
+  });
+
+  test("a run's task and pull request reach the pass on the session that started it, though its stations do not", async () => {
+    const w = await fixWorld();
+    await w.t.run(async (ctx) => {
+      const run = (await ctx.db.get((await ctx.db.get(w.changeStation))!.parent_conversation_id!))!.workflow_run_id!;
+      await ctx.db.patch(run, { spawner_conversation_id: w.design, pr: { repository: "acme/app", number: 9, first_head_sha: "a", head_sha: "b", at: w.now - 2 * H }, merge: { sha: "c", branch: "x", into: "main", at: w.now - H } } as any);
+    });
+    await touch(w, [w.design, w.changeStation]);
+    const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
+    expect(input.sessions).toHaveLength(1);
+    expect(input.sessions[0]).toMatchObject({ id: "jx7design", tasks: [{ short_id: "ct-1", status: "in_progress" }], prs: [{ ref: "acme/app#9", merged: true }] });
   });
 });
 
@@ -91,7 +119,7 @@ describe("the classifier", () => {
 });
 
 describe("the backfill", () => {
-  test("lets go of fix sessions the pass or classifier placed, keeps the person's and ordinary ones, recounts, and a second run moves nothing", async () => {
+  test("lets go of fix work the pass or classifier placed, keeps the person's, ordinary ones and other stations, recounts, and a second run moves nothing", async () => {
     const w = await fixWorld();
     const prio = await w.t.run(async (ctx) => {
       const id = await ctx.db.insert("priorities", {
@@ -103,6 +131,7 @@ describe("the backfill", () => {
       await ctx.db.patch(w.bugStation, { priority_id: id, priority_set_by: "person" });
       await ctx.db.patch(w.plain, { priority_id: id, priority_set_by: "pass" });
       await ctx.db.patch(w.design, { priority_id: id });
+      await ctx.db.patch(w.changeStation, { priority_id: id, priority_set_by: "pass" });
       return id;
     });
     const dry = await w.t.mutation(fn.priorityFixSessionBackfill.run, {});
@@ -112,8 +141,8 @@ describe("the backfill", () => {
     expect(await w.t.mutation(fn.priorityFixSessionBackfill.run, { dryRun: false })).toMatchObject({ released: 2, kept_person: 1 });
     const on = (id: Id<"conversations">) => w.conversation(id).then((c) => c!.priority_id ?? null);
     expect([await on(w.fixStation), await on(w.bugSession)]).toEqual([null, null]);
-    expect([await on(w.bugStation), await on(w.plain), await on(w.design)]).toEqual([prio, prio, prio]);
-    expect((await w.t.run((ctx) => ctx.db.get(prio)))!.session_count).toBe(3);
+    expect([await on(w.bugStation), await on(w.plain), await on(w.design), await on(w.changeStation)]).toEqual([prio, prio, prio, prio]);
+    expect((await w.t.run((ctx) => ctx.db.get(prio)))!.session_count).toBe(4);
     expect(await w.t.mutation(fn.priorityFixSessionBackfill.run, { dryRun: false })).toMatchObject({ released: 0, kept_person: 1 });
   });
 });

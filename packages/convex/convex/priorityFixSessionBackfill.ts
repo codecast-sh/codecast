@@ -14,7 +14,7 @@ import { v } from "convex/values";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { fixSessions } from "./lib/priorityFixSessions";
+import { notMaterial } from "./lib/priorityFixSessions";
 import { sessionMover } from "./priorityPassSessions";
 
 /** The most sessions one run reads. */
@@ -34,7 +34,7 @@ export const run = internalMutation({
     const cursor = args.cursor ?? null;
     const page = await ctx.db.query("priorities").paginate({ cursor, numItems });
     const again = (rest: Record<string, unknown>) => ctx.scheduler.runAfter(0, (internal as any).priorityFixSessionBackfill.run, { dryRun, numItems, auto: true, ...rest });
-    const isFix = fixSessions(ctx);
+    const excluded = notMaterial(ctx);
     const { move, recount } = sessionMover(ctx);
     // A run that stopped inside a priority starts again at it, from the session it stopped at.
     let resume = args.resume && page.page.some((p) => String(p._id) === String(args.resume!.priority_id)) ? args.resume : undefined;
@@ -58,7 +58,8 @@ export const run = internalMutation({
         budget -= sessions.length;
         counts.sessions_read += sessions.length;
         for (const conv of sessions) {
-          if (!(await isFix(conv))) continue;
+          // A station that is not fix work keeps its place: it can carry a milestone's evidence.
+          if ((await excluded(conv)) !== "fix") continue;
           if (!machinePlaced(conv)) { counts.kept_person++; continue; }
           counts.released++;
           if (!dryRun) await move(conv, undefined, undefined);
