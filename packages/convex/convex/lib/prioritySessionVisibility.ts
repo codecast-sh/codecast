@@ -35,6 +35,19 @@ export function sessionListedToTeam(conv: Session, teamId: Id<"teams"> | string,
   return !isRunLog(conv) && sessionSharedWithTeam(conv, teamId, owner, membership);
 }
 
+/**
+ * Pure: a session filed onto a priority of its owner's in another workspace,
+ * on purpose: by the person, by the classifier, or by a known link (a worker
+ * or fork following its parent), which mark it `priority_across` as they
+ * write the link. People work across their workspaces, so such a link stands.
+ * The pass never files across, and a session filed in its own workspace that
+ * later leaves it (made private, moved) is no such filing: it is let go. A
+ * teammate still sees it only where it is listed to them (Reader.listed).
+ */
+export function placedAcrossWorkspaces(conv: Pick<Doc<"conversations">, "user_id" | "priority_across">, ownerId: Id<"users"> | string): boolean {
+  return !!conv.priority_across && String(conv.user_id) === String(ownerId);
+}
+
 export type SessionVisibility = {
   /** The session listed to a teammate in this team (chips, counts, history, the pin line). */
   listedTo: (conv: Session, teamId: Id<"teams"> | string) => Promise<boolean>;

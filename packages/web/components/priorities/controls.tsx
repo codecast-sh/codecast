@@ -23,6 +23,8 @@ import { milestoneLinksOf, priorityHref, rankProvenance } from "../../lib/priori
 import { COARSE_TALL, type SessionLine } from "../../lib/priorityList";
 import { isOpen } from "../../lib/priorityFilters";
 import { cn } from "../../lib/utils";
+import { workspaceDisplayName, workspaceRefOf } from "../../lib/workspaceScope";
+import { useInboxStore } from "../../store/inboxStore";
 import { useMountEffect } from "../../hooks/useMountEffect";
 
 const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
@@ -369,19 +371,45 @@ export function SessionMenu({ row, s, stepKey, unlinkOnly }: { row: PriorityRow;
   );
 }
 
+/** The owner's active priorities in their other workspaces, each workspace's in its own order, under its name: a session moves onto any of them (convex placedAcrossWorkspaces). */
+function useOwnActiveElsewhere(row: PriorityRow): Array<{ workspace: string; name: string; rows: PriorityRow[] }> {
+  const rows = usePriorities();
+  const teams = useInboxStore((s) => s.teams);
+  const viewerId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
+  const groups = new Map<string, PriorityRow[]>();
+  for (const r of rows) if (r.mine && r.status === "active" && r.workspace !== row.workspace) groups.set(r.workspace, [...(groups.get(r.workspace) ?? []), r]);
+  return [...groups].map(([workspace, rs]) => {
+    const ref = workspaceRefOf({ workspace });
+    return { workspace, name: ref ? workspaceDisplayName(ref, teams, viewerId) : workspace, rows: effectivePriorityOrder(rs) };
+  });
+}
+
 /**
  * Where a session can move: this priority's other milestones under its name
  * (critical, then polish after a separator), then each of the owner's other
- * active priorities and its milestones.
+ * active priorities and its milestones, then those in each of their other
+ * workspaces under its name.
  */
 function MoveTargets({ row, session, stepKey }: { row: PriorityRow; session: string; stepKey: string | null }) {
   const writes = usePriorityWrites();
   const others = useOwnActive(row).filter((r) => r.short_id !== row.short_id);
+  const elsewhere = useOwnActiveElsewhere(row);
   const steps = (r: PriorityRow) => r.steps.filter((st) => !st.done && !st.dropped);
   const item = (to: PriorityRow, st: PriorityStep) => (
     <DropdownMenuItem key={`${to.short_id}/${st.key}`} data-move-session-to={`${to.short_id}/${st.key}`} onSelect={() => writes.moveSession(session, row.short_id, to.short_id, st.key)}>
       <span className={WRAP}>{st.title}</span>
     </DropdownMenuItem>
+  );
+  const priority = (r: PriorityRow) => (
+    <DropdownMenuSub key={r.short_id}>
+      <DropdownMenuSubTrigger data-move-session-priority={r.short_id} className="items-start">
+        <span className="w-5 shrink-0 text-right tabular-nums text-sol-text-dim">{r.rank}</span>
+        <span className={WRAP}>{r.title}</span>
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent {...SUB_PROPS} className={cn(SUB_LIST, TOUCH_ITEMS)} onClick={stop}>
+        {steps(r).length ? steps(r).map((st) => item(r, st)) : <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">No open milestones</DropdownMenuLabel>}
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
   );
   const here = steps(row).filter((st) => st.key !== stepKey);
   const critical = here.filter((st) => st.tier === "critical");
@@ -393,18 +421,15 @@ function MoveTargets({ row, session, stepKey }: { row: PriorityRow; session: str
       {critical.length > 0 && polish.length > 0 && <DropdownMenuSeparator data-move-polish />}
       {polish.map((st) => item(row, st))}
       {here.length > 0 && others.length > 0 && <DropdownMenuSeparator />}
-      {others.map((r) => (
-        <DropdownMenuSub key={r.short_id}>
-          <DropdownMenuSubTrigger data-move-session-priority={r.short_id} className="items-start">
-            <span className="w-5 shrink-0 text-right tabular-nums text-sol-text-dim">{r.rank}</span>
-            <span className={WRAP}>{r.title}</span>
-          </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent {...SUB_PROPS} className={cn(SUB_LIST, TOUCH_ITEMS)} onClick={stop}>
-            {steps(r).length ? steps(r).map((st) => item(r, st)) : <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">No open milestones</DropdownMenuLabel>}
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
+      {others.map(priority)}
+      {elsewhere.map((g) => (
+        <div key={g.workspace} data-move-workspace={g.workspace}>
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel className="text-mark font-semibold uppercase tracking-wide text-sol-text-dim">{g.name}</DropdownMenuLabel>
+          {g.rows.map(priority)}
+        </div>
       ))}
-      {here.length === 0 && others.length === 0 && <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">No other milestone</DropdownMenuLabel>}
+      {here.length === 0 && others.length === 0 && elsewhere.length === 0 && <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">No other milestone</DropdownMenuLabel>}
     </>
   );
 }

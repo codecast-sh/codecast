@@ -10,7 +10,7 @@ import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { patchTask } from "./lib/taskWrite";
 import { spawnSessionCore } from "./spawn";
-import { linkFromPlan, linkFromStart, linkFromTask } from "./lib/priorityLinks";
+import { inheritLink, linkFromPlan, linkFromStart, linkFromTask } from "./lib/priorityLinks";
 import { TASK, SOURCE, ADA, apply, engineCtx, sameIssue } from "./issueSync.testkit";
 import type { Id } from "./_generated/dataModel";
 
@@ -255,6 +255,23 @@ describe("a known link maps a session at creation, with no pass", () => {
     });
     expect(await t.run((ctx: any) => linkFromStart(ctx, ada, conv, "pri-1", "s2"))).toBe(false);
     expect((await convOf(t, conv)).priority_id).toBeUndefined();
+  });
+
+  test("a worker in a team follows its parent onto a personal priority only when the parent was filed there across", async () => {
+    const { t, ada, p1 } = await world();
+    const ids = await t.run(async (ctx: any) => {
+      const team = (await ctx.db.query("team_memberships").collect()).find((m: any) => String(m.user_id) === String(ada)).team_id;
+      const listed = { user_id: ada, team_id: team, agent_type: "claude_code", started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active" };
+      const across = await ctx.db.insert("conversations", { ...listed, session_id: "s-across", short_id: "jx7acr1", title: "a", priority_id: p1, priority_step_key: "s4", priority_set_by: "person", priority_across: true });
+      // Filed in its own workspace, then shared with the team: it is no longer where it was filed, and no filing across.
+      const drifted = await ctx.db.insert("conversations", { ...listed, session_id: "s-drift", short_id: "jx7drf1", title: "d", priority_id: p1, priority_step_key: "s4", priority_set_by: "person" });
+      const child = (tag: string) => ctx.db.insert("conversations", { ...listed, session_id: `s-${tag}`, short_id: `jx7${tag}`, title: tag });
+      return { across, drifted, a: await child("chA01"), d: await child("chD01") };
+    });
+    expect(await t.run((ctx: any) => inheritLink(ctx, ids.a, ids.across, ada))).toBe(true);
+    expect(await convOf(t, ids.a)).toMatchObject({ priority_step_key: "s4", priority_set_by: "link", priority_across: true });
+    expect(await t.run((ctx: any) => inheritLink(ctx, ids.d, ids.drifted, ada))).toBe(false);
+    expect((await convOf(t, ids.d)).priority_id).toBeUndefined();
   });
 
   test("a `cast spawn --subagent` worker inherits its parent's milestone", async () => {

@@ -22,10 +22,11 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { sessionVisibility } from "./prioritySessionVisibility";
 import { machineSession, passOn, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
 import { parseWorkspaceKey } from "./accessKeys";
-import { workspaceHasFeature } from "./teamFeatureGuard";
+import { userTeams, workspaceHasFeature } from "./teamFeatureGuard";
 import { worstCaseCost } from "./teamBudget";
 import { CLASSIFIER_CAPS, PRIORITY_CLASSIFIER_MODEL, PRIORITY_CLASSIFIER_SYSTEM } from "./priorityClassifier";
 import { notMaterial } from "./priorityFixSessions";
+import { vendorRefusalFromDb } from "./vendorGuard";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -64,6 +65,19 @@ export async function classifierOn(ctx: { db: any }, userId: Id<"users">, worksp
   if (!ws || !(await prioritiesOn(ctx, workspace))) return false;
   const flag = await workspaceHasFeature(ctx, ws.type === "team" ? { team_id: ws.teamId } : { user_id: userId }, "priority_classifier");
   return flag && (await passOn(ctx, userId, workspace));
+}
+
+/**
+ * Every workspace the classifier may file the person's sessions into (classifierOn): their own and each team's, but
+ * none whose content may not go to Anthropic (lib/vendorGuard), since its priorities would be in the prompt. A
+ * session is filed onto the best fit among the priorities of all of them, whichever workspace it runs in, since
+ * people work across their workspaces (lib/prioritySessionVisibility placedAcrossWorkspaces).
+ */
+export async function classifierWorkspaces(ctx: { db: any }, userId: Id<"users">): Promise<string[]> {
+  const all = [`user:${userId}`, ...(await userTeams(ctx, userId)).flatMap((t) => (t ? [`team:${t._id}`] : []))];
+  const out: string[] = [];
+  for (const ws of all) if ((await classifierOn(ctx, userId, ws)) && (await vendorRefusalFromDb(ctx, { workspace: ws }, "anthropic")) === null) out.push(ws);
+  return out;
 }
 
 /** What the pair's classifications of the last day spent, a pending one at its hold. */
@@ -119,6 +133,8 @@ export function asksNow(asks: Array<Pick<Doc<"priority_classifications">, "statu
  */
 export async function askClassifier(ctx: { db: any; scheduler?: any }, conv: Doc<"conversations">, trigger: "message" | "title" | "pin"): Promise<boolean> {
   if (!ctx.scheduler || conv.priority_id || !classifierReads(conv) || !(await prioritiesPossibleFor(ctx, conv))) return false;
+  // Only where the session's own workspace has the classifier on: a team that never turned it on has its sessions read
+  // by no model on its behalf. What it may then file onto is every workspace of the person's it is on in (classifierWorkspaces).
   const workspace = await sessionVisibility(ctx).workspaceOf(conv);
   if (!(await classifierOn(ctx, conv.user_id, workspace)) || (await notMaterial(ctx)(conv))) return false;
   const asks = await ctx.db.query("priority_classifications").withIndex("by_conversation_at", (q: any) => q.eq("conversation_id", conv._id)).take(ASKS_PER_SESSION);
@@ -146,8 +162,8 @@ export async function rerunUnassigned(ctx: { db: any; scheduler: any }, userId: 
     .withIndex("by_user_workspace_at", (q: any) => q.eq("user_id", userId).eq("workspace", workspace).gte("at", Date.now() - RERUN_WINDOW_MS))
     .order("desc")
     .take(RERUN_READ);
-  const vis = sessionVisibility(ctx);
   const room = await roomToday(ctx, userId, workspace);
+  const vis = sessionVisibility(ctx);
   const seen = new Set<string>();
   let asked = 0;
   for (const r of rows) {

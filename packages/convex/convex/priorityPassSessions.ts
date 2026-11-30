@@ -107,7 +107,8 @@ export async function moveMergedPage(ctx: { db: any }, from: Id<"priorities">, t
     }
     const not = (conv.priority_not ?? []).some((id) => String(id) === String(into));
     const to = key ? keys[key] : undefined;
-    await move(conv, not ? undefined : into, to && live.has(to) ? to : undefined, conv.priority_set_by);
+    // A merge keeps the priority's workspace, so a filing from another workspace stays one.
+    await move(conv, not ? undefined : into, to && live.has(to) ? to : undefined, conv.priority_set_by, !!conv.priority_across);
   }
   if (intoRow && mark !== null) await ctx.db.patch(into, { steps, step_key_max: mark, updated_at: Date.now() });
   if (intoRow) await recount();
@@ -204,14 +205,16 @@ export async function clearDeadStepKeysNow(ctx: { db: any; scheduler: any }, pri
  * in any workspace (a session made private leaves a team priority from the
  * personal pass), and whoever owns it (a teammate's session leaves its
  * owner's priority). A move is the pass's unless `set_by`
- * says who else made it (a merge carries the session's own).
+ * says who else made it (a merge carries the session's own), and in the
+ * session's own workspace unless `across` says it files it onto another's
+ * (prioritySessionVisibility placedAcrossWorkspaces).
  */
 export function sessionMover(ctx: { db: any }) {
   const moved = new Map<Id<"priorities">, number>();
-  const move = async (conv: Doc<"conversations">, to: Id<"priorities"> | undefined, step_key: string | undefined, set_by?: Doc<"conversations">["priority_set_by"]) => {
+  const move = async (conv: Doc<"conversations">, to: Id<"priorities"> | undefined, step_key: string | undefined, set_by?: Doc<"conversations">["priority_set_by"], across = false) => {
     if (conv.priority_id) moved.set(conv.priority_id, (moved.get(conv.priority_id) ?? 0) - 1);
     if (to) moved.set(to, (moved.get(to) ?? 0) + 1);
-    await ctx.db.patch(conv._id, { priority_id: to, priority_step_key: step_key, priority_set_by: to ? set_by : undefined });
+    await ctx.db.patch(conv._id, { priority_id: to, priority_step_key: step_key, priority_set_by: to ? set_by : undefined, priority_across: (to && across) || undefined });
     // A done pin that named this milestone before the session was on it counts now.
     if (to && step_key && (to !== conv.priority_id || step_key !== conv.priority_step_key)) await replayDonePin(ctx, conv, to, step_key);
   };

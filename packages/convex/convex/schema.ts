@@ -1073,6 +1073,9 @@ export default defineSchema({
     priority_id: v.optional(v.id("priorities")),
     priority_step_key: v.optional(v.string()),
     priority_set_by: v.optional(v.union(v.literal("pass"), v.literal("person"), v.literal("link"), v.literal("classifier"))),
+    // Filed onto a priority in another workspace than the session's own (lib/prioritySessionVisibility
+    // placedAcrossWorkspaces): written with the link, true or absent. The pass of neither workspace reads or moves it.
+    priority_across: v.optional(v.boolean()),
     priority_not: v.optional(v.array(v.id("priorities"))),
     // The page an agent offered as a pane (`cast browser pane <url>`). One
     // latest offer, never a list: an agent that started three dev servers is

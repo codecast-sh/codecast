@@ -420,6 +420,28 @@ describe("session overrides survive the next pass", () => {
     await expect(me.mutation(pri.moveSession, { session: "jx7ben", short_id: "pri-1" })).rejects.toThrow("no session jx7ben of yours");
   });
 
+  test("the person moves a session from another of their workspaces onto a priority: it is marked across, and the next pass keeps it there", async () => {
+    const w = await seeded();
+    const me = as(w, w.ana);
+    // jx7mine is a private, personal session; pri-1 is the team's.
+    await me.mutation(pri.moveSession, { session: "jx7mine", short_id: "pri-1", step_key: "s2" });
+    expect(await w.conversation(w.personalConv)).toMatchObject({ priority_step_key: "s2", priority_set_by: "person", priority_across: true });
+    await w.send(w.ana, w.teamConv, late(), "more grader work");
+    await run(w);
+    const p1 = await byShort(w, "pri-1");
+    expect(await w.conversation(w.personalConv)).toMatchObject({ priority_id: p1._id, priority_step_key: "s2", priority_across: true });
+    // Moved back to a priority in its own workspace, it is no longer across.
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.insert("priorities", {
+        user_id: w.ana, workspace: `user:${w.ana}`, short_id: "pri-90", title: "Laptop", summary: "", status: "active", ai_rank: 1,
+        steps: [{ key: "s1", title: "Find the leak", tier: "critical", tier_set_by: "pass", refs: [], done: false }],
+        first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1, session_count: 0,
+      } as any);
+    });
+    await me.mutation(pri.moveSession, { session: "jx7mine", short_id: "pri-90", step_key: "s1" });
+    expect((await w.conversation(w.personalConv))?.priority_across).toBeUndefined();
+  });
+
   test("applyPlan refuses every change to what the person set, whatever the plan says", async () => {
     const w = await seeded();
     const me = as(w, w.ana);

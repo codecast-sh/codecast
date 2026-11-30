@@ -43,7 +43,7 @@ import { activeGroup } from "./priorityGroup";
 import { sessionVisibility } from "./prioritySessionVisibility";
 import { askRecheck } from "./priorityRecheck";
 import { moveSessionCount } from "./prioritySessionCount";
-import { isWorker, passActivity, pinsAskForPass, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
+import { isWorker, passActivity, passOn, pinsAskForPass, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
 import { classifierReads } from "./priorityClassifierHook";
 import { readerFor } from "./priorityAccess";
 
@@ -397,12 +397,16 @@ const strengthOf = (by: Conv["priority_set_by"]) => STRENGTH[by ?? "pass"];
  * owner can read (linkFromStart judges that). Refused (false) for a session
  * the person placed, someone else's priority (without `teammate`), a merged one, one the
  * person said the session is not part of, a milestone they dropped, or
- * another workspace; a no-op when the session is already there, linked the
+ * another workspace, unless the classifier files the owner's own session
+ * there, or a link follows a parent filed there across (`follows`, inheritLink),
+ * marked `priority_across` (prioritySessionVisibility placedAcrossWorkspaces).
+ * A Start never crosses: it keeps the folder's privacy (decision qd7bn3m). A
+ * no-op when the session is already there, linked the
  * same way. It reads the
  * priority itself: callers find it in the per-mutation cache (ownPriorities),
  * whose rows may be stale on anything but ids, refs and keys.
  */
-export async function linkSession(ctx: Ctx, conv: Conv, priorityId: Id<"priorities">, step: string | undefined, by: LinkedBy = "link", teammate = false): Promise<boolean> {
+export async function linkSession(ctx: Ctx, conv: Conv, priorityId: Id<"priorities">, step: string | undefined, by: LinkedBy = "link", { teammate = false, follows = false }: { teammate?: boolean; follows?: boolean } = {}): Promise<boolean> {
   if (strengthOf(conv.priority_set_by) > STRENGTH[by] || (by === "classifier" && conv.priority_id)) return false;
   if ((conv.priority_not ?? []).some((id) => String(id) === String(priorityId))) return false;
   const priority: Priority | null = await ctx.db.get(priorityId);
@@ -412,8 +416,11 @@ export async function linkSession(ctx: Ctx, conv: Conv, priorityId: Id<"prioriti
   const stepKey = target ? step : undefined;
   const set_by = by === "pass" ? undefined : by;
   if (String(conv.priority_id ?? "") === String(priority._id) && conv.priority_step_key === stepKey && (conv.priority_set_by ?? "pass") === by) return false;
-  if ((await sessionVisibility(ctx).workspaceOf(conv)) !== priority.workspace) return false;
-  await ctx.db.patch(conv._id, { priority_id: priority._id, priority_step_key: stepKey, priority_set_by: set_by });
+  // Across workspaces (placedAcrossWorkspaces) only the owner's own session, filed by the classifier or following a parent
+  // filed across, onto a priority in a workspace they still work in.
+  const across = (await sessionVisibility(ctx).workspaceOf(conv)) !== priority.workspace;
+  if (across && ((by !== "classifier" && !(by === "link" && follows)) || String(priority.user_id) !== String(conv.user_id) || !(await passOn(ctx, conv.user_id, priority.workspace)))) return false;
+  await ctx.db.patch(conv._id, { priority_id: priority._id, priority_step_key: stepKey, priority_set_by: set_by, priority_across: across || undefined });
   await moveSessionCount(ctx, conv.priority_id, priority._id);
   await replayDonePin(ctx, conv, priority._id, stepKey);
   return true;
@@ -433,7 +440,7 @@ export async function linkFromStart(ctx: Ctx, starter: Id<"users">, convId: Id<"
   if (String(p.user_id) === String(starter)) return linkSession(ctx, conv, p._id, stepKey);
   const r = await readerFor(ctx, starter);
   if (!(await r.canRead(p)) || (stepKey && !(await r.stepsFor(p)).some((s) => s.key === stepKey))) return false;
-  return linkSession(ctx, conv, p._id, stepKey, "link", true);
+  return linkSession(ctx, conv, p._id, stepKey, "link", { teammate: true });
 }
 
 /** What the plan attribution rules read of a plan (priorityDerive PlanFacts). */
@@ -528,5 +535,5 @@ export async function inheritLink(ctx: Ctx, childId: Id<"conversations">, parent
   // A workflow's own session (a station, or the run under a run log) follows at the pass's strength: it never anchors a milestone.
   const workflow = !!child.workflow_run_id || !!child.is_workflow_sub || !!child.is_workflow_primary || isRunLog(parent) || !!parent.is_workflow_sub;
   const by: LinkedBy = workflow ? "pass" : parent.priority_set_by === "person" || parent.priority_set_by === "link" ? "link" : parent.priority_set_by === "classifier" ? "classifier" : "pass";
-  return linkSession(ctx, child, parent.priority_id, parent.priority_step_key, by);
+  return linkSession(ctx, child, parent.priority_id, parent.priority_step_key, by, { follows: !!parent.priority_across });
 }
