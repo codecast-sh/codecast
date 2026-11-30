@@ -78,7 +78,6 @@ const ALLOWED = new Set<string>([
   "components/vault/useVaultLinkCtx.tsx",
   // Pinned 2026-10-15: offenders that landed Oct 1 to 15 while test-web was red,
   // so this ratchet could not stop them. Same rule as above: fix one, drop it here.
-  "app/(marketing)/blog/field-manual/markdown.tsx",
   "app/(marketing)/blog/field-manual/parts.tsx",
   "app/(marketing)/blog/figureKit.tsx",
   "app/(marketing)/features/agents/parts.tsx",

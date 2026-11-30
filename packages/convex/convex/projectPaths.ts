@@ -2,7 +2,7 @@
 // shown by the recent-projects picker. Pure (shared contracts only) so it can be unit
 // tested with `bun test` (see projectPaths.test.ts).
 
-import { isHomeDirectoryPath, worktreeOfPath } from "@codecast/shared/contracts";
+import { checkoutRootOfPath, deepestRootHolding, isHomeDirectoryPath } from "@codecast/shared/contracts";
 
 /** Temp dirs and bare home directories or shallower: never a real project. */
 function isPhantomProjectPath(p: string): boolean {
@@ -22,13 +22,12 @@ function isPhantomProjectPath(p: string): boolean {
  *
  * Rejects temp dirs and bare home directories or shallower (/Users/m1,
  * /home/ubuntu, /root, /): those come from a session whose cwd fell back to
- * $HOME and are phantoms. Strips worktree suffixes (.conductor/<x>,
- * .codecast/worktrees/<x>).
+ * $HOME and are phantoms. Folds worktrees into their repository
+ * (checkoutRootOfPath: .codecast/worktrees/<x>, .conductor/<x>,
+ * .git/worktrees/<x>, .git/cast-line/<x>).
  */
 export function normalizeProjectPath(raw: string): string | null {
-  let p = raw.replace(/\/+$/, '');
-  p = p.replace(/\/\.conductor\/[^/]+$/, '');
-  p = p.replace(/\/\.codecast\/worktrees\/[^/]+$/, '');
+  const p = checkoutRootOfPath(raw);
   return isPhantomProjectPath(p) ? null : p;
 }
 
@@ -36,12 +35,16 @@ export function normalizeProjectPath(raw: string): string | null {
  * The project folder a session belongs to, for the recent-projects picker and
  * the sidebar's workspaces.
  *
- * A git_root already names the checkout, so it is taken as it stands. A bare cwd
- * (a subagent, a session from an older daemon) may sit anywhere inside a repo:
- * it belongs to the deepest checkout among `knownRoots` that contains it, else
- * to the cwd itself. Guessing the repo from the folder layout (one level below
- * a folder named code or src) files ~/code/work/GitHub/<repo> under ~/code/work,
- * which is not a checkout, and a new session started from that chip lands there.
+ * A git_root already names the checkout, so it is taken as it stands (a
+ * worktree folded into its repository). A bare cwd (a subagent, a session from
+ * an older daemon, a plain subfolder that is no checkout at all) belongs to the
+ * deepest of `knownRoots` that contains it, else to the cwd itself. Callers
+ * pass the checkouts other sessions named and the machines' own project
+ * folders (devices.local_project_roots), so ~/src/video-runs/gen-04 counts
+ * toward ~/src/video-runs instead of being a project of its own. Guessing the
+ * repo from the folder layout (one level below a folder named code or src)
+ * files ~/code/work/GitHub/<repo> under ~/code/work, which is not a checkout,
+ * and a new session started from that chip lands there.
  */
 export function conversationProjectRoot(
   conv: { git_root?: string | null; project_path?: string | null },
@@ -50,13 +53,10 @@ export function conversationProjectRoot(
   if (!conv.git_root) {
     const cwd = conv.project_path ? normalizeProjectPath(conv.project_path) : null;
     if (!cwd) return null;
-    let best: string | null = null;
-    for (const root of knownRoots) {
-      if ((cwd === root || cwd.startsWith(root + '/')) && root.length > (best?.length ?? 0)) best = root;
-    }
-    return best ?? cwd;
+    const root = deepestRootHolding(cwd, knownRoots);
+    return root && !isPhantomProjectPath(root) ? root : cwd;
   }
-  const root = (worktreeOfPath(conv.git_root)?.root || conv.git_root).replace(/\/+$/, '');
+  const root = checkoutRootOfPath(conv.git_root);
   return isPhantomProjectPath(root) ? null : root;
 }
 
@@ -78,39 +78,67 @@ export type ProjectTally = {
   repository?: string;
 };
 
+export type FoldedProject = ProjectTally & {
+  /**
+   * The repository's checkout on each machine layout that has one (one path
+   * per home directory), most used first; `path` is the first. The picker
+   * lists the repository once and opens the checkout the chosen machine holds.
+   */
+  checkouts?: string[];
+};
+
+const homeOf = (path: string): string => path.match(/^\/(?:Users|home)\/[^/]+/)?.[0] ?? (path.startsWith("/root/") ? "/root" : "");
+
 /**
- * One entry per repository per home directory, carrying the sessions of all its
- * checkouts: a repo worked on through a thousand worktrees is one project, and
- * as separate rows it would push every other project off a capped list.
+ * One entry per repository, carrying the sessions of all its checkouts on
+ * every machine: a repo worked on through a thousand worktrees and on three
+ * machines is one project, and as separate rows it would push every other
+ * project off a capped list.
  *
- * The home directory stays in the key so the same repo on differently laid out
- * machines keeps a path for each; the unscoped list is narrowed per machine and
- * deduped by the client afterwards. The entry opens the checkout named after the
- * repo, the main one by convention, and failing that the most used. Worktrees
- * kept under a dot folder (~/.codex/worktrees/<id>/<repo>) borrow the repo's name
- * without being its main checkout, so they don't count as named after it.
+ * Within each home directory (one machine layout) the entry opens the checkout
+ * named after the repo, the main one by convention, and failing that the most
+ * used. Worktrees kept under a dot folder (~/.codex/worktrees/<id>/<repo>)
+ * borrow the repo's name without being its main checkout, so they don't count
+ * as named after it. Those per-home checkouts are listed in `checkouts`, the
+ * most used home first, so the picker can open the one its machine holds.
+ * A folder with no repository stays one entry per path.
  */
-export function foldCheckoutsByRepository(tallies: ProjectTally[]): ProjectTally[] {
+export function foldCheckoutsByRepository(tallies: ProjectTally[]): FoldedProject[] {
   const groups = new Map<string, ProjectTally[]>();
   for (const tally of tallies) {
-    const key = tally.repository
-      ? `repo:${tally.repository}:${tally.path.match(/^\/(?:Users|home)\/[^/]+/)?.[0] ?? ""}`
-      : `path:${tally.path}`;
+    const key = tally.repository ? `repo:${tally.repository}` : `path:${tally.path}`;
     const group = groups.get(key);
     if (group) group.push(tally);
     else groups.set(key, [tally]);
   }
   return Array.from(groups.values(), (group) => {
-    const repoName = group[0].repository?.split("/").pop()?.toLowerCase();
+    if (!group[0].repository) return group[0];
+    const repoName = group[0].repository.split("/").pop()?.toLowerCase();
     const named = (p: ProjectTally) =>
       p.path.split("/").pop()?.toLowerCase() === repoName && !/\/\.[^/]+\//.test(p.path) ? 1 : 0;
-    const [chosen] = [...group].sort(
-      (a, b) => named(b) - named(a) || b.count - a.count || b.lastActive - a.lastActive,
-    );
+    const byHome = new Map<string, ProjectTally[]>();
+    for (const p of group) {
+      const home = homeOf(p.path);
+      const list = byHome.get(home);
+      if (list) list.push(p);
+      else byHome.set(home, [p]);
+    }
+    const perHome = Array.from(byHome.values(), (list) => {
+      const [chosen] = [...list].sort(
+        (a, b) => named(b) - named(a) || b.count - a.count || b.lastActive - a.lastActive,
+      );
+      return {
+        path: chosen.path,
+        count: list.reduce((sum, p) => sum + p.count, 0),
+        lastActive: Math.max(...list.map((p) => p.lastActive)),
+      };
+    }).sort((a, b) => b.count - a.count || b.lastActive - a.lastActive);
     return {
-      ...chosen,
-      count: group.reduce((sum, p) => sum + p.count, 0),
-      lastActive: Math.max(...group.map((p) => p.lastActive)),
+      path: perHome[0].path,
+      repository: group[0].repository,
+      count: perHome.reduce((sum, p) => sum + p.count, 0),
+      lastActive: Math.max(...perHome.map((p) => p.lastActive)),
+      ...(perHome.length > 1 ? { checkouts: perHome.map((p) => p.path) } : {}),
     };
   });
 }

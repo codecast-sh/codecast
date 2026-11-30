@@ -1308,11 +1308,13 @@ export const openDm = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await requireCaller(ctx, args.api_token);
-    const { teamId } = await requireTeamForWrite(ctx, userId, args.team_id);
     const readsAsPerson = args.origin === "agent" && !!args.read && !(await sessionChatScope(ctx, userId, args));
-    const { speaker, session } = args.origin === "agent" && !readsAsPerson
+    const { speaker, session, roleTeam } = args.origin === "agent" && !readsAsPerson
       ? await sessionSpeaker(ctx, userId, args.origin_session_id)
-      : { speaker: userId, session: null };
+      : { speaker: userId, session: null, roleTeam: undefined };
+    // A role speaks in its own team, whichever team the person is looking at
+    // (the same rule as `cast anchor say`); otherwise the caller's team.
+    const { teamId } = await requireTeamForWrite(ctx, userId, roleTeam ?? args.team_id);
     const { room, others, sessionRoom } = await openPeopleRoom(ctx, {
       teamId, speaker, session, ids: args.member_ids ?? [], handles: args.handles ?? [], limitedUser: userId, clientId: args.client_id,
     });
@@ -1328,20 +1330,23 @@ export const openDm = mutation({
   },
 });
 
-/** Who a session's chat lines speak as when it opens a DM: its role's bot,
- *  or (no role) the caller, with the session itself as the room's party. Same
+/** Who a session's chat lines speak as when it opens a DM: its role's bot
+ *  (with the role's team, where its room lives), or (no role) the caller,
+ *  with the session itself as the room's party. Same
  *  rule as postChatMessage, including the ownership check on the
  *  caller-supplied session id. */
 async function sessionSpeaker(
   ctx: MutationCtx,
   callerId: Id<"users">,
   sessionRef: string | undefined,
-): Promise<{ speaker: Id<"users">; session: Doc<"conversations"> | null }> {
+): Promise<{ speaker: Id<"users">; session: Doc<"conversations"> | null; roleTeam?: Id<"teams"> }> {
   if (!sessionRef) return { speaker: callerId, session: null };
   const conv = await findConversationByAnyRefWhere(ctx, sessionRef, (c) => isConversationOwner(ctx, callerId, c));
   if (!conv) return { speaker: callerId, session: null };
   const voice = await sessionVoice(ctx, callerId, conv, "new-dm");
-  return voice ? { speaker: voice.user_id, session: null } : { speaker: callerId, session: conv };
+  return voice
+    ? { speaker: voice.user_id, session: null, roleTeam: voice.anchor.team_id ?? undefined }
+    : { speaker: callerId, session: conv };
 }
 
 /** The role bot a session's lines speak as, or null to speak as the caller.
