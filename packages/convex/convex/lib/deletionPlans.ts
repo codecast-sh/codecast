@@ -361,6 +361,8 @@ export const LEFT_OUT: Record<string, string> = {
   user_activity_daily: "per-person counts, no content",
   project_task_counts: "counts, no content",
   ci_workflows: "which workflow files of a repository are CI, read from GitHub: paths, no content",
+  ci_leases: "which pool host runs CI for a repository's sha: repository, sha, host and status, no content; indexed by repository first",
+  ci_pools: "a repository's CI pool: its branch, lanes and last host, no content; indexed by repository first",
   priority_pass_runs: "a run's counts and error line, no content; indexed by person first",
   priority_pass_schedules: "when a person's next pass runs, no content; indexed by person first",
   // Per-person pointers, indexed by person first: no index reaches them from the conversation.

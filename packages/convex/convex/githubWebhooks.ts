@@ -23,6 +23,7 @@ import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { routingTeamForInstallation } from "./githubApp";
 import { internalMutation, internalAction, internalQuery } from "./functions";
 import { internal, api } from "./_generated/api";
+import { enqueueFromWebhook } from "./ciLeases";
 import { Doc, Id } from "./_generated/dataModel";
 import { recordPRMergedActivity, resolveActorUserIdForTeam } from "./pull_requests";
 import { recordExternalEvent } from "./externalEvents";
@@ -375,13 +376,20 @@ export const storeWebhookEvent = internalMutation({
     // installation that sent the delivery, so these are scoped like the derived
     // events; a repository we have no installation for resolves to nothing and
     // matches as it always did.
+    const teamId = repository ? ((await resolveTeamForRepository(ctx, repository)) ?? undefined) : undefined;
     await scheduleTriggerMatch(ctx, {
       event_type: args.event_type,
       action: args.action,
       repository,
       pr_number: prNumber,
-      team_id: repository ? ((await resolveTeamForRepository(ctx, repository)) ?? undefined) : undefined,
+      team_id: teamId,
     });
+
+    // Our own CI pool's queue (ciLeases.ts): a push to the pool's branch, or a pull request head, waits for a host
+    // here even while every pool host is asleep. One index read for a repository without a pool.
+    if (args.event_type === "push" || args.event_type === "pull_request") {
+      await enqueueFromWebhook(ctx, args.event_type, args.action, payload, teamId ?? null);
+    }
 
     return { success: true, duplicate: false };
   },

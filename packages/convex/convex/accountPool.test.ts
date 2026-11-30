@@ -338,6 +338,21 @@ describe("the personal pool: every account on every one of the owner's machines"
     expect(db._tables.account_shares).toHaveLength(1);
   });
 
+  test("a machine reserved for CI gets nothing sealed to it, and is told to drop the copies it holds", async () => {
+    const db = fixture();
+    await beat(db);
+    const shareId = db._tables.account_shares[0]._id;
+    await store(db, shareId, ["ashot-host", "line-host"]);
+    expect((await poolFor(db, ASHOT, "ashot-host")).copies).toHaveLength(1);
+    db._tables.devices.find((d: any) => d.device_id === "ashot-host").reserved_for = "ci: codecast-sh/codecast pool";
+    expect(await targetsOf(db)).toEqual(["line-host"]);
+    expect((await poolFor(db, ASHOT, "ashot-host")).copies).toEqual([]);
+    // Any other reservation keeps the account: only "ci:" opts a machine out.
+    db._tables.devices.find((d: any) => d.device_id === "ashot-host").reserved_for = "evals";
+    expect(await targetsOf(db)).toEqual(["ashot-host", "line-host"]);
+    expect((await poolFor(db, ASHOT, "ashot-host")).copies).toHaveLength(1);
+  });
+
   test("a host's pool copies never become rows of their own", async () => {
     const db = fixture();
     db._tables.devices.find((d: any) => d.device_id === "ashot-host").cc_accounts = {
