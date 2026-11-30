@@ -4154,7 +4154,7 @@ export function refreshLocalProjectRoots(): Promise<void> {
   const chosen = (activeConfig?.sync_mode === "selected" ? activeConfig.sync_projects ?? [] : []).map(f => folderOnThisMachine(f, home)).filter(f => f !== home);
   const launched = [...startedSessionTmux.values()].map(s => s.projectPath).filter((p): p is string => !!p).concat(chosen);
   const promise = (async () => {
-    const started = [...new Set([...launched, ...await recentSessionFolders(home, (f) => !!activeConfig && !transcriptScopeRefusal(f, activeConfig))])].slice(0, MAX_PROJECT_ROOTS);
+    const started = [...new Set([...launched, ...(activeConfig ? await recentSessionFolders(home, (f) => !!activeConfig && !transcriptScopeRefusal(f, activeConfig)) : [])])].slice(0, MAX_PROJECT_ROOTS);
     let roots: string[];
     if (daemonWorkersEnabled()) {
       try {

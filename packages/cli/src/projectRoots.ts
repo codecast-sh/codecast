@@ -7,7 +7,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { worktreeOfPath } from "@codecast/shared/contracts";
-import { claudeProjectsDirs } from "./claudeConfigDirs.js";
+import { claudeProjectsDirsAsync } from "./claudeConfigDirs.js";
 import { readTranscriptCwdAsync } from "./workers/transcriptObservation.js";
 
 /** Conventional parents of a project directory. Both cases of "projects" are
@@ -123,7 +123,7 @@ const sessionFolderCache = new Map<string, { mtimeMs: number; folder: string | n
  */
 export async function recentSessionFolders(home: string, inScope: (folder: string) => boolean, now = Date.now()): Promise<string[]> {
   const found = new Set<string>();
-  for (const projectsDir of claudeProjectsDirs(home)) {
+  for (const projectsDir of await claudeProjectsDirsAsync(home)) {
     let slugs: fs.Dirent[];
     try { slugs = await fs.promises.readdir(projectsDir, { withFileTypes: true }); } catch { continue; }
     for (const slug of slugs) {

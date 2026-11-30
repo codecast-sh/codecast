@@ -73,6 +73,30 @@ export function claudeProjectsDirs(home: string = homeDir()): string[] {
   return claudeConfigDirs(home).map((d) => path.join(d, "projects"));
 }
 
+/** claudeProjectsDirs through fs.promises, sharing its cache, for callers that
+ *  must not block the event loop (the daemon's project-roots refresh). */
+export async function claudeProjectsDirsAsync(home: string = homeDir()): Promise<string[]> {
+  const env = process.env.CLAUDE_CONFIG_DIR || "";
+  const key = `${home}\0${env}`;
+  let dirs = cache && cache.key === key && Date.now() - cache.at < CACHE_MS ? cache.dirs : null;
+  if (!dirs) {
+    const def = defaultClaudeConfigDir(home);
+    const found = new Set<string>();
+    let entries: fs.Dirent[] = [];
+    try { entries = await fs.promises.readdir(home, { withFileTypes: true }); } catch {}
+    for (const e of entries) {
+      if (!e.name.startsWith(".") || e.name === ".claude" || (!e.isDirectory() && !e.isSymbolicLink())) continue;
+      const dir = path.join(home, e.name);
+      try { if ((await fs.promises.stat(path.join(dir, ".claude.json"))).isFile()) found.add(dir); } catch {}
+    }
+    if (env) found.add(path.resolve(env.replace(/^~(?=$|\/)/, home)));
+    found.delete(def);
+    dirs = [def, ...[...found].sort()];
+    cache = { key, at: Date.now(), dirs };
+  }
+  return dirs.map((d) => path.join(d, "projects"));
+}
+
 /** Tests only: forget the cached answer. */
 export function resetClaudeConfigDirsCache(): void {
   cache = null;

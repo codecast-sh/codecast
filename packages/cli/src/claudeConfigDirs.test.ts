@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { claudeConfigDirs, claudeProjectsDirs, discoverClaudeConfigDirs, resetClaudeConfigDirsCache } from "./claudeConfigDirs.js";
+import { claudeConfigDirs, claudeProjectsDirs, claudeProjectsDirsAsync, discoverClaudeConfigDirs, resetClaudeConfigDirsCache } from "./claudeConfigDirs.js";
 import { SessionWatcher, type SessionEvent } from "./sessionWatcher.js";
 
 // A person who runs one Claude subscription per CLAUDE_CONFIG_DIR (a shell alias
@@ -96,5 +96,16 @@ describe("the recent-file scan job", () => {
     expect(validScanJob(job)).toBe(true);
     expect(validScanJob({ ...job, claudeRoots: [""] })).toBe(false);
     expect(validScanJob({ ...job, claudeRoots: "x" })).toBe(false);
+  });
+});
+
+describe("claudeProjectsDirsAsync", () => {
+  test("finds what the sync search finds, without a synchronous read", async () => {
+    configDir(".claude-account-2");
+    process.env.CLAUDE_CONFIG_DIR = path.join(home, ".claude-env");
+    resetClaudeConfigDirsCache();
+    const found = await claudeProjectsDirsAsync(home);
+    resetClaudeConfigDirsCache();
+    expect(found).toEqual(claudeProjectsDirs(home));
   });
 });
