@@ -46,12 +46,18 @@ export function useHandoffParty(decisionId: string): { people: AssigneeOption[];
     if (!foreign) {
       const { people, roles } = rolesAndPeopleOptions(roster, orgRoles);
       const owner = holderKey?.startsWith("user:") ? holderKey.slice(5) : String(meId ?? "");
+      // The owner's one manager is a role with a standing session to hear it,
+      // not already holding it: escalateCore (and the escalateDecision paint) pass it there first.
+      const managers = orgTree?.people.find((p) => String(p.user_id) === owner)?.managers ?? [];
+      const sole = managers.length === 1 && managers[0].kind === "role" ? managers[0].role_id : null;
+      const role = sole && holderKey !== `role:${sole}` ? orgTree?.roles.find((r) => r._id === sole && r.status === "active" && !!r.standing) : undefined;
+      if (role) return { people, roles, escalateTo: [`${role.name} @${role.handle}`] };
       const ids = rosterEscalationTargets(owner, orgTree, members, meId);
       return { people, roles, escalateTo: ids.map((id) => people.find((p) => p.key === id)?.label ?? "a teammate") };
     }
     const teamRoles = Object.values(viewerRoles ?? {}).filter((r: any) => String(r.team_id ?? "") === team);
     const { people, roles } = rolesAndPeopleOptions(party?.people ?? [], teamRoles as any);
-    // The owner's one manager is a role: escalateCore passes it there first.
+    // The server answered with the same rule (handoffPartyCore).
     if (party?.escalate_role) return { people, roles, escalateTo: [`${party.escalate_role.name} @${party.escalate_role.handle}`] };
     return { people, roles, escalateTo: (party?.escalate_to ?? []).map((id: string) => people.find((p) => p.key === id)?.label ?? "a teammate") };
   }, [foreign, roster, orgRoles, holderKey, meId, orgTree, members, viewerRoles, team, party]);

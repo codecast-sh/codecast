@@ -194,13 +194,20 @@ describe("handoff party", () => {
     expect(party?.escalate_to).toEqual([MGR]);
   });
 
-  test("an owner whose one manager is a role escalates to that role, as escalateCore does", async () => {
+  test("an owner whose one manager is a role escalates to that role only while a session can hear it, as escalateCore does", async () => {
     const { ctx, tables } = seed();
-    tables.org_roles.push({ _id: "org_roles_ops", team_id: TEAM, name: "Ops lead", handle: "ops", status: "active" });
+    tables.teams[0].features = { org: true };
+    tables.anchors = [{ _id: "anchors_ops", conversation_id: "conversations_ops", status: "active" }];
+    tables.org_roles.push({ _id: "org_roles_ops", team_id: TEAM, name: "Ops lead", handle: "ops", status: "active", anchor_id: "anchors_ops" });
     tables.team_memberships.find((m) => m.user_id === HOST).managers = [{ kind: "role", role_id: "org_roles_ops" }];
     await ask(ctx);
-    const party = await handoffPartyCore(ctx, HOST, String(tables.session_decisions[0]._id));
-    expect(party?.escalate_role).toEqual({ _id: "org_roles_ops", name: "Ops lead", handle: "ops" });
+    const id = String(tables.session_decisions[0]._id);
+    expect((await handoffPartyCore(ctx, HOST, id))?.escalate_role).toEqual({ _id: "org_roles_ops", name: "Ops lead", handle: "ops" });
+    // Its standing session decommissioned: escalateCore falls through to the people above, and so does the panel.
+    tables.anchors[0].status = "decommissioned";
+    const party = await handoffPartyCore(ctx, HOST, id);
+    expect(party?.escalate_role).toBeNull();
+    expect(party?.escalate_to.length).toBeGreaterThan(0);
   });
 
   test("a pass is judged against the card's team, the one the picker lists", async () => {

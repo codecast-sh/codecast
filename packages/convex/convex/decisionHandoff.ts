@@ -42,6 +42,7 @@ import { isPriorityCard, PRIORITY_CARD_HANDOFF_REFUSED } from "./lib/priorityCar
 import { managersMap, type OrgParty } from "./orgPeople";
 import { peopleAboveRole } from "@codecast/shared/contracts/orgLead";
 import { tellRole } from "./pendingMessages";
+import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { HOSTED_ANSWER_REFUSED, refreshHolder, rerouteRow, syncDecisionInbox, tellHearingRole } from "./sessionDecisions";
 
 type Ctx = { db: any; scheduler?: any };
@@ -250,7 +251,8 @@ export type HandoffParty = { _id: string; team_id: string | null; people: Handof
 
 // The card's team (session_decisions.team_id, as openForHandoff reads it), its
 // people and whom Escalate would reach now: the owner's one manager when that
-// is a role (escalateCore passes it there first), else the people above them.
+// is a role with a session to hear it (escalateCore passes it there first),
+// else the people above them.
 // Read off the row and the team, never the asking conversation: that moves at
 // streaming rate and would re-run this for every open picker. The roster is
 // the caller's own team's, so membership is the gate.
@@ -272,8 +274,20 @@ export async function handoffPartyCore(ctx: Ctx, userId: Id<"users">, decisionId
   const managers = await escalationManagers(ctx, teamId, owner);
   const sole = managers.length === 1 && managers[0].kind === "role" ? managers[0] : null;
   const role: any = sole && !(row.holder?.kind === "role" && String(row.holder.id) === String(sole.role_id)) ? await ctx.db.get(sole.role_id) : null;
-  const escalate_role = role && role.status !== "retired" ? { _id: String(role._id), name: role.name, handle: role.handle } : null;
+  const escalate_role = role && (await roleHasStanding(ctx, role)) ? { _id: String(role._id), name: role.name, handle: role.handle } : null;
   return { _id: String(row._id), team_id: String(teamId), people, escalate_to, escalate_role };
+}
+
+// Whether escalateCore's pass to this role would find a session to hear it:
+// reachableRole's reads short of loading the standing conversation (which
+// moves at streaming rate). The same fact the web reads as an org tree role's
+// `standing`. A runner machine gone away still falls through to the people
+// above on the server; the card then shows where it really went.
+async function roleHasStanding(ctx: Ctx, role: any): Promise<boolean> {
+  if (role.status === "retired" || !role.anchor_id) return false;
+  if (!(await workspaceHasFeature(ctx as any, { team_id: role.team_id, user_id: role.scope_user_id }, "org"))) return false;
+  const anchor: any = await ctx.db.get(role.anchor_id);
+  return !!anchor?.conversation_id && anchor.status !== "decommissioned";
 }
 
 export const handoffParty = query({
