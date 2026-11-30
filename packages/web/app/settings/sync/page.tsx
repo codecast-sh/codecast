@@ -3,10 +3,10 @@ import { useInboxStore } from "../../../store/inboxStore";
 import { withoutUndo } from "../../../store/undoStack";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useConvex, useMutation } from "convex/react";
-import { fetchLocalSessions, fetchPathsExist, type LocalFolder } from "../../../lib/fsBrowse";
+import { fetchLocalSessions, fetchPathsExist, useDirListing, useDirSearch, type LocalFolder } from "../../../lib/fsBrowse";
+import { splitDirQuery, type DiskDir } from "../../../lib/utils";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { Input } from "../../../components/ui/input";
 import { Button } from "../../../components/ui/button";
 import { Switch } from "../../../components/ui/switch";
 import { Fragment, useMemo, useRef, useState } from "react";
@@ -109,6 +109,11 @@ const CLOUD_SYNC_COPY: Record<CloudSessionSource, { on: string; off: string }> =
   },
 };
 
+const DISK_ROWS_SHOWN = 5;
+
+const worktreeLine = (names: string[]) =>
+  `${names.length} worktree${names.length === 1 ? "" : "s"} · ${names.slice(0, 3).join(", ")}${names.length > 3 ? `, +${names.length - 3}` : ""}`;
+
 export default function SyncPage() {
   const { user } = useCurrentUser();
   const syncSettings: SyncSettings | null = user ? { sync_mode: user.sync_mode ?? "all", sync_projects: user.sync_projects ?? [], sync_excluded: user.sync_excluded ?? [] } : null;
@@ -140,9 +145,9 @@ export default function SyncPage() {
   // that moved leaves its old path behind with sessions that stop on the move.
   const [gonePaths, setGonePaths] = useState<Set<string>>(() => new Set());
 
-  const [editMode, setEditMode] = useState(false);
-  const [newProject, setNewProject] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+  const [home, setHome] = useState<string | undefined>(undefined);
+  const [showAllDisk, setShowAllDisk] = useState(false);
   const [isUnsyncing, setIsUnsyncing] = useState(false);
   const unsyncingRef = useRef(false);
   const [pendingUnsync, setPendingUnsync] = useState<{
@@ -184,8 +189,9 @@ export default function SyncPage() {
     let live = true;
     void fetchPathsExist(convex, list).then((answer) => {
       if (!live || !answer) return;
-      const home = answer.home.endsWith("/") ? answer.home : `${answer.home}/`;
-      setGonePaths(new Set(Object.entries(answer.exists).filter(([p, ok]) => !ok && p.startsWith(home)).map(([p]) => p)));
+      setHome(answer.home.replace(/\/+$/, ""));
+      const homeDir = answer.home.endsWith("/") ? answer.home : `${answer.home}/`;
+      setGonePaths(new Set(Object.entries(answer.exists).filter(([p, ok]) => !ok && p.startsWith(homeDir)).map(([p]) => p)));
     });
     return () => { live = false; };
   }, [convex, existKey]);
@@ -209,6 +215,25 @@ export default function SyncPage() {
 
   const activeTeam = user?.active_team_id ? teams.find((team) => team._id === user.active_team_id) || null : null;
   const teamSharePaths: string[] = (user as any)?.team_share_paths ?? [];
+
+  // The one box also finds folders on this machine that are not listed: a
+  // name searches home (/fs/find), a path lists its parent like shell
+  // completion. Off when the daemon can't be asked (another machine).
+  const query = searchQuery.trim();
+  const pathLike = query.startsWith("/") || query.startsWith("~");
+  const diskOn = !!query && localFolders !== null;
+  const { listing } = useDirListing(convex, pathLike ? query : "", home, undefined, { enabled: diskOn && pathLike });
+  const found = useDirSearch(convex, pathLike ? null : query, { enabled: diskOn && !pathLike });
+  const diskDirs: DiskDir[] | null = (() => {
+    if (!diskOn) return [];
+    if (!pathLike) return found && found.query === query ? found.dirs : null;
+    const split = splitDirQuery(query, home, undefined);
+    if (!listing || !split || listing.path !== split.dir) return null;
+    const prefix = split.prefix.toLowerCase();
+    return listing.dirs.filter((d) => d.name.toLowerCase().startsWith(prefix));
+  })();
+  const searchUnavailable = !pathLike && !!found && found.query === query && !!found.unavailable;
+  const typedPath = pathLike ? (query.startsWith("~") ? (home ? home + query.slice(1) : null) : query)?.replace(/\/+$/, "") || null : null;
 
   if (!user || !syncSettings) {
     return null;
@@ -462,15 +487,9 @@ export default function SyncPage() {
   // path joins the chosen folders list either way: with sync all on the
   // list is not read by the daemon, and it is what keeps the row across a
   // reload until a rule of its own does.
-  const handleAddProject = async () => {
-    const projectPath = newProject.trim().replace(/\/+$/, "");
-    if (!projectPath) return;
-    if (!projectPath.startsWith("/")) {
-      toast.error("Type the full path", { description: "Like /Users/you/src/app. Rules match full paths, so ~ does not work here." });
-      return;
-    }
+  const handleAddProject = async (projectPath: string) => {
     if (syncProjects.includes(projectPath) || recentProjects.some((p) => p.path === projectPath)) {
-      setNewProject("");
+      setSearchQuery("");
       toast.info(`${getProjectName(projectPath)} is already listed`);
       return;
     }
@@ -483,7 +502,7 @@ export default function SyncPage() {
       toast.error(`Could not add ${getProjectName(projectPath)}`, { description: "Nothing changed. Try again in a moment." });
       return;
     }
-    setNewProject("");
+    setSearchQuery("");
     toast.success(`${getProjectName(projectPath)} added`, { description: "Pick who can open it from its row." });
   };
 
@@ -584,8 +603,38 @@ export default function SyncPage() {
 
   const rowName = (row: ShareRow) => row.repository ? row.repository.split("/").pop() || row.repository : getProjectName(row.path);
 
+  const listedPaths = new Set(shareRows.flatMap((row) => row.checkouts.map((checkout) => checkout.path)));
+  // A linked worktree folds into the checkout it was made from: syncing the
+  // checkout already covers it (syncScope), so it is never a row of its own.
+  // When that checkout is listed, the listed row answers the search, naming
+  // the worktree that matched; otherwise one row stands for the checkout.
+  type DiskRow = { name: string; path: string; repo: boolean; worktrees: string[] };
+  const worktreeHits = new Map<string, string[]>();
+  const diskRows: DiskRow[] = [];
+  for (const d of diskDirs ?? []) {
+    if (listedPaths.has(d.path)) continue;
+    const root = d.checkout ?? null;
+    if (root && listedPaths.has(root)) {
+      worktreeHits.set(root, [...(worktreeHits.get(root) ?? []), d.name]);
+      continue;
+    }
+    const key = root ?? d.path;
+    let row = diskRows.find((r) => r.path === key);
+    if (!row) {
+      row = { name: key.split("/").pop() || key, path: key, repo: !!root || d.repo, worktrees: [] };
+      diskRows.push(row);
+    }
+    if (root) row.worktrees.push(d.name);
+  }
+  const worktreeMatchOf = (row: ShareRow) => row.checkouts.flatMap((checkout) => worktreeHits.get(checkout.path) ?? []);
+  // A path that matches nothing here can still be added: its rule waits for
+  // the folder to appear (another machine, a clone not made yet).
+  const offerTyped = !!typedPath && !listedPaths.has(typedPath) && diskDirs !== null && diskDirs.length === 0;
+  const shownDiskRows = showAllDisk ? diskRows : diskRows.slice(0, DISK_ROWS_SHOWN);
+
   const filteredProjects = shareRows.filter((row) => {
     if (!searchQuery) return true;
+    if (worktreeMatchOf(row).length) return true;
     const query = searchQuery.toLowerCase();
     return rowName(row).toLowerCase().includes(query) || row.checkouts.some((checkout) => checkout.path.toLowerCase().includes(query));
   });
@@ -663,45 +712,16 @@ export default function SyncPage() {
             ? "Everything is private to you until you share a repository with a team. A share covers all its checkouts and worktrees. Never share locks a folder private for good."
             : "Repositories and folders whose sessions sync to your workspace. Anything not listed here is private to you."
         }
-        actions={
-          shareRows.length > 0 && (
-            <Button variant="outline" size="sm" onClick={() => setEditMode(!editMode)}>
-              {editMode ? "Done" : "+ Add path"}
-            </Button>
-          )
-        }
       >
-        {shareRows.length > 0 && (
         <div className="flex items-center gap-2.5 px-4 py-2.5 sm:px-5">
           <Search className="h-4 w-4 flex-shrink-0 text-sol-text-dim" />
           <input
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search repositories and folders..."
+            onChange={(e) => { setSearchQuery(e.target.value); setShowAllDisk(false); }}
+            placeholder="Find a folder by name, or paste a path"
             className="w-full bg-transparent text-sm text-sol-text placeholder:text-sol-text-dim focus:outline-none"
           />
         </div>
-        )}
-
-        {/* Open for good while nothing is listed: adding a folder is the one
-            thing a person who has not synced yet can do here. */}
-        {(editMode || shareRows.length === 0) && (
-          <div className="flex items-center gap-2 px-4 py-2.5 sm:px-5">
-            <Input
-              type="text"
-              value={newProject}
-              onChange={(e) => setNewProject(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleAddProject()}
-              placeholder="Full path of a folder, like /Users/you/src/app"
-              className="flex-1 bg-sol-bg border-sol-border text-sol-text"
-            />
-            {/* Nothing to add until a path is typed: an enabled button that
-                ignores the click reads as broken. */}
-            <Button onClick={handleAddProject} variant="cyan" disabled={!newProject.trim()}>
-              Add
-            </Button>
-          </div>
-        )}
 
         {sharingGroups.length > 0 ? (
           <>
@@ -799,7 +819,11 @@ export default function SyncPage() {
                               </span>
                               {!synced && local && <span className="flex-shrink-0 text-sol-text-dim">· not synced</span>}
 
+
                             </div>
+                            {query && worktreeMatchOf(project).length > 0 && (
+                              <div className="truncate text-meta text-sol-text-dim">{worktreeLine(worktreeMatchOf(project))}</div>
+                            )}
                             {/* Its own line: beside the count it squeezed the path to nothing. */}
                             {isGone(project) && (
                               <div className="mt-0.5 text-meta text-sol-yellow">Folder moved or deleted on this machine</div>
@@ -857,10 +881,9 @@ export default function SyncPage() {
             ))}
           </>
         ) : (
+          !query && (
           <div className="px-4 py-8 text-center text-sm text-sol-text-muted">
-            {searchQuery ? (
-              <p>Nothing matching &ldquo;{searchQuery}&rdquo;</p>
-            ) : (
+            {(
               <>
                 <p>Nothing has synced yet, so nothing is shared.</p>
                 <p className="mt-1 text-xs text-sol-text-dim">
@@ -869,6 +892,63 @@ export default function SyncPage() {
               </>
             )}
           </div>
+          )
+        )}
+
+        {query && (diskRows.length > 0 || offerTyped || filteredProjects.length === 0) && (
+          <>
+            <div className="flex items-baseline gap-1.5 bg-sol-bg-alt/50 px-4 py-1.5 sm:px-5">
+              <span className="text-mark font-semibold uppercase tracking-[0.14em] text-sol-text-dim">Not listed</span>
+            </div>
+            <div className="divide-y divide-sol-border/40">
+              {shownDiskRows.map((dir) => (
+                <div key={dir.path} className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-sol-bg-highlight/30 sm:px-5">
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    {dir.repo ? <GitBranch className="h-4 w-4 flex-shrink-0 text-sol-text-dim" /> : <Folder className="h-4 w-4 flex-shrink-0 text-sol-text-dim" />}
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-medium text-sol-text-muted">{dir.name}</div>
+                      <div className="truncate font-mono text-meta text-sol-text-muted">{prettyPath(dir.path)}</div>
+                      {dir.worktrees.length > 0 && (
+                        <div className="truncate text-meta text-sol-text-dim">{worktreeLine(dir.worktrees)}</div>
+                      )}
+                    </div>
+                  </div>
+                  <Button variant="outline" size="sm" onClick={() => void handleAddProject(dir.path)}>Add</Button>
+                </div>
+              ))}
+              {diskRows.length > shownDiskRows.length && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllDisk(true)}
+                  className="w-full px-4 py-2 text-left text-xs text-sol-text-dim hover:bg-sol-bg-highlight/30 hover:text-sol-text sm:px-5"
+                >
+                  Show {diskRows.length - shownDiskRows.length} more
+                </button>
+              )}
+              {offerTyped && (
+                <div className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-sol-bg-highlight/30 sm:px-5">
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <Folder className="h-4 w-4 flex-shrink-0 text-sol-text-dim" />
+                    <div className="min-w-0">
+                      <div className="truncate font-mono text-sm text-sol-text-muted">{prettyPath(typedPath!)}</div>
+                      <div className="text-meta text-sol-text-dim">Not on this Mac</div>
+                    </div>
+                  </div>
+                  <Button variant="outline" size="sm" onClick={() => void handleAddProject(typedPath!)}>Add</Button>
+                </div>
+              )}
+              {diskDirs === null && <div className="px-4 py-2.5 text-sm text-sol-text-dim sm:px-5">Looking…</div>}
+              {diskDirs !== null && !diskRows.length && !offerTyped && (
+                <div className="px-4 py-2.5 text-sm text-sol-text-dim sm:px-5">
+                  {localFolders === null
+                    ? "Open this page on the machine that has the folder to search it"
+                    : searchUnavailable
+                      ? "Update codecast on this Mac to search folders"
+                      : `No folder matching “${query}”`}
+                </div>
+              )}
+            </div>
+          </>
         )}
       </SettingsSection>
 

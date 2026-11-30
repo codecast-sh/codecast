@@ -78,6 +78,14 @@ describe("listDirectories", () => {
     ]);
   });
 
+  test("a linked worktree is listed as a repository with the checkout it came from", async () => {
+    const wt = path.join(home, "wts", "codecast-fix");
+    fs.mkdirSync(wt, { recursive: true });
+    fs.writeFileSync(path.join(wt, ".git"), `gitdir: ${path.join(home, "src", "codecast", ".git", "worktrees", "codecast-fix")}\n`);
+    const l = (await listDirectories("~/wts", false, deps()))!;
+    expect(l.dirs).toEqual([{ name: "codecast-fix", path: wt, repo: true, checkout: path.join(home, "src", "codecast") }]);
+  });
+
   test("hidden=true includes dot directories", async () => {
     const l = (await listDirectories("~/src", true, deps()))!;
     expect(l.dirs.map((d) => d.name)).toEqual([".hidden", "codecast", "notes"]);
