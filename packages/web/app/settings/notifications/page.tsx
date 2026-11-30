@@ -135,8 +135,12 @@ export default function NotificationsSettingsPage() {
         title="Delivery"
         icon={enabled ? Bell : BellOff}
         description={enabled ? "Push notifications are on." : "All push notifications are off. Email keeps its own switch below."}
-        actions={<Switch checked={enabled} onCheckedChange={handleGlobalToggle} aria-label="Push notifications" />}
       >
+        {/* The push switch is a labeled row, not an unlabeled switch in the
+            header: it is the one control this section exists for. */}
+        <SettingsRow icon={enabled ? Bell : BellOff} label="Push notifications">
+          <Switch checked={enabled} onCheckedChange={handleGlobalToggle} aria-label="Push notifications" />
+        </SettingsRow>
         <DevicePermissionRow />
         {/* Email digest — its own channel, deliberately not gated behind the
             push toggle: the unsubscribe link in every digest lands here. */}

@@ -82,7 +82,7 @@ test("the rows report the helper's grants, and only a click takes the screen", a
   expect(container.textContent).toContain("codecast computer is not turned on in the Accessibility list yet.");
   expect(container.textContent).toContain("Open System Settings");
   // The granted one is done, with nothing to press.
-  expect(container.textContent).toContain("On");
+  expect(container.textContent).toContain("Allowed");
 
   // Nothing has been opened by the read itself.
   expect(opened).toEqual([]);

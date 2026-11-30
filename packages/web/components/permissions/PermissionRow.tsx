@@ -2,7 +2,6 @@ import { useState } from "react";
 import {
   Bell,
   Camera,
-  Check,
   ExternalLink,
   Image,
   Mic,
@@ -40,7 +39,7 @@ const PERMISSION_ICONS: Record<OsPermissionKind, LucideIcon> = {
 // The control carries the hierarchy. "Turn on" is filled: one click, the OS
 // asks right here. "Open System Settings" is outlined with an outward arrow:
 // it leaves the app, and the person finishes elsewhere. A granted row settles
-// into a quiet check so the eye goes to what is still open.
+// into quiet "Allowed" text so the eye goes to what is still open.
 //
 // Renders nothing for "n/a" (this surface has no persistent grant for it)
 // and "unknown" (we cannot tell here — an old desktop shell): a row that
@@ -104,13 +103,13 @@ export function PermissionRow({
       label={info.label}
       description={description}
       alignTop
-      className={granted ? "[&_svg]:text-sol-green" : undefined}
     >
       {granted ? (
-        <span className="inline-flex h-7 items-center gap-1 rounded-full bg-sol-green/10 px-2.5 text-xs font-medium text-sol-green">
-          <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
-          On
-        </span>
+        // Plain status text, not a pill: there is nothing to press, and on
+        // the notifications page the OS grant sits under the app's own push
+        // switch, which may be off. "Allowed" says what the OS said, nothing
+        // about whether Codecast sends anything (ct-103849).
+        <span className="inline-flex h-7 items-center text-xs text-sol-text-muted">Allowed</span>
       ) : action && !awaitingPrompt ? (
         <Button size="xs" variant={leavesApp ? "outline" : "blue"} onClick={handle}>
           {action}
