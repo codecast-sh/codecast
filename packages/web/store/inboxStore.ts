@@ -2611,7 +2611,7 @@ function passDecisionDraft(draft: Draft, decisionId: string, to: { kind: "user" 
     detail.asked_users = [{ _id: to.id, name: m?.name ?? m?.email ?? "a teammate" }];
     return;
   }
-  const r = draft.orgTree?.roles.find((x) => String(x._id) === to.id);
+  const r = draft.orgTree?.roles.find((x) => String(x._id) === to.id) ?? (draft as any).viewerRoles?.[to.id];
   const role = r ? { _id: String(r._id), short_id: r.short_id, name: r.name, handle: r.handle, status: r.status } : null;
   detail.holder_role = role;
   if (!detail.ladder.some((h) => h.role_id === to.id)) detail.ladder = [...detail.ladder, { role_id: to.id, at: now, role }];
@@ -11567,18 +11567,18 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!row || row.status !== "pending" || !said) return;
     const me = String(this.currentUser?._id ?? "");
     const owner = row.holder?.kind === "user" ? row.holder.id : me;
-    const foreign = isForeignCard(this, decisionId), tree = foreign ? null : windowOrgTree({ orgTree: this.orgTree, orgScope: this.orgScope, clientState: this.clientState, currentUser: this.currentUser });
-    // A person whose one manager is a role escalates to that role (convex escalateCore).
+    const party = isForeignCard(this, decisionId) ? this.decisionHandoffParties[decisionId] ?? { escalate_to: [], escalate_role: null } : null;
+    const tree = party ? null : windowOrgTree({ orgTree: this.orgTree, orgScope: this.orgScope, clientState: this.clientState, currentUser: this.currentUser });
+    // A person whose one manager is a role escalates to that role (convex escalateCore); another workspace's card reads its team's from the server (useHandoffParty).
     const managers = tree?.people.find((p) => String(p.user_id) === owner)?.managers ?? [];
-    const sole = managers.length === 1 && managers[0].kind === "role" ? managers[0].role_id : null;
-    // Already the role's (it handed it up), it goes on to the people above
-    // it; a role with no standing session to hear it also falls through.
+    const sole = party ? party.escalate_role?._id ?? null : managers.length === 1 && managers[0].kind === "role" ? managers[0].role_id : null;
+    // Already the role's (it handed it up), it goes on to the people above it; a role with no standing session to hear it also falls through.
     const heldByRole = row.holder?.kind === "role" && row.holder.id === sole;
-    if (sole && !heldByRole && tree?.roles.some((r) => r._id === sole && r.status === "active" && !!r.standing)) {
+    if (sole && !heldByRole && (party || tree?.roles.some((r) => r._id === sole && r.status === "active" && !!r.standing))) {
       passDecisionDraft(this, decisionId, { kind: "role", id: sole }, said);
       return;
     }
-    const to = foreign ? (this.decisionHandoffParties[decisionId]?.escalate_to ?? []) : rosterEscalationTargets(owner, tree, teamMembersOf(this), me);
+    const to = party ? party.escalate_to : rosterEscalationTargets(owner, tree, teamMembersOf(this), me);
     const now = Date.now();
     row.escalated = { at: now, by: me, note: said, to };
     if (to.length) {

@@ -13,6 +13,8 @@ import { HandoffNote } from "../DecisionParties";
 import { closeDomWindow } from "../../../test-helpers/domGlobals";
 import { withTeamRoster } from "../../../test-helpers/teamRoster";
 import { offlineConvexClient } from "../../../test-helpers/offlineConvex";
+import { applyCollectionFeed } from "../../../hooks/useSyncCollection";
+import { handoffPartyRows } from "../../../hooks/useHandoffParty";
 import { ConvexProvider } from "convex/react";
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true, url: "https://codecast.sh/questions" });
 const restoreGlobals = replaceGlobals({
@@ -101,8 +103,10 @@ test("a card from another workspace offers that workspace's people and roles, no
       r1: { _id: "r1", short_id: "rl-1", handle: "acme-ops", name: "Acme Ops", status: "active", team_id: "t1" },
       r2: { _id: "r2", short_id: "rl-2", handle: "union-eng", name: "Union Eng", status: "active", team_id: "t2" },
     },
-    decisionHandoffParties: { d1: { _id: "d1", team_id: "t2", people: [{ _id: "u1", name: "Me" }, { _id: "u7", name: "Ashot" }], escalate_to: ["u7"] } },
+    decisionHandoffParties: {},
   } as any);
+  // What decisionHandoff.handoffParty answers, through the hook's own feed (one object, not rows).
+  applyCollectionFeed("decisionHandoffParties", { _id: "d1", team_id: "t2", people: [{ _id: "u1", name: "Me" }, { _id: "u7", name: "Ashot" }], escalate_to: ["u7"], escalate_role: null }, handoffPartyRows);
   const { container, unmount } = await mount(<Harness />);
   await click(buttonNamed(container, "Pass to"));
   const names = [...container.querySelectorAll("button")].map((b) => b.textContent ?? "");
@@ -114,6 +118,20 @@ test("a card from another workspace offers that workspace's people and roles, no
   expect(passed).toEqual([["d1", { kind: "user", id: "u7" }, ""]]);
   await click(container.querySelector("[data-decision-escalate]"));
   expect(container.querySelector("[data-decision-handoff-form=escalate]")!.textContent).toContain("Ashot");
+  unmount();
+});
+
+test("another workspace's card whose owner reports to a role escalates to that role", async () => {
+  useInboxStore.setState({
+    sessionDecisions: { d1: { _id: "d1", status: "pending", team_id: "t2", holder_key: "user:u1", holder: { kind: "user", id: "u1" } } },
+    decisionHandoffParties: {},
+  } as any);
+  applyCollectionFeed("decisionHandoffParties", { _id: "d1", team_id: "t2", people: [{ _id: "u7", name: "Ashot" }], escalate_to: ["u7"], escalate_role: { _id: "r2", name: "Union Eng", handle: "union-eng" } }, handoffPartyRows);
+  const { container, unmount } = await mount(<Harness />);
+  await click(container.querySelector("[data-decision-escalate]"));
+  const form = container.querySelector("[data-decision-handoff-form=escalate]")!;
+  expect(form.textContent).toContain("Union Eng @union-eng");
+  expect(form.textContent).not.toContain("Ashot");
   unmount();
 });
 

@@ -69,6 +69,10 @@ async function openForHandoff(ctx: Ctx, userId: Id<"users">, decisionId: string)
   if (isPriorityCard(row)) return { error: PRIORITY_CARD_HANDOFF_REFUSED };
   const conversation = await ctx.db.get(row.conversation_id);
   if (conversation && isHostedAgentType(conversation.agent_type)) return { error: HOSTED_ANSWER_REFUSED };
+  // The card's team (lib/decisionTeam.ts), the one whose Decisions page lists it
+  // and whose people the web's pass picker offers (handoffPartyCore); a row
+  // stamped before that field existed falls back to its session's, then its task's.
+  if (row.team_id) return { row, teamId: row.team_id };
   const task = !conversation?.team_id && row.task_id ? await ctx.db.get(row.task_id) : null;
   return { row, teamId: conversation?.team_id ?? task?.team_id };
 }
@@ -242,17 +246,19 @@ export async function unassignCore(ctx: Ctx, userId: Id<"users">, decisionId: st
 }
 
 export type HandoffPerson = { _id: string; name: string | null; email: string | null; image: string | null; github_avatar_url: string | null; github_username: string | null };
-export type HandoffParty = { _id: string; team_id: string | null; people: HandoffPerson[]; escalate_to: string[] };
+export type HandoffParty = { _id: string; team_id: string | null; people: HandoffPerson[]; escalate_to: string[]; escalate_role: { _id: string; name: string; handle: string } | null };
 
-// The card's team (session_decisions.team_id), its people and whom Escalate
-// would reach now. Read off the row and the team, never the asking
-// conversation: that moves at streaming rate and would re-run this for every
-// open picker. The roster is the caller's own team's, so membership is the gate.
+// The card's team (session_decisions.team_id, as openForHandoff reads it), its
+// people and whom Escalate would reach now: the owner's one manager when that
+// is a role (escalateCore passes it there first), else the people above them.
+// Read off the row and the team, never the asking conversation: that moves at
+// streaming rate and would re-run this for every open picker. The roster is
+// the caller's own team's, so membership is the gate.
 export async function handoffPartyCore(ctx: Ctx, userId: Id<"users">, decisionId: string): Promise<HandoffParty | null> {
   const row: DecisionRow | null = await findDecision(ctx, decisionId);
   if (!row || row.status !== "pending") return null;
   const teamId = row.team_id;
-  if (!teamId) return { _id: String(row._id), team_id: null, people: [], escalate_to: [] };
+  if (!teamId) return { _id: String(row._id), team_id: null, people: [], escalate_to: [], escalate_role: null };
   if (!(await isTeamMember(ctx, userId, teamId))) return null;
   const memberships: any[] = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect();
   const people: HandoffPerson[] = [];
@@ -263,7 +269,11 @@ export async function handoffPartyCore(ctx: Ctx, userId: Id<"users">, decisionId
   }
   const owner = (row.holder?.kind === "user" ? row.holder.id : userId) as Id<"users">;
   const escalate_to = (await escalationTargets(ctx, teamId, owner, userId)).map(String);
-  return { _id: String(row._id), team_id: String(teamId), people, escalate_to };
+  const managers = await escalationManagers(ctx, teamId, owner);
+  const sole = managers.length === 1 && managers[0].kind === "role" ? managers[0] : null;
+  const role: any = sole && !(row.holder?.kind === "role" && String(row.holder.id) === String(sole.role_id)) ? await ctx.db.get(sole.role_id) : null;
+  const escalate_role = role && role.status !== "retired" ? { _id: String(role._id), name: role.name, handle: role.handle } : null;
+  return { _id: String(row._id), team_id: String(teamId), people, escalate_to, escalate_role };
 }
 
 export const handoffParty = query({
