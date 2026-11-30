@@ -66,3 +66,20 @@ test("a path or empty text is not a name search", async () => {
   expect(await findDirs("code/legislative", home)).toEqual([]);
   expect(await findDirs("  ", home)).toEqual([]);
 });
+
+test("a linked worktree is a repository and names the checkout it was made from", async () => {
+  fs.mkdirSync(path.join(home, "code/app/.git/worktrees/app-fix"), { recursive: true });
+  fs.mkdirSync(path.join(home, "code/app-fix"), { recursive: true });
+  fs.writeFileSync(path.join(home, "code/app-fix/.git"), `gitdir: ${path.join(home, "code/app/.git/worktrees/app-fix")}\n`);
+  const found = await findDirs("app", home);
+  expect(found.find((d) => d.name === "app-fix")).toMatchObject({ repo: true, checkout: path.join(home, "code/app") });
+  expect(found.find((d) => d.name === "app")?.checkout).toBeUndefined();
+});
+
+test("a plain folder inside a repository stays a folder: only its own .git counts", async () => {
+  fs.mkdirSync(path.join(home, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(home, "Sites/plainfolder"), { recursive: true });
+  const [hit] = await findDirs("plainfolder", home);
+  expect(hit).toMatchObject({ repo: false });
+  expect(hit.checkout).toBeUndefined();
+});

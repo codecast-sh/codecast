@@ -15,6 +15,24 @@ export type CheckoutRoot = { root: string; gitDir: string } | null;
 
 const cache = new Map<string, CheckoutRoot>();
 
+/**
+ * What the folder pickers say about one folder: whether it is a repository
+ * (a `.git` directory, or the `.git` file of a linked worktree) and, for a
+ * linked worktree, the checkout it was made from. Only the folder's own
+ * `.git` counts: unlike checkoutRootOf it never walks up, so a plain folder
+ * inside a repository (or inside a home folder kept under git) stays a folder.
+ */
+export async function gitInfoOf(folder: string): Promise<{ repo: boolean; checkout?: string }> {
+  const dotGit = path.join(folder, ".git");
+  let stat: fs.Stats;
+  try { stat = await fs.promises.stat(dotGit); } catch { return { repo: false }; }
+  if (!stat.isFile()) return { repo: stat.isDirectory() };
+  let pointer: string | undefined;
+  try { pointer = (await fs.promises.readFile(dotGit, "utf8")).match(/^gitdir:\s*(.+)$/m)?.[1]?.trim(); } catch {}
+  const common = pointer && path.resolve(folder, pointer).match(/^(.*)\/\.git\/worktrees\/[^/]+$/)?.[1];
+  return common ? { repo: true, checkout: common } : { repo: true };
+}
+
 export function checkoutRootOf(folder: string): CheckoutRoot {
   if (cache.has(folder)) return cache.get(folder)!;
   let found: CheckoutRoot = null;
