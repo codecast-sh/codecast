@@ -43,7 +43,7 @@ import { activeGroup } from "./priorityGroup";
 import { sessionVisibility } from "./prioritySessionVisibility";
 import { askRecheck } from "./priorityRecheck";
 import { moveSessionCount } from "./prioritySessionCount";
-import { isWorker, passActivity, pinsAskForPass, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
+import { isWorker, passActivity, passOn, pinsAskForPass, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
 import { classifierReads } from "./priorityClassifierHook";
 import { readerFor } from "./priorityAccess";
 
@@ -397,7 +397,9 @@ const strengthOf = (by: Conv["priority_set_by"]) => STRENGTH[by ?? "pass"];
  * owner can read (linkFromStart judges that). Refused (false) for a session
  * the person placed, someone else's priority (without `teammate`), a merged one, one the
  * person said the session is not part of, a milestone they dropped, or
- * another workspace; a no-op when the session is already there, linked the
+ * another workspace, unless the owner's own session is linked there by
+ * anyone but the pass (marked `priority_across`, prioritySessionVisibility
+ * placedAcrossWorkspaces); a no-op when the session is already there, linked the
  * same way. It reads the
  * priority itself: callers find it in the per-mutation cache (ownPriorities),
  * whose rows may be stale on anything but ids, refs and keys.
@@ -412,8 +414,10 @@ export async function linkSession(ctx: Ctx, conv: Conv, priorityId: Id<"prioriti
   const stepKey = target ? step : undefined;
   const set_by = by === "pass" ? undefined : by;
   if (String(conv.priority_id ?? "") === String(priority._id) && conv.priority_step_key === stepKey && (conv.priority_set_by ?? "pass") === by) return false;
-  if ((await sessionVisibility(ctx).workspaceOf(conv)) !== priority.workspace) return false;
-  await ctx.db.patch(conv._id, { priority_id: priority._id, priority_step_key: stepKey, priority_set_by: set_by });
+  // Across workspaces (placedAcrossWorkspaces) only the owner's own session, never by the pass, onto a priority in a workspace they still work in.
+  const across = (await sessionVisibility(ctx).workspaceOf(conv)) !== priority.workspace;
+  if (across && (by === "pass" || String(priority.user_id) !== String(conv.user_id) || !(await passOn(ctx, conv.user_id, priority.workspace)))) return false;
+  await ctx.db.patch(conv._id, { priority_id: priority._id, priority_step_key: stepKey, priority_set_by: set_by, priority_across: across || undefined });
   await moveSessionCount(ctx, conv.priority_id, priority._id);
   await replayDonePin(ctx, conv, priority._id, stepKey);
   return true;

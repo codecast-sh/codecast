@@ -7,8 +7,7 @@ import { readerFor } from "./lib/priorityAccess";
 import { moveCorrections } from "./priorityPassRun";
 import { clearDeadStepKeysNow, moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
 import { activeGroup, positionsOf, stepKeyMark } from "./lib/priorityGroup";
-import { inWorkspace } from "./priorityPassInputs";
-import { passActivity } from "./lib/priorityPassSchedule";
+import { passActivity, passOn } from "./lib/priorityPassSchedule";
 import { settleStatus } from "./lib/priorityLinks";
 import type { PriorDone, PriorityCorrection, PriorityRow, PriorityStep } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -213,7 +212,8 @@ export async function doSessionMove(ctx: Ctx, viewer: Id<"users">, sessionRef: s
   if ("error" in conv) return conv;
   const p = await owned(ctx, viewer, shortId);
   if ("error" in p) return p;
-  if (!(await inWorkspace((await readerFor(ctx, viewer)).vis, conv, viewer, p.workspace))) return { error: `${sessionRef} is not in ${p.short_id}'s workspace` };
+  // Any of the person's sessions, from whichever workspace, onto their priority in a workspace they still work in (placedAcrossWorkspaces).
+  if (!(await passOn(ctx, viewer, p.workspace))) return { error: `${p.short_id} is in a workspace you no longer work in` };
   let key: string | undefined;
   if (stepKey) {
     const step = milestoneOf(p, stepKey);
@@ -221,7 +221,7 @@ export async function doSessionMove(ctx: Ctx, viewer: Id<"users">, sessionRef: s
     key = step.key;
   }
   const { move, recount } = sessionMover(ctx);
-  await move(conv, p._id, key, "person");
+  await move(conv, p._id, key, "person", (await (await readerFor(ctx, viewer)).vis.workspaceOf(conv)) !== p.workspace);
   const not = (conv.priority_not ?? []).filter((id) => String(id) !== String(p._id));
   if (not.length !== (conv.priority_not ?? []).length) await ctx.db.patch(conv._id, { priority_not: not.length ? not : undefined });
   await recount();

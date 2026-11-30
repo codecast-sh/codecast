@@ -36,7 +36,7 @@ import { SESSION_PAGE, clearDeadStepKeysNow, moveMergedSessionsNow, sessionMover
 import { parsePriorityPassOutput } from "./lib/priorityPassParse";
 import type { PriorityStep } from "@codecast/shared/contracts/priorities";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { DAY, LATE_MARGIN_MS, MINUTE, RESERVATION_TTL_MS, cursorFor, firstAfter, inWorkspace, leftWorkspace, recentRuns, storedSessionId, type PassInputs } from "./priorityPassInputs";
+import { DAY, LATE_MARGIN_MS, MINUTE, RESERVATION_TTL_MS, cursorFor, firstAfter, inWorkspace, strayFrom, recentRuns, storedSessionId, type PassInputs } from "./priorityPassInputs";
 
 /** Runs one pass chains for work that did not fit, the first included: the rest waits for the next pass. */
 export const MAX_CHAINED_RUNS = 6;
@@ -290,7 +290,7 @@ async function letGoStrays(
     const conv: Doc<"conversations"> | null = await ctx.db.get(id);
     const held: Doc<"priorities"> | null = conv?.priority_id ? await ctx.db.get(conv.priority_id) : null;
     // Still counting in the workspace, the person's own or a teammate's they started there (lib/priorityLinks linkFromStart): it stays.
-    if (!conv || !held || !(await leftWorkspace(vis, conv, pair.workspace)) || String(held.user_id) !== String(pair.user_id) || held.workspace !== pair.workspace) continue;
+    if (!conv || !held || !(await strayFrom(vis, conv, pair.workspace, pair.user_id)) || String(held.user_id) !== String(pair.user_id) || held.workspace !== pair.workspace) continue;
     await move(conv, undefined, undefined);
     if (String(conv.user_id) === String(pair.user_id) && !rewritten.has(held.short_id)) await ctx.db.patch(held._id, { needs_rewrite: true });
   }
@@ -563,6 +563,8 @@ export async function writePlan(
       const conv = await conversationOf(s.session);
       const priority = await resolve(s.priority);
       if (!conv || !priority || refused(conv, priority)) continue;
+      // A filing across workspaces (placedAcrossWorkspaces) stands: no pass reads the other workspace's side of it.
+      if (conv.priority_across) continue;
       const target: Doc<"priorities"> | null = await ctx.db.get(priority);
       if (!target || target.status === "merged") continue;
       // A step key this write moved: the moved key. One the priority does not hold live as written (left out, or dropped, whether or not this plan touched its steps): no step.

@@ -243,7 +243,7 @@ describe("a known link maps a session at creation, with no pass", () => {
     expect(conv.priority_id).toBeUndefined();
   });
 
-  test("Start from a session listed to a team never maps it to a personal priority", async () => {
+  test("Start on a personal milestone maps a session that runs in a team there, marked across", async () => {
     const { t, ada } = await world();
     const conv = await t.run(async (ctx: any) => {
       const acme = await ctx.db.insert("teams", { name: "Acme", created_at: NOW });
@@ -253,8 +253,8 @@ describe("a known link maps a session at creation, with no pass", () => {
         started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active",
       });
     });
-    expect(await t.run((ctx: any) => linkFromStart(ctx, ada, conv, "pri-1", "s2"))).toBe(false);
-    expect((await convOf(t, conv)).priority_id).toBeUndefined();
+    expect(await t.run((ctx: any) => linkFromStart(ctx, ada, conv, "pri-1", "s2"))).toBe(true);
+    expect(await convOf(t, conv)).toMatchObject({ priority_step_key: "s2", priority_set_by: "link", priority_across: true });
   });
 
   test("a `cast spawn --subagent` worker inherits its parent's milestone", async () => {

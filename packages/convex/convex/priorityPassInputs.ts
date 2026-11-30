@@ -10,7 +10,7 @@ import { v } from "convex/values";
 import { internalQuery } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { parseWorkspaceKey } from "./lib/accessKeys";
-import { sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
+import { placedAcrossWorkspaces, sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
 import { canReadCall } from "./transcripts";
 import { isRestricted } from "./chatAccess";
 import { isStandingSession } from "./lib/orgOwnership";
@@ -130,8 +130,13 @@ export function sessionNames(reservedFor: (shortId: string) => Promise<string | 
   };
   return { ids, name };
 }
-/** A session a priority here holds that has left this workspace (made private, moved), the person's own or a teammate's: the pass lets it go. */
-export const leftWorkspace = async (vis: SessionVisibility, conv: Doc<"conversations">, workspace: string) => (await vis.workspaceOf(conv)) !== workspace;
+/**
+ * A session one of `ownerId`'s priorities here holds that has left this workspace (made private, moved), the person's
+ * own or a teammate's: the pass lets it go. One of the owner's own placed here on purpose from another workspace
+ * (placedAcrossWorkspaces) is no stray: it stays.
+ */
+export const strayFrom = async (vis: SessionVisibility, conv: Doc<"conversations">, workspace: string, ownerId: Id<"users">) =>
+  !placedAcrossWorkspaces(conv, ownerId) && (await vis.workspaceOf(conv)) !== workspace;
 
 /** The person's own session, counting in this workspace (lib/prioritySessionVisibility: its team's only while listed there). */
 export const inWorkspace = async (vis: SessionVisibility, conv: Doc<"conversations">, userId: Id<"users">, workspace: string) =>
@@ -484,7 +489,8 @@ export const passInputs = internalQuery({
       if (!convs.has(key)) {
         const conv: Doc<"conversations"> | null = await ctx.db.get(id);
         // A workflow's run log is machine output, not the person's work, and fix work and stations are never a priority's material: none is an input (nor a stray).
-        convs.set(key, conv && !isRunLog(conv) && (await inWorkspace(vis, conv, args.user_id, args.workspace)) && !(await excluded(conv)) && (await mayRead(conv)) ? conv : null);
+        // A session filed onto another workspace's priority (placedAcrossWorkspaces) is that work's: this workspace's pass leaves it be.
+        convs.set(key, conv && !isRunLog(conv) && !conv.priority_across && (await inWorkspace(vis, conv, args.user_id, args.workspace)) && !(await excluded(conv)) && (await mayRead(conv)) ? conv : null);
       }
       return convs.get(key)!;
     };
@@ -575,9 +581,13 @@ export const passInputs = internalQuery({
       const readable: Doc<"conversations">[] = [];
       let left = false;
       for (const c of held) {
-        if (await leftWorkspace(vis, c, args.workspace)) {
+        if (await strayFrom(vis, c, args.workspace, args.user_id)) {
           strays.push(c._id);
           left = true;
+        } else if (placedAcrossWorkspaces(c, args.user_id) && (await vis.workspaceOf(c)) !== args.workspace) {
+          // Filed here from another workspace: it stays, but the pass never reads it, so nothing of that workspace's
+          // reaches this priority's title or summary, which this workspace's teammates read.
+          continue;
         } else if (String(c.user_id) === String(args.user_id) && readable.length < PRIORITY_PASS_CAPS.sessions_per_priority && (await mayRead(c))) readable.push(c);
       }
       // Named one at a time: whether a name must be longer depends on those named before it.

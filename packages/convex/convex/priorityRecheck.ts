@@ -16,7 +16,7 @@ import { settleStatus } from "./lib/priorityLinks";
 import { holdPersonSteps, withDone } from "./lib/priorityPassSteps";
 import { carriedSessions } from "./retireOnLive";
 import { prioritiesOn } from "./lib/priorityPassSchedule";
-import { leftWorkspace, vendorReadable } from "./priorityPassInputs";
+import { vendorReadable } from "./priorityPassInputs";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { askRecheck, recheckSpentToday, recheckableStep, recheckablePriority } from "./lib/priorityRecheck";
 import { parseRecheckReply, recheckRequest, type RecheckEvent, type RecheckInput } from "./lib/priorityRecheckPrompt";
@@ -56,7 +56,8 @@ async function sessionsOn(ctx: { db: any }, p: Doc<"priorities">, stepKey: strin
   const shown: Doc<"conversations">[] = [];
   for (const c of held) {
     if (shown.length >= SESSIONS_SHOWN) break;
-    if (c.priority_step_key !== stepKey || String(c.user_id) !== String(p.user_id) || (await leftWorkspace(vis, c, p.workspace)) || !(await mayRead(c))) continue;
+    // Only a session in the priority's own workspace: one filed here from another (placedAcrossWorkspaces) is read by no check of this one.
+    if (c.priority_step_key !== stepKey || String(c.user_id) !== String(p.user_id) || (await vis.workspaceOf(c)) !== p.workspace || !(await mayRead(c))) continue;
     shown.push(c);
   }
   for (const c of shown) {

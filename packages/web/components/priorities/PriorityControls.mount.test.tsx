@@ -445,6 +445,29 @@ test("each ⋯ ends its title's row, shown on hover, and always on a phone or a 
   }
 }, 60_000);
 
+test("a session's Move to… lists the person's priorities in their other workspaces under each one's name, and moves there", async () => {
+  useInboxStore.getState().syncTable("priorities", [...rows(), PERSONAL] as any);
+  const page = await mount(<Live />);
+  try {
+    await press(line("pri-1", "s1").querySelector('[role="button"]')!);
+    await page.waitFor(() => !!line("pri-1", "s1").querySelector("[data-connected]"));
+    await openSub(line("pri-1", "s1").querySelector(`[data-session-menu="${FEED.short_id}"]`)!, '[data-act="move-session"]');
+    const group = document.querySelector(`[data-move-workspace="user:${VIEWER_ID}"]`)!;
+    expect(group.textContent).toContain("your personal workspace");
+    expect([...group.querySelectorAll("[data-move-session-priority]")].map((n) => n.getAttribute("data-move-session-priority"))).toEqual(["pri-7"]);
+    // This workspace's own come first, outside any group.
+    expect([...document.querySelectorAll("[data-move-session-priority]")].map((n) => n.getAttribute("data-move-session-priority"))).toEqual(["pri-2", "pri-3", "pri-7"]);
+    await key(group.querySelector('[data-move-session-priority="pri-7"]')!, "ArrowRight");
+    await page.waitFor(() => !!item('[data-move-session-to="pri-7/s1"]'));
+    await press(item('[data-move-session-to="pri-7/s1"]'));
+    await tick();
+    expect((await dispatched("movePrioritySession")).at(-1)).toEqual([FEED.short_id, "pri-1", "pri-7", "s1"]);
+  } finally {
+    await page.unmount();
+    useInboxStore.getState().syncTable("priorities", rows() as any);
+  }
+}, 60_000);
+
 test("a session's ⋯: Not this milestone, Move to… and Not this priority paint and ride their overrides", async () => {
   const page = await mount(<Live />);
   try {

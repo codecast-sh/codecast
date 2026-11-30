@@ -1,7 +1,8 @@
 // The per-session classifier, run (lib/priorityClassifier.ts is its pure
 // core, lib/priorityClassifierHook.ts says when it runs and what it may
-// spend): for one pending ask, read the person's active priorities in the
-// session's own workspace and the session itself, ask the cheap model once,
+// spend): for one pending ask, read the person's active priorities in every
+// workspace the classifier is on in for them (lib/priorityClassifierHook
+// classifierWorkspaces) and the session itself, ask the cheap model once,
 // and link the session through lib/priorityLinks linkSession as the
 // classifier's. "new" leaves the session to the pass.
 
@@ -14,7 +15,7 @@ import { callScope } from "./priorityPassRun";
 import { sessionTasks } from "./priorityPassInputs";
 import { linkSession } from "./lib/priorityLinks";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
-import { classifierOn, classifierReads, rerunUnassigned } from "./lib/priorityClassifierHook";
+import { classifierOn, classifierReads, classifierWorkspaces, rerunUnassigned } from "./lib/priorityClassifierHook";
 import { notMaterial } from "./lib/priorityFixSessions";
 import { passSoon } from "./lib/priorityPassSchedule";
 import {
@@ -59,20 +60,26 @@ export async function classifierTasks(ctx: { db: any }, shortIds: Iterable<strin
   return out;
 }
 
-/** The person's active priorities in the workspace as candidates, most recently active first. */
-async function candidatesFor(ctx: { db: any }, userId: Id<"users">, workspace: string) {
-  const rows: Doc<"priorities">[] = await ctx.db
-    .query("priorities")
-    .withIndex("by_user_workspace_active", (q: any) => q.eq("user_id", userId).eq("workspace", workspace))
-    .order("desc")
-    .take(4 * CLASSIFIER_CAPS.priorities);
-  const active = rows.filter((p) => p.status === "active").slice(0, CLASSIFIER_CAPS.priorities);
+/** The person's active priorities in these workspaces as candidates, most recently active first, up to the cap across them all. */
+async function candidatesFor(ctx: { db: any }, userId: Id<"users">, workspaces: readonly string[]) {
+  const rows: Doc<"priorities">[] = [];
+  for (const workspace of workspaces) {
+    rows.push(...(await ctx.db
+      .query("priorities")
+      .withIndex("by_user_workspace_active", (q: any) => q.eq("user_id", userId).eq("workspace", workspace))
+      .order("desc")
+      .take(4 * CLASSIFIER_CAPS.priorities)));
+  }
+  const active = rows.filter((p) => p.status === "active").sort((a, b) => b.last_active_at - a.last_active_at).slice(0, CLASSIFIER_CAPS.priorities);
   const withSessions = [];
+  const tasks = new Map<string, ClassifierTask>();
   for (const p of active) {
     const held: Doc<"conversations">[] = await ctx.db.query("conversations").withIndex("by_priority", (q: any) => q.eq("priority_id", p._id)).order("desc").take(EXAMPLES_READ);
     withSessions.push({ ...p, sessions: held.map((c) => ({ title: c.title ?? "", step_key: c.priority_step_key ?? null })) });
+    // A milestone's tasks are read in its own priority's workspace.
+    const refs = p.steps.flatMap((s) => s.refs.filter((r) => r.kind === "task" && !tasks.has(r.id)).map((r) => r.id));
+    for (const [id, t] of await classifierTasks(ctx, refs, p.workspace)) tasks.set(id, t);
   }
-  const tasks = await classifierTasks(ctx, active.flatMap((p) => p.steps.flatMap((s) => s.refs.filter((r) => r.kind === "task").map((r) => r.id))), workspace);
   return classifierPriorities(withSessions, tasks);
 }
 
@@ -127,14 +134,14 @@ export const classifierInput = internalQuery({
     if (!classifierReads(conv)) return { skip: "not a session the classifier reads" };
     const why = await notMaterial(ctx)(conv);
     if (why) return { skip: why === "fix" ? "fix work" : "a workflow station" };
-    if ((await sessionVisibility(ctx).workspaceOf(conv)) !== row.workspace) return { skip: "left the workspace" };
+    // The ask's workspace is where it is billed (lib/priorityClassifierHook askClassifier); the candidates are every workspace of the person's it is on in.
     if (!(await classifierOn(ctx, row.user_id, row.workspace))) return { skip: "the classifier is off here" };
-    const priorities = await candidatesFor(ctx, row.user_id, row.workspace);
+    const priorities = await candidatesFor(ctx, row.user_id, await classifierWorkspaces(ctx, row.user_id));
     if (!priorities.length) return { skip: "no active priorities" };
     const user = await ctx.db.get(row.user_id);
     const budget = await ctx.db.query("team_budgets").withIndex("by_workspace", (q: any) => q.eq("workspace", row.workspace)).first();
     return {
-      input: { person: user?.name ?? "this person", priorities, session: await sessionFor(ctx, conv, row.workspace) },
+      input: { person: user?.name ?? "this person", priorities, session: await sessionFor(ctx, conv, await sessionVisibility(ctx).workspaceOf(conv)) },
       workspace: row.workspace,
       budgeted: (budget?.cap_usd ?? 0) > 0,
       model: row.model,
@@ -161,15 +168,15 @@ export const settle = internalMutation({
     };
     if (args.skip) return done("skipped", { error: args.skip });
     if (args.error || !args.choice) return done("error", { error: args.error ?? "no choice" });
+    const conv = await ctx.db.get(row.conversation_id);
     if (args.choice === "new") {
-      // None of the person's priorities holds it: their pass runs soon, so a new priority shows while the session runs.
-      await passSoon(ctx, row.user_id, row.workspace);
+      // None of the person's priorities holds it: the pass of the session's own workspace, which reads it, runs soon, so a new priority shows while the session runs.
+      if (conv) await passSoon(ctx, row.user_id, await sessionVisibility(ctx).workspaceOf(conv));
       return done("new");
     }
     const { priority: shortId, step } = args.choice;
     const p = await ctx.db.query("priorities").withIndex("by_short_id", (q) => q.eq("short_id", shortId)).first();
-    const conv = await ctx.db.get(row.conversation_id);
-    if (!p || !conv || p.status !== "active" || p.workspace !== row.workspace) return done("skipped", { error: `${shortId} is not an active priority here` });
+    if (!p || !conv || p.status !== "active" || String(p.user_id) !== String(row.user_id)) return done("skipped", { error: `${shortId} is not an active priority of theirs` });
     if (!(await linkSession(ctx, conv, p._id, step ?? undefined, "classifier"))) return done("skipped", { error: "the link was refused" });
     return done("placed", { priority_id: p._id, ...(step ? { step_key: step } : {}) });
   },

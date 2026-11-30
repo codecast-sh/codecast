@@ -195,7 +195,7 @@ describe("when it asks", () => {
 });
 
 describe("what it reads", () => {
-  test("only the person's active priorities in the session's own workspace, each milestone with its tasks, plan and project", async () => {
+  test("the person's active priorities in every workspace the classifier is on in, each milestone with its tasks, plan and project", async () => {
     const w = await classifierWorld();
     let prompt = "";
     model.reply = (p) => ((prompt = p), answer("new"));
@@ -204,21 +204,55 @@ describe("what it reads", () => {
     expect(prompt).toContain("pri-1/s1 [critical] Grader faults under 10%");
     expect(prompt).toContain('task ct-11 "Retry flaky grader calls" (in_progress) · plan pl-7 "Grader rollout" · project "Evals"');
     expect(prompt).toContain('pri-2 "Simple deploys"');
-    // Not the personal workspace's, not one set aside, not a teammate's, not a dropped milestone.
-    for (const absent of ["Laptop stops crashing", "Old migration", "Ben's launch", "Docs"]) expect(prompt).not.toContain(absent);
+    // The personal workspace's too: people work across their workspaces.
+    expect(prompt).toContain("Laptop stops crashing");
+    // Not one set aside, not a teammate's, not a dropped milestone.
+    for (const absent of ["Old migration", "Ben's launch", "Docs"]) expect(prompt).not.toContain(absent);
     expect(prompt).toContain("Title: Retry the flaky grader");
     // Most recently active first.
     expect(prompt.indexOf("Trusted evals")).toBeLessThan(prompt.indexOf("Simple deploys"));
   });
 
-  test("a personal session reads only the personal priorities", async () => {
+  test("a session is filed onto the best fit in any of the person's workspaces, marked across only when that is another than its own", async () => {
     const w = await classifierWorld();
-    let prompt = "";
-    model.reply = (p) => ((prompt = p), answer("pri-3/s1"));
+    model.reply = () => answer("pri-3/s1");
     await title(w, w.personalConv, "Find the memory leak");
-    expect(prompt).toContain("Laptop stops crashing");
-    expect(prompt).not.toContain("Trusted evals");
     expect(await w.conversation(w.personalConv)).toMatchObject({ priority_id: w.personal, priority_step_key: "s1" });
+    expect((await w.conversation(w.personalConv))?.priority_across).toBeUndefined();
+    await title(w, w.teamConv, "Laptop memory leak, from the team repo");
+    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.personal, priority_step_key: "s1", priority_set_by: "classifier", priority_across: true });
+  });
+
+  test("a session in a workspace without the classifier is filed against those with it, and the ask is charged to one of them", async () => {
+    const w = await classifierWorld();
+    await w.t.run((ctx: any) => ctx.db.patch(w.other, { features: { priorities: true } }));
+    model.reply = () => answer("pri-1/s1");
+    await title(w, w.otherConv, "Retry the flaky grader, from the other team");
+    const [ask] = await classifications(w, w.otherConv);
+    expect(ask.workspace).not.toBe(`team:${w.other}`);
+    expect(await w.conversation(w.otherConv)).toMatchObject({ priority_id: w.grader, priority_across: true });
+  });
+
+  test("a pass reads no session filed onto its priority from another workspace, and neither lets it go nor moves it", async () => {
+    const w = await classifierWorld();
+    model.reply = () => answer("pri-3/s1");
+    await title(w, w.teamConv, "Laptop memory leak, from the team repo");
+    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.personal, priority_across: true });
+    await w.send(w.ana, w.personalConv, w.now - H, "personal work");
+    await w.send(w.ana, w.teamConv, w.now - H, "the secret team plan");
+    model.reply = () => JSON.stringify({ priorities: [], unassigned: [] });
+    await w.t.action(pass.runPass, { user_id: w.ana, workspace: `user:${w.ana}` });
+    // Nor the pass of the session's own workspace: it is the personal priority's work now, not new work for the team.
+    await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
+    const passPrompts = model.prompts.filter((p) => !isClassifier(p));
+    expect(passPrompts.length).toBeGreaterThan(0);
+    for (const p of passPrompts) expect(p).not.toContain("Laptop memory leak, from the team repo");
+    // The team's pass may not move it either: it never saw the personal priority.
+    await w.t.mutation(pass.applyPlan, {
+      user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
+      plan: { creates: [], updates: [], merges: [], sessions: [{ session: "jx7team", priority: "pri-1", step_key: "s1" }], unmap: [], notes: [], rewritten: [] },
+    });
+    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.personal, priority_across: true });
   });
 
   test("a milestone's own task places a session there; the same plan or project is a weak hint, never enough alone", () => {
