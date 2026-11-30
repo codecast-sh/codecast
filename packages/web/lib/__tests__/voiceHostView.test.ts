@@ -26,10 +26,15 @@ describe("the voice window's shape", () => {
     expect(voiceHostView({ ...base, engaged: true, appFocused: false, wallWanted: true })).toBe("float");
   });
 
-  it("stays out of the way while the app is in front, where the header shows the same row", () => {
+  it("leaves a ring or a burst to the header while the app is in front", () => {
     expect(voiceHostView({ ...base, engaged: true })).toBe("idle");
-    expect(voiceHostView({ ...base, engaged: true, inCall: true })).toBe("idle");
     expect(voiceHostView({ ...base, engaged: true, wallWanted: true })).toBe("wall");
+  });
+
+  it("keeps a call's float over the app's own windows: clicking into the app must not hide End", () => {
+    expect(voiceHostView({ ...base, engaged: true, inCall: true })).toBe("float");
+    expect(voiceHostView({ ...base, engaged: true, inCall: true, wallWanted: true })).toBe("float");
+    expect(voiceHostView({ ...base, engaged: true, inCall: true, dismissed: true })).toBe("idle");
   });
 
   it("stays hidden for this engagement once the person hides it, and never when popped out", () => {
