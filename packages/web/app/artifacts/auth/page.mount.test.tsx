@@ -90,17 +90,24 @@ describe("published page sign-in relay", () => {
     expect(login.searchParams.get("return_to")).toBe(`/pages/auth?${q()}#${drafts}`);
   });
 
-  test("signed in, it lands on the page with the identity, the team key and the drafts", async () => {
+  test("signed in, it lands on the page with the identity, the team key, the drafts and the link's keys", async () => {
     auth = { isAuthenticated: true, isLoading: false };
     unlock = { m: "member-key" };
-    await arrive(q(), `#${drafts}`);
+    // A planted identity in the relay's fragment never wins over the one it mints.
+    await arrive(q(), `#o=owner-key&i=planted&${drafts}`);
     const page = new URL(wentTo!);
     expect(page.origin + page.pathname).toBe(`${ORIGIN}/a/abc123`);
     expect(page.searchParams.get("v")).toBe("3");
     expect(page.searchParams.get("m")).toBe("member-key");
     const frag = new URLSearchParams(page.hash.slice(1));
     expect(frag.get("i")).toBe("tok");
+    expect(frag.get("o")).toBe("owner-key");
     expect(JSON.parse(frag.get("dr")!)).toEqual([{ text: "Keep this note", anchor: null }]);
+  });
+
+  test("an app link opened signed out keeps the link's fragment", async () => {
+    await arrive(q("&go=1"), "#o=owner-key");
+    expect(wentTo).toBe(`${ORIGIN}/a/abc123?v=3#o=owner-key`);
   });
 
   test("an app link whose sign-in fails opens the page anyway", async () => {

@@ -28,7 +28,9 @@ describe("pageOpenUrl", () => {
     const url = new URL(pageOpenUrl("abc123", "https://a.codecast.sh/abc123?v=3#o=key"));
     expect(url.origin + url.pathname).toBe("https://codecast.sh/pages/auth");
     expect(url.searchParams.get("slug")).toBe("abc123");
-    expect(url.searchParams.get("back")).toBe("https://a.codecast.sh/abc123?v=3#o=key");
+    // The manage key stays in a fragment: the relay's query reaches the server's logs.
+    expect(url.searchParams.get("back")).toBe("https://a.codecast.sh/abc123?v=3");
+    expect(url.hash).toBe("#o=key");
     // A copy of this link must still open the page for a reader who is signed out.
     expect(url.searchParams.get("go")).toBe("1");
   });

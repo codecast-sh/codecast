@@ -21,6 +21,7 @@ import { MD_THEME_CSS } from "./artifactMarkdown";
 import { PAGE_AGENT_LABELS, PAGE_AGENT_PICKUP_MS, PAGE_HOSTED_JS } from "@codecast/shared/contracts";
 import { PAGE_GATE_SIGNAL } from "@codecast/shared/render";
 import { PAGE_VIEWS_CSS, PAGE_VIEWS_JS } from "./lib/pageViews";
+import { PAGE_IDENTITY_GLOBAL } from "./lib/castData";
 import { iconSvg, logoSvg, pageShell, topRow } from "./artifactPageShell";
 export { escAttr, escHtml };
 
@@ -521,8 +522,10 @@ ${PAGE_VIEWS_CSS}
   // copied from the bar never signs its reader in as this person. The sandbox's
   // opaque origin keeps nothing across a reload (no storage, and Chrome drops
   // its history state), so a reload is signed out again; links this page makes
-  // to itself carry the identity on (navHash).
+  // to itself carry the identity on (navHash). The page's live data client
+  // (lib/castData.ts, cast.state) reads it from the window once it is gone.
   var idTok=frag.get("i")||"";
+  if(idTok)window.${PAGE_IDENTITY_GLOBAL}=idTok;
   // Unsent drafts carried across that sign-in hop (signinUrl), taken only
   // with the identity the hop minted: a link holding drafts alone is not
   // a sign-in coming back, and fills nobody's comment box.
@@ -821,14 +824,17 @@ ${PAGE_VIEWS_CSS}
   var signinUrl=function(){
     var origin="https://codecast.sh";
     try{origin=new URL(CC.shareUrl).origin;}catch(e){}
-    var back=location.href;try{var bu=new URL(back);keepGates(bu.searchParams);back=bu.href;}catch(e){}
-    // Signing in leaves this document, and drafts live only in it. They ride
-    // in the relay's fragment, out of its query and so out of request logs,
-    // and the relay hands them back in the page's. A reader who must sign in
-    // with Google or GitHub first carries them through that redirect too.
+    var back=location.pathname+location.search;try{var bu=new URL(location.href);keepGates(bu.searchParams);bu.hash="";back=bu.href;}catch(e){}
+    // Signing in leaves this document, and drafts live only in it. They and
+    // this address's fragment (#o and #ed keys) ride in the relay's fragment,
+    // out of its query and so out of request logs, and the relay hands them
+    // back in the page's. A reader who must sign in with Google or GitHub
+    // first carries them through that redirect too.
+    var rf=new URLSearchParams(location.hash.replace(/^#/,""));
     var keep=drafts.filter(function(d){return d.text.trim();}).map(function(d){return {text:d.text,anchor:d.anchor};});
-    return origin+"/pages/auth?slug="+encodeURIComponent(CC.slug)+"&back="+encodeURIComponent(back)
-      +(keep.length?"#dr="+encodeURIComponent(JSON.stringify(keep)):"");
+    if(keep.length)rf.set("dr",JSON.stringify(keep));
+    var rs=rf.toString();
+    return origin+"/pages/auth?slug="+encodeURIComponent(CC.slug)+"&back="+encodeURIComponent(back)+(rs?"#"+rs:"");
   };
   var avatarNode=function(x){
     if(x&&x.avatar){var im=document.createElement("img");im.className="__cc_av";im.src=x.avatar;im.alt="";im.referrerPolicy="no-referrer";return im;}
@@ -1566,13 +1572,14 @@ ${PAGE_VIEWS_JS}
     });
   }
   // Drafts back from sign-in: in the list again, with the discussion open on
-  // them, once the identity they came with has loaded (so an owner's take the
-  // owner's send-to-agent default, as freshly typed ones do).
+  // them, once the identity they came with has loaded. Nothing proves the
+  // viewer wrote them (a crafted sign-in link can carry any), so none starts
+  // out going to the page's agent: the owner turns that on per draft.
   var restoreCarried=function(){
     var back=carried;carried=[];
     if(!cpanel)return;
     back.forEach(function(c){
-      if(c&&typeof c.text==="string"&&c.text.trim())drafts.push({id:"d"+(++dSeq),text:c.text,anchor:c.anchor&&typeof c.anchor==="object"?c.anchor:null,agent:steerRole()==="owner"});
+      if(c&&typeof c.text==="string"&&c.text.trim())drafts.push({id:"d"+(++dSeq),text:c.text,anchor:c.anchor&&typeof c.anchor==="object"?c.anchor:null,agent:false,agentSet:true});
     });
     if(drafts.length){renderPins();openC(drafts.length-1);syncSend();}
   };

@@ -24,8 +24,10 @@ import { useSearchParams, useRouter } from "next/navigation";
 import { AppLoader } from "../../../components/AppLoader";
 
 /** The page's address on OUR origin only: `back` contributes its query (gate
- *  tokens, deep-link params) and fragment, never its host. Redirecting to a
- *  caller-supplied host would hand the identity token to an arbitrary site. */
+ *  tokens, deep-link params), never its host. Redirecting to a caller-supplied
+ *  host would hand the identity token to an arbitrary site. The fragment
+ *  (manage keys, a page's unsent drafts) comes from this relay's own, which
+ *  callers fill so it never rides in a query a server logs. */
 function pageAddress(slug: string, back: string, extra: { query?: Record<string, string>; frag?: Record<string, string> } = {}) {
   let search = new URLSearchParams();
   let hash = "";
@@ -38,6 +40,7 @@ function pageAddress(slug: string, back: string, extra: { query?: Record<string,
   }
   for (const [k, v] of Object.entries(extra.query ?? {})) search.set(k, v);
   const frag = new URLSearchParams(hash.replace(/^#/, ""));
+  new URLSearchParams(window.location.hash.replace(/^#/, "")).forEach((v, k) => frag.set(k, v));
   for (const [k, v] of Object.entries(extra.frag ?? {})) frag.set(k, v);
   const qs = search.toString();
   const fs = frag.toString();
@@ -89,11 +92,7 @@ export default function ArtifactAuthPage() {
           return;
         }
         const unlock = await convex.query(api.artifacts.ownerUnlock, { slug });
-        const frag: Record<string, string> = { i: res.token };
-        // The page's unsent drafts ride in this relay's own fragment.
-        const drafts = new URLSearchParams(window.location.hash.replace(/^#/, "")).get("dr");
-        if (drafts) frag.dr = drafts;
-        window.location.replace(pageAddress(slug, back, { query: unlock?.m ? { m: unlock.m } : {}, frag }));
+        window.location.replace(pageAddress(slug, back, { query: unlock?.m ? { m: unlock.m } : {}, frag: { i: res.token } }));
       } catch {
         failed("Could not sign you in to this page.");
       }
