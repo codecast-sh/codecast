@@ -24,7 +24,7 @@ function row(over: Partial<PriorityRow> & { user_id?: string }): PriorityRow {
   const user_id = over.user_id ?? ME;
   return {
     _id: `id-${short_id}`, short_id, title: short_id, summary: "", status: "active", rank: null, person_pos: null, ai_rank: null,
-    rank_source: "ai", status_set_by: "pass", serves: null, steps: [], counts: { critical_done: 0, critical_total: 0 },
+    rank_source: "ai", status_set_by: "pass", serves: null, steps: [],
     workspace: "team:codecast", owner: user_id === ME ? "Jason" : user_id, owner_image: null, mine: user_id === ME, first_seen_at: 0, last_active_at: 0,
     done_at: null, session_count: 0, session_count_more: false, sessions: [], correction_pending: false, ...over, user_id,
     // The server's counts: every non-dropped critical step, hidden ones included.
