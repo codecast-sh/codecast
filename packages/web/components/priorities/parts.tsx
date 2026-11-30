@@ -158,7 +158,8 @@ export function DayCardHost({ children }: { children: ReactNode }) {
 /**
  * Ten days as bars on the page's one scale (`peak`), shaded by how much was
  * typed, today outlined. Hovering a day opens its card (DayCardHost): the
- * date and the messages. A list row's bars are 20px (7px on a narrow list),
+ * date and the messages. A list row's bars are 20px (7px on a narrow list,
+ * where the oldest days drop out first as it narrows further: ROW_DAY_HIDE),
  * the day columns "Where your messages went" draws under the list; `page`
  * spreads them across the page with a date under each. On a touch screen the
  * strip is one tap target listing all ten days (StripTap). `pending`: the
@@ -166,13 +167,20 @@ export function DayCardHost({ children }: { children: ReactNode }) {
  * opens a card (it would say 0 messages). Memoized: a row whose shape
  * changes (Compact) keeps its strip.
  */
+/** A list row's strip gives way to its title as the list narrows: a day N days old hides at (16 + N)rem and below, so the oldest go first and none show at 16rem. */
+const ROW_DAY_HIDE = [
+  "[@container(max-width:16rem)]:hidden", "[@container(max-width:17rem)]:hidden", "[@container(max-width:18rem)]:hidden", "[@container(max-width:19rem)]:hidden",
+  "[@container(max-width:20rem)]:hidden", "[@container(max-width:21rem)]:hidden", "[@container(max-width:22rem)]:hidden", "[@container(max-width:23rem)]:hidden",
+  "[@container(max-width:24rem)]:hidden", "[@container(max-width:25rem)]:hidden",
+];
+
 export const DayStrip = memo(function DayStrip(props: { counts: number[]; days: readonly string[]; todayIndex: number; peak: number; page?: boolean; pending?: boolean }) {
   const cards = useContext(DayCardsContext);
   if (!cards && !props.pending) return <DayCardHost><DayStrip {...props} /></DayCardHost>;
   const { counts, days, todayIndex, peak, page, pending } = props;
   const max = page ? 56 : 24;
   const top = Math.max(1, peak);
-  const column = cn("flex flex-col items-center justify-end", page ? "min-w-0 flex-1" : "w-[20px] [@container(max-width:40rem)]:w-[7px]");
+  const column = (age: number) => cn("flex flex-col items-center justify-end", page ? "min-w-0 flex-1" : cn("w-[20px] [@container(max-width:40rem)]:w-[7px]", ROW_DAY_HIDE[Math.min(Math.max(age, 0), ROW_DAY_HIDE.length - 1)]));
   const strip = (
     <span data-day-strip data-pending={pending || undefined} className={cn("relative flex items-end", page ? "w-full gap-1.5" : "gap-1 [@container(max-width:40rem)]:gap-[2px]")}>
       {!pending && (
@@ -201,9 +209,9 @@ export const DayStrip = memo(function DayStrip(props: { counts: number[]; days: 
             )}
           </>
         );
-        if (pending || !cards) return <span key={days[i]} className={column}>{day}</span>;
+        if (pending || !cards) return <span key={days[i]} className={column(todayIndex - i)}>{day}</span>;
         return (
-          <span key={days[i]} className={column} data-card-date={date} data-card-count={c} onMouseEnter={cards.enter} onMouseLeave={cards.leave} onFocus={cards.enter} onBlur={cards.leave}>
+          <span key={days[i]} className={column(todayIndex - i)} data-card-date={date} data-card-count={c} onMouseEnter={cards.enter} onMouseLeave={cards.leave} onFocus={cards.enter} onBlur={cards.leave}>
             {day}
           </span>
         );

@@ -373,7 +373,9 @@ export function MilestoneRow({ model, m, layout, defaultOpen = false, page = fal
         }}
         className={cn(
           "group/line -mx-1.5 flex cursor-pointer items-center gap-2 rounded-control px-1.5 hover:bg-sol-bg-alt/60",
-          wide ? "min-h-8 [@media(pointer:coarse)]:min-h-11" : "min-h-11 py-0.5",
+          // A narrow list keeps the desktop's line height on a mouse; only a finger gets 44px.
+          "min-h-8 [@media(pointer:coarse)]:min-h-11",
+          !wide && "py-0.5",
           open && "bg-sol-bg-alt/60",
           kbFocus && KB_FOCUS,
         )}
