@@ -787,7 +787,7 @@ async function fetchFolderFromPeers(conversationId: string, recorded: string): P
   const run = (async (): Promise<string | null> => {
     const owner = await svc.getConversationOwner(conversationId).catch(() => null);
     if (owner && owner !== deviceId()) return null;
-    const { localFolderFor, peerTransferReporter, refusedFolder, syncFolderFromPeer } = await import("./folderSync.js");
+    const { folderCantTravel, localFolderFor, peerTransferReporter, syncFolderFromPeer } = await import("./folderSync.js");
     const dest = localFolderFor(recorded, home);
     const reporter = () => {
       const startedAt = Date.now();
@@ -798,7 +798,7 @@ async function fetchFolderFromPeers(conversationId: string, recorded: string): P
       folderFetchFailures.clear(key);
       return dest;
     }
-    const refused = refusedFolder(dest, home);
+    const refused = folderCantTravel(recorded, home);
     if (refused) {
       folderFetchFailures.fail(key, refused);
       return null;
@@ -882,9 +882,8 @@ async function refuseResumeNoLocalCheckout(
   // What the refused command reports as its error, so whoever sent it (a move,
   // a migration) learns the session did not resume here.
   const peerFailure = folderFetchFailure(conversationId, recordedCwd);
-  const refused = peerFailure && recordedCwd
-    ? missingResumeFolderError(recordedCwd, peerFailure)
-    : `no checkout here for ${recordedCwd ?? "the session's project"}`;
+  const cantTravel = recordedCwd ? (await import("./folderSync.js")).folderCantTravel(recordedCwd, process.env.HOME || "") : null;
+  const refused = (peerFailure || cantTravel) && recordedCwd ? missingResumeFolderError(recordedCwd, peerFailure, cantTravel) : `no checkout here for ${recordedCwd ?? "the session's project"}`;
   if (conversationId && syncServiceRef) {
     const owner = await syncServiceRef.getConversationOwner(conversationId).catch(() => null);
     if (owner && owner !== deviceId()) {
@@ -899,7 +898,7 @@ async function refuseResumeNoLocalCheckout(
     // with nothing on screen: name the folder this machine lacks instead.
     if (!noLocalCheckoutBannerActionable({ remote, recordedPath: recordedCwd })) {
       if (owner === deviceId() && recordedCwd) {
-        const err = missingResumeFolderError(recordedCwd, peerFailure);
+        const err = missingResumeFolderError(recordedCwd, peerFailure, cantTravel);
         syncServiceRef.setSessionError(conversationId, err).catch(() => {});
         log(`[REMOTE] resume refused for ${short}: ${err}`);
         return err;

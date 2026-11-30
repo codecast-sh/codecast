@@ -12934,6 +12934,17 @@ program
       roster.push({ short_id: row.short_id, conversation_id: row.conversation_id, prompt, parent_short_id: row.parent_short_id, workspace: "shared", branch: ws.branch, ports: ws.ports, seed: seedPlacementArg(sharedSeed) });
     }
 
+    const { spawnStartDevice } = await import("./spawnArgs.js");
+    const { folderOutsideHome } = await import("./folderSync.js");
+    const startDevice = spawnStartDevice({
+      device: options.device,
+      worker: !!parentSession,
+      cloud: !!cloud,
+      folderHere: fs.existsSync(dir),
+      folderOutsideHome: folderOutsideHome(dir, process.env.HOME || ""),
+      thisDevice: fleetDevice,
+    });
+
     for (const prompt of cloud && options.shared ? [] : prompts) {
       let placement: Record<string, unknown> = {};
       let worktree: { name: string; ports: Record<string, number>; branch: string; seed: Record<string, unknown> } | undefined;
@@ -12977,7 +12988,7 @@ program
           effort: options.effort,
           cc_account: options.account,
           isolated: ((options.isolated || options.worktree) && !cloud) || undefined,
-          device: options.device,
+          device: startDevice,
           parent_session: parentSession,
           spawner_session: spawnerSession,
           unattended: options.unattended || undefined,
