@@ -8,6 +8,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { H, pass, stubModel, world } from "./priorityPassRun.testkit";
+import * as backfill from "./priorityFixSessionBackfill";
 
 setDefaultTimeout(60_000);
 
@@ -159,5 +160,24 @@ describe("the backfill", () => {
     expect([await on(w.bugStation), await on(w.plain), await on(w.design), await on(w.changeStation)]).toEqual([prio, prio, prio, prio]);
     expect((await w.t.run((ctx) => ctx.db.get(prio)))!.session_count).toBe(4);
     expect(await w.t.mutation(fn.priorityFixSessionBackfill.run, { dryRun: false })).toMatchObject({ released: 0, kept_person: 1 });
+  });
+
+  test("a priority holding more fix work than one run may release is finished by the runs after it", async () => {
+    const w = await fixWorld();
+    const total = backfill.RELEASE_BUDGET + 7;
+    const prio = await w.t.run(async (ctx) => {
+      const id = await ctx.db.insert("priorities", {
+        user_id: w.ana, workspace: w.team, short_id: "pri-9", title: "Acme polish", summary: "small fixes", status: "active", ai_rank: 1, steps: [],
+        first_seen_at: 1, last_active_at: w.now, pass_at: 1, created_at: 1, updated_at: 1, session_count: total,
+      } as any);
+      const { _id, _creationTime, ...bug } = (await ctx.db.get(w.bugSession))!;
+      for (let i = 0; i < total; i++) await ctx.db.insert("conversations", { ...bug, short_id: `jx7many${i}`, session_id: `jx7many${i}`, priority_id: id, priority_set_by: "pass" } as any);
+      return id;
+    });
+    const first = await w.t.mutation(fn.priorityFixSessionBackfill.run, { dryRun: false });
+    expect(first).toMatchObject({ released: backfill.RELEASE_BUDGET, done: false });
+    const second = await w.t.mutation(fn.priorityFixSessionBackfill.run, { dryRun: false, cursor: first.cursor, resume: first.resume });
+    expect(second).toMatchObject({ released: 7, done: true });
+    expect((await w.t.run((ctx) => ctx.db.get(prio)))!.session_count).toBe(0);
   });
 });

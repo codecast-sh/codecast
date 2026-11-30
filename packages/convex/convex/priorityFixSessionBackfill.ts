@@ -20,6 +20,8 @@ import { sessionMover } from "./priorityPassSessions";
 /** The most sessions one run reads. */
 export const SESSION_BUDGET = 1000;
 const SESSION_PAGE = 200;
+/** The most sessions one run releases: each release's patch hooks read the session's owners and log, and 600 in one run passed Convex's 4096 reads. */
+export const RELEASE_BUDGET = 100;
 
 /** Placed by the pass or the classifier: theirs to undo. */
 const machinePlaced = (conv: Doc<"conversations">) => !conv.priority_set_by || conv.priority_set_by === "pass" || conv.priority_set_by === "classifier";
@@ -61,6 +63,11 @@ export const run = internalMutation({
           // A station that is not fix work keeps its place: it can carry a milestone's evidence.
           if ((await excluded(conv)) !== "fix") continue;
           if (!machinePlaced(conv)) { counts.kept_person++; continue; }
+          if (!dryRun && counts.released >= RELEASE_BUDGET) {
+            const at = { priority_id: listed._id as Id<"priorities">, after: conv._creationTime - 1 };
+            if (args.auto) await again({ cursor, resume: at });
+            return finish({ done: false, cursor, resume: at });
+          }
           counts.released++;
           if (!dryRun) await move(conv, undefined, undefined);
         }
