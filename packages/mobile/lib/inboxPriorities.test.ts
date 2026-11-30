@@ -17,7 +17,7 @@ describe('the inbox view mode on the phone', () => {
 
 // A priority the pass slotted at `ai_rank`; its rank is its place among its owner's active ones.
 const priority = (_id: string, ai_rank: number, user_id = 'me', steps = ['s1', 's2']) => ({
-  _id, short_id: `pri-${_id}`, title: `${_id} title`, ai_rank, person_pos: null, workspace: 'team:t1', last_active_at: 0, user_id, status: 'active' as const,
+  _id, short_id: `pri-${_id}`, title: `${_id} title`, ai_rank, person_pos: null, workspace: 'team:t1', last_active_at: 0, user_id, status: 'active' as const, mine: user_id === 'me', counts: { critical_done: 0, critical_total: steps.length },
   steps: steps.map((key) => ({ key, title: key, tier: 'critical' as const, tier_set_by: 'pass' as const, refs: [], done: false })),
 });
 const PRIORITIES = {

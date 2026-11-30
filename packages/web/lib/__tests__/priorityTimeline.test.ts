@@ -27,7 +27,13 @@ function row(over: Partial<PriorityRow> & { user_id?: string }): PriorityRow {
     rank_source: "ai", status_set_by: "pass", serves: null, steps: [], counts: { critical_done: 0, critical_total: 0 },
     workspace: "team:codecast", owner: user_id === ME ? "Jason" : user_id, owner_image: null, mine: user_id === ME, first_seen_at: 0, last_active_at: 0,
     done_at: null, session_count: 0, session_count_more: false, sessions: [], correction_pending: false, ...over, user_id,
+    // The server's counts: every non-dropped critical step, hidden ones included.
+    counts: over.counts ?? countsOf(over.steps ?? []),
   };
+}
+function countsOf(steps: PriorityRow["steps"]) {
+  const critical = steps.filter((s) => s.tier === "critical" && !s.dropped);
+  return { critical_done: critical.filter((s) => s.done).length, critical_total: critical.length };
 }
 type StepOver = { tier?: "critical" | "polish"; done?: boolean; done_at?: number; dropped?: boolean };
 const step = (key: string, o: StepOver = {}) => ({ key, title: key, tier: o.tier ?? "critical", tier_set_by: "pass" as const, refs: [], done: o.done ?? false, ...(o.done_at != null ? { done_at: o.done_at } : {}), ...(o.dropped ? { dropped: true } : {}) });
@@ -60,6 +66,21 @@ describe("isCompleted", () => {
     paintStepDone(r, "s1", false, NOW);
     expect(isCompleted(r)).toBe(false);
     expect(isOpen(r)).toBe(true);
+  });
+
+  test("a teammate's row is judged by the server's counts: a hidden open critical milestone keeps it open", () => {
+    // Zoe's z1 shows its one visible critical milestone done; s2, critical and open, is on a session the viewer cannot see.
+    const z1 = row({ short_id: "z1", user_id: "zoe", rank: 1, steps: [doneStep("s1", 10)], counts: { critical_done: 1, critical_total: 2 } });
+    const z2 = row({ short_id: "z2", user_id: "zoe", rank: 2 });
+    expect(isCompleted(z1)).toBe(false);
+    expect(Object.fromEntries(withLiveRanks([z1, z2]).map((r) => [r.short_id, r.rank]))).toEqual({ z1: 1, z2: 2 });
+    expect(completedTimeline([z1, z2], f(), [], undefined, NOW, TZ).count).toBe(0);
+    // Every critical milestone done, a hidden one included: completed, though none shows.
+    expect(isCompleted(row({ user_id: "zoe", steps: [], counts: { critical_done: 2, critical_total: 2 } }))).toBe(true);
+    expect(isCompleted(row({ user_id: "zoe", status: "done", counts: { critical_done: 0, critical_total: 2 } }))).toBe(true);
+    expect(isCompleted(row({ user_id: "zoe", status: "quiet", counts: { critical_done: 2, critical_total: 2 } }))).toBe(false);
+    // The viewer's own row reads its steps, even while its counts lag a check-off.
+    expect(isCompleted(row({ steps: [doneStep("s1"), doneStep("s2")], counts: { critical_done: 1, critical_total: 2 } }))).toBe(true);
   });
 
   test("each row answers to one status option", () => {
