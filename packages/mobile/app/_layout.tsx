@@ -361,6 +361,7 @@ function RootLayoutNav() {
                     />
                     {/* The call's board, over the call screen (components/calls/CallBoardButton). */}
                     <Stack.Screen name="call-board" options={{ presentation: 'fullScreenModal', headerShown: false }} />
+                    <Stack.Screen name="call-thread" options={{ presentation: 'fullScreenModal', headerShown: false }} />
                   </Stack>
                   <ComposeHost />
                   <UndoBarHost />
