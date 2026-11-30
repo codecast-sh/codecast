@@ -56,7 +56,7 @@ export type StartQueueOpts = {
   queueable?: boolean;
   // targetDeviceId is the person's saved default (`cast spawn` with no
   // --device), not a choice: the queued row is pinned to no machine, and the
-  // default is where it starts when the queue places it nowhere.
+  // default is its route only when no machine is eligible (the too-small route).
   targetIsDefault?: boolean;
   // The work queue's own start of a queued row (its drain, Start now).
   // Every other start for a row still in the queue updates what it will
@@ -98,11 +98,6 @@ function queueStartOf(conv: Doc<"conversations">): QueueStart {
   const start = conv.start_queue?.start ?? {};
   const paths = [start.gitRoot ?? conv.git_root, start.projectPath ?? conv.project_path].filter((p): p is string => !!p);
   return { paths, pinned: conv.start_queue?.device ?? null };
-}
-
-/** Where Start now sends a row: its pin or saved default, else the freest machine that can run it, else its normal route. */
-function startNowOf(conv: Doc<"conversations">, machines: Machine[]): string | null {
-  return conv.start_queue?.start?.targetDeviceId ?? startNowDevice(queueStartOf(conv), machines);
 }
 
 /** A killed, closed or completed session never starts from the queue. */
@@ -263,7 +258,8 @@ export async function startQueuedOn(
     : conv;
   const now = Date.now();
   const machines = await machinesOf(ctx, conv.user_id, now);
-  const device = deviceId ?? startNowOf(row, machines);
+  // No machine named: Start now's choice (its pin, else the freest machine that can run it, else its normal route).
+  const device = deviceId ?? startNowDevice(queueStartOf(row), machines);
   const commandId = await startQueued(ctx, row, device, machines, now);
   // The move's request id rides the start, so a replayed move finds it instead of moving again.
   if (commandId && extra.requestId) await ctx.db.patch(commandId, { request_id: extra.requestId });
@@ -362,7 +358,7 @@ export const startNow = mutation({
     }
     const now = Date.now();
     const machines = await machinesOf(ctx, userId, now);
-    const device = startNowOf(conv, machines);
+    const device = startNowDevice(queueStartOf(conv), machines);
     await startQueued(ctx, conv, device, machines, now);
     return { device };
   },
