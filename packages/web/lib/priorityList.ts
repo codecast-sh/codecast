@@ -271,6 +271,16 @@ const WIDE_MIN_LIST_WIDTH = 520;
 export const TABLET_QUERY = "(pointer: coarse) and (min-width: 900px)";
 export const layoutForWidth = (width: number, tablet = false): ListLayout => (tablet || width >= WIDE_MIN_LIST_WIDTH ? "wide" : "phone");
 
+/** A list row's day strip gives way to its title as the list narrows: a day N days old hides at (16 + N)rem and below, so the oldest go first and none show at 16rem. */
+const ROW_DAY_HIDE = [
+  "[@container(max-width:16rem)]:hidden", "[@container(max-width:17rem)]:hidden", "[@container(max-width:18rem)]:hidden", "[@container(max-width:19rem)]:hidden",
+  "[@container(max-width:20rem)]:hidden", "[@container(max-width:21rem)]:hidden", "[@container(max-width:22rem)]:hidden", "[@container(max-width:23rem)]:hidden",
+  "[@container(max-width:24rem)]:hidden", "[@container(max-width:25rem)]:hidden",
+];
+
+/** The class that hides a day `age` days back; the row strips and the day columns under the list share it, so they drop the same days. */
+export const rowDayHide = (age: number) => ROW_DAY_HIDE[Math.min(Math.max(age, 0), ROW_DAY_HIDE.length - 1)];
+
 /**
  * The list's columns, shared by every row and heading so they line up: the
  * rank column (ranks, faces and workspace icons, centred in it), then the

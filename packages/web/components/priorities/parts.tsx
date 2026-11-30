@@ -21,7 +21,7 @@ import { milestoneStartHref } from "../../lib/priorities";
 import { dayDate } from "../../lib/priorityBreakdown";
 import { deployPillState } from "../../lib/deploys/deployPill";
 import { deployMarkId } from "../../lib/marks/work";
-import { MILESTONE_MARK, MILESTONE_STATE_WORD, TOUCH_AREA, type MilestoneModel } from "../../lib/priorityList";
+import { MILESTONE_MARK, MILESTONE_STATE_WORD, TOUCH_AREA, rowDayHide, type MilestoneModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { useTrackedStore } from "../../store/inboxStore";
 import { stableRefId } from "../../store/wakeSig";
@@ -155,21 +155,11 @@ export function DayCardHost({ children }: { children: ReactNode }) {
   );
 }
 
-/** A list row's strip gives way to its title as the list narrows: a day N days old hides at (16 + N)rem and below, so the oldest go first and none show at 16rem. */
-const ROW_DAY_HIDE = [
-  "[@container(max-width:16rem)]:hidden", "[@container(max-width:17rem)]:hidden", "[@container(max-width:18rem)]:hidden", "[@container(max-width:19rem)]:hidden",
-  "[@container(max-width:20rem)]:hidden", "[@container(max-width:21rem)]:hidden", "[@container(max-width:22rem)]:hidden", "[@container(max-width:23rem)]:hidden",
-  "[@container(max-width:24rem)]:hidden", "[@container(max-width:25rem)]:hidden",
-];
-
-/** The class that hides a day `age` days back on a narrow list; the row strips and the day columns under the list share it, so they drop the same days. */
-export const rowDayHide = (age: number) => ROW_DAY_HIDE[Math.min(Math.max(age, 0), ROW_DAY_HIDE.length - 1)];
-
 /**
  * Ten days as bars on the page's one scale (`peak`), shaded by how much was
  * typed, today outlined. Hovering a day opens its card (DayCardHost): the
  * date and the messages. A list row's bars are 20px (7px on a narrow list,
- * where the oldest days drop out first as it narrows further: ROW_DAY_HIDE),
+ * where the oldest days drop out first as it narrows further: rowDayHide),
  * the day columns "Where your messages went" draws under the list; `page`
  * spreads them across the page with a date under each. On a touch screen the
  * strip is one tap target listing all ten days (StripTap). `pending`: the

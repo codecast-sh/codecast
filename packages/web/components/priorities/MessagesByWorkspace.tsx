@@ -14,7 +14,8 @@ import {
   type BreakdownDay, type WorkspaceDays,
 } from "../../lib/priorityBreakdown";
 import { cn } from "../../lib/utils";
-import { StripTap, rowDayHide } from "./parts";
+import { rowDayHide } from "../../lib/priorityList";
+import { StripTap } from "./parts";
 
 /** A bar's full height in px. */
 const BAR = 28;
