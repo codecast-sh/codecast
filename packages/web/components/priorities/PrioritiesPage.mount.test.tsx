@@ -319,9 +319,10 @@ test("a polish milestone that needs you sits with the open ones, never behind PO
   }
 }, 60_000);
 
-test("a teammate's priorities follow the viewer's own under their name; each person's past ones fold into one line, offering no New session", async () => {
+test("a teammate's priorities follow the viewer's own under their name; each person's past ones fold into one line, offering no New session; finished ones are the timeline's", async () => {
   const theirs = row(20, "A teammate's priority", 1, [step("s1", "Their milestone", "critical")], { mine: false, user_id: "someone-else", owner: "Sam Teammate", person_pos: null, ai_rank: null, rank_source: null, links: [] });
-  const page = await mount(view({ rows: [...ROWS, theirs] }));
+  const parked = row(7, "A parked idea", null, [step("s1", "Think it over", "critical")], { status: "set_aside", links: [] });
+  const page = await mount(view({ rows: [...ROWS, parked, theirs] }));
   const { act } = React as any;
   try {
     expect(order(page.container)).toEqual(["pri-1", "pri-2", "pri-3", "pri-4", "pri-5", "pri-20"]);
@@ -329,10 +330,14 @@ test("a teammate's priorities follow the viewer's own under their name; each per
     expect(page.container.querySelector("[data-workspace-chips], [data-section-heading]")).toBeNull();
     expect([...page.container.querySelectorAll("[data-person-label] [data-heading-name]")].map((h) => h.textContent)).toEqual(["You", "Sam Teammate"]);
     const past = page.container.querySelector("[data-past-toggle]") as HTMLElement;
-    expect(past.textContent).toBe("Done and set aside 1");
+    expect(past.textContent).toBe("Set aside and quiet 1");
     await act(async () => { past.click(); });
-    expect(order(page.container)).toEqual(["pri-1", "pri-2", "pri-3", "pri-4", "pri-5", "pri-6", "pri-20"]);
-    expect(block(page.container, "pri-6").querySelector("[data-past]")!.textContent).toMatch(/^✓ Done/);
+    expect(order(page.container)).toEqual(["pri-1", "pri-2", "pri-3", "pri-4", "pri-5", "pri-7", "pri-20"]);
+    expect(block(page.container, "pri-7").querySelector("[data-past]")!.textContent).toBe("Set aside");
+    // The done one is in the Completed timeline, with its Done pill and its owner's face (a teammate is on the page).
+    const done = page.container.querySelector('[data-timeline-entry="pri-6"]')!;
+    expect(done.querySelector("[data-done-pill]")!.textContent).toBe("Done");
+    expect(done.querySelector("[data-face]")!.getAttribute("data-face")).toBe("You");
     // No filter bar, Waiting on you, stats line or column heads.
     expect(page.container.querySelector("[data-filters], [data-waiting], [data-stats], h2")).toBeNull();
     expect(page.text()).not.toMatch(/Critical|landed|Today/);

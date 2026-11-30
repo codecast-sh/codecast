@@ -39,11 +39,11 @@ const GAMMA = "team:team-gamma";
 const sam = { mine: false, user_id: "user-sam", owner: "Sam Teammate", owner_image: null, person_pos: null, ai_rank: null, rank_source: null };
 const kim = { ...sam, user_id: "user-kim", owner: "Kim Teammate" };
 
-// The viewer: two in Degrade Co (one asking them), one in Aardvark (worked on, with a plan), one done. Sam: one.
+// The viewer: two in Degrade Co (one asking them), one in Aardvark (worked on, with a plan), one done (the Completed timeline's). Sam: one.
 // Kim: only a set-aside one, so nothing of hers is listed until a status filter asks for it.
 const ROWS = [
   row(1, "Ship the redesign", 1, [step("s1", "Land it", "critical"), step("s2", "Write the notes", "critical")], { links: [links("s1", [sess("ask1", "Redesign review", "needs_you", 1)]), links("s2", [])], last_active_at: 10, first_seen_at: 1 }),
-  row(2, "Cut eval spend", 2, [step("s1", "Drop the broker job", "critical", true), step("p1", "Tidy", "polish")], { links: [links("s1", []), links("p1", [])], last_active_at: 30, first_seen_at: 4 }),
+  row(2, "Cut eval spend", 2, [step("s1", "Drop the broker job", "critical"), step("p1", "Tidy", "polish")], { links: [links("s1", []), links("p1", [])], last_active_at: 30, first_seen_at: 4 }),
   row(3, "Union launch", 1, [step("s1", "Pick a date", "critical")], { workspace: AARD, plan: PL_1075, links: [links("s1", [sess("work1", "Launch prep", "working", 0)])], last_active_at: 20, first_seen_at: 2 }),
   row(5, "Sharded engine", 1, [step("s1", "Shadow mode", "critical"), step("s2", "Soak", "critical")], { ...sam, mapped_links: [links("s1", []), links("s2", [])], last_active_at: 40, first_seen_at: 3 }),
   row(8, "Old broker thing", null, [step("s1", "Done", "critical", true)], { status: "done", done_at: 5 }),
@@ -81,7 +81,7 @@ test("person: each option counts what it would list; a person with nothing liste
   try {
     await openMenu(c, "[data-filter-menu]");
     expect([countOf(`person:${VIEWER_ID}`), countOf("person:user-sam"), option("person:user-kim")]).toEqual(["3", "1", null]);
-    expect([countOf(`ws:${TEAM}`), countOf(`ws:${AARD}`), countOf("status:active"), countOf("status:done"), countOf("status:set_aside")]).toEqual(["3", "1", "4", "1", "1"]);
+    expect([countOf(`ws:${TEAM}`), countOf(`ws:${AARD}`), countOf("status:active"), countOf("status:completed"), countOf("status:set_aside")]).toEqual(["3", "1", "4", "1", "1"]);
     await press(option("person:user-sam")!);
     expect(order(c)).toEqual(["pri-5"]);
     expect(pills(c)).toEqual(["person:user-sam"]);
@@ -91,7 +91,7 @@ test("person: each option counts what it would list; a person with nothing liste
     // A change that leaves the workspaces alone leaves the pref's hidden alone.
     expect(pref()).not.toHaveProperty("hidden");
     // Its own facet still counts everyone; the others count Sam's.
-    expect([countOf(`person:${VIEWER_ID}`), countOf("status:active"), countOf("status:done")]).toEqual(["3", "1", "0"]);
+    expect([countOf(`person:${VIEWER_ID}`), countOf("status:active"), countOf("status:completed")]).toEqual(["3", "1", "0"]);
     expect(counted).toBe("1 of 4");
     // Kim appears once a status filter lists her row.
     await press(option("status:set_aside")!);
@@ -104,20 +104,29 @@ test("person: each option counts what it would list; a person with nothing liste
   }
 }, 60_000);
 
-test("a status filter lists its rows in place of the fold; drag is not offered and the rank numbers stay the owner's", async () => {
+test("a status filter lists its rows in place of the fold; drag is not offered and the rank numbers stay the owner's; the timeline shows only with Completed", async () => {
   const p = await page();
   const c = p.container;
+  const entries = () => [...c.querySelectorAll("[data-timeline-entry]")].map((e) => e.getAttribute("data-timeline-entry"));
   try {
     expect(c.querySelector("[data-past-toggle]")).not.toBeNull();
     expect(c.querySelector('[data-rank-handle="pri-1"]')).not.toBeNull();
+    expect(entries()).toEqual(["pri-8"]);
     await openMenu(c, "[data-filter-menu]");
     await press(option("status:active")!);
-    await press(option("status:done")!);
-    expect(order(c)).toEqual(["pri-1", "pri-2", "pri-8", "pri-5", "pri-3"]);
+    expect(entries()).toEqual([]);
+    await press(option("status:completed")!);
+    expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
+    expect(entries()).toEqual(["pri-8"]);
     expect(c.querySelector("[data-past-toggle]")).toBeNull();
     expect(c.querySelector("[data-rank-handle]")).toBeNull();
-    expect(ranks(c)).toEqual({ "pri-1": "1", "pri-2": "2", "pri-8": "", "pri-5": "1", "pri-3": "1" });
-    expect(params()).toEqual({ status: "active,done" });
+    expect(ranks(c)).toEqual({ "pri-1": "1", "pri-2": "2", "pri-5": "1", "pri-3": "1" });
+    expect(params()).toEqual({ status: "active,completed" });
+    // Completed alone: no section lists anything, and the timeline is the page.
+    await press(option("status:active")!);
+    expect(order(c)).toEqual([]);
+    expect(entries()).toEqual(["pri-8"]);
+    expect(c.textContent).not.toContain("No priorities match");
   } finally {
     await p.unmount();
   }
@@ -148,9 +157,9 @@ test("open critical milestones and a plan", async () => {
   const c = p.container;
   try {
     await openMenu(c, "[data-filter-menu]");
-    expect([countOf("critical"), countOf("plan")]).toEqual(["3", "1"]);
+    expect([countOf("critical"), countOf("plan")]).toEqual(["4", "1"]);
     await press(option("critical")!);
-    expect(order(c)).toEqual(["pri-1", "pri-5", "pri-3"]);
+    expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
     await press(option("plan")!);
     expect(order(c)).toEqual(["pri-3"]);
     expect(params()).toEqual({ critical: "1", plan: "1" });
@@ -168,9 +177,9 @@ test("search: titles and milestone titles; the address follows after a pause, th
   try {
     box.focus();
     await typeInto(box, "broker");
-    // The active match is listed; the done one waits in the fold.
+    // The open match is listed; the done one is in the Completed timeline below.
     expect(order(c)).toEqual(["pri-2"]);
-    expect(c.querySelector("[data-past-toggle]")!.textContent).toContain("1");
+    expect([...c.querySelectorAll("[data-timeline-entry]")].map((e) => e.getAttribute("data-timeline-entry"))).toEqual(["pri-8"]);
     expect(counted).toBe("1 of 4");
     expect(c.querySelector("[data-clear-filters]")).not.toBeNull();
     expect(params()).toEqual({});
