@@ -27,6 +27,7 @@ import { parseWorkspaceKey } from "./lib/accessKeys";
 import { sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
 import { passOn } from "./lib/priorityPassSchedule";
 import { askRerun } from "./lib/priorityClassifierHook";
+import { recheckSpentToday } from "./lib/priorityRecheck";
 import { recomputeStepDone, settleStatus } from "./lib/priorityLinks";
 import { stepKeyMark } from "./lib/priorityGroup";
 import { PRIORITY_PASS_CAPS, PRIORITY_PASS_MODEL, mergePriorities, priorityPassRequest, type MergePlan, type PriorityPassInput, type PriorityWrite } from "./lib/priorityPass";
@@ -136,7 +137,8 @@ export async function runBlocker(ctx: { db: any }, userId: Id<"users">, workspac
     return { kind: "throttled", reason: `A pass ran here ${plural(minutes(now - last), "minute")} ago; run it again in ${plural(minutes(last + RUN_NOW_EVERY_MS - now), "minute")}.` };
   }
   if (catchUp && (await catchUpSpent(ctx, userId, workspace)) < PRIORITY_PASS_FIRST_USD) return { catch_up: true };
-  if (day.filter((r) => !r.catch_up).reduce((sum, r) => sum + (r.cost_usd ?? 0), 0) >= PRIORITY_PASS_DAILY_USD) {
+  // Milestone rechecks (lib/priorityRecheck) spend from the same ceiling.
+  if (day.filter((r) => !r.catch_up).reduce((sum, r) => sum + (r.cost_usd ?? 0), 0) + (await recheckSpentToday(ctx, userId, workspace, now)) >= PRIORITY_PASS_DAILY_USD) {
     return { kind: "daily_ceiling", reason: `Passes here spent today's $${PRIORITY_PASS_DAILY_USD.toFixed(2)}; the next one can run tomorrow.` };
   }
   return null;
