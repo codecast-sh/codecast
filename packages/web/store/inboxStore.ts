@@ -1605,8 +1605,6 @@ export type SessionDecisionItem = {
   conversation_id: string;
   session_id: string;
   user_id?: string;
-  /** The team the card routes to (convex lib/decisionTeam.ts); unset is personal. Only its people can take it on a pass. */
-  team_id?: string | null;
   question: string;
   context_md?: string;
   options: DecisionOption[];
@@ -5679,7 +5677,7 @@ import { dropOrphanSubagents, hoistNestedUnderParent, inboxNestParentOf, isSpawn
 import { hiddenBucketTree } from "./hiddenBucketTree";
 export { inboxNestParentOf, isSpawnedWorker } from "./inboxNesting";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
-import { activeTeamIdOf, teamMembersOf } from "../lib/activeTeam";
+import { isForeignCard, teamMembersOf } from "../lib/activeTeam";
 import type { TeamShareMode } from "../lib/teamFeedRows";
 
 // Thin InboxSession synthesized from a `favorites` list entry (listFavorites) for
@@ -11509,10 +11507,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!row || row.status !== "pending" || !said) return;
     const me = String(this.currentUser?._id ?? "");
     const owner = row.holder?.kind === "user" ? row.holder.id : me;
-    // A card from another workspace: the open workspace's org tree is not its
-    // team's, so it goes to whom the server named for that card (useHandoffParty).
-    const foreign = String(row.team_id ?? "") !== (activeTeamIdOf(this) ?? "");
-    const tree = foreign ? null : windowOrgTree({ orgTree: this.orgTree, orgScope: this.orgScope, clientState: this.clientState, currentUser: this.currentUser });
+    const foreign = isForeignCard(this, decisionId), tree = foreign ? null : windowOrgTree({ orgTree: this.orgTree, orgScope: this.orgScope, clientState: this.clientState, currentUser: this.currentUser });
     // A person whose one manager is a role escalates to that role (convex escalateCore).
     const managers = tree?.people.find((p) => String(p.user_id) === owner)?.managers ?? [];
     const sole = managers.length === 1 && managers[0].kind === "role" ? managers[0].role_id : null;
