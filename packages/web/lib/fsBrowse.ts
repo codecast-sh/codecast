@@ -215,7 +215,8 @@ export function useDirListing(
  * what lets a bare name reach a project that is neither a recent nor beside
  * the current folder. `query` is the text the answer is for, so it trails the
  * typed text while a search is in flight (`""` before the first answer). A
- * daemon that can't answer (an older one 404s) answers "nothing found". Null
+ * daemon that can't answer (an older one 404s) answers no folders with
+ * `unavailable` set, which callers show apart from "nothing found". Null
  * when no search runs: disabled, or no name.
  */
 /** One search's answer. `unavailable`: the daemon could not search (an older

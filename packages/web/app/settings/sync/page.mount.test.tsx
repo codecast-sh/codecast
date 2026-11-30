@@ -51,15 +51,24 @@ async function verify() {
   mock.module("../../../hooks/useQueryNoThrow", () => ({ useQueryNoThrow: (_q: any, args: any) => ({ data: args === "skip" ? undefined : fx.sessions }) }));
   mock.module("../../../components/settings/TeamVisibilityControl", () => ({ TeamVisibilityControl: () => null }));
   const realFsBrowse = { ...(await import("../../../lib/fsBrowse")) };
+  const { splitDirQuery } = await import("../../../lib/utils");
   mock.module("../../../lib/fsBrowse", () => ({
     ...realFsBrowse,
-    // The daemon's answers, from the fixture: folders by name, and one listing of home.
+    // The daemon's answers, from the fixture, shaped as the real ones are:
+    // folders by name; a listing of the directory asked, ~ expanded by the
+    // daemon, which also brings home back; and no existence answer (so no
+    // home) when there are no paths to ask about.
     useDirSearch: (_c: any, name: string | null, opts: { enabled: boolean }) =>
       opts.enabled && name ? { query: name.trim(), dirs: fx.disk?.[name.trim()] ?? [] } : null,
-    useDirListing: (_c: any, _q: string, _home: any, _base: any, opts: { enabled: boolean }) =>
-      ({ listing: opts.enabled ? { home: "/Users/me", path: "/Users/me", exists: true, dirs: fx.homeDirs ?? [] } : null, home: undefined }),
+    useDirListing: (_c: any, q: string, home: string | undefined, base: string | undefined, opts: { enabled: boolean }) => {
+      const dir = opts.enabled ? splitDirQuery(q, home, base)?.dir : undefined;
+      if (!dir) return { listing: null, home: undefined };
+      const path = dir.replace(/^~(?=\/|$)/, "/Users/me");
+      return { listing: { home: "/Users/me", path, exists: true, dirs: fx.dirsIn?.[path] ?? [] }, home: "/Users/me" };
+    },
     fetchLocalSessions: async () => fx.local ?? null,
-    fetchPathsExist: async (_c: any, paths: string[]) => ({ home: "/Users/me", exists: Object.fromEntries(paths.map((p) => [p, !(fx.gone ?? []).includes(p)])) }),
+    fetchPathsExist: async (_c: any, paths: string[]) =>
+      paths.length === 0 ? null : ({ home: "/Users/me", exists: Object.fromEntries(paths.map((p) => [p, !(fx.gone ?? []).includes(p)])) }),
   }));
   mock.module("next/link", () => ({ default: ({ href, children, ...rest }: any) => React.createElement("a", { href, ...rest }, children) }));
   mock.module("sonner", () => ({ toast: Object.assign((m: string) => toasts.push(m), { success: (m: string) => toasts.push(`ok:${m}`), error: (m: string) => toasts.push(`err:${m}`), info: (m: string) => toasts.push(`info:${m}`) }) }));
@@ -71,6 +80,7 @@ async function verify() {
       const name = getFunctionName(ref).replace(/^.*[:.]/, "");
       return async (args: any) => {
         calls.push(`${name}:${JSON.stringify(args)}`);
+        if (fx.hold) await fx.hold;
         if (fx.failNext) { fx.failNext = false; throw new Error("Server Error"); }
         return {};
       };
@@ -118,12 +128,31 @@ async function verify() {
   await act(async () => { setValue("zzqx"); });
   assert.match(text(), /No folder matching “zzqx”/);
   assert.equal(addButtons().length, 0);
-  // A ~ path that is not on this Mac can still be added, never refused.
-  fx.homeDirs = [];
+  // A ~ path that is not on this Mac can still be added, never refused, even
+  // before anything is listed (home is known only from the listing then).
   await act(async () => { setValue("~/brand-new"); });
   assert.match(text(), /Not on this Mac/);
-  assert.ok(!toasts.some((t) => /Type the full path/.test(t)), "~ is never rejected");
+  await act(async () => { addButtons()[0].click(); });
+  assert.equal(calls.pop(), 'updateSyncSettings:{"sync_projects":["/Users/me/brand-new"]}', "~ expands to the real home");
+  toasts.pop();
+  // A path lists the folders in that directory.
+  fx.dirsIn = { "/Users/me/code": [{ name: "garden", path: "/Users/me/code/garden", repo: true }] };
+  await act(async () => { setValue("~/code/ga"); });
+  assert.match(text(), /~\/code\/garden/);
+  // One Add at a time: each write replaces the whole list, so a second before
+  // the first lands would drop the first.
+  fx.disk = { app: [{ name: "app1", path: "/Users/me/app1", repo: false }, { name: "app2", path: "/Users/me/app2", repo: false }] };
+  await act(async () => { setValue("app"); });
+  let release!: () => void;
+  fx.hold = new Promise<void>((r) => { release = r; });
+  await act(async () => { addButtons()[0].click(); });
+  assert.ok(addButtons().every((b) => b.disabled), "every Add waits while one write is in flight");
+  await act(async () => { addButtons()[1].click(); });
+  await act(async () => { release(); fx.hold = null; await Promise.resolve(); });
+  assert.deepEqual(calls.splice(0), ['updateSyncSettings:{"sync_projects":["/Users/me/app1"]}'], "the second press wrote nothing");
+  toasts.pop();
   // A failed save keeps the typed text and says so, rather than clearing it.
+  fx.disk = { health: [{ name: "health", path: "/Users/me/health", repo: false }] };
   await act(async () => { setValue("health"); });
   fx.failNext = true;
   await act(async () => { addButtons()[0].click(); });
@@ -160,8 +189,17 @@ async function verify() {
   assert.match(text(), /1 worktree · app-fix/);
   await act(async () => { addButtons()[0].click(); });
   assert.equal(calls.pop(), 'updateSyncSettings:{"sync_projects":["/Users/me/health","/Users/me/code/app"]}', "Add adds the checkout");
-  await act(async () => { setValue(""); });
+  // Typing a listed folder's own ~ path, or its name with a stray space, finds
+  // its row rather than claiming no folder matches.
   fx.disk = {};
+  fx.dirsIn = { "/Users/me": [{ name: "health", path: "/Users/me/health", repo: false }] };
+  await act(async () => { setValue("~/health"); });
+  assert.ok(menuOf(), "the listed row answers its own path");
+  assert.ok(!/No folder matching/.test(text()));
+  await act(async () => { setValue(" health"); });
+  assert.ok(menuOf(), "a leading space still finds it");
+  assert.ok(!/No folder matching/.test(text()));
+  await act(async () => { setValue(""); });
 
   // ── the trigger opens one panel under the row: every choice in one line, nothing repeated per team ──
   assert.equal(document.querySelector("[data-share-panel]"), null, "closed until asked");
