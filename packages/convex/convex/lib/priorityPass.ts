@@ -20,11 +20,11 @@ import type {
   PriorityStep,
   PriorityStepTier,
 } from "@codecast/shared/contracts/priorities";
-import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
+import { criticalDoneAt, effectivePriorityOrder, pathStatus } from "@codecast/shared/contracts/priorities";
 import type { SurfaceRequest } from "./anthropic";
 import { STRONG_MODEL, parseJsonBlock } from "./anthropic";
 import { MODEL_CALL_LIMITS } from "@codecast/shared/contracts/modelCall";
-import { criticalDone, holdPersonSteps, isPersonHeld, keyNumber, matchSteps, stepKeyMax, withDone, withPersonFields, withoutDroppedRepeats } from "./priorityPassSteps";
+import { holdPersonSteps, isPersonHeld, keyNumber, matchSteps, stepKeyMax, withDone, withPersonFields, withoutDroppedRepeats } from "./priorityPassSteps";
 import { taskStatusMap } from "./priorityPassParse";
 
 export const PRIORITY_PASS_MODEL = STRONG_MODEL;
@@ -567,13 +567,14 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
       return live(bare) ?? remap.get(ref) ?? null;
     };
 
-    // Status: the person's set-aside or done stands; "done" needs a finished critical path.
+    // Status: the person's set-aside or done stands; otherwise the critical path decides done, whatever the reply said.
     let status: PriorityWrite["status"] = prop.status;
     if (prior?.status === "set_aside") status = "set_aside";
     else if (prior?.status_set_by === "person") status = prior.status;
-    else if (status === "done" && !criticalDone(steps)) {
-      status = "active";
-      plan.notes.push(`${target}: kept active, its critical path is not done`);
+    else {
+      const path = pathStatus({ status }, steps);
+      if (path) plan.notes.push(path === "done" ? `${target}: done, its critical path is done` : `${target}: kept active, its critical path is not done`);
+      status = path ?? status;
     }
 
     // Absorbing a priority the person placed carries their place over, unless the survivor has its own.
@@ -592,16 +593,14 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
     });
   }
 
-  // Priorities the reply left out: their steps follow their tasks, and a done one whose critical path reopened is active again.
+  // Priorities the reply left out: their steps follow their tasks, and their status follows the critical path (done once it finishes, active again once it reopens).
   const proposed = new Set(rows.flatMap((r) => (r.prior ? [r.prior.short_id] : [])));
   for (const p of input.priorities) {
     if (proposed.has(p.short_id) || mergedAway.has(p.short_id)) continue;
     const steps = p.steps.map((s) => withDone(s, s.done, s, taskStatus, now));
-    let status = p.status;
-    if (status === "done" && p.status_set_by !== "person" && !criticalDone(steps)) {
-      status = "active";
-      plan.notes.push(`${p.short_id}: active again, a task on its critical path reopened`);
-    }
+    const path = pathStatus(p, steps);
+    if (path) plan.notes.push(path === "done" ? `${p.short_id}: done, its critical path finished` : `${p.short_id}: active again, a task on its critical path reopened`);
+    const status = path ?? p.status;
     rows.push({
       target: p.short_id, prior: p, proposal: null, absorbed: [], remap: new Map(), stepKeyFor: () => null, order: Infinity,
       write: { title: p.title, summary: p.summary, status, ai_rank: p.ai_rank, serves: p.serves, steps, last_active_at: 0, done_at: null, pass_at: now },
@@ -659,14 +658,14 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
   for (const r of rows) {
     const w = r.write;
     if (!r.prior) {
-      plan.creates.push({ ref: r.target, first_seen_at: now, ...w, done_at: w.status === "done" ? now : null });
+      plan.creates.push({ ref: r.target, first_seen_at: now, ...w, done_at: w.status === "done" ? criticalDoneAt(w.steps) ?? now : null });
       continue;
     }
     const patch: Partial<PriorityWrite> = {};
     for (const k of Object.keys(w) as Array<keyof PriorityWrite>) {
       if (k === "pass_at" && !r.proposal) continue;
       if (k === "done_at") {
-        if (w.status === "done" && r.prior.status !== "done") patch.done_at = now;
+        if (w.status === "done" && r.prior.status !== "done") patch.done_at = criticalDoneAt(w.steps) ?? now;
         else if (w.status !== "done" && r.prior.status === "done") patch.done_at = null;
         continue;
       }

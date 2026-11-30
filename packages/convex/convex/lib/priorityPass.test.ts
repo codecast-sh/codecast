@@ -446,10 +446,10 @@ describe("review fixes", () => {
     ]);
   });
 
-  test("priorities the reply leaves out follow their tasks: a closed task finishes its step, a reopened one undoes a done priority", () => {
+  test("priorities the reply leaves out follow their tasks: a closed task finishes its step and the priority, a reopened one undoes a done priority", () => {
     const inp = input({
       priorities: [
-        priority("pri-1", { steps: [step("s1", { refs: [{ kind: "task", id: "ct-1" }] })] }),
+        priority("pri-1", { ai_rank: 1, steps: [step("s1", { refs: [{ kind: "task", id: "ct-1" }] })] }),
         priority("pri-2", { status: "done", steps: [step("s1", { refs: [{ kind: "task", id: "ct-2" }], done: true, done_at: NOW - 24 * H })] }),
       ],
       step_tasks: [{ short_id: "ct-1", title: "", status: "done" }, { short_id: "ct-2", title: "", status: "in_progress" }],
@@ -457,9 +457,35 @@ describe("review fixes", () => {
     const plan = mergePriorities(inp, out([]));
     const patch = (id: string) => plan.updates.find((u) => u.short_id === id)!.patch;
     expect(patch("pri-1").steps![0]).toMatchObject({ done: true, done_at: NOW });
-    expect(patch("pri-1").status).toBeUndefined();
-    expect(patch("pri-2")).toMatchObject({ status: "active", done_at: null, ai_rank: 2 });
+    expect(patch("pri-1")).toMatchObject({ status: "done", done_at: NOW, ai_rank: null });
+    expect(plan.notes).toContain("pri-1: done, its critical path finished");
+    expect(patch("pri-2")).toMatchObject({ status: "active", done_at: null, ai_rank: 1 });
     expect(patch("pri-2").steps![0].done).toBe(false);
+  });
+
+  test("a finished critical path finishes the priority whatever the reply's status says; the person's status and a set-aside stand", () => {
+    const allDone = (over: Partial<PassPriority>) => ({
+      steps: [step("s1", { done: true, done_at: NOW - 48 * H }), step("s2", { done: true, done_at: NOW - 24 * H }), step("s3", { tier: "polish" as const })],
+      ...over,
+    });
+    const inp = input({
+      priorities: [
+        priority("pri-1", allDone({ ai_rank: 1 })),
+        priority("pri-2", allDone({ ai_rank: 2 })),
+        priority("pri-3", allDone({ status: "set_aside" })),
+        priority("pri-4", allDone({ status: "active", status_set_by: "person" })),
+      ],
+    });
+    const keep = (p: PassPriority) => proposal({ short_id: p.short_id, status: "active", steps: p.steps.map((s) => ({ key: s.key, title: s.title, tier: s.tier, refs: s.refs })) });
+    // The reply returns pri-1 as active and leaves pri-2..4 out.
+    const plan = mergePriorities(inp, out([keep(inp.priorities[0])]));
+    const patch = (id: string) => plan.updates.find((u) => u.short_id === id)?.patch;
+    // Done at its last critical milestone's time, not the pass's; the polish step still open does not hold it.
+    expect(patch("pri-1")).toMatchObject({ status: "done", done_at: NOW - 24 * H, ai_rank: null });
+    expect(plan.notes).toContain("pri-1: done, its critical path is done");
+    expect(patch("pri-2")).toMatchObject({ status: "done", done_at: NOW - 24 * H, ai_rank: null });
+    expect(patch("pri-3")?.status).toBeUndefined();
+    expect(patch("pri-4")?.status).toBeUndefined();
   });
 
   test("the priorities block is capped and counted in the prompt budget", () => {

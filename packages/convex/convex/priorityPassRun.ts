@@ -27,7 +27,7 @@ import { parseWorkspaceKey } from "./lib/accessKeys";
 import { sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
 import { passOn } from "./lib/priorityPassSchedule";
 import { askRerun } from "./lib/priorityClassifierHook";
-import { recomputeStepDone } from "./lib/priorityLinks";
+import { recomputeStepDone, settleStatus } from "./lib/priorityLinks";
 import { stepKeyMark } from "./lib/priorityGroup";
 import { PRIORITY_PASS_CAPS, PRIORITY_PASS_MODEL, mergePriorities, priorityPassRequest, type MergePlan, type PriorityPassInput, type PriorityWrite } from "./lib/priorityPass";
 import { stepKeyMax, holdPersonSteps, isPersonHeld, withPersonFields } from "./lib/priorityPassSteps";
@@ -501,6 +501,8 @@ export async function writePlan(
         const before = row.steps.find((x) => x.key === st.key);
         if (hasRecords(st) && (st.done || (before && (before.done !== st.done || before.done_at !== st.done_at)))) await recomputeStepDone(ctx, row._id, st.key);
       }
+      // The milestones as written (the person's held ones kept, the records' recomputed) decide the status, not the plan's guess at them.
+      await settleStatus(ctx, row._id);
     }
 
     const mergedInto = new Map<Id<"priorities">, { into: Id<"priorities">; intoRow: Doc<"priorities">; step_keys: Record<string, string> }>();
@@ -537,6 +539,7 @@ export async function writePlan(
         });
         survivor = { ...intoRow, steps: [...intoRow.steps, ...added], step_key_max: next };
         await ctx.db.patch(into, { steps: survivor.steps, step_key_max: next, updated_at: now });
+        await settleStatus(ctx, into);
         liveSteps.set(intoRow.short_id, survivorLive);
       }
       mergedInto.set(row._id, { into, intoRow: survivor, step_keys });
