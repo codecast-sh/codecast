@@ -276,7 +276,7 @@ describe("conversation inverses", () => {
     const OTHER = "o".repeat(32);
     beforeEach(() => useInboxStore.setState({ teams: [{ _id: TEAM, name: "Society Library" }, { _id: OTHER, name: "Union" }] } as any));
 
-    it("a Personal session moved into a team is shared with it at once; blind undo takes it back to Personal", () => {
+    it("a Personal session moved into a team is shared with it at once; blind undo takes it back to Personal", async () => {
       seed({ is_private: true, team_visibility: "private" });
       s().moveSessionToWorkspace(CONV, TEAM);
       expect(label()).toBe("Moved “Auth fix” to Society Library");
@@ -285,6 +285,8 @@ describe("conversation inverses", () => {
       expect(getUndoHistory().items[0]?.confirm).toBeUndefined();
       calls = [];
       performUndo();
+      // It writes back less than the move sent (team_id stays), so it waits for that send.
+      for (let i = 0; i < 100 && calls.length === 0; i++) await Bun.sleep(2);
       expect(calls).toEqual([["moveSessionToWorkspace", [CONV, null]]]);
       expect(s().conversations[CONV]).toMatchObject({ is_private: true, team_visibility: "private" });
     });
@@ -299,6 +301,25 @@ describe("conversation inverses", () => {
       undoEntry(getUndoHistory().items[0]!.id);
       expect(calls).toEqual([["moveSessionToWorkspace", [CONV, TEAM]], ["setTeamVisibility", [CONV, "summary"]]]);
       expect(s().conversations[CONV]).toMatchObject({ is_private: false, team_id: TEAM, team_visibility: "summary" });
+    });
+
+    it("an undo back to Personal leaves team_id where the server keeps it, so every lock retires", async () => {
+      // The server's Personal move writes the private lock and never touches team_id.
+      const locks = () => Object.keys(s().pending).filter((k) => k.includes(CONV));
+      const echo = (fields: Record<string, unknown>) => {
+        for (const store of ["conversations", "sessions"]) {
+          for (let i = 0; i < 2; i++) s().syncTable(store, [{ _id: CONV, title: "Auth fix", ...fields }], { isDelta: true });
+        }
+      };
+      for (const prior of [{ team_id: OTHER }, {}]) {
+        _resetUndoStacks();
+        useInboxStore.setState({ pending: {} } as any);
+        seed({ is_private: true, team_visibility: "private", ...prior });
+        expect(await undoOfSettled(() => s().moveSessionToWorkspace(CONV, TEAM))).toEqual([["moveSessionToWorkspace", [CONV, null]]]);
+        echo({ is_private: true, team_visibility: "private", team_id: TEAM });
+        expect(s().conversations[CONV]).toMatchObject({ is_private: true, team_visibility: "private", team_id: TEAM });
+        expect(locks()).toEqual([]);
+      }
     });
 
     it("a move between teams keeps the level and is undone back to the first team", () => {
