@@ -428,7 +428,7 @@ import { atomicWriteFile } from "./atomicWrite.js";
 import { writeStoredConfig } from "./config/storedConfig.js";
 import { configDirTarget, fenceAdmits, fenceTargetOf, type FenceKind } from "./configFence.js";
 import { AwakeIdleClock, captureProcessSnapshot, collectSessionResources, decodeAwakeIdleSnapshot, formatResourcesLog, restorableAwakeIdle, nextAwakeIdleMs, shouldReportMetrics, stableAgentStartedAt, type ReportedMetrics, type SessionResources } from "./resourceMonitor.js";
-import { collectMachineResources, processesStartedOutside, readHostPressure } from "./systemResources.js";
+import { collectMachineResources, processesStartedOutside, readHostPressure, reportMachine } from "./systemResources.js";
 import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDeliveryHeld } from "./backgroundPriority.js";
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { followsCredentialStore, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxEnvNamesSession, tmuxSessionEnvUpdates, withoutSessionIds } from "./processEnv.js";
@@ -25756,7 +25756,7 @@ async function collectResourceSnapshotNow(): Promise<void> {
     machine.collectionDurationMs = Date.now() - collectionStartedAt;
     machine.sample.governor = governor.level;
     const machineReport = syncServiceRef
-      ? syncServiceRef.reportMachineResources(machine)
+      ? reportMachine(syncServiceRef, machine)
           .then(async r => {
             if (r?.unattended_sessions) {
               unattendedHere = r.unattended_sessions;
