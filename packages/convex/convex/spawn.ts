@@ -312,16 +312,18 @@ export async function spawnSessionCore(
     ...(briefFrom !== userId ? { briefFromUserId: String(briefFrom) } : {}),
   };
   // A worker under a parent counts against the fleet's limits and may wait
-  // for a slot (subagentFleet.ts); every other spawn starts now.
+  // for a slot (subagentFleet.ts); every other spawn starts now. Either start
+  // may then wait in the work queue only when the caller says so.
+  const queueable = !!opts.queueable && !opts.handoffFrom;
   if (opts.fleet && opts.subagentFields) {
     const { queued } = await admitSubagent(ctx, conversationId, runnerUserId, {
       device: opts.targetDeviceId ?? opts.fleet.device,
       caps: opts.fleet.caps,
-      start,
+      start: { ...start, queueable },
     });
     return { conversationId, shortId, queued, startQueuePlace: await startQueuePlace(ctx, conversationId) };
   }
-  await startSpawnedSession(ctx, runnerUserId, conversationId, start, { queueable: !!opts.queueable && !opts.handoffFrom, targetIsDefault: opts.targetIsDefault });
+  await startSpawnedSession(ctx, runnerUserId, conversationId, start, { queueable, targetIsDefault: opts.targetIsDefault });
 
   return { conversationId, shortId, startQueuePlace: await startQueuePlace(ctx, conversationId) };
 }

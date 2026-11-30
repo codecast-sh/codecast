@@ -97,6 +97,8 @@ export function PendingDeliveryNote({
   // not after the stuck-message grace, and never offer a restart that cannot
   // reach a machine that is booting. A restart already clicked keeps its UI.
   if (wake && !restartInFlight) return <HostWakeNote wake={wake} onCancel={onCancel} cancelling={cancelling} />;
+  // Waiting in the work queue: no machine holds it yet, so no daemon is late.
+  if (state === "waiting_to_start") return <>{children}</>;
   const resolved = withDaemonHealth(state, { daemonDegraded: holdsUndeliveredMessage(health), restartInFlight });
   if (resolved !== "daemon") return <>{children}</>;
   const copy = describeDaemonHealth(health);
