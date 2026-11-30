@@ -11,7 +11,8 @@ import { useFonts } from 'expo-font';
 import { Stack, useRouter, useSegments, usePathname } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import * as SecureStore from 'expo-secure-store';
-import { AppState } from 'react-native';
+import { AppState, Platform, TouchableOpacity } from 'react-native';
+import Feather from '@expo/vector-icons/Feather';
 import { StatusBar } from 'expo-status-bar';
 import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense, type ReactNode } from 'react';
 import 'react-native-reanimated';
@@ -271,6 +272,26 @@ function solarizedNavTheme(scheme: ColorScheme, look: Look, late: boolean) {
   } as const;
 }
 
+// iOS 26 with react-native-screens 4.16: a tap on the native back button
+// disables it until the pop lands, and a pop onto a screen that hides its
+// header (a conversation) never turns it back on, so every screen opened from
+// a conversation after the first had a dead Back. This back pops from JS,
+// which skips that path. Drop it once a binary ships react-native-screens
+// 4.17 or later, which removed the disabling.
+const IOS_BACK = Platform.OS === 'ios';
+function backOptions({ navigation, theme }: { navigation: { goBack: () => void }; theme: { colors: { text: string } } }) {
+  if (!IOS_BACK) return {};
+  return {
+    // The native chevron drew in the text colour where a screen set no tint.
+    headerTintColor: theme.colors.text,
+    headerLeft: ({ canGoBack, tintColor }: { canGoBack?: boolean; tintColor?: string }) => canGoBack ? (
+      <TouchableOpacity onPress={() => navigation.goBack()} hitSlop={8} accessibilityRole="button" accessibilityLabel="Back" testID="header-back" style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
+        <Feather name="chevron-left" size={26} color={tintColor} />
+      </TouchableOpacity>
+    ) : null,
+  };
+}
+
 function RootLayoutNav() {
   const scheme = useActiveScheme();
   const look = useActiveLook();
@@ -291,7 +312,7 @@ function RootLayoutNav() {
                 <AuthGate>
                   {/* Back is a bare chevron: the tab group has no title, so a labeled
                       back button read "(tabs)" on every pushed screen. */}
-                  <Stack screenOptions={{ headerBackButtonDisplayMode: 'minimal' }}>
+                  <Stack screenOptions={(props) => ({ headerBackButtonDisplayMode: 'minimal', ...backOptions(props) })}>
                     <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
                     <Stack.Screen name="auth/login" options={{ title: 'Login', headerShown: false }} />
                     <Stack.Screen name="auth/signup" options={{ title: 'Sign Up', headerShown: false }} />
