@@ -7,6 +7,7 @@
 // through the contracts barrel.
 import type { DormantTriggerRow } from "./dormantWake";
 import type { SessionActivity } from "./sessionActivity";
+import { queuedWords } from "./workQueue";
 
 /** A span in the fewest characters, never rounded up past a unit: "45s", "90m", "3h", "2d". */
 export function shortSpan(ms: number): string {
@@ -54,5 +55,7 @@ export function sessionActivityWords<T extends DormantTriggerRow>(a: SessionActi
       return a.wake.kind === "run_unreported"
         ? "its run's machine is not reporting"
         : `no word on its ${a.wake.wake} for ${shortSpan(now - a.wake.since)}`;
+    case "queued":
+      return queuedWords(a.wake.place);
   }
 }
