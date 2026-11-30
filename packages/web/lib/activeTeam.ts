@@ -9,6 +9,14 @@ export function activeTeamIdOf(s: any): string | undefined {
   return id ? String(id) : undefined;
 }
 
+/** Whether a decision card routes to a team (session_decisions.team_id, unset
+ *  is personal) other than the workspace this window has open. Cards from
+ *  every workspace reach the queue; only the card's own team can take a pass. */
+export function isForeignCard(s: any, decisionId: string): boolean {
+  const row = s?.sessionDecisions?.[decisionId] ?? s?.decisionDetails?.[decisionId]?.decision;
+  return String(row?.team_id ?? "") !== (activeTeamIdOf(s) ?? "");
+}
+
 const NO_MEMBERS: any[] = Object.freeze([]) as unknown as any[];
 const rosterCache = new WeakMap<object, Map<string, any[]>>();
 

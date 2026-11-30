@@ -10,7 +10,7 @@ import { useMemo } from "react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { rosterEscalationTargets, useInboxStore } from "../store/inboxStore";
 import { windowOrgTree } from "../store/orgSlice";
-import { activeTeamIdOf, teamMembersOf } from "../lib/activeTeam";
+import { isForeignCard, teamMembersOf } from "../lib/activeTeam";
 import { rolesAndPeopleOptions, type AssigneeOption } from "../lib/assigneeOptions";
 import { useTeamRosterIdentity } from "./useTeamRoster";
 import { useOrgRoles } from "./useOrgRoles";
@@ -18,11 +18,6 @@ import { entityIdArgs, useSyncCollection } from "./useSyncCollection";
 
 type DecisionLike = { team_id?: string | null; holder_key?: string | null } | undefined;
 const decisionOf = (s: any, id: string): DecisionLike => s.sessionDecisions[id] ?? s.decisionDetails[id]?.decision;
-
-/** Whether a card belongs to a workspace other than the one this window has open. */
-export function isForeignCard(s: any, decisionId: string): boolean {
-  return String(decisionOf(s, decisionId)?.team_id ?? "") !== (activeTeamIdOf(s) ?? "");
-}
 
 export function useHandoffParty(decisionId: string): { people: AssigneeOption[]; roles: AssigneeOption[]; escalateTo: string[] } {
   const foreign = useInboxStore((s) => isForeignCard(s, decisionId));
