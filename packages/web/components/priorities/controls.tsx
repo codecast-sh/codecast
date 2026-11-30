@@ -21,6 +21,7 @@ import { SwitchReview, type SwitchLedger } from "../consequential/ConsequentialS
 import { usePriorities, usePriorityWrites } from "../../hooks/usePriorities";
 import { milestoneLinksOf, priorityHref, rankProvenance } from "../../lib/priorities";
 import { COARSE_TALL, type SessionLine } from "../../lib/priorityList";
+import { isOpen } from "../../lib/priorityFilters";
 import { cn } from "../../lib/utils";
 import { useMountEffect } from "../../hooks/useMountEffect";
 
@@ -244,7 +245,8 @@ function OwnerPriorityItems({ row, onCorrect, onMerge }: { row: PriorityRow; onC
   const writes = usePriorityWrites();
   const own = useOwnActive(row);
   const rank = row.status === "active" ? row.rank : null;
-  const count = Math.max(own.length, rank ?? 0);
+  // Ranks number the open ones (lib/priorities withLiveRanks): a completed priority holds no place to move to.
+  const count = Math.max(own.filter(isOpen).length, rank ?? 0);
   const others = own.filter((r) => r.short_id !== row.short_id);
   return (
     <>

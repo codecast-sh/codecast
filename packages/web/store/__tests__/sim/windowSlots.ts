@@ -73,6 +73,9 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   // The dev parity check's throttle: one per window, as each browser window keeps its own.
   "store/inboxStore.ts:_lastParityCheckAt": "window",
   "store/inboxStore.ts:_depChanges": { shared: "dev render census, read only from the console" },
+  // Empty kind maps a row with no open milestones answers with, never written (lib/priorities reads isOpen from priorityFilters).
+  "lib/priorityFilters.ts:NO_KINDS": CONSTANT,
+  "lib/priorityFilters.ts:NO_OPEN_KINDS": CONSTANT,
   "lib/navRegistry.ts:BY_ID": CONSTANT,
   "lib/navRegistry.ts:BY_PATH": CONSTANT,
   "lib/navTrail.ts:reopened": { shared: "New Session's reused blanks, read only by the trail recorder a mounted tab starts (TabContent); the sim mounts none, so nothing reads it" },

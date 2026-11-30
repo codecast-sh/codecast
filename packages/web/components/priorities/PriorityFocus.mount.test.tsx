@@ -72,6 +72,9 @@ let setProps!: (patch: Partial<Props>) => void;
 const modelsOf = (items: readonly SectionItem[]) =>
   new Map(buildModels(items.flatMap((i) => (i.kind === "row" ? [i.row] : [])), undefined, () => undefined, DAYS).map((m) => [m.row.short_id, m]));
 
+const NO_ROWS: never[] = [];
+const NO_TIMELINE_FOLDS = { criticalOpen: new Set<string>(), polishClosed: new Set<string>() };
+
 function Harness(initial: Props) {
   const [p, set] = React.useState(initial);
   setProps = (patch) => set((prev) => ({ ...prev, ...patch }));
@@ -81,7 +84,7 @@ function Harness(initial: Props) {
   const noRoot = React.useRef<HTMLElement | null>(null);
   renders++;
   const focus = usePriorityFocus({
-    items: p.items, folded: p.folded, compact: p.compact, models, openPast: p.unstable ? new Set<string>() : NONE, active: p.active,
+    items: p.items, folded: p.folded, compact: p.compact, models, openPast: p.unstable ? new Set<string>() : NONE, timeline: NO_ROWS, timelineFolds: NO_TIMELINE_FOLDS, active: p.active,
     root: p.noRoot ? noRoot : root,
     onUnfold: (k) => calls.push(["unfold", k]),
     onExpandMilestone: (k) => calls.push(["expand", k]),
