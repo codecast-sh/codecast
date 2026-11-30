@@ -31,6 +31,9 @@ describe("a `cast spawn --subagent` worker waiting in the queue", () => {
       expect(row).toMatchObject({ work_state: "dormant", start_queued: true, activity: { state: "sleeping", flavor: "queued", words: "Queued · 1st" } });
       const fed = await w.t.run(async (ctx) => cliSessionClassifier(ctx, Date.now()).classify(await ctx.db.get(worker)));
       expect(fed.work_state).toBe("dormant");
+      // The team form (`cast sessions --team|-g|-m … --until`) reads the feed.
+      const feed: any = await w.t.query(api.conversations.feedForCLI, { api_token: TOKEN, all_teams: true, mine_only: true, limit: 200 });
+      expect(feed.conversations.find((c: any) => String(c.id) === String(worker))).toMatchObject({ work_state: "dormant", start_queued: true });
     }
 
     await w.setMachine("mac", { free: 40 * GB, at: Date.now() - 5_000 });

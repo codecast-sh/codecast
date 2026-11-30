@@ -107,6 +107,7 @@ import {
   rowArmedHomes,
   rowVerifiedWake,
   rowPinPredatesTurn,
+  type QueueRow,
 } from "@codecast/shared/contracts/inboxPlacement";
 import { agentStatusAt, liveFactsOf } from "../lib/liveness";
 import { closeSetsAside } from "@codecast/shared/contracts/closeKind";
@@ -3984,7 +3985,7 @@ export const INBOX_PAYLOAD_FRESH_MS = 90_000;
 // clock (ct-47609). Fields the server enrichment ships already
 // currency-filtered (user_rest, settle_verdict) are mapped back onto stamps
 // the shared currency rules accept as current.
-function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow {
+function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow & QueueRow {
   const base = workingSetRowOf(s);
   return {
     ...base,
@@ -4032,6 +4033,7 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     producing_until: s.producing_until ?? null,
     open_tasks: s.open_tasks ?? null,
     open_tasks_at: s.open_tasks_at ?? null,
+    start_queue_key: s.start_queue_key ?? null,
   };
 }
 
