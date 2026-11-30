@@ -25,6 +25,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { loadScaledMs } from "../machineLoad.js";
 import { isPortFree } from "./ports.js";
 
 export interface ChromeInstance {
@@ -316,7 +317,8 @@ export async function launchChrome(opts: LaunchChromeOptions): Promise<ChromeIns
   }
   const pid = child.pid;
 
-  const readyTimeoutMs = (opts.readyTimeoutSec ?? 20) * 1000;
+  // A loaded machine starts Chrome slower; the bound stretches with it rather than failing a launch that is on its way.
+  const readyTimeoutMs = loadScaledMs((opts.readyTimeoutSec ?? 20) * 1000);
   const deadline = Date.now() + readyTimeoutMs;
   // CDP port goes from free → bound when Chrome is ready.
   // We poll isPortFree until it returns false (i.e., Chrome is listening).
@@ -353,7 +355,7 @@ export async function launchChrome(opts: LaunchChromeOptions): Promise<ChromeIns
     /* ignore */
   }
   throw new ChromeLaunchError(
-    `Chromium CDP port ${opts.cdpPort} did not become listening within ${opts.readyTimeoutSec ?? 20}s`,
+    `Chromium CDP port ${opts.cdpPort} did not become listening within ${Math.round(readyTimeoutMs / 1000)}s`,
     pid,
   );
 }
