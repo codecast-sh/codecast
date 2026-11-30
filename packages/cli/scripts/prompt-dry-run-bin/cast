@@ -187,6 +187,8 @@ is_read() {
     publish) case "${2:-}" in ls|versions|viewers|links) return 0 ;; comments) ! has_flag --resolve "$@" ;; *) return 1 ;; esac ;;
     # A pull request's reads; comment, review, resolve, merge and close write.
     pr) case "${2:-}" in ls|show|events|threads) return 0 ;; *) return 1 ;; esac ;;
+    # A person's priorities, listed, opened or charted; every other verb writes, and `run` starts a paid pass.
+    priorities) case "${2:-}" in ls|show|history) return 0 ;; *) return 1 ;; esac ;;
     # Team chat's reads; marking read is its own verb (/cli/chat/mark-read).
     chat) case "${2:-}" in read|thread|channels|ls|search) return 0 ;; *) return 1 ;; esac ;;
     # show, ls, kit (the report page kit: its guide, or a page written as

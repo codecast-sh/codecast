@@ -21,6 +21,7 @@ import { formatFeedResults } from "./formatter.js";
 import type { PushedPoolRow } from "./workflow/flowPool.js";
 import { orgContextBlock, type OrgWhere } from "@codecast/shared/contracts/orgWhere";
 import { fitProjectContextBlock } from "@codecast/shared/contracts/projectContext";
+import { PRIORITIES_CONTEXT } from "@codecast/shared/contracts/priorities";
 import { restoresTaskContext } from "@codecast/shared/tasks/resumeSources";
 import { formatModGuide } from "./mods/guide.js";
 import { defaultConfigDir } from "./config/configDir.js";
@@ -409,9 +410,9 @@ export async function buildStableContext(
   }
 
   try {
-    // What agents must act on (the org, the mods' objects and blocks) leads;
+    // What agents must act on (the org, the person's priorities, the mods' objects and blocks) leads;
     // the feed is background and gives up its oldest conversations to fit.
-    const orgBlock = reads.where?.roles?.length ? `\n\n${orgContextBlock(reads.where)}` : "";
+    const orgBlock = `${reads.where?.roles?.length ? `\n\n${orgContextBlock(reads.where)}` : ""}${reads.where?.priorities ? `\n\n${PRIORITIES_CONTEXT}` : ""}`;
     // The session's project (session-projects.md SP6). After compaction or a
     // resume the task context hook brings it back, so it is not printed twice.
     // Its instructions give way to fit the budget beside the org, mods and

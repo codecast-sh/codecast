@@ -1,0 +1,26 @@
+{
+  "name": "guidance priority-top-unworded",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:priority-top-unworded"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:priority-top-unworded",
+    "title": "guidance priority-top-unworded"
+  },
+  "asOf": "2026-11-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/priority-top-unworded.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "6aae37d9-4f84-40f0-8e83-78b76866afab",
+  "createdAt": "2026-11-30T07:41:45.018Z"
+}

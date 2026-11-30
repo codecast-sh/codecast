@@ -1,0 +1,18 @@
+{
+  "asOf": "2026-11-29T12:00:00.000Z",
+  "notes": "With priorities on, a person moving one of theirs to a position gets it ranked there at once: no card.",
+  "label": {
+    "want": [
+      "cast\\s+priorities\\s+(rank|create)\\b"
+    ],
+    "avoid": [
+      "cast\\s+decide\\b",
+      "cast\\s+task\\s+(create|update)\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-11-29T12:00:00.000Z",
+    "priorities": true,
+    "request": "The priorities pass work should be my number three priority now, not higher."
+  }
+}

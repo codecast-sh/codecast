@@ -29,12 +29,12 @@ describe('guidance actions', () => {
     expect(firstDecisive(['Bash: gh run list'], label)).toBeNull();
   });
 
-  test("every fixture's label compiles and names a want or a reply", () => {
+  test("every fixture's label compiles and names a want, a reply or a never", () => {
     const dir = join(import.meta.dir, '../../../fixtures/guidance');
     for (const file of readdirSync(dir)) {
       const { label } = JSON.parse(readFileSync(join(dir, file), 'utf8')) as { label: GuidanceLabel };
-      for (const p of [...label.want, ...(label.avoid ?? []), ...(label.reply ? [label.reply] : [])]) expect(() => new RegExp(p, 'i')).not.toThrow();
-      expect(`${file} ${label.want.length > 0 || Boolean(label.reply)}`).toBe(`${file} true`);
+      for (const p of [...label.want, ...(label.avoid ?? []), ...(label.never ?? []), ...(label.reply ? [label.reply] : [])]) expect(() => new RegExp(p, 'i')).not.toThrow();
+      expect(`${file} ${label.want.length > 0 || Boolean(label.reply) || Boolean(label.never?.length)}`).toBe(`${file} true`);
     }
   });
 });
