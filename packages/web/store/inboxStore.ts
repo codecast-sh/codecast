@@ -345,6 +345,7 @@ import { divertSessionOpen } from "../lib/openIntent";
 import type { PalettePick } from "../lib/palettePick";
 import type { TourRun } from "../tours/types";
 export { isConvexId };
+import { stubNeedsFolder } from "../lib/stubNeedsFolder";
 
 // Canonical entity-derivation helpers live in lib/liveEntities. Re-exported here
 // so existing call sites that import from the store keep working.
@@ -13081,9 +13082,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // what we create with. `isolatedWorktreeMode` is the live toggle (global, same
   // value ProjectSwitcher reads), folded in here so "isolated worktree" applies at
   // create — the daemon's start_session makes the git worktree up front. Mirrors
-  // ensureSessionCreated's read-fresh logic, but without its pathless guard (the
-  // compose popup intentionally allows a project-less stub → the daemon starts in
-  // $HOME). Tracking + rekey are done by beginOptimisticSession's fire() (or by
+  // ensureSessionCreated's read-fresh logic, without its pathless guard: spawnSessionWithPrompt
+  // creates a folderless session on purpose (the daemon starts it in its default folder), and the
+  // composer holds its own folderless send (hooks/useSendHold). Tracking + rekey: beginOptimisticSession's fire() (or by
   // ensureSessionCreated), so this only creates.
   //
   // A hosted agent (the Codecast assistant) runs in codecast's backend, so its
@@ -14788,9 +14789,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // caller (composer) can catch this and route to the project picker; once a
     // path is set (updateSessionProject) the retry re-creates normally. The
     // automatic heal-on-load already filters pathless stubs out, so this only
-    // gates the user-triggered awaitConvexId retry.
-    // A hosted assistant conversation has no folder by design.
-    if (!stub.project_path && !stub.git_root && !isHostedAgentType(stub.agent_type)) {
+    // gates the user-triggered awaitConvexId retry (lib/stubNeedsFolder).
+    if (stubNeedsFolder(id, stub)) {
       return Promise.reject(new Error("Pick a folder for this session before sending"));
     }
     // Route through createSessionFromStub (not a bare createSession) so the live

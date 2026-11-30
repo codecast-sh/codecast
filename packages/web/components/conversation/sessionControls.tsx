@@ -733,7 +733,16 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
               title={`${currentPath}: search folders or paste any path`}
               className="underline decoration-sol-cyan/60 decoration-2 underline-offset-[6px] hover:text-sol-cyan transition-colors"
             >{currentName}</button>{startsProject ? "" : "?"}
-          </> : startsProject ? "Start a project" : "What should we build?"}
+          </> : <>
+            {/* No folder yet: the session can't start without one, and Send
+                stays held (MessageInput) until one is picked. */}
+            <button
+              type="button"
+              onClick={focusPicker}
+              title="Search folders or paste any path"
+              className="underline decoration-sol-cyan/60 decoration-2 underline-offset-[6px] text-sol-cyan hover:text-sol-text transition-colors"
+            >Pick a folder</button>{startsProject ? " for the project" : " to start"}
+          </>}
         </h1>
       )}
       {machineSlot === undefined
@@ -742,8 +751,8 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
           ? createPortal(machineUi, machineSlot)
           : null}
 
-      {!headline && !currentPath && recentProjects.length > 0 && (
-        <div className="text-sol-text-dim text-xs">select a project</div>
+      {!headline && !currentPath && (
+        <button type="button" onClick={focusPicker} className="text-xs text-sol-cyan hover:text-sol-text transition-colors">Pick a folder to start</button>
       )}
 
       <div

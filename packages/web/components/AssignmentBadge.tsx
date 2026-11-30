@@ -23,7 +23,7 @@ import {
 import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { UserCheck, Users } from "lucide-react";
-import { useInboxStore } from "../store/inboxStore";
+import { useInboxStore, isConvexId } from "../store/inboxStore";
 import {
   useDevices,
   useForeignOwnerDevice,
@@ -70,6 +70,9 @@ export function ConversationAssignmentBadge({ conversation, isOwner, guest, comp
     image: conversation.user.avatar_url,
   } : undefined;
   if (guest) return runner ? <RunnerBadge runner={runner} compact={compact} title="Shared session · read-only access" /> : null;
+  // A session not created on the server yet has no device or owners to move:
+  // every action here would be refused. The new-session page picks the machine.
+  if (!isConvexId(conversation._id)) return null;
   return <AssignmentBadge key={conversation._id} conversationId={conversation._id} ownerDeviceId={conversation.owner_device_id} runner={runner} isOwner={isOwner} compact={compact} />;
 }
 

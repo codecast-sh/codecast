@@ -3,7 +3,7 @@ import { awaitingOkIds } from "../lib/decisionQueue";
 import { hostedComposerWords, hostedLastExchange, type HostedLast } from "../lib/hostedComposer";
 import { HostedStatusLine } from "./conversation/HostedStatusLine";
 import { useIsHostedConversation } from "../hooks/useConversationAgentType";
-import { useAllowanceOut } from "./simple/usePlanFigures";
+import { useSendHold } from "../hooks/useSendHold";
 import { useContext, useLayoutEffect, useRef, useState, useMemo, useCallback, memo, Suspense, type ReactElement } from "react";
 import { RevealInBandCtx } from "../lib/revealHost";
 import { useMountEffect } from "../hooks/useMountEffect";
@@ -372,9 +372,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // Any other file dropped, pasted or picked is uploaded and reaches the agent
   // as a path on its own machine (hooks/useFileAttach).
   const fileAttach = useFileAttach();
-  // A hosted conversation whose month is used up says so at rest and holds
-  // Send, rather than letting a message travel only to come back refused.
-  const allowanceOut = useAllowanceOut(hostedConversation);
+  // A hosted conversation whose month is used up, or a new session with no folder,
+  // holds Send rather than letting a message travel only to come back refused.
+  const { allowanceOut, sendHeldReason } = useSendHold(hostedConversation, conversationId, !onGateSend && !onWorkflowLaunch);
   // A pending decision row waits on the person (awaitingOkIds, the one home
   // the inbox and the card read too): the composer points at the card only
   // while there is one, and clears with the optimistic answer.
@@ -1811,7 +1811,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     e.preventDefault();
     // Every send (Send and stash, fork, the review panel's) waits for a recording's last words, then runs as pressed.
     if (dictation.running()) return new Promise((sent) => dictation.finishThen(() => sent(handleSubmitRef.current?.(e, forkTail))));
-    if (allowanceOut) return false;
+    if (sendHeldReason) { submitRefusedRef.current = true; return false; }
     submitRefusedRef.current = false;
     setAcTrigger(null);
     // In compose mode, read content from the TipTap editor
@@ -2637,7 +2637,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // ordinary keystroke) costs one number comparison here.
   const typedLength = maxLength != null && message.length > maxLength ? message.trim().length : 0;
   const overLimit = maxLength != null && typedLength > maxLength;
-  const canSubmit = (hasContent || reviewCount > 0) && !allowanceOut && !overLimit;
+  const canSubmit = (hasContent || reviewCount > 0) && !sendHeldReason && !overLimit;
   // When the send is carried entirely by attached quotes, tint the button cyan to
   // match the tray so it reads as "this sends the quotes".
   const quotesOnlySend = !hasContent && reviewCount > 0;
@@ -2664,7 +2664,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     onQueue: queueFromComposer,
     wrap: (button: ReactElement) => <ShortcutTooltip label="Send when this turn ends" accel={QUEUE_CHORD} side="top">{button}</ShortcutTooltip>,
   } : undefined;
-  const sendButton = <>{overLimit && <span data-cc-over-limit role="status" title="Too long to send" className="text-meta tabular-nums text-sol-red whitespace-nowrap">{typedLength.toLocaleString()} / {maxLength!.toLocaleString()}</span>}<ComposerSendButton canSubmit={canSubmit} bare={bareComposer} quotesOnly={quotesOnlySend} title={allowanceOut ?? undefined} label={batchWords.button ?? undefined} stop={hostedStop ?? sessionStop} stopAndSend={stopAndSend} queueSend={queueSend} tip={(button, words, accel) => <ShortcutTooltip label={words} accel={accel} side="top">{button}</ShortcutTooltip>} /></>;
+  const sendButton = <>{overLimit && <span data-cc-over-limit role="status" title="Too long to send" className="text-meta tabular-nums text-sol-red whitespace-nowrap">{typedLength.toLocaleString()} / {maxLength!.toLocaleString()}</span>}<ComposerSendButton canSubmit={canSubmit} bare={bareComposer} quotesOnly={quotesOnlySend} title={sendHeldReason ?? undefined} label={batchWords.button ?? undefined} stop={hostedStop ?? sessionStop} stopAndSend={stopAndSend} queueSend={queueSend} tip={(button, words, accel) => <ShortcutTooltip label={words} accel={accel} side="top">{button}</ShortcutTooltip>} /></>;
   // Expand, stash, hand off and fork: beside the text, or in the surface's foot
   // row next to send when it brings one.
   const rowActions = (
