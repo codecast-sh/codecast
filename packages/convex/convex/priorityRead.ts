@@ -6,7 +6,7 @@ import { verifyApiToken } from "./apiTokens";
 import { accessStampFor, authorizedFor } from "./lib/accessKeys";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { rankSourceOf } from "@codecast/shared/contracts/priorities";
-import { FEATURE, TEAMMATE_SESSIONS, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
+import { FEATURE, REF_JUDGE_BUDGET, TEAMMATE_SESSIONS, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { activeGroup, positionOf, positionsOf } from "./lib/priorityGroup";
 import { passTiming } from "./priorityPassSweep";
 import { isSessionOwner } from "./sessionOwners";
@@ -481,7 +481,7 @@ export async function visiblePriorities(ctx: Ctx, r: Reader, workspace: string |
  * before done, quiet and set aside, each in rank order.
  */
 export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?: string; status?: PriorityStatus; all?: boolean }): Promise<PriorityList> {
-  const r = await readerFor(ctx, viewer);
+  const r = await readerFor(ctx, viewer, { refBudget: REF_JUDGE_BUDGET });
   const { rows, own_truncated, teammates_truncated } = await visiblePriorities(ctx, r, args.workspace, args.status, !!args.all);
   const people = await owners(ctx, rows);
   // The viewer's own positions come from their whole group, as positionOf, the pin line and a move read them. A teammate's are numbered 1..n in the owner's order over the rows this list judged readable for that owner and workspace, so numbering reads nothing more (positionOf says when a page's number differs).
@@ -517,7 +517,7 @@ export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?:
     const row = rowFor(viewer, p, ownerOf(people, p), positions.get(String(p._id)) ?? null, steps, await mappedSessions(r, p, listRead(viewer, p)), await correctionPending(ctx, viewer, p), LIST_SESSIONS);
     out.push(!linked ? row : full ? { ...row, ...linked } : { ...row, mapped_links: linked.links });
   }
-  return { priorities: out, own_truncated, teammates_truncated, ...(args.workspace ? await passTiming(ctx, viewer, args.workspace, Date.now()) : { behind_by_ms: null, next_pass_at: null }) };
+  return { priorities: out, own_truncated, teammates_truncated: teammates_truncated || r.refsCut(), ...(args.workspace ? await passTiming(ctx, viewer, args.workspace, Date.now()) : { behind_by_ms: null, next_pass_at: null }) };
 }
 
 async function byShortId(ctx: Ctx, shortId: string): Promise<Priority | null> {

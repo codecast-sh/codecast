@@ -713,6 +713,11 @@ test("teammates whose milestones each name many sessions spend one ref budget: t
   expect(firsts.length).toBe(6);
   expect(firsts.filter((r: any) => r.steps.length === 12 && r.steps.every((s: any) => s.refs.length === 6))).toHaveLength(Math.floor(REF_JUDGE_BUDGET / 72));
   expect(list.priorities.filter((r: any) => r.rank > 1 && r.steps.length > 0)).toHaveLength(0);
-  // Past the budget a milestone known only from sessions is hidden, never shown unjudged.
+  // Past the budget a milestone known only from sessions is hidden, never shown unjudged, and the list says it was cut.
   for (const r of list.priorities) for (const s of r.steps) expect(s.refs.length).toBeGreaterThan(0);
+  expect(list.teammates_truncated).toBe(true);
+  // One priority's page judges every ref: a #2 the list cut shows all its milestones there.
+  const second = list.priorities.find((r: any) => r.rank === 2);
+  const page: any = await t.run((ctx: any) => showFor(ctx, bea, second.short_id));
+  expect(page.steps.map((s: any) => s.refs.length)).toEqual(Array(12).fill(6));
 });

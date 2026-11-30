@@ -42,13 +42,15 @@ export const ACCESS_SESSIONS_WIDE = 50;
  */
 export const ACCESS_WIDEN_BUDGET = 800;
 /**
- * The most milestone refs (sessions, tasks, pull requests) one call judges for
+ * The most milestone refs (sessions, tasks, pull requests) a list judges for
  * teammates' priorities (Reader.stepsFor), each costing a read or two.
  * Teammates' milestones each naming many sessions took a list past Convex's
  * read cap (19k calls on a Union-shaped list); once it is spent a ref counts
  * as not shown (failing closed), so a milestone known only from sessions is
- * hidden. listFor judges in rank order, so every teammate's top priorities
- * keep theirs.
+ * hidden, and the list says it was cut (teammates_truncated). listFor judges
+ * in rank order (every #1, then each #2), so the budget runs out on the
+ * lowest-ranked. Only a list sets it: one priority's page, its header and a
+ * Start judge every ref.
  */
 export const REF_JUDGE_BUDGET = 400;
 /** The windows a judgment reads in turn, `first` before them (each goes on from the last: Reader.sessionsOf). */
@@ -108,9 +110,11 @@ export type Reader = {
   canRead: (p: Priority, narrow?: boolean) => Promise<boolean>;
   /** The priority's steps as the viewer may see them (stepsFor). */
   stepsFor: (p: Priority) => Promise<PriorityStep[]>;
+  /** A ref budget (readerFor `refBudget`) ran out, so some teammate's milestones went unjudged. */
+  refsCut: () => boolean;
 };
 
-export async function readerFor(ctx: Ctx, viewer: Id<"users">): Promise<Reader> {
+export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget?: number } = {}): Promise<Reader> {
   const held = await heldKeysFor(ctx, viewer);
   const vis = sessionVisibility(ctx);
   const reads = new Map<string, { n: number; rows: Promise<Doc<"conversations">[]> }>();
@@ -173,12 +177,21 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">): Promise<Reader> 
   // A step ref shown to a teammate: a session listed to them, a task they can read, a pull request or commit in a repository of the team's.
   const shown = new Map<string, Promise<boolean>>();
   const repositories = new Map<string, Promise<boolean>>();
-  let refsLeft = REF_JUDGE_BUDGET;
+  let refsLeft = opts.refBudget ?? Infinity;
+  let cut = false;
+  const repoOf = (ref: PriorityRef) => ref.id.split(ref.kind === "pr" ? "#" : "@")[0];
   const refShown = (ref: PriorityRef, teamId: string | null, owner: string) => {
     const key = `${ref.kind}:${ref.id}:${owner}`;
     if (!shown.has(key)) {
-      if (refsLeft <= 0) return Promise.resolve(false);
-      refsLeft--;
+      // A pull request or commit in a repository already answered reads nothing, so it spends nothing.
+      const free = (ref.kind === "pr" || ref.kind === "commit") && repositories.has(`${teamId}|${repoOf(ref)}`);
+      if (!free) {
+        if (refsLeft <= 0) {
+          cut = true;
+          return Promise.resolve(false);
+        }
+        refsLeft--;
+      }
       shown.set(key, (async () => {
         if (ref.kind === "session") {
           // The priority owner's own conversation; the ref was stored unshared then (storedSessionId), so oldest first.
@@ -189,7 +202,7 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">): Promise<Reader> 
           const task = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
           return !!task && authorizedFor(await accessStampFor(ctx, "tasks", task), String(viewer), held);
         }
-        const repository = ref.id.split(ref.kind === "pr" ? "#" : "@")[0];
+        const repository = repoOf(ref);
         if (!teamId || !repository) return false;
         // One answer per repository: a milestone's pull requests and commits mostly share one.
         const repoKey = `${teamId}|${repository}`;
@@ -226,5 +239,5 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">): Promise<Reader> 
     }
     return out;
   };
-  return { viewer, held, vis, sessionsOf, listed, canRead, stepsFor };
+  return { viewer, held, vis, sessionsOf, listed, canRead, stepsFor, refsCut: () => cut };
 }
