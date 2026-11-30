@@ -25,14 +25,36 @@ function roomWords(room: Room): { word: string; tone: string; title: string } {
   return { word: `room · ${(room.free / GB).toFixed(0)} GB free`, tone: "text-sol-green", title: "The next queued session this machine can run starts here" };
 }
 
-/** A machine row's queue columns: how many sessions work there, and its room. */
-export function MachineRoom({ machine }: { machine: QueueMachine | undefined }) {
-  if (!machine) return <span className="res-room" />;
+/**
+ * A machine row's queue facts: how many sessions work there, and its room.
+ * Its own columns from 900px; `compact`, the second line under the machine's
+ * name below that (resources.css .res-room-sub).
+ */
+export function MachineRoom({ machine, compact = false }: { machine: QueueMachine | undefined; compact?: boolean }) {
+  if (!machine) return compact ? null : <span className="res-room" />;
   const room = roomWords(machine.room);
+  if (compact) {
+    return (
+      <span className="res-room-sub flex-wrap gap-x-2 pl-[1.375rem] text-meta tabular-nums">
+        <span className="whitespace-nowrap text-sol-text-muted">{machine.working} working</span>
+        <span className={cn("whitespace-nowrap", room.tone)} title={room.title}>{room.word}</span>
+      </span>
+    );
+  }
   return (
     <span className="res-room items-center gap-3 whitespace-nowrap text-meta tabular-nums">
       <span className="w-[4.5rem] text-right text-sol-text-muted">{machine.working} working</span>
       <span className={cn("w-[8.5rem]", room.tone)} title={room.title}>{room.word}</span>
+    </span>
+  );
+}
+
+/** "starting on jb-m5-max", wrapping only between the words and the machine's name. */
+function StartingOn({ name }: { name: string | null | undefined }) {
+  return (
+    <span className="text-right text-meta text-sol-text-muted">
+      <span className="whitespace-nowrap">starting{name ? " on" : ""}</span>
+      {name && <> <span className="whitespace-nowrap">{name}</span></>}
     </span>
   );
 }
@@ -114,14 +136,22 @@ function QueueList({ view, now }: { view: WorkQueueView; now: number }) {
   return (
     <ol className="pb-1.5">
       {startedRows.map(({ row, on }) => (
-        <li key={row.id} data-queue-started={row.id} className="grid grid-cols-[1rem_1.75rem_minmax(0,1fr)_auto] items-center gap-x-2 px-3 py-1.5 opacity-60">
-          <span />
-          <span />
+        <li key={row.id} data-queue-started={row.id} className="res-q-row grid grid-cols-[1rem_1.75rem_minmax(0,1fr)_auto] items-center gap-x-2 px-3 py-1.5 opacity-60">
+          <span className="res-q-lead" />
+          <span className="res-q-lead" />
           <RowBody row={row} />
-          <span className="whitespace-nowrap text-meta tabular-nums text-sol-text-muted">{on ? `starting on ${on}` : "starting"}</span>
+          <span className="res-q-side"><StartingOn name={on} /></span>
         </li>
       ))}
-      {view.rows.map((r, i) => (
+      {view.rows.map((r, i) => r.starts_on ? (
+        // The next drain starts it here (the server's preview): nothing to drag or press.
+        <li key={r.id} data-queue-row={r.id} data-queue-starts-on={r.starts_on.device_id} className="res-q-row grid grid-cols-[1rem_1.75rem_minmax(0,1fr)_auto] items-center gap-x-2 px-3 py-1.5 opacity-60">
+          <span className="res-q-lead" />
+          <span className="res-q-lead text-meta tabular-nums text-sol-text-muted">{ordinal(i + 1)}</span>
+          <RowBody row={r} />
+          <span className="res-q-side"><StartingOn name={r.starts_on.name} /></span>
+        </li>
+      ) : (
         <li
           key={r.id}
           data-queue-row={r.id}
@@ -137,14 +167,14 @@ function QueueList({ view, now }: { view: WorkQueueView; now: number }) {
           onDrop={(e) => { e.preventDefault(); drop(r.id); }}
           onDragEnd={() => { drag.current = null; setOver(null); }}
           className={cn(
-            "group grid grid-cols-[1rem_1.75rem_minmax(0,1fr)_auto] items-center gap-x-2 px-3 py-1.5 hover:bg-sol-bg-highlight/40",
+            "res-q-row group grid grid-cols-[1rem_1.75rem_minmax(0,1fr)_auto] items-center gap-x-2 px-3 py-1.5 hover:bg-sol-bg-highlight/40",
             over?.id === r.id && (over.below ? "shadow-[inset_0_-2px_0_var(--sol-cyan)]" : "shadow-[inset_0_2px_0_var(--sol-cyan)]"),
           )}
         >
-          <GripVertical className="size-3.5 cursor-grab text-sol-text-dim opacity-0 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100" aria-hidden />
-          <span className="text-meta tabular-nums text-sol-text-muted">{ordinal(i + 1)}</span>
+          <GripVertical className="res-q-lead size-3.5 cursor-grab text-sol-text-dim opacity-0 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100" aria-hidden />
+          <span className="res-q-lead text-meta tabular-nums text-sol-text-muted">{ordinal(i + 1)}</span>
           <RowBody row={r} />
-          <span className="flex items-center gap-3">
+          <span className="res-q-side flex items-center justify-end gap-3">
             <button
               type="button"
               data-start-now={r.id}
@@ -170,16 +200,18 @@ function RowBody({ row }: { row: WorkQueueRow }) {
   // Each part keeps to one line (a machine name breaks at its hyphens otherwise); the line wraps between them.
   const meta = [projectName(row.project_path), row.ownerName, row.pinned ? `${row.pinned.name} only` : null].filter((p): p is string => !!p);
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-      <span className="min-w-0 truncate text-[12px] text-sol-text">{row.title || "Untitled"}</span>
-      {row.priority && row.rank !== null
-        ? <PriorityRankChip rank={{ rank: row.rank, workspace: row.workspace, shortId: row.priority.id, title: row.priority.title ?? "" }} />
+    <span className="res-q-body min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+      <span className="res-q-title min-w-0 truncate text-[12px] text-sol-text">{row.title || "Untitled"}</span>
+      <span className="res-q-rest flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+      {row.priority && row.priority.rank !== null
+        ? <PriorityRankChip rank={{ rank: row.priority.rank, workspace: row.workspace, shortId: row.priority.id, title: row.priority.title ?? "" }} />
         : <span className="whitespace-nowrap text-meta text-sol-text-dim">no priority</span>}
       {meta.length > 0 && (
         <span className="min-w-0 text-meta text-sol-text-dim">
           {meta.map((p, i) => <React.Fragment key={i}>{i > 0 && " · "}<span className="whitespace-nowrap">{p}</span></React.Fragment>)}
         </span>
       )}
+      </span>
     </span>
   );
 }

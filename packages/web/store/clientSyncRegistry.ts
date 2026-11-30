@@ -1679,9 +1679,10 @@ export const CLIENT_SYNC_REGISTRY = {
   // the composer's stuck-send heal and the order of /resources all read it.
   // Fed on the sync host while the work_queue feature is on; not persisted,
   // since a stale place would say a started session is still waiting. A drag
-  // and Start now rewrite it on the draft (moveQueuedStart, startQueuedNow).
+  // and Start now rewrite it on the draft (moveQueuedStart, startQueuedNow)
+  // with no lock: the server renumbers on its own (the drain starts a row, a
+  // row joins ahead), so its next answer always wins over the draft's guess.
   workQueuePlaces: {
-    localFirst: true,
     sync: { kind: "singleton" },
     feeds: ["workQueue.places"],
   },

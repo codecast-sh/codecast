@@ -112,6 +112,8 @@ export const INBOX_ROW_FIELDS = [
   "author_avatar", "local_mirror", "migration_batch_id",
   "cloud_placement", "cloud_seed", "cloud_workspace", "cloud_context_too_large", "cloud_placement_progress",
   "subagent_slot", "subagent_slot_at", "subagent_slot_device", "subagent_caps", "merge_back",
+  // Set while the session waits in the work queue (workQueue.ts), whoever views it.
+  "start_queue_key",
   // The viewer stamps (stampInboxViewerFields).
   "owned_by_me", "team_session", "author_name", "author_email", "assigned_ping", "owner_name", "owner_email",
 ] as const;
