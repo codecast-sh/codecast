@@ -1178,12 +1178,16 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       git_root: path,
     });
     const now = Date.now();
-    await ctx.db.insert("daemon_commands", {
-      user_id: userId,
-      command: "kill_session" as const,
-      args: JSON.stringify({ conversation_id: convId, cause: "web:switchProject" }),
-      created_at: now,
-    });
+    // A row still waiting in the work queue has no runtime to kill; an
+    // untargeted kill left pending could land after its start.
+    if (conv.start_queue_key === undefined) {
+      await ctx.db.insert("daemon_commands", {
+        user_id: userId,
+        command: "kill_session" as const,
+        args: JSON.stringify({ conversation_id: convId, cause: "web:switchProject" }),
+        created_at: now,
+      });
+    }
     const daemonType = fromConvexAgentType(conv.agent_type);
     await enqueueStartSession(ctx, userId, {
       conversationId: convId as Id<"conversations">,

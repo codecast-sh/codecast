@@ -549,3 +549,66 @@ describe("moving a queued row starts it there, never resumes it", () => {
     expect((await w.startArgs())[0].project_path).toBe("/home/u/repo");
   });
 });
+
+describe("a restart, repair or resume of a queued row starts it and never resumes it", () => {
+  const cmds = (w: any, name: string) => w.t.run(async (ctx: any) => (await ctx.db.query("daemon_commands").collect()).filter((c: any) => c.command === name));
+  async function queued(machines: MachineSpec[] = [{ id: "mac", free: 2 * GB }, { id: "mini", free: 6 * GB }], pin?: string) {
+    const w = await world({ machines });
+    const a = await w.conv("a");
+    await w.start(a, pin ? { targetDeviceId: pin } : {});
+    return { w, a };
+  }
+  async function expectOneStart(w: any, a: Id<"conversations">, device: string) {
+    expect(await w.starts()).toEqual([{ conversation: a, device }]);
+    expect(await cmds(w, "resume_session")).toEqual([]);
+    expect(await cmds(w, "kill_session")).toEqual([]);
+    const r = await w.row(a);
+    expect(r.start_queue_key).toBeUndefined();
+    expect(r.start_queue).toBeUndefined();
+  }
+
+  test("the header's Restart (restartSession) starts it on the freest able machine", async () => {
+    const { w, a } = await queued();
+    await w.asUser.mutation(api.conversations.restartSession, { conversation_id: a, request_id: "r-1" });
+    await expectOneStart(w, a, "mini");
+    // A replayed click starts nothing more.
+    await w.asUser.mutation(api.conversations.restartSession, { conversation_id: a, request_id: "r-1" });
+    expect(await w.starts()).toHaveLength(1);
+  });
+
+  test("Repair (repairSession) on a pinned row starts it on its pin", async () => {
+    const { w, a } = await queued(undefined, "mac");
+    await w.asUser.mutation(api.conversations.repairSession, { conversation_id: a });
+    await expectOneStart(w, a, "mac");
+  });
+
+  test("cast restart (cliRestartSession)", async () => {
+    const { w, a } = await queued();
+    await w.t.mutation(api.conversations.cliRestartSession, { session: String(a), api_token: TOKEN });
+    await expectOneStart(w, a, "mini");
+  });
+
+  test("cast resume --tmux (cliResumeSession)", async () => {
+    const { w, a } = await queued();
+    await w.t.mutation(api.conversations.cliResumeSession, { session: String(a), api_token: TOKEN });
+    await expectOneStart(w, a, "mini");
+  });
+
+  test("a foreground cast resume is refused and starts nothing", async () => {
+    const { w, a } = await queued();
+    expect(await w.t.query(api.devices.getConversationOwner, { api_token: TOKEN, conversation_id: a })).toMatchObject({ start_queued: true });
+    await expect(w.t.mutation(api.devices.moveSessionToDevice, { api_token: TOKEN, conversation_id: a, owner_device_id: "mac", project_path: "/repo", resume: false }))
+      .rejects.toThrow("waiting in the work queue");
+    expect(await w.starts()).toEqual([]);
+    expect(await cmds(w, "resume_session")).toEqual([]);
+    expect((await w.row(a)).start_queue_key).toBeDefined();
+  });
+
+  test("a project switch on a queued row writes no kill", async () => {
+    const { w, a } = await queued([{ id: "mac", roots: ["/repo", "/other"], free: 2 * GB }]);
+    await w.asUser.mutation(api.conversations.switchSessionProject, { conversation_id: a, project_path: "/other" });
+    await w.asUser.mutation(api.dispatch.dispatch, { action: "switchProject", args: [a, "/other/app"] });
+    expect(await cmds(w, "kill_session")).toEqual([]);
+    expect((await w.row(a)).start_queue_key).toBeDefined();
+  });
+});

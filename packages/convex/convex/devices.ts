@@ -28,6 +28,7 @@ import { navPromptField } from "./userMessagesFilter";
 import { localAgentTypeOf, findModelOption, deviceDisplayName, formatMachineSwitchNotice, type DeviceNameSource,
   checkoutInUseMessage,
   deviceWakesOnUse,
+  QUEUED_RESUME_REFUSAL,
   posixRepoBasename,
 } from "@codecast/shared/contracts";
 import { isTeamMachineFor, listTeamMachines, resolveSessionLaunchDevice, retainSessionCreator } from "./sessionLaunch";
@@ -453,7 +454,8 @@ export const getConversationOwner = query({
     // running a session another machine already owns failed open on exactly the
     // sessions two accounts share.
     if ((await checkConversationAccess(ctx, userId, conv as any)) === "denied") return null;
-    return await resolveOwnerDeviceView(ctx, conv as any);
+    // start_queued: waiting in the work queue, so a foreground `cast resume` refuses it.
+    return { ...(await resolveOwnerDeviceView(ctx, conv as any)), start_queued: conv.start_queue_key !== undefined };
   },
 });
 
@@ -566,7 +568,10 @@ export async function performMoveSessionToDevice(
 
   let commandId: string | undefined;
   // A row still waiting in the work queue never ran: it starts there instead of resuming.
-  const queued = args.resume !== false ? await startQueuedOn(ctx, args.conversation_id, args.owner_device_id, { projectPath: args.project_path }) : null;
+  // A foreground `cast resume` (resume:false, the CLI runs the agent itself)
+  // must not run one: the drain would start a second.
+  if (args.resume === false && conv.start_queue_key !== undefined) throw new Error(QUEUED_RESUME_REFUSAL);
+  const queued = args.resume !== false ? await startQueuedOn(ctx, args.conversation_id, args.owner_device_id, { start: { projectPath: args.project_path } }) : null;
   if (queued) {
     commandId = queued.commandId ?? undefined;
   } else if (args.resume !== false) {
