@@ -1285,14 +1285,12 @@ const CALL_FLOAT_SEED = { width: 80, height: 80 };
 // the way of most windows' content, indented enough to clear a menu bar.
 const CALL_FLOAT_INSET = 28;
 // Every floating window follows the person between desktops with these
-// options, and NEVER with `visibleOnFullScreen`. On macOS that flag makes
-// Electron call app.dock.hide() on every application — it turns the whole
-// process into a background helper (LSUIElement), which deactivates the app:
-// the main window lost focus and the dock icon vanished each time the faces
-// or the strip appeared over the work. What the flag buys is showing over
-// ANOTHER app's full-screen space, and that is not worth the app losing the
-// keyboard to its own overlay. `skipTransformProcessType` is the documented
-// way to keep the process what it is.
+// options, and never without `skipTransformProcessType`. Without it, on macOS
+// the call turns the whole process into a background helper (LSUIElement)
+// and back, which deactivates the app: the main window lost focus and the
+// dock icon vanished each time the faces or the strip appeared over the work.
+// A window that must also show over a full-screen space (the palette, a
+// panel) adds `visibleOnFullScreen: true` to these options, keeping the skip.
 const WORKSPACES_OPTS = { visibleOnFullScreen: false, skipTransformProcessType: true };
 
 let callWindow = null;
@@ -2332,11 +2330,18 @@ function createPaletteWindow() {
   const winWidth = 1000;
   const winHeight = 680;
 
+  // A panel that never goes fullscreen and joins every space, fullscreen ones
+  // included. As a plain window, summoned while a fullscreen window was in
+  // front it took a fullscreen space of its own (black, since it is see-
+  // through, with the card shrunk into it), and over another app's fullscreen
+  // window it dragged the screen back to the desktop without the keyboard.
   paletteWindow = createShellWindow({
     width: winWidth,
     height: winHeight,
     x: Math.round((screenWidth - winWidth) / 2),
     y: Math.round(screenHeight * 0.18),
+    type: process.platform === "darwin" ? "panel" : undefined,
+    fullscreenable: false,
     frame: false,
     transparent: true,
     backgroundColor: "#00000000",
@@ -2356,6 +2361,7 @@ function createPaletteWindow() {
   const win = paletteWindow;
 
   pinWindowTitle(win, "Codecast Palette");
+  win.setVisibleOnAllWorkspaces(true, { ...WORKSPACES_OPTS, visibleOnFullScreen: true });
   win.loadURL(`${currentBaseUrl}/palette`);
 
   // Same rule as the main window: new-window links open in the default browser.
