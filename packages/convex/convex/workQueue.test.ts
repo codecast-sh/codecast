@@ -488,6 +488,20 @@ describe("cast spawn", () => {
     expect(await w.starts()).toHaveLength(1);
   });
 
+  test("a spawn from inside a worktree keeps its saved default as a pin: the worktree exists only there", async () => {
+    const repo = "/Users/jason/code/codecast";
+    const w = await world({ machines: [{ id: "jb-m5-max", free: 2 * GB, roots: [repo] }, { id: "mini", free: 40 * GB, roots: [repo] }] });
+    await w.t.run((ctx) => ctx.db.insert("client_state", { user_id: w.user, ui: { default_device: "jb-m5-max" } } as any));
+    const spawn = (path: string) => w.t.mutation(api.spawn.createSessionFromCli, { api_token: TOKEN, prompt: "go", agent_type: "claude_code", project_path: path, git_root: path });
+    const inWorktree = await spawn(`${repo}/.codecast/worktrees/x`);
+    expect(inWorktree.start_queue_place).toBe(1);
+    expect((await w.row(inWorktree.conversation_id)).start_queue.device).toBe("jb-m5-max");
+    expect(await w.starts()).toEqual([]);
+    const fromRoot = await spawn(repo);
+    expect(fromRoot.start_queue_place ?? null).toBeNull();
+    expect(await w.starts()).toEqual([{ conversation: fromRoot.conversation_id, device: "mini" }]);
+  });
+
   test("a default-device spawn that waits is pinned nowhere, and Start now sends it to the freest eligible machine", async () => {
     const w = await world({ machines: [{ id: "jb-m5-max", free: 2 * GB }, { id: "mini", free: 6 * GB }] });
     await w.t.run((ctx) => ctx.db.insert("client_state", { user_id: w.user, ui: { default_device: "jb-m5-max" } } as any));
