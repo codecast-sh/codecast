@@ -377,12 +377,13 @@ unknown_command() {
 # line, then the answer. 125 leaves the call to this guard.
 # reads_stdin <argv...>: the CLI reads this call's stdin: a `-` argument, or a
 # board verb that takes its items on stdin (`cast board place <doc> grid <<EOF`),
-# as wantsStdin says in packages/evals/src/fakes/cast/index.ts.
+# as wantsStdin says in packages/evals/src/fakes/cast/index.ts (a test keeps
+# this list equal to the board verbs whose spec reads stdin).
 reads_stdin() {
   has_arg - "$@" && return 0
   [ "${1:-}" = board ] || return 1
   case "${2:-}" in
-    place|matrix|timeline|themes) return 0 ;;
+    place|matrix|timeline|themes|map) return 0 ;;
     apply) ! has_arg -f "$@" && ! has_arg --file "$@" ;;
     *) return 1 ;;
   esac

@@ -8,7 +8,7 @@ import { boardArtFor } from "./boardArt";
 import { BOARD_VERBS } from "./boardVerbs";
 import { BOARD_ART } from "./boardArt";
 import { pageShareUrl } from "../entities";
-import { foldedCount, frameCollapsed, frameRef, heldWith, hiddenKeys, layoutOnly } from "./boardFrames";
+import { foldedCount, frameCollapsed, frameRef, heldWith, hiddenKeys, isMapFrame, layoutOnly } from "./boardFrames";
 
 export * from "./boardGeometry";
 export * from "./boardLayout";
@@ -66,6 +66,7 @@ export function describeElement(el: ArtifactElement, view: Pick<ArtifactView, "g
       parts.push(quote(el.title), fmtBox(b));
       const ref = frameRef(el), folded = frameCollapsed(el);
       if (ref) parts.push(`ref ${ref}`);
+      if (isMapFrame(el)) parts.push("crux map (redraw with `map --in`)");
       if (folded) {
         parts.push(`collapsed (${foldedCount(el, (k) => view.get(k))})`);
         break;
@@ -196,6 +197,7 @@ export const boardSpec: ArtifactSpec = {
     `Illustrations (use them on cards a person should scan; one per card, matching its subject): ${BOARD_ART.join(" ")}.`,
     "Timeline stops: `label | title | body | illustration | color`, e.g. `Day 1 | Lock flavor | Huckleberry it is | berries | yellow`. One call draws the title, road, pills and stemmed cards; the last stop is drawn as the goal (a larger card at the road's end).",
     "Rows by columns (journey map, comparison, swimlanes): `cast board matrix <doc> --cols \"A,B,C\" --cell 200x160` with `Row label :: item :: item :: item` per stdin line. Size any item with `:w240:h120` variants or --w/--h.",
+    "A disagreement as a crux map: `cast board map <doc> --title \"...\"` with an indented tree on stdin (the question; under it each crux, ★ on the one the room named; under each crux its sides, each ending in the @handles of who holds it; then `Agreed:` and `Settle:` with indented lines, a task id for its card, `Open:` last). One call draws the question, cruxes, sides, faces and arrows in one frame; `map <doc> --in <frame>` redraws it in place and keeps what people added. A map is never reflowed or folded.",
     "Change words without losing a key or its arrows: `cast board edit <doc> <key> New title | body` (--icon, --color). Start over: `cast board clear <doc>`.",
     "A sticky marked OVERFLOWS in `read` has more words than room: shorten it or `edit` it (edit grows it to fit).",
     "Starting a retro, kanban, roadmap, timeline or brainstorm: `cast board template <doc> <name>`, then fill its stickies by key.",
@@ -206,7 +208,7 @@ export const boardSpec: ArtifactSpec = {
     "Courtesy: an agent's layout never moves, resizes, swallows or hides a person's element. A collapse reflows the frames around it only up to the one holding a person's work, and is refused if it would hide one; frame, expand, reflow and move refuse and write nothing when they would touch one (a person can press Reflow or Organize); an add, card, place or page --at inside a frame leaves the frame as it was when growing it would.",
     "Colors: yellow orange red pink violet blue cyan green gray. Shapes: rect ellipse diamond pill triangle hexagon cylinder (a database) star.",
     "Stickers: `stamp 🎉` is a small emoji reaction; `stamp rocket` (any illustration name) places the painted illustration as a 120px sticker; `stamp @handle` places a person's face (or a role's icon) with their name under it, 56px.",
-    "Fields for `apply`: every element x y w h z rot group; sticky text color icon; text text size weight(bold) color align(left|center|right); shape shape text color solid icon; frame title color ref (a codecast id; its chip is the title); connector from to (keys) or x1 y1 x2 y2, curve(curved|elbow) arrow(end|both|none) label label_at(0..1) color dash width; pen points [x,y,...] color width opacity; stamp emoji size; card ref; page slug caption; image src alt. Text takes **bold**, *italic*, - lists and links.",
+    "Fields for `apply`: every element x y w h z rot group; sticky text color icon; text text size weight(bold) color align(left|center|right); shape shape text color solid icon; frame title color ref (a codecast id; its chip is the title); connector from to (keys) or x1 y1 x2 y2, curve(curved|elbow) arrow(end|both|none) label label_at(0..1) color dash width; pen points [x,y,...] color width opacity; stamp emoji (or who: a person or role handle) size; card ref; page slug caption; image src alt. Text takes **bold**, *italic*, - lists and links.",
     "Live codecast objects go on as cards: `cast board card <doc> ct-123`. Stickies into tasks: `cast task create` each, then `cast board card <doc> <ct-id> --replace <sticky key>` (same key, arrows stay attached).",
     "A page you published (`cast publish`) goes on live with `cast board page <doc> <url> --near <key>`: put it beside the stickies or frame it supports, so the room sees it next to the idea. Republishing the same file updates it in place.",
     "Anything else: `cast board apply <doc>` with raw ops; give each put a z (`read` shows the top), or it lands behind what is there.",
