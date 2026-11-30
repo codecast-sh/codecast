@@ -143,7 +143,7 @@ test("Group by: Workspace interleaves by rank with each owner's face; Person the
     expect(block(c, "pri-1").querySelector("[data-rank-handle]")).not.toBeNull();
     // Sam's set-aside priority is the last row of his group in the active workspace, folded.
     const fold = c.querySelector(`[data-priority-group="person:user-sam/ws:${TEAM}"] [data-past-toggle]`)!;
-    expect(fold.textContent).toBe("Done and set aside 1");
+    expect(fold.textContent).toBe("Set aside and quiet 1");
     expect(kept()).toEqual([true, true, true]);
     // The list's items are its priorities: headings are headings (a person's, then a workspace's under it), the fold is neither.
     const list = c.querySelector("[data-priority-list]")!;

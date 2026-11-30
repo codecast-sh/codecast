@@ -44,7 +44,7 @@ const sam = { mine: false, user_id: "user-sam", owner: "Sam Teammate", owner_ima
 // The viewer: two in Degrade Co (the first draws two milestones, one working), one in Aardvark (sleeping). Sam: one in Degrade
 // Co whose first milestone has a session the viewer started, working.
 const MINE_1 = row(1, "Ship the redesign", 1, [step("s1", "Land it", "critical"), step("s2", "Write the notes", "critical")], { links: [links("s1", [sess("work1", "Redesign work", "working", 0)]), links("s2", [])] });
-const MINE_2 = row(2, "Cut eval spend", 2, [step("s1", "Drop the broker job", "critical", true)], { links: [links("s1", [])] });
+const MINE_2 = row(2, "Cut eval spend", 2, [step("s1", "Drop the broker job", "critical")], { links: [links("s1", [])] });
 const MINE_3 = row(3, "Union launch", 1, [step("s1", "Pick a date", "critical")], { workspace: AARD, links: [links("s1", [sess("nap1", "Launch prep", "dormant", 3)])] });
 const SAM_5 = row(5, "Sharded engine", 1, [step("s1", "Shadow mode", "critical"), step("s2", "Soak", "critical")], {
   ...sam,
@@ -84,9 +84,9 @@ test("j/k walk priorities and their drawn milestones in page order; Enter opens 
   try {
     expect(focusedKeys(c)).toEqual([]);
     const walk: string[] = [];
-    for (let i = 0; i < 7; i++) { await press("j"); walk.push(focusedKeys(c)[0]!); }
-    // Degrade Co (the active workspace): the viewer's two, then Sam's; then Aardvark. pri-2's one milestone is done: not drawn.
-    expect(walk).toEqual(["row:pri-1", "ms:pri-1/s1", "ms:pri-1/s2", "row:pri-2", "row:pri-5", "ms:pri-5/s1", "ms:pri-5/s2"]);
+    for (let i = 0; i < 8; i++) { await press("j"); walk.push(focusedKeys(c)[0]!); }
+    // Degrade Co (the active workspace): the viewer's two, then Sam's; then Aardvark.
+    expect(walk).toEqual(["row:pri-1", "ms:pri-1/s1", "ms:pri-1/s2", "row:pri-2", "ms:pri-2/s1", "row:pri-5", "ms:pri-5/s1", "ms:pri-5/s2"]);
     // Exactly one element carries the focus, and it reads as an outline.
     expect(c.querySelectorAll("[data-kb-focus]")).toHaveLength(1);
     expect(c.querySelector("[data-kb-focus]")!.className).toContain("outline");
@@ -94,7 +94,7 @@ test("j/k walk priorities and their drawn milestones in page order; Enter opens 
     expect(focusedKeys(c)).toEqual(["ms:pri-3/s1"]);
     await press("j"); // the end: it stays
     expect(focusedKeys(c)).toEqual(["ms:pri-3/s1"]);
-    for (let i = 0; i < 5; i++) await press("k");
+    for (let i = 0; i < 6; i++) await press("k");
     expect(focusedKeys(c)).toEqual(["row:pri-2"]);
     // A milestone line carries it on its toggle; a row on its head.
     expect(c.querySelector('[data-kb-focus="row:pri-2"]')!.hasAttribute("data-priority-head")).toBe(true);
@@ -107,13 +107,48 @@ test("j/k walk priorities and their drawn milestones in page order; Enter opens 
   }
 }, 60_000);
 
+test("after the sections, j walks the Completed timeline: each entry, then the polish it draws open, and a critical list once opened", async () => {
+  // Completed: every critical milestone done; one polish open, one done (drawn after the open one).
+  const done = row(4, "Fix laptop load", null, [step("s1", "Crash fix", "critical", true, { done_at: Date.now() - 3_600_000 }), step("p2", "Old polish", "polish", true), step("p1", "Faster boot", "polish")], {
+    links: [links("s1", []), links("p1", []), links("p2", [])],
+  });
+  const p = await page([...ROWS, done]);
+  const c = p.container;
+  try {
+    expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
+    expect(c.querySelector('[data-timeline-entry="pri-4"]')).not.toBeNull();
+    for (let i = 0; i < 10; i++) await press("j");
+    expect(focusedKeys(c)).toEqual(["ms:pri-3/s1"]);
+    const walk: string[] = [];
+    for (let i = 0; i < 4; i++) { await press("j"); walk.push(focusedKeys(c)[0]!); }
+    expect(walk).toEqual(["row:pri-4", "ms:pri-4/p1", "ms:pri-4/p2", "ms:pri-4/p2"]);
+    // The entry's head carries the focus, inside the timeline.
+    await press("k"); await press("k");
+    expect(c.querySelector('[data-kb-focus="row:pri-4"]')!.closest("[data-timeline-entry]")).not.toBeNull();
+    // Opening its critical list makes those milestones stops too, before the polish.
+    await click(c.querySelector('[data-timeline-entry="pri-4"] [data-timeline-critical]'));
+    await press("j");
+    expect(focusedKeys(c)).toEqual(["ms:pri-4/s1"]);
+    // Folding the polish takes its milestones out of the walk.
+    await click(c.querySelector('[data-timeline-entry="pri-4"] [data-section="polish"]'));
+    await press("j");
+    expect(focusedKeys(c)).toEqual(["ms:pri-4/s1"]);
+    await press("Escape"); await press("k");
+    expect(focusedKeys(c)).toEqual(["ms:pri-4/s1"]);
+    await press("k"); await press("Enter");
+    expect(location).toBe("/priorities/pri-4");
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
 test("a folded heading is one stop, and Enter on it unfolds it", async () => {
   setPref({ collapsed: [`ws:${AARD}`] });
   const p = await page();
   const c = p.container;
   try {
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5"]);
-    for (let i = 0; i < 8; i++) await press("j");
+    for (let i = 0; i < 9; i++) await press("j");
     expect(focusedKeys(c)).toEqual([`head:ws:${AARD}`]);
     const h = heading(c, AARD);
     expect(h.getAttribute("data-kb-focus")).toBe(`head:ws:${AARD}`);
