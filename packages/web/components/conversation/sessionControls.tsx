@@ -821,7 +821,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
                             ? "border-sol-cyan/60 bg-sol-cyan/15 text-sol-cyan font-medium"
                             : "border-sol-border/40 text-sol-text-dim"
                     } ${!isHi && (suggestedPaths.has(p.path) || (p.disk && !p.repo)) ? "opacity-60" : ""}`}
-                    title={p.disk ? `${p.path}${p.repo ? " (git repository)" : ""}` : p.path}
+                    title={p.disk ? `${p.path}${p.checkout ? ` (worktree of ${p.checkout})` : p.repo ? " (git repository)" : ""}` : p.path}
                   >
                     {p.custom ? <FolderPlusGlyph className="w-3 h-3 shrink-0" /> : <FolderGlyph />}
                     {p.custom ? (
@@ -829,10 +829,12 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
                         <span className="opacity-60">{p.create ? "create " : "open "}</span>
                         <span className="font-mono">{displayPath(p.path, homeDir)}</span>
                       </span>
-                    ) : p.found ? (
+                    ) : p.found || p.checkout ? (
                       <span className="truncate">
                         <span>{p.path.split("/").filter(Boolean).pop()}</span>
-                        <span className="ml-1.5 font-mono opacity-50">{displayPath(p.path.slice(0, p.path.lastIndexOf("/")), homeDir)}</span>
+                        <span className="ml-1.5 font-mono opacity-50">
+                          {p.checkout ? `· ${repoName(p.checkout)}` : displayPath(p.path.slice(0, p.path.lastIndexOf("/")), homeDir)}
+                        </span>
                       </span>
                     ) : (
                       <span>{repoName(p.path)}</span>

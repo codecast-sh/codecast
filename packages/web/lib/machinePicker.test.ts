@@ -176,6 +176,32 @@ describe("dedupeProjectsByRepoName", () => {
     const input = [p("/a/codecast"), p("/a/app")];
     expect(dedupeProjectsByRepoName(input)).toBe(input);
   });
+
+  const r = (path: string, repository: string, lastActive = 0) => ({ path, repository, lastActive });
+
+  it("folds sibling worktrees into their repository, keeping the main checkout", () => {
+    const out = dedupeProjectsByRepoName([
+      r("/Users/me/code/sit-design", "jb/sit", 300),
+      r("/Users/me/code/app", "jb/app", 250),
+      r("/Users/me/code/sit", "jb/sit", 100),
+      r("/Users/me/code/sit-fit", "jb/sit", 200),
+    ]);
+    expect(out.map((o) => o.path)).toEqual(["/Users/me/code/sit", "/Users/me/code/app"]);
+  });
+
+  it("without the main checkout among recents, the most recently active worktree stands for the repo", () => {
+    const out = dedupeProjectsByRepoName([r("/Users/me/code/sit-design", "jb/sit", 100), r("/Users/me/code/sit-fit", "jb/sit", 200)]);
+    expect(out.map((o) => o.path)).toEqual(["/Users/me/code/sit-fit"]);
+  });
+
+  it("the current folder still wins its repository's group, worktree or not", () => {
+    const out = dedupeProjectsByRepoName(
+      [r("/Users/me/code/sit", "jb/sit"), r("/Users/me/code/sit-design", "jb/sit")],
+      null,
+      "/Users/me/code/sit-design",
+    );
+    expect(out.map((o) => o.path)).toEqual(["/Users/me/code/sit-design"]);
+  });
 });
 
 describe("pathOnMyMachines", () => {
