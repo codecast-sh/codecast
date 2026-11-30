@@ -155,6 +155,16 @@ export function DayCardHost({ children }: { children: ReactNode }) {
   );
 }
 
+/** A list row's strip gives way to its title as the list narrows: a day N days old hides at (16 + N)rem and below, so the oldest go first and none show at 16rem. */
+const ROW_DAY_HIDE = [
+  "[@container(max-width:16rem)]:hidden", "[@container(max-width:17rem)]:hidden", "[@container(max-width:18rem)]:hidden", "[@container(max-width:19rem)]:hidden",
+  "[@container(max-width:20rem)]:hidden", "[@container(max-width:21rem)]:hidden", "[@container(max-width:22rem)]:hidden", "[@container(max-width:23rem)]:hidden",
+  "[@container(max-width:24rem)]:hidden", "[@container(max-width:25rem)]:hidden",
+];
+
+/** The class that hides a day `age` days back on a narrow list; the row strips and the day columns under the list share it, so they drop the same days. */
+export const rowDayHide = (age: number) => ROW_DAY_HIDE[Math.min(Math.max(age, 0), ROW_DAY_HIDE.length - 1)];
+
 /**
  * Ten days as bars on the page's one scale (`peak`), shaded by how much was
  * typed, today outlined. Hovering a day opens its card (DayCardHost): the
@@ -167,20 +177,13 @@ export function DayCardHost({ children }: { children: ReactNode }) {
  * opens a card (it would say 0 messages). Memoized: a row whose shape
  * changes (Compact) keeps its strip.
  */
-/** A list row's strip gives way to its title as the list narrows: a day N days old hides at (16 + N)rem and below, so the oldest go first and none show at 16rem. */
-const ROW_DAY_HIDE = [
-  "[@container(max-width:16rem)]:hidden", "[@container(max-width:17rem)]:hidden", "[@container(max-width:18rem)]:hidden", "[@container(max-width:19rem)]:hidden",
-  "[@container(max-width:20rem)]:hidden", "[@container(max-width:21rem)]:hidden", "[@container(max-width:22rem)]:hidden", "[@container(max-width:23rem)]:hidden",
-  "[@container(max-width:24rem)]:hidden", "[@container(max-width:25rem)]:hidden",
-];
-
 export const DayStrip = memo(function DayStrip(props: { counts: number[]; days: readonly string[]; todayIndex: number; peak: number; page?: boolean; pending?: boolean }) {
   const cards = useContext(DayCardsContext);
   if (!cards && !props.pending) return <DayCardHost><DayStrip {...props} /></DayCardHost>;
   const { counts, days, todayIndex, peak, page, pending } = props;
   const max = page ? 56 : 24;
   const top = Math.max(1, peak);
-  const column = (age: number) => cn("flex flex-col items-center justify-end", page ? "min-w-0 flex-1" : cn("w-[20px] [@container(max-width:40rem)]:w-[7px]", ROW_DAY_HIDE[Math.min(Math.max(age, 0), ROW_DAY_HIDE.length - 1)]));
+  const column = (age: number) => cn("flex flex-col items-center justify-end", page ? "min-w-0 flex-1" : cn("w-[20px] [@container(max-width:40rem)]:w-[7px]", rowDayHide(age)));
   const strip = (
     <span data-day-strip data-pending={pending || undefined} className={cn("relative flex items-end", page ? "w-full gap-1.5" : "gap-1 [@container(max-width:40rem)]:gap-[2px]")}>
       {!pending && (
