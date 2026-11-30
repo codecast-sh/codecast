@@ -118,10 +118,14 @@ describe("the inbox panel's Decisions section is the stepper's queue", () => {
       <MemoryRouter><InboxDecisionQueue collapsed={false} onToggle={() => {}} extraSessions={[session]} onSelectSession={() => {}} priorityPlaceOf={() => place} /></MemoryRouter>,
     ));
     const card = container.querySelector<HTMLElement>(`[data-session-id="${CONV_C}"]`)!;
-    const chip = card.querySelector("[data-priority-rank='3']")!;
+    const chipRow = card.querySelector("[data-decision-queue-chips]")!;
+    expect(chipRow.querySelector("[data-priority-rank='3']")).not.toBeNull();
+    // The title's line holds only the compact list's copy, hidden elsewhere (modernSessionCard.css), as on a session card.
     const titleLine = card.firstElementChild!;
     expect(titleLine.textContent).toContain("A session title that should keep its line");
-    expect(titleLine.contains(chip)).toBe(false);
-    expect(chip.closest("[data-decision-queue-chips]")).not.toBeNull();
+    const onTitleLine = [...titleLine.querySelectorAll("[data-priority-rank]")];
+    expect(onTitleLine.every((c) => c.closest("[data-mc-compact-rank]")?.classList.contains("hidden"))).toBe(true);
+    // Compact hides the chip row with the session card's third line.
+    expect(chipRow.hasAttribute("data-mc-line3")).toBe(true);
   });
 });

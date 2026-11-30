@@ -265,7 +265,7 @@ function QueueCard({ id, lit, row, title, where, flow, href, onSelect, showAgent
   );
   // Under the asks, as the session card's third line: the title keeps the whole first line.
   const chips = (rank || where || workProject || flow) && (
-    <div className="mt-1.5 flex min-w-0 items-center gap-1 overflow-hidden pl-7" data-decision-queue-chips>
+    <div data-mc-line3 data-decision-queue-chips className="mt-1.5 flex min-w-0 items-center gap-1 overflow-hidden pl-7">
       {rank && <PriorityRankChip rank={rank} />}
       {(where || workProject) && <ModernProjectChip project={where?.project ?? "unknown"} label={null} directory={where?.directory} workProject={workProject || undefined} className="shrink-[1000] min-w-[3rem]" />}
       {flow && <QueueFlowChip runId={flow.runId} name={flow.name} />}
@@ -283,6 +283,9 @@ function QueueCard({ id, lit, row, title, where, flow, href, onSelect, showAgent
         {href
           ? <Link href={href} className={headClass}>{head}</Link>
           : <button type="button" onClick={onSelect} className={headClass}>{head}</button>}
+        {/* The compact list hides the chip line, so the rank sits here, as on a
+            session card. Beside the head, not in it: the chip is a link of its own. */}
+        {rank && <span data-mc-compact-rank className="hidden"><PriorityRankChip rank={rank} /></span>}
       </div>
       {children && <div className="mt-1">{children}</div>}
       {chips}
