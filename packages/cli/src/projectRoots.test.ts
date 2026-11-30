@@ -90,4 +90,14 @@ describe("recentSessionFolders", () => {
     const privateRepo = path.join(home, "Desktop", "private");
     expect(await scan(home, [{ cwd: shared }, { cwd: privateRepo }], (f) => f !== privateRepo)).toEqual([shared]);
   });
+
+  test("past the cap, keeps the folders worked in most lately", async () => {
+    const home = tmpHome();
+    // 101 folders, the oldest written first so directory order favours it.
+    const sessions = Array.from({ length: 101 }, (_, i) => ({ cwd: path.join(home, "Desktop", `repo-${i}`), daysAgo: (100 - i) / 10 }));
+    const roots = await scan(home, sessions);
+    expect(roots).toHaveLength(100);
+    expect(roots).not.toContain(path.join(home, "Desktop", "repo-0"));
+    expect(roots[0]).toBe(path.join(home, "Desktop", "repo-100"));
+  });
 });

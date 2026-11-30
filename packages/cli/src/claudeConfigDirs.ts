@@ -33,38 +33,56 @@ export function defaultClaudeConfigDir(home: string = homeDir()): string {
   return path.join(home, ".claude");
 }
 
+/** The hidden dirs under `home` that may be config dirs: each needs a .claude.json to count. */
+function configDirCandidates(home: string, entries: fs.Dirent[]): string[] {
+  return entries
+    .filter((e) => e.name.startsWith(".") && e.name !== ".claude" && (e.isDirectory() || e.isSymbolicLink()))
+    .map((e) => path.join(home, e.name));
+}
+
+/** The extra config dirs: the marked candidates plus CLAUDE_CONFIG_DIR, sorted, the default excluded. */
+function selectConfigDirs(home: string, marked: string[], envConfigDir?: string): string[] {
+  const found = new Set(marked);
+  if (envConfigDir) found.add(path.resolve(envConfigDir.replace(/^~(?=$|\/)/, home)));
+  found.delete(defaultClaudeConfigDir(home));
+  return [...found].sort();
+}
+
 /** Extra config dirs found under `home`, sorted, the default dir excluded. */
 export function discoverClaudeConfigDirs(home: string, envConfigDir?: string): string[] {
-  const def = defaultClaudeConfigDir(home);
-  const found = new Set<string>();
   let entries: fs.Dirent[] = [];
-  try {
-    entries = fs.readdirSync(home, { withFileTypes: true });
-  } catch {}
-  for (const e of entries) {
-    if (!e.name.startsWith(".") || e.name === ".claude") continue;
-    if (!e.isDirectory() && !e.isSymbolicLink()) continue;
-    const dir = path.join(home, e.name);
-    try {
-      if (fs.statSync(path.join(dir, ".claude.json")).isFile()) found.add(dir);
-    } catch {}
+  try { entries = fs.readdirSync(home, { withFileTypes: true }); } catch {}
+  const marked = configDirCandidates(home, entries).filter((dir) => {
+    try { return fs.statSync(path.join(dir, ".claude.json")).isFile(); } catch { return false; }
+  });
+  return selectConfigDirs(home, marked, envConfigDir);
+}
+
+async function discoverClaudeConfigDirsAsync(home: string, envConfigDir?: string): Promise<string[]> {
+  let entries: fs.Dirent[] = [];
+  try { entries = await fs.promises.readdir(home, { withFileTypes: true }); } catch {}
+  const marked: string[] = [];
+  for (const dir of configDirCandidates(home, entries)) {
+    try { if ((await fs.promises.stat(path.join(dir, ".claude.json"))).isFile()) marked.push(dir); } catch {}
   }
-  if (envConfigDir) {
-    const dir = path.resolve(envConfigDir.replace(/^~(?=$|\/)/, home));
-    if (dir !== def) found.add(dir);
-  }
-  found.delete(def);
-  return [...found].sort();
+  return selectConfigDirs(home, marked, envConfigDir);
+}
+
+function cacheKey(home: string): string {
+  return `${home}\0${process.env.CLAUDE_CONFIG_DIR || ""}`;
+}
+
+function cachedDirs(key: string): string[] | null {
+  return cache && cache.key === key && Date.now() - cache.at < CACHE_MS ? cache.dirs : null;
 }
 
 /** ~/.claude first, then every other config dir Claude Code has run in. */
 export function claudeConfigDirs(home: string = homeDir()): string[] {
-  const env = process.env.CLAUDE_CONFIG_DIR || "";
-  const key = `${home}\0${env}`;
-  const now = Date.now();
-  if (cache && cache.key === key && now - cache.at < CACHE_MS) return cache.dirs;
-  const dirs = [defaultClaudeConfigDir(home), ...discoverClaudeConfigDirs(home, env || undefined)];
-  cache = { key, at: now, dirs };
+  const key = cacheKey(home);
+  const hit = cachedDirs(key);
+  if (hit) return hit;
+  const dirs = [defaultClaudeConfigDir(home), ...discoverClaudeConfigDirs(home, process.env.CLAUDE_CONFIG_DIR || undefined)];
+  cache = { key, at: Date.now(), dirs };
   return dirs;
 }
 
@@ -76,22 +94,10 @@ export function claudeProjectsDirs(home: string = homeDir()): string[] {
 /** claudeProjectsDirs through fs.promises, sharing its cache, for callers that
  *  must not block the event loop (the daemon's project-roots refresh). */
 export async function claudeProjectsDirsAsync(home: string = homeDir()): Promise<string[]> {
-  const env = process.env.CLAUDE_CONFIG_DIR || "";
-  const key = `${home}\0${env}`;
-  let dirs = cache && cache.key === key && Date.now() - cache.at < CACHE_MS ? cache.dirs : null;
+  const key = cacheKey(home);
+  let dirs = cachedDirs(key);
   if (!dirs) {
-    const def = defaultClaudeConfigDir(home);
-    const found = new Set<string>();
-    let entries: fs.Dirent[] = [];
-    try { entries = await fs.promises.readdir(home, { withFileTypes: true }); } catch {}
-    for (const e of entries) {
-      if (!e.name.startsWith(".") || e.name === ".claude" || (!e.isDirectory() && !e.isSymbolicLink())) continue;
-      const dir = path.join(home, e.name);
-      try { if ((await fs.promises.stat(path.join(dir, ".claude.json"))).isFile()) found.add(dir); } catch {}
-    }
-    if (env) found.add(path.resolve(env.replace(/^~(?=$|\/)/, home)));
-    found.delete(def);
-    dirs = [def, ...[...found].sort()];
+    dirs = [defaultClaudeConfigDir(home), ...await discoverClaudeConfigDirsAsync(home, process.env.CLAUDE_CONFIG_DIR || undefined)];
     cache = { key, at: Date.now(), dirs };
   }
   return dirs.map((d) => path.join(d, "projects"));

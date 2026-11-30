@@ -122,28 +122,35 @@ const sessionFolderCache = new Map<string, { mtimeMs: number; folder: string | n
  * anyone sharing the device, so a folder whose sessions never sync stays unnamed.
  */
 export async function recentSessionFolders(home: string, inScope: (folder: string) => boolean, now = Date.now()): Promise<string[]> {
-  const found = new Set<string>();
+  const recent: Array<{ dir: string; mtimeMs: number }> = [];
   for (const projectsDir of await claudeProjectsDirsAsync(home)) {
     let slugs: fs.Dirent[];
     try { slugs = await fs.promises.readdir(projectsDir, { withFileTypes: true }); } catch { continue; }
     for (const slug of slugs) {
-      if (found.size >= MAX_SESSION_FOLDERS) return [...found];
       if (!slug.isDirectory()) continue;
       const dir = path.join(projectsDir, slug.name);
       try {
         const { mtimeMs } = await fs.promises.stat(dir);
-        if (now - mtimeMs > SESSION_FOLDER_WINDOW_MS) continue;
-        // The roots refresh every 30s: read a folder's transcript again only when it changed.
-        let known = sessionFolderCache.get(dir);
-        if (known?.mtimeMs !== mtimeMs) {
-          const transcript = (await fs.promises.readdir(dir)).find((name) => name.endsWith(".jsonl"));
-          const cwd = transcript ? await readTranscriptCwdAsync(path.join(dir, transcript)) : null;
-          known = { mtimeMs, folder: cwd ? sessionFolderProject(cwd, home) : null };
-          sessionFolderCache.set(dir, known);
-        }
-        if (known.folder && inScope(known.folder)) found.add(known.folder);
+        if (now - mtimeMs <= SESSION_FOLDER_WINDOW_MS) recent.push({ dir, mtimeMs });
       } catch {}
     }
+  }
+  // Newest first, so the cap keeps the folders worked in most lately.
+  recent.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const found = new Set<string>();
+  for (const { dir, mtimeMs } of recent) {
+    if (found.size >= MAX_SESSION_FOLDERS) break;
+    try {
+      // The roots refresh every 30s: read a folder's transcript again only when it changed.
+      let known = sessionFolderCache.get(dir);
+      if (known?.mtimeMs !== mtimeMs) {
+        const transcript = (await fs.promises.readdir(dir)).find((name) => name.endsWith(".jsonl"));
+        const cwd = transcript ? await readTranscriptCwdAsync(path.join(dir, transcript)) : null;
+        known = { mtimeMs, folder: cwd ? sessionFolderProject(cwd, home) : null };
+        sessionFolderCache.set(dir, known);
+      }
+      if (known.folder && inScope(known.folder)) found.add(known.folder);
+    } catch {}
   }
   return [...found];
 }
