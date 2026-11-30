@@ -4,11 +4,14 @@ import { AuthGuard } from "../../components/AuthGuard";
 import { ResourceMonitor } from "../../components/resources/ResourceMonitor";
 import { useResourceMonitor } from "../../hooks/useResourceMonitor";
 import { useResourceActions } from "../../hooks/useResourceActions";
+import { useWorkQueueOn, useWorkQueueView } from "../../hooks/useWorkQueue";
 
 function ResourcesView() {
   const data = useResourceMonitor();
   const { actions, plans } = useResourceActions(data.sessions, data.plans, data.batches, data.now, data.rehearsals);
   const offload = useSearchParams().get("offload") ?? undefined;
+  const queueOn = useWorkQueueOn();
+  const queue = useWorkQueueView(queueOn);
   return (
     <div className="h-full min-h-0">
       <ResourceMonitor
@@ -20,6 +23,8 @@ function ResourcesView() {
         runs={data.runs}
         actions={actions}
         openOffload={offload}
+        queue={queue}
+        openQueue={queueOn && typeof window !== "undefined" && window.location.hash === "#queue"}
       />
     </div>
   );
