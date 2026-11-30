@@ -33,6 +33,7 @@ import {
   isClosedSession,
   movedKey,
   placeStart,
+  QUEUED_RESUME_REFUSAL,
   queueKey,
   respacedKeys,
   roomOf,
@@ -45,6 +46,19 @@ import {
 
 type Ctx = { db: any };
 type StartOpts = Parameters<typeof enqueueStartSession>[2];
+
+/** enqueueStartSession's opts that concern the work queue. */
+export type StartQueueOpts = {
+  // A brand-new session's first start (dispatch.createSession, `cast spawn`
+  // through startSpawnedSession, tasks.spawnSessionForTask): with the
+  // work_queue feature on it waits in the work queue until a machine has
+  // room. Restarts, moves, handoffs and the queue's own starts never pass it.
+  queueable?: boolean;
+  // The work queue's own start of a queued row (its drain, Start now).
+  // Every other start for a row still in the queue updates what it will
+  // start with instead (updateQueuedStart).
+  fromStartQueue?: boolean;
+};
 type Machine = { device: QueueDevice; sample: QueueSample | null; row: Doc<"devices">; report: Doc<"machine_resources">["snapshot"] | null };
 
 /** The most queued rows one drain or list reads. */
@@ -178,6 +192,22 @@ export async function joinStartQueue(ctx: Ctx, userId: Id<"users">, conv: Doc<"c
   }
 }
 
+/** enqueueStartSession's queue step: a queueable start with the feature on joins the queue (its command, or null while it waits); undefined when it starts as usual. */
+export async function joinIfQueueable(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations"> | null, opts: StartOpts): Promise<Id<"daemon_commands"> | null | undefined> {
+  if (!opts.queueable || !conv || !(await workspaceHasFeature(ctx, { user_id: userId }, "work_queue"))) return undefined;
+  return joinStartQueue(ctx, userId, conv, opts);
+}
+
+/**
+ * The kill a project switch sends before its restart (dispatch switchProject).
+ * A row still waiting in the queue has no runtime to kill, and an untargeted
+ * kill left pending could land after its start.
+ */
+export async function killUnlessQueued(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations">, cause: string, now: number): Promise<void> {
+  if (conv.start_queue_key !== undefined) return;
+  await ctx.db.insert("daemon_commands", { user_id: userId, command: "kill_session" as const, args: JSON.stringify({ conversation_id: conv._id, cause }), created_at: now });
+}
+
 /** A start's opts as the queue stores them: plain data, undefined fields dropped, ids as strings. */
 function storedStart(opts: StartOpts): Record<string, any> {
   const { queueable: _q, createdAt: _c, conversationId: _id, fromStartQueue: _f, ...rest } = opts;
@@ -228,6 +258,18 @@ export async function startQueuedOn(
   // The move's request id rides the start, so a replayed move finds it instead of moving again.
   if (commandId && extra.requestId) await ctx.db.patch(commandId, { request_id: extra.requestId });
   return { commandId };
+}
+
+/**
+ * A session moved to `deviceId` (performMoveSessionToDevice): a row still in
+ * the queue starts there (startQueuedOn). A foreground `cast resume`
+ * (`resume` false: the CLI runs the agent itself) is refused, since the drain
+ * would start a second. Null when the row is not queued.
+ */
+export async function startQueuedOnMove(ctx: Ctx, conv: Doc<"conversations">, deviceId: string, resume: boolean | undefined, projectPath: string | undefined): Promise<{ commandId: Id<"daemon_commands"> | null } | null> {
+  if (conv.start_queue_key === undefined) return null;
+  if (resume === false) throw new Error(QUEUED_RESUME_REFUSAL);
+  return startQueuedOn(ctx, conv._id, deviceId, { start: { projectPath } });
 }
 
 /**

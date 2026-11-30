@@ -408,6 +408,18 @@ describe("move and Start now", () => {
     expect([row.rank, row.priority.rank]).toEqual([2, 1]);
   });
 
+  test("the conversation page's row says null, not nothing, once the session leaves the queue", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const id = await w.conv("a");
+    await w.start(id);
+    const meta = () => w.asUser.query(api.conversations.getConversationWithMeta, { conversation_id: id }) as Promise<any>;
+    expect(typeof (await meta()).start_queue_key).toBe("number");
+    await w.asUser.mutation(api.workQueue.startNow, { id });
+    const after = await meta();
+    expect("start_queue_key" in after).toBe(true);
+    expect(after.start_queue_key).toBeNull();
+  });
+
   test("a row someone else asked for names them; the runner's own rows name nobody", async () => {
     const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
     const bea = await w.t.run((ctx) => ctx.db.insert("users", { name: "Bea Example" } as any));

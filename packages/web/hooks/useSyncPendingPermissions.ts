@@ -81,3 +81,24 @@ export function usePendingMessageStatus(conversationId: string | null | undefine
   if (!conversationId || !enabled) return undefined;
   return stored ?? (data !== undefined ? null : undefined);
 }
+
+/**
+ * The composer's stuck-send banner (MessageInput), held down while the
+ * session waits in the work queue (convex/workQueue.ts): its messages are held
+ * until a machine has room (pendingMessages canDeliverPendingMessage), so the
+ * wait is no stuck send, and the banner's resume or restart would start it
+ * past the queue. Read off the row's start_queue_key, which every viewer of
+ * the row holds, not the viewer's own queue. `raised`: the banner as the
+ * composer would show it otherwise.
+ */
+export function useStuckSendGate(conversationId: string, raised: boolean): { showStuckBanner: boolean; queuedToStart: boolean } {
+  const queuedToStart = useInboxStore((s) => queuedToStartIn(s, conversationId));
+  return { showStuckBanner: raised && !queuedToStart, queuedToStart };
+}
+
+type QueueKeyRow = { start_queue_key?: number | null } | undefined;
+
+/** Whether a conversation waits in the work queue, by its inbox row or, for one off the inbox, the opened conversation's row. */
+export function queuedToStartIn(s: { sessions: Record<string, unknown>; conversations: Record<string, unknown> }, conversationId: string): boolean {
+  return ((s.sessions[conversationId] ?? s.conversations[conversationId]) as QueueKeyRow)?.start_queue_key != null;
+}
