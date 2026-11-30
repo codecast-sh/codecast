@@ -8,7 +8,6 @@ import { useContext, useLayoutEffect, useRef, useState, useMemo, useCallback, me
 import { RevealInBandCtx } from "../lib/revealHost";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useWatchEffect } from "../hooks/useWatchEffect";
-import { useQueuedPlace } from "../hooks/useWorkQueue";
 import { isMac, hasOpenModal, altChordDirection } from "../shortcuts";
 import { armJointSend, disarmJointSend, jointSendReady, takeJointSend } from "../lib/jointSend";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
@@ -731,8 +730,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const messageReachedSession = messageStatus?.status === "injected" || messageStatus?.status === "delivered";
   // A session waiting in the work queue holds its messages until a machine has
   // room (pendingMessages canDeliverPendingMessage). That is no stuck send: a
-  // resume or restart here would start it past the queue.
-  const queuedToStart = useQueuedPlace(conversationId) !== null;
+  // resume or restart here would start it past the queue. Read off the row,
+  // which every viewer of it holds, not the viewer's own queue.
+  const queuedToStart = useInboxStore((s) => ((s.sessions[conversationId] ?? s.conversations[conversationId]) as { start_queue_key?: number | null } | undefined)?.start_queue_key != null);
 
   useWatchEffect(() => {
     if (pendingMessageId) return;
