@@ -139,6 +139,12 @@ export function restoreWorkspace(ctx: UndoCtx): Invocation[] {
   });
 }
 
+// A move to Personal locks the session private and leaves its team_id alone on
+// the server, so an undo back to Personal writes no team_id here either: a
+// restored team_id would hold a lock the server's echo never meets.
+export const spellWorkspace = (all: CellChange[], ctx?: UndoCtx): CellChange[] =>
+  spellPrivacy(all, ctx).filter((c) => !(c.field === "team_id" && ctx && priorWorkspace(ctx, c.id) === null));
+
 // Undoing a move shows the session to a team that the move took it away from:
 // offered from the toast and the timeline, never on a blind ⌘Z.
 export const workspaceUndoWidens = (ctx: UndoCtx): boolean =>

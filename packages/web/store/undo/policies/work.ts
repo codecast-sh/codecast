@@ -37,6 +37,7 @@ import {
   restoreWorkspace,
   spellPrivacy,
   spellSwitchProject,
+  spellWorkspace,
   undoWidens,
   visibilityName,
   workspaceNameIn,
@@ -414,7 +415,7 @@ export const WORK_UNDO_POLICY: UndoPolicy = {
     spec: {
       label: (ctx) => `Moved ${sessionTitle(ctx.before, ctx.args[0] as string)} to ${workspaceNameIn(ctx.before, ctx.args[1])}`,
       inverse: restoreWorkspace,
-      spell: spellPrivacy,
+      spell: spellWorkspace,
       confirm: workspaceUndoWidens,
       toast: true,
     },
