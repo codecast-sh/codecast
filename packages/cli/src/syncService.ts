@@ -518,6 +518,11 @@ export class SyncService {
     }
   }
 
+  /** A session's calls concentrated in another repo (folderDrift.ts); the server nudges its agent when that repo is another workspace's. */
+  async reportFolderDrift(args: { session_id: string; dir: string; git_root?: string; git_remote_url?: string }): Promise<{ nudged: boolean; reason?: string }> {
+    return await this.mutate("folderMove:reportFolderDrift", { api_token: this.apiToken, ...args });
+  }
+
   async recordPeerLink(link: { from_device_id: string; to_device_id: string; mode: "direct" | "relay"; ok: boolean; reason?: string; bytes?: number }): Promise<void> {
     await this.mutate("peerLinks:recordPeerLink", { api_token: this.apiToken, ...link });
   }

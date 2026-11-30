@@ -8,7 +8,9 @@
  *                                                 of your laptops and resume it in
  *                                                 its checkout there (the web's Run
  *                                                 on this device)
- *   cast migrate ls                               recent batches
+ *   cast migrate move [session] --dir <path>      move a session into another folder, and
+ *                                                 so its workspace (convex folderMove.ts)
+ *   cast migrate ls                              recent batches
  *   cast migrate show <batch>                     one batch, row by row
  *   cast migrate cancel <batch>                   cancel its queued rows
  *   cast migrate retry <batch>                    re-queue its failed rows
@@ -24,6 +26,7 @@ import { commandGroup } from "../commandGroupLookup.js";
 import { deviceId as localDeviceId } from "../remote/device.js";
 import { convexClient } from "../remote/cli.js";
 import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { MoveRehearsal } from "@codecast/shared/contracts/moveRehearsal";
@@ -37,6 +40,8 @@ import { exitIfPolicyBlocks } from "../config/managedPolicy.js";
 import { formatBytes, rehearseMove, unreachableRehearsal } from "./rehearse.js";
 import { awaitCommand, runBatch } from "./runner.js";
 import { exitNotFound, wrongKindIdError } from "../argChecks.js";
+import { getGitLocation } from "../gitLocation.js";
+import { sessionIdFromEnv } from "../sessionIdentity.js";
 
 
 /** The team's machines, read only when a --to/--from names none of yours. */
@@ -83,6 +88,50 @@ export function printRehearsal(r: MoveRehearsal, title: string): void {
   if (absent.length) console.log(`  host lacks ${absent.join(", ")}`);
   for (const m of r.machine) console.log(`  machine    ${m}`);
   if (!r.blockers.length && !r.missing.length && !absent.length && !r.machine.length && !r.services.some((s) => s.running)) console.log("  nothing missing on the host");
+}
+
+/**
+ * `move`'s arguments: exactly one of --to/--dir, the session defaulting to
+ * the one this shell runs in, and a --dir that is a folder on this machine
+ * (resolved absolute, `~/` expanded).
+ */
+export function moveArgs(
+  session: string | undefined,
+  opts: { to?: string; dir?: string },
+  cwd: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { session: string; to: string } | { session: string; dir: string } | { error: string } {
+  if (!!opts.to === !!opts.dir) return { error: "name exactly one destination: --to <device> or --dir <path>" };
+  const ref = session || sessionIdFromEnv(env);
+  if (!ref) return { error: "name the session to move (its short id): this shell is not inside a session" };
+  if (opts.to) return { session: ref, to: opts.to };
+  const raw = opts.dir!;
+  const home = env.HOME || os.homedir();
+  const dir = path.resolve(cwd, raw === "~" ? home : raw.startsWith("~/") ? path.join(home, raw.slice(2)) : raw);
+  let isDir = false;
+  try { isDir = fs.statSync(dir).isDirectory(); } catch {}
+  if (!isDir) return { error: `${dir}: no folder there` };
+  return { session: ref, dir };
+}
+
+/** `move --dir`: the server moves the session (convex folderMove.moveToFolder), now or once its card is answered. */
+async function moveToFolder(session: string, dir: string, json: boolean): Promise<void> {
+  const location = await getGitLocation(dir);
+  const { client, token, api } = await convexClient();
+  let res: any;
+  try {
+    res = await client.mutation(api.folderMove.moveToFolder, { api_token: token, session, dir, git_root: location?.root, git_remote_url: location?.remoteUrl });
+  } catch (err) {
+    console.error(`${session}: ${humanizeConvexError(err)}`);
+    process.exit(1);
+  }
+  if (json) { console.log(JSON.stringify(res, null, 2)); return; }
+  const card = res.card ? ` (card ${res.card.short_id ?? res.card.id})` : "";
+  if (res.moved) {
+    console.log(`moved to ${res.dir}, in ${res.workspace}: the agent restarts there${res.card ? `; the card${card} offers to move it back` : ""}`);
+  } else {
+    console.log(`waiting on ${res.waiting_on}'s answer on the card${card} to move it to ${res.workspace}; end your turn`);
+  }
 }
 
 export function registerMigrateCommand(program: Command): void {
@@ -161,15 +210,27 @@ export function registerMigrateCommand(program: Command): void {
     });
 
   migrate
-    .command("move <session>")
-    .description("Re-home one session onto another of your laptops and resume it there in its checkout of the same repo (the web's Run on this device). Interrupts a turn in progress; for a cloud host use `start`")
-    .requiredOption("--to <device>", "Destination: a device id (prefix) or label substring (cast remote hosts lists the cloud hosts)")
-    .option("--take", "Also move a session another account runs, or onto a team machine: it then runs and bills under the destination's account")
+    .command("move [session]")
+    .description("Move a session: onto another of your laptops (--to), resuming it there in its checkout of the same repo (the web's Run on this device), or into another folder (--dir), and so the workspace that folder belongs to. Defaults to this session. Interrupts a turn in progress; for a cloud host use `start`")
+    .option("--to <device>", "Destination: a device id (prefix) or label substring (cast remote hosts lists the cloud hosts)")
+    .option("--dir <path>", "Destination folder on this machine: the session restarts there, in the workspace the folder maps to (into a team waits on your card)")
+    .option("--take", "With --to: also move a session another account runs, or onto a team machine: it then runs and bills under the destination's account")
     .option("--json", "Machine-readable")
-    .action(async (session: string, opts: { to: string; take?: boolean; json?: boolean }) => {
+    .addHelpText("after", "\nExamples:\n  cast migrate move jx7c6zk --to macbook\n  cast migrate move --dir ~/code/sit        # this session, into the folder its work belongs in")
+    .action(async (sessionArg: string | undefined, opts: { to?: string; dir?: string; take?: boolean; json?: boolean }) => {
+      const args = moveArgs(sessionArg, opts, process.cwd());
+      if ("error" in args) {
+        console.error(args.error);
+        process.exit(1);
+      }
+      const session = args.session;
+      if ("dir" in args) {
+        await moveToFolder(session, args.dir, opts.json === true);
+        return;
+      }
       const { client, token, api } = await convexClient();
       const devices: any[] = await client.query(api.devices.listDevices, { api_token: token });
-      const to = await pickOwnDevice(devices, opts.to, "--to", teamMachines(client, api, token));
+      const to = await pickOwnDevice(devices, args.to, "--to", teamMachines(client, api, token));
       if (to.is_remote) exitIfPolicyBlocks("cloud_hosts_disabled");
       const name = deviceName(devices, to.device_id);
       if (to.is_remote) {
