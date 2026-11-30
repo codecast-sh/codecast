@@ -7,11 +7,13 @@ const ADA = "user-ada";
 const TEAM = "team-1";
 const CONV = "conversations_1";
 
-async function notificationsFor(conv: Record<string, unknown>) {
+const OPTED_IN = { team_session_start: true };
+
+async function notificationsFor(conv: Record<string, unknown>, adaPrefs: Record<string, unknown> | undefined = OPTED_IN) {
   const db = makeFakeDb({
     users: [
       { _id: SAM, name: "Sam" },
-      { _id: ADA, name: "Ada" },
+      { _id: ADA, name: "Ada", ...(adaPrefs ? { notification_preferences: adaPrefs } : {}) },
     ],
     team_memberships: [
       { _id: "tm_sam", team_id: TEAM, user_id: SAM, visibility: "summary" },
@@ -33,11 +35,27 @@ async function notificationsFor(conv: Record<string, unknown>) {
 }
 
 describe("notifyTeamSessionStart", () => {
-  test("a session a teammate started notifies the team", async () => {
+  test("a session a teammate started notifies a teammate who turned Team sessions on", async () => {
     expect(await notificationsFor({})).toHaveLength(1);
   });
 
   test("a trigger run never announces itself as a teammate starting to code", async () => {
     expect(await notificationsFor({ agent_task_id: "agent_tasks_1" })).toHaveLength(0);
+  });
+});
+
+// ct-103841: a teammate starting a session is not the reader's work, so the
+// bell stays quiet unless the reader chose Team sessions in Settings.
+describe("team session notifications are off unless chosen", () => {
+  test("a member with no stored preferences is not notified", async () => {
+    expect(await notificationsFor({}, undefined)).toHaveLength(0);
+  });
+
+  test("a member whose preferences lack team_session_start is not notified", async () => {
+    expect(await notificationsFor({}, { mention: true, permission_request: true })).toHaveLength(0);
+  });
+
+  test("a member who turned it off is not notified", async () => {
+    expect(await notificationsFor({}, { team_session_start: false })).toHaveLength(0);
   });
 });
