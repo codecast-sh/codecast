@@ -188,7 +188,9 @@ export async function hideChildrenPage(
   for (const child of page.page as Conv[]) {
     if (String(child.user_id) !== String(parent.user_id)) continue;
     if (currentWorkspaceTeam(child)) {
-      await patchConversationVisibility(ctx, child, { ...visibilityFor(undefined) }, parent.user_id);
+      // Locked, not just personal: the child still sits in the team's folder,
+      // and a resume's path restamp or a mapping save would share it again.
+      await patchConversationVisibility(ctx, child, { ...visibilityFor(undefined), team_visibility: "private" }, parent.user_id);
       hidden++;
     }
     if (await hasChildren(ctx, child._id)) parents.push(child._id);
@@ -298,7 +300,7 @@ export async function settleFolderMoveCard(ctx: Ctx, row: DecisionRow, verdict: 
   const conv: Conv | null = await ctx.db.get(row.conversation_id);
   const fm = conv?.folder_move;
   if (!conv || !fm || String(fm.card_id) !== String(row._id)) return;
-  const byOwner = by.kind === "user" && String(by.user_id ?? "") === String(conv.user_id);
+  const byOwner = by.kind === "user" && !!by.signed_in && !by.via && String(by.user_id ?? "") === String(conv.user_id);
   if (verdict.status === "answered" && !byOwner) return;
   await ctx.db.patch(conv._id, { folder_move: undefined });
   if (verdict.status !== "answered") return;
