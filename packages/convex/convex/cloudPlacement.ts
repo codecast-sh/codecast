@@ -317,6 +317,10 @@ export async function parkOnCloudHost(
   assertNotRegisterOnly(conv);
   // Every cloud park passes here (web creates, dispatch, moves, re-parks).
   await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", conv) }, "cloud_hosts_disabled");
+  // Cloud placement never waits in the work queue (workQueue.ts): a queued
+  // row parked on a host leaves it, so placement's own start is not taken
+  // for a change to the queued one.
+  if (conv.start_queue_key !== undefined) await ctx.db.patch(conv._id, { start_queue_key: undefined, start_queue: undefined });
   const projectPath = opts.projectPath ?? conv.project_path ?? null;
   const gitRoot = opts.gitRoot ?? conv.git_root ?? null;
   // The mode the row was created with rides every re-park (a folder re-pick,

@@ -14,6 +14,7 @@ import { canDaemonSeePendingMessage, enqueuePendingMessage } from "./pendingMess
 import { drainFleet } from "./subagentFleet";
 import { applyHideTransition } from "./cleanup";
 import { QUEUE_START_SPACING_MS } from "@codecast/shared/contracts";
+import { linkSession } from "./lib/priorityLinks";
 import type { Id } from "./_generated/dataModel";
 
 setDefaultTimeout(60_000);
@@ -59,12 +60,14 @@ async function world(opts: { flag?: boolean; machines?: MachineSpec[] } = {}) {
     await ctx.db.patch(r!._id, { snapshot: snapshot(device, m.at ?? Date.now() - 5_000, { id: device, ...m }) as any });
   });
   const drain = (at = Date.now()) => t.run(async (ctx) => { await drainStartQueue(ctx, user, at); });
-  const priority = (short_id: string, ai_rank: number) => t.run((ctx) => ctx.db.insert("priorities", {
-    user_id: user, workspace: `team:${ids.team}`, short_id, title: short_id, summary: "", status: "active", ai_rank,
+  const priority = (short_id: string, ai_rank: number, workspace = `team:${ids.team}`) => t.run((ctx) => ctx.db.insert("priorities", {
+    user_id: user, workspace, short_id, title: short_id, summary: "", status: "active", ai_rank,
     steps: [], first_seen_at: now, last_active_at: now, pass_at: now,
   } as any));
   const asUser = t.withIdentity({ subject: `${user}|session` });
-  return { t, user, team: ids.team, now, conv, start, starts, row, setMachine, drain, priority, asUser };
+  const startArgs = () => t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect())
+    .filter((c: any) => c.command === "start_session").map((c: any) => JSON.parse(c.args)));
+  return { t, user, team: ids.team, now, conv, start, starts, startArgs, row, setMachine, drain, priority, asUser };
 }
 
 describe("flag off", () => {
@@ -294,5 +297,142 @@ describe("cast spawn", () => {
     expect(await w.starts()).toEqual([]);
     const list = await w.t.query(api.workQueue.list, { api_token: TOKEN });
     expect(list.rows.map((r: any) => r.place)).toEqual([1, 2]);
+  });
+});
+
+describe("a start asked for a row still in the queue", () => {
+  test("a reconfigure (model, effort, folder) starts nothing, updates the stored start, and the drain starts with it", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const a = await w.conv("a");
+    await w.start(a, { model: "sonnet" });
+    const before = await w.row(a);
+    await w.asUser.mutation(api.conversations.reconfigureSession, { conversation_id: a, model: "opus", effort: "high", project_path: "/repo/sub", git_root: "/repo" });
+    expect(await w.starts()).toEqual([]);
+    const after = await w.row(a);
+    expect(after.start_queue_key).toBe(before.start_queue_key);
+    expect(after.start_queue.start).toMatchObject({ model: "opus", effort: "high", projectPath: "/repo/sub" });
+    await w.setMachine("mac", { free: 30 * GB });
+    await w.drain();
+    expect(await w.startArgs()).toEqual([expect.objectContaining({ conversation_id: a, model: "opus", effort: "high", project_path: "/repo/sub" })]);
+  });
+
+  test("a project switch starts nothing and the drain starts in the new folder", async () => {
+    const w = await world({ machines: [{ id: "mac", roots: ["/repo", "/other"], free: 2 * GB }] });
+    const a = await w.conv("a");
+    await w.start(a);
+    await w.asUser.mutation(api.conversations.switchSessionProject, { conversation_id: a, project_path: "/other" });
+    await w.asUser.mutation(api.dispatch.dispatch, { action: "switchProject", args: [a, "/other/app"] });
+    expect(await w.starts()).toEqual([]);
+    expect((await w.row(a)).start_queue.start).toMatchObject({ projectPath: "/other/app", gitRoot: "/other/app" });
+    await w.setMachine("mac", { free: 30 * GB });
+    await w.drain();
+    expect(await w.startArgs()).toEqual([expect.objectContaining({ conversation_id: a, project_path: "/other/app" })]);
+  });
+
+  test("a queued row parked on a cloud host leaves the queue", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const a = await w.conv("a");
+    await w.start(a);
+    const { parkOnCloudHost } = await import("./cloudPlacement");
+    await w.t.run(async (ctx) => { await parkOnCloudHost(ctx as any, w.user, await ctx.db.get(a), "mac", {}); });
+    expect((await w.row(a)).start_queue_key).toBeUndefined();
+  });
+});
+
+describe("rank follows the priority until a drag", () => {
+  test("a milestone's Start is linked before the start queues, so the rank is there when it does", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    await w.priority("pri-1", 1, `user:${w.user}`);
+    await w.priority("pri-2", 2, `user:${w.user}`);
+    const id = await w.asUser.mutation(api.dispatch.dispatch, { action: "createSession", args: [{ agent_type: "claude_code", project_path: "/repo", git_root: "/repo", priority: "pri-2" }] });
+    const r = await w.row(id as Id<"conversations">);
+    expect(r.priority_id).toBeDefined();
+    expect(r.start_queue.rank).toBe(2);
+  });
+
+  test("a priority linked after the row queued re-ranks it; a dragged row keeps its place", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const p1 = await w.priority("pri-1", 1, `user:${w.user}`);
+    const [a, b, c] = [await w.conv("a"), await w.conv("b"), await w.conv("c")];
+    for (const id of [a, b, c]) await w.start(id);
+    // c is linked to the top priority: it jumps the no-priority rows.
+    await w.t.run(async (ctx) => { await linkSession(ctx, (await ctx.db.get(c))!, p1, undefined); });
+    expect((await w.row(c)).start_queue.rank).toBe(1);
+    expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [c]: 1, [a]: 2, [b]: 3 });
+    // b is dragged to the end, then linked: it stays where the person put it.
+    await w.asUser.mutation(api.workQueue.move, { id: b, before_id: null });
+    expect((await w.row(b)).start_queue.moved).toBe(true);
+    await w.t.run(async (ctx) => { await linkSession(ctx, (await ctx.db.get(b))!, p1, undefined); });
+    expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [c]: 1, [a]: 2, [b]: 3 });
+  });
+});
+
+describe("follow-ups", () => {
+  test("a fleet worker that waited past the start window keeps its slot after its queued start", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const parent = await w.conv("parent");
+    const old = Date.now() - 20 * 60_000;
+    const worker = await w.conv("worker", { parent_conversation_id: parent, is_subagent: true, subagent_slot: "running", subagent_slot_at: old, subagent_caps: { per_session: 0, per_machine: 0 } });
+    await w.start(worker);
+    await w.setMachine("mac", { free: 30 * GB });
+    await w.drain();
+    expect((await w.row(worker)).subagent_slot_at).toBeGreaterThan(old + 10 * 60_000);
+    await w.t.run((ctx) => drainFleet(ctx, w.user));
+    expect((await w.row(worker)).subagent_slot).toBe("running");
+  });
+
+  test("a machine whose reports stopped cannot hold a row back", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    await w.setMachine("mac", { free: 2 * GB, at: Date.now() - 10 * 60_000 });
+    const a = await w.conv("a");
+    expect(await w.start(a)).not.toBeNull();
+  });
+
+  test("fifteen drags into one gap keep a distinct, ordered place for every row", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const first = await w.conv("first");
+    const last = await w.conv("last");
+    await w.start(first);
+    await w.start(last);
+    const dragged: Id<"conversations">[] = [];
+    for (let i = 0; i < 15; i++) {
+      const id = await w.conv(`d${i}`);
+      await w.start(id);
+      await w.asUser.mutation(api.workQueue.move, { id, before_id: last });
+      dragged.push(id);
+    }
+    const places = await w.asUser.query(api.workQueue.places, {});
+    const order = Object.entries(places).sort((x, y) => x[1] - y[1]).map(([id]) => id);
+    expect(order).toEqual([first, ...dragged, last].map(String));
+    const keys = await w.t.run(async (ctx) => Promise.all(order.map(async (id) => (await ctx.db.get(id as Id<"conversations">))!.start_queue_key!)));
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  test("Start now on a killed row clears it and starts nothing", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const a = await w.conv("a");
+    await w.start(a);
+    await w.t.run(async (ctx) => { await ctx.db.patch(a, { inbox_killed_at: Date.now() }); });
+    expect(await w.asUser.mutation(api.workQueue.startNow, { id: a })).toMatchObject({ device: null, error: expect.stringContaining("killed") });
+    expect((await w.row(a)).start_queue_key).toBeUndefined();
+    expect(await w.starts()).toEqual([]);
+  });
+
+  test("a drain that throws never fails the resource report", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const a = await w.conv("a");
+    await w.start(a);
+    // A stored start whose path is not a string throws inside the drain's placement.
+    await w.t.run(async (ctx) => {
+      const r = await ctx.db.get(a);
+      await ctx.db.patch(a, { start_queue: { ...r!.start_queue!, start: { projectPath: 5, gitRoot: 5 } } });
+      const m = await ctx.db.query("machine_resources").first();
+      await ctx.db.patch(m!._id, { received_at: Date.now() - 120_000, snapshot: snapshot("mac", Date.now() - 120_000, { id: "mac" }) as any });
+    });
+    await expect(w.drain()).rejects.toThrow();
+    const res = await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: snapshot("mac", Date.now(), { id: "mac", free: 30 * GB }) });
+    expect(res.accepted).toBe(true);
+    const stored = await w.t.run(async (ctx) => (await ctx.db.query("machine_resources").first())!.snapshot.sample.memoryAvailable);
+    expect(stored).toBe(30 * GB);
   });
 });

@@ -80,6 +80,21 @@ export function movedKey(before: number | null, after: number | null): number {
   return queueKey(null, 0);
 }
 
+/** The narrowest gap respacedKeys leaves between two neighbours: a second of arrival. */
+export const QUEUE_KEY_GAP = 1000;
+
+/**
+ * Keys in the same order, each at least QUEUE_KEY_GAP past the one before,
+ * and otherwise unchanged: a gap halved by drags until no distinct midpoint is
+ * left gets room again, while rows already far apart keep their keys (and so
+ * their place against rows that queue later).
+ */
+export function respacedKeys(keys: readonly number[]): number[] {
+  const out: number[] = [];
+  for (const k of keys) out.push(out.length === 0 ? k : Math.max(k, out[out.length - 1] + QUEUE_KEY_GAP));
+  return out;
+}
+
 /** What a start needs to know about itself to be placed. */
 export type QueueStart = { paths: string[]; pinned: string | null };
 
@@ -97,9 +112,10 @@ export type Placement = { start: true; device: string | null } | { start: false 
 
 /**
  * Where a start goes now, or that it waits. Only an online, unreserved
- * machine that can run it and is big enough (QUEUE_MIN_TOTAL_BYTES) can hold
- * it back. With none, it starts at once on its normal route (`device: null`),
- * so a small or unreporting fleet never strands it. With one, it starts on the
+ * machine that can run it, is big enough (QUEUE_MIN_TOTAL_BYTES) and reported
+ * within RESOURCE_STALE_MS can hold it back. With none, it starts at once on
+ * its normal route (`device: null`), so a small fleet, or one whose reports
+ * stopped, never strands it. With one, it starts on the
  * machine with room that has the most free memory, else it waits.
  */
 export function placeStart(
@@ -108,7 +124,7 @@ export function placeStart(
   now: number,
 ): Placement {
   const able = machines.filter((m) => m.device.online && !isReservedDevice(m.device) && canRun(start, m.device));
-  const big = able.filter((m) => m.sample && m.sample.memoryTotal >= QUEUE_MIN_TOTAL_BYTES);
+  const big = able.filter((m) => m.sample && now - m.sample.at <= RESOURCE_STALE_MS && m.sample.memoryTotal >= QUEUE_MIN_TOTAL_BYTES);
   if (big.length === 0) return { start: true, device: null };
   let best: { id: string; free: number } | null = null;
   for (const m of big) {
