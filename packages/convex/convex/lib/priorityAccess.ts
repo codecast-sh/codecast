@@ -47,7 +47,7 @@ export const ACCESS_WIDEN_BUDGET = 800;
  * Teammates' milestones each naming many sessions took a list past Convex's
  * read cap (19k calls on a Union-shaped list); once it is spent a ref counts
  * as not shown (failing closed), so a milestone known only from sessions is
- * hidden, and the list says it was cut (milestones_truncated). listFor judges
+ * hidden, and its row says so (milestones_cut). listFor judges
  * in rank order (every #1, then each #2), so the budget runs out on the
  * lowest-ranked. Only a list sets it: one priority's page, its header and a
  * Start judge every ref.
@@ -110,8 +110,8 @@ export type Reader = {
   canRead: (p: Priority, narrow?: boolean) => Promise<boolean>;
   /** The priority's steps as the viewer may see them (stepsFor). */
   stepsFor: (p: Priority) => Promise<PriorityStep[]>;
-  /** A ref budget (readerFor `refBudget`) ran out, so some teammate's milestones went unjudged. */
-  refsCut: () => boolean;
+  /** A ref budget (readerFor `refBudget`) ran out on this priority's steps, so some of its milestones went unjudged. */
+  stepsCut: (p: Priority) => boolean;
 };
 
 export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget?: number } = {}): Promise<Reader> {
@@ -178,7 +178,8 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
   const shown = new Map<string, Promise<boolean>>();
   const repositories = new Map<string, Promise<boolean>>();
   let refsLeft = opts.refBudget ?? Infinity;
-  let cut = false;
+  let refused = 0;
+  const cutIds = new Set<string>();
   const repoOf = (ref: PriorityRef) => ref.id.split(ref.kind === "pr" ? "#" : "@")[0];
   const refShown = (ref: PriorityRef, teamId: string | null, owner: string) => {
     const key = `${ref.kind}:${ref.id}:${owner}`;
@@ -187,7 +188,7 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
       const free = (ref.kind === "pr" || ref.kind === "commit") && repositories.has(`${teamId}|${repoOf(ref)}`);
       if (!free) {
         if (refsLeft <= 0) {
-          cut = true;
+          refused++;
           return Promise.resolve(false);
         }
         refsLeft--;
@@ -230,6 +231,7 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
     const ws = parseWorkspaceKey(p.workspace);
     const teamId = ws?.type === "team" ? String(ws.teamId) : null;
     const out: PriorityStep[] = [];
+    const refusedBefore = refused;
     for (const step of p.steps) {
       if (step.dropped) continue;
       const refs: PriorityRef[] = [];
@@ -237,7 +239,8 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
       if (!refs.length && step.refs.length && step.refs.every((ref) => ref.kind === "session")) continue;
       out.push({ ...step, refs });
     }
+    if (refused > refusedBefore) cutIds.add(String(p._id));
     return out;
   };
-  return { viewer, held, vis, sessionsOf, listed, canRead, stepsFor, refsCut: () => cut };
+  return { viewer, held, vis, sessionsOf, listed, canRead, stepsFor, stepsCut: (p) => cutIds.has(String(p._id)) };
 }

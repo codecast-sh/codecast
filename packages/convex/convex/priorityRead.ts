@@ -515,9 +515,10 @@ export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?:
     const full = fullLinks.has(String(p._id));
     const linked = p.status === "active" ? await linksFor(r, reads, p, steps, now, full) : null;
     const row = rowFor(viewer, p, ownerOf(people, p), positions.get(String(p._id)) ?? null, steps, await mappedSessions(r, p, listRead(viewer, p)), await correctionPending(ctx, viewer, p), LIST_SESSIONS);
+    if (r.stepsCut(p)) row.milestones_cut = true;
     out.push(!linked ? row : full ? { ...row, ...linked } : { ...row, mapped_links: linked.links });
   }
-  return { priorities: out, own_truncated, teammates_truncated, milestones_truncated: r.refsCut(), ...(args.workspace ? await passTiming(ctx, viewer, args.workspace, Date.now()) : { behind_by_ms: null, next_pass_at: null }) };
+  return { priorities: out, own_truncated, teammates_truncated, ...(args.workspace ? await passTiming(ctx, viewer, args.workspace, Date.now()) : { behind_by_ms: null, next_pass_at: null }) };
 }
 
 async function byShortId(ctx: Ctx, shortId: string): Promise<Priority | null> {
