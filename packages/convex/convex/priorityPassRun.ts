@@ -539,6 +539,7 @@ export async function writePlan(
         });
         survivor = { ...intoRow, steps: [...intoRow.steps, ...added], step_key_max: next };
         await ctx.db.patch(into, { steps: survivor.steps, step_key_max: next, updated_at: now });
+        await settleStatus(ctx, into);
         liveSteps.set(intoRow.short_id, survivorLive);
       }
       mergedInto.set(row._id, { into, intoRow: survivor, step_keys });

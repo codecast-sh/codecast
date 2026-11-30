@@ -37,8 +37,8 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { PriorityRef } from "@codecast/shared/contracts/priorities";
 import { isRunLog } from "@codecast/shared/contracts";
 import { attributePlans, type PlanFacts } from "@codecast/shared/contracts/priorityDerive";
-import { lastPriorityKey } from "@codecast/shared/contracts/priorities";
-import { criticalDoneAt, pathStatus, stepDone } from "./priorityPassSteps";
+import { criticalDoneAt, lastPriorityKey, pathStatus } from "@codecast/shared/contracts/priorities";
+import { stepDone } from "./priorityPassSteps";
 import { activeGroup } from "./priorityGroup";
 import { sessionVisibility } from "./prioritySessionVisibility";
 import { moveSessionCount } from "./prioritySessionCount";
@@ -223,17 +223,22 @@ export async function recomputeStepDone(ctx: Ctx, priorityId: Id<"priorities">, 
 /**
  * Bring a priority's status in line with its critical path after a milestone
  * moved (pathStatus): done when its last critical milestone finished, at that
- * milestone's time, leaving the pass's ranking; active again when one
- * reopened, placed after every active one (as a restore is). Never a
- * set-aside, merged, or person-held status.
+ * milestone's time; active again when one reopened. Done keeps its place, so
+ * a milestone press undone moments later puts it back where it was; only once
+ * the pass has since ended that place does it come back after every active
+ * one. Never a set-aside, merged, or person-held status.
  */
 export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Promise<void> {
   const p: Priority | null = await ctx.db.get(priorityId);
   const next = p && pathStatus(p, p.steps);
   if (!p || !next) return;
   const now = Date.now();
-  if (next === "done") await ctx.db.patch(p._id, { status: "done", done_at: criticalDoneAt(p.steps) ?? now, ai_rank: undefined, updated_at: now });
-  else await ctx.db.patch(p._id, { status: "active", done_at: undefined, ai_rank: lastPriorityKey(await activeGroup(ctx, p.user_id, p.workspace)), updated_at: now });
+  if (next === "done") await ctx.db.patch(p._id, { status: "done", done_at: criticalDoneAt(p.steps) ?? now, updated_at: now });
+  else {
+    const placed = p.person_pos != null || p.ai_rank != null;
+    const ai_rank = placed ? p.ai_rank : lastPriorityKey(await activeGroup(ctx, p.user_id, p.workspace));
+    await ctx.db.patch(p._id, { status: "active", done_at: undefined, ai_rank, updated_at: now });
+  }
 }
 
 // ── Evidence hooks ──────────────────────────────────────────────────────────

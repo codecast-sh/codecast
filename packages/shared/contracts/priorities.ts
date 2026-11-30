@@ -321,7 +321,27 @@ export function lastPriorityKey(rows: readonly PriorityOrderRow[]): number {
   return Math.max(0, ...rows.filter((r) => r.status === "active").map((r) => orderKey(r) ?? 0)) + 1;
 }
 
-export type PriorityPlacement<T> = { row: T; person_pos?: number; ai_rank?: number };
+const criticalSteps = (steps: readonly PriorityStep[]) => steps.filter((s) => s.tier === "critical" && !s.dropped);
+
+/** When the critical path finished: its last milestone's done time (null when none carries one). */
+export const criticalDoneAt = (steps: readonly PriorityStep[]): number | null =>
+  Math.max(0, ...criticalSteps(steps).map((s) => s.done_at ?? 0)) || null;
+
+/**
+ * The status a priority's critical path gives it: done once every critical
+ * milestone is done, active again once one reopens. Null when the status
+ * stands: set aside, merged, or the person's own (their done, or their
+ * reopening of one the pass marked done). The server writes it (convex
+ * lib/priorityLinks settleStatus, the pass) and web paints it.
+ */
+export function pathStatus(p: { status: string; status_set_by?: string | null }, steps: readonly PriorityStep[]): "done" | "active" | null {
+  if (p.status === "set_aside" || p.status === "merged" || p.status_set_by === "person") return null;
+  const critical = criticalSteps(steps);
+  if (critical.length > 0 && critical.every((s) => s.done)) return p.status === "done" ? null : "done";
+  return p.status === "done" ? "active" : null;
+}
+
+export type PriorityPlacement<T> ={ row: T; person_pos?: number; ai_rank?: number };
 
 /**
  * The person moves `row` to position `to` (clamped) among the active ones of

@@ -86,10 +86,14 @@ test("a check-off holds its milestone with its count over a push from before the
   push([row(1, 1), row(2, 2), withStep(false)]);
   expect(st().priorities.p3.steps[0].done).toBe(true);
   expect(st().priorities.p3.counts.critical_done).toBe(1);
+  // Its only critical milestone done, the priority is done too, and holds over the stale push.
+  expect(st().priorities.p3.status).toBe("done");
   await answer(0);
-  push([row(1, 1), row(2, 2), { ...withStep(true), steps: [{ ...withStep(true).steps[0], done_set_by: "person", done_at: 5 }] }]);
+  // The server's answer: done at its own time, which settles the painted one.
+  push([row(1, 1), row(2, 2), { ...withStep(true), status: "done", done_at: 5, steps: [{ ...withStep(true).steps[0], done_set_by: "person", done_at: 5 }] }]);
   expect(priorityLocks()).toEqual([]);
   expect(st().priorities.p3.steps[0].done_at).toBe(5);
+  expect(st().priorities.p3.done_at).toBe(5);
 });
 
 test("a refused move puts the old order back and holds nothing", async () => {

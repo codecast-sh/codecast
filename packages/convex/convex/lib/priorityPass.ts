@@ -20,11 +20,11 @@ import type {
   PriorityStep,
   PriorityStepTier,
 } from "@codecast/shared/contracts/priorities";
-import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
+import { criticalDoneAt, effectivePriorityOrder, pathStatus } from "@codecast/shared/contracts/priorities";
 import type { SurfaceRequest } from "./anthropic";
 import { STRONG_MODEL, parseJsonBlock } from "./anthropic";
 import { MODEL_CALL_LIMITS } from "@codecast/shared/contracts/modelCall";
-import { criticalDoneAt, holdPersonSteps, pathStatus, isPersonHeld, keyNumber, matchSteps, stepKeyMax, withDone, withPersonFields, withoutDroppedRepeats } from "./priorityPassSteps";
+import { holdPersonSteps, isPersonHeld, keyNumber, matchSteps, stepKeyMax, withDone, withPersonFields, withoutDroppedRepeats } from "./priorityPassSteps";
 import { taskStatusMap } from "./priorityPassParse";
 
 export const PRIORITY_PASS_MODEL = STRONG_MODEL;

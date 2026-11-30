@@ -191,6 +191,8 @@ export async function doMerge(ctx: Ctx & { scheduler: any }, viewer: Id<"users">
     return { ...s, key };
   });
   await ctx.db.patch(into._id, { steps: [...into.steps, ...carried], step_key_max: next, updated_at: now });
+  // Open critical milestones carried onto a finished survivor reopen it.
+  await settleStatus(ctx, into._id);
   await ctx.db.patch(p._id, { status: "merged", merged_into: into._id, status_set_by: "person", ...UNRANKED, updated_at: now });
   // Every session of it, however many: a page now, the rest by scheduled runs.
   await moveMergedSessionsNow(ctx, p._id, into._id, Object.fromEntries(remap));

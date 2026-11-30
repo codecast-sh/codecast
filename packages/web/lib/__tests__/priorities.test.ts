@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PriorityStep } from "@codecast/shared/contracts/priorities";
 import {
-  behindLabel, listMeta, listRows, passDue, milestoneStartHref, nextPassLabel, ownerGroups, paintDrop, paintMerge, paintMove, paintSessionMove, paintSessionNotThis, paintStatus, paintTier, pastBadge, prioritySig,
+  behindLabel, listMeta, listRows, passDue, milestoneStartHref, nextPassLabel, ownerGroups, paintDrop, paintMerge, paintMove, paintSessionMove, paintSessionNotThis, paintStatus, paintStepDone, paintTier, paintUndoStepDone, pastBadge, prioritySig,
   withLiveRanks, writeOrRestore,
   type PriorityRow,
 } from "../priorities";
@@ -201,6 +201,27 @@ describe("the store actions' paints", () => {
     expect(r.steps.map((s) => s.tier)).toEqual(["critical", "polish", "polish"]);
     expect(r.steps[1].tier_set_by).toBe("person");
     expect(r.counts).toEqual({ critical_done: 1, critical_total: 1 });
+  });
+
+  test("checking off the last critical milestone paints the priority done at once, in its place; unchecking reopens it", () => {
+    const rows = [row("pri-1", { ai_rank: 1, steps: [step("s1", "critical", true), step("s2", "critical"), step("s3", "polish")] }), row("pri-2", { ai_rank: 2 })];
+    const [r] = rows;
+    paintStepDone(r, "s2", true, 5_000);
+    expect(r).toMatchObject({ status: "done", done_at: 5_000, ai_rank: 1 });
+    expect(ids(ownerGroups(rows)[0].active)).toEqual(["pri-2"]);
+    paintUndoStepDone(r, "s2", null);
+    expect(r).toMatchObject({ status: "active", done_at: null, ai_rank: 1 });
+    expect(ids(ownerGroups(rows)[0].active)).toEqual(["pri-1", "pri-2"]);
+    // Re-tiering or dropping the last open critical milestone finishes it too.
+    paintTier(r, "s2", "polish");
+    expect(r.status).toBe("done");
+    const d = row("pri-3", { steps: [step("s1", "critical", true), step("s2", "critical")] });
+    paintDrop({ priorities: {}, priorityDetails: {} } as any, d, "s2");
+    expect(d.status).toBe("done");
+    // A status the person holds, or a set-aside, is never painted over.
+    const held = row("pri-4", { status_set_by: "person", steps: [step("s1", "critical")] });
+    paintStepDone(held, "s1", true, 5_000);
+    expect(held.status).toBe("active");
   });
 
   test("set aside leaves the ranking; restore comes back last", () => {

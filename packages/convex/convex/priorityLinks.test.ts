@@ -585,18 +585,42 @@ describe("a finished critical path finishes its priority at once, without waitin
   });
   const rowOf = (t: any, p: Id<"priorities">) => t.run((ctx: any) => ctx.db.get(p));
 
-  test("its last critical task closing marks it done at the close and takes it out of the ranking; reopening brings it back ranked", async () => {
+  test("its last critical task closing marks it done at the close; reopening puts it back in its place", async () => {
     const { t, p1, ct1 } = await world();
-    await onlyS1Critical(t, p1);
+    await onlyS1Critical(t, p1, { ai_rank: 3 });
     const closedAt = NOW - 3 * H;
     await t.run(async (ctx: any) => patchTask(ctx, await ctx.db.get(ct1), { status: "done", closed_at: closedAt, updated_at: NOW }));
-    const done = await rowOf(t, p1);
-    expect(done).toMatchObject({ status: "done", done_at: closedAt });
-    expect(done.ai_rank).toBeUndefined();
+    expect(await rowOf(t, p1)).toMatchObject({ status: "done", done_at: closedAt, ai_rank: 3 });
     await t.run(async (ctx: any) => patchTask(ctx, await ctx.db.get(ct1), { status: "in_progress", closed_at: undefined }));
     const reopened = await rowOf(t, p1);
-    expect(reopened).toMatchObject({ status: "active", ai_rank: 1 });
+    expect(reopened).toMatchObject({ status: "active", ai_rank: 3 });
     expect(reopened.done_at).toBeUndefined();
+  });
+
+  test("reopening one whose place the pass has since ended puts it after every active one", async () => {
+    const { t, ada, p1, ct1 } = await world();
+    await onlyS1Critical(t, p1);
+    await t.run(async (ctx: any) => ctx.db.insert("priorities", {
+      user_id: ada, workspace: `user:${ada}`, short_id: "pri-2", title: "Other", summary: "", status: "active", ai_rank: 5,
+      steps: [], first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 0,
+    } as any));
+    await t.run(async (ctx: any) => patchTask(ctx, await ctx.db.get(ct1), { status: "done", closed_at: NOW - H }));
+    await t.run((ctx: any) => ctx.db.patch(p1, { ai_rank: undefined }));
+    await t.run(async (ctx: any) => patchTask(ctx, await ctx.db.get(ct1), { status: "in_progress", closed_at: undefined }));
+    expect(await rowOf(t, p1)).toMatchObject({ status: "active", ai_rank: 6 });
+  });
+
+  test("merging a priority with open critical milestones into a finished one reopens the survivor", async () => {
+    const { t, ada, p1, ct1 } = await world();
+    await onlyS1Critical(t, p1);
+    await t.run(async (ctx: any) => patchTask(ctx, await ctx.db.get(ct1), { status: "done", closed_at: NOW - H }));
+    expect((await rowOf(t, p1)).status).toBe("done");
+    await t.run(async (ctx: any) => ctx.db.insert("priorities", {
+      user_id: ada, workspace: `user:${ada}`, short_id: "pri-2", title: "Other", summary: "", status: "active", ai_rank: 2,
+      steps: [step("s1")], first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 0,
+    } as any));
+    await t.mutation((api as any).priorities.cliMerge, { api_token: TOKEN, short_id: "pri-2", into: "pri-1" });
+    expect((await rowOf(t, p1)).status).toBe("active");
   });
 
   test("an open polish milestone does not hold it; an open critical one does", async () => {

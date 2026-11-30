@@ -5,7 +5,7 @@
 // from them lives in lib/priorityList.
 import type { PriorDone, PriorityCorrection, PriorityDetail, PriorityHistory, PriorityHistoryLane, PriorityList, PriorityMilestoneLinks, PriorityPlanRef, PriorityRow, PrioritySetBy, PriorityStatus, PriorityStep, PriorityStepTier } from "@codecast/shared/contracts/priorities";
 import type { PriorityDetailRow } from "./priorityDetail";
-import { effectivePriorityOrder, lastPriorityKey, placePriority, priorityPositions, rankSourceOf } from "@codecast/shared/contracts/priorities";
+import { criticalDoneAt, effectivePriorityOrder, lastPriorityKey, pathStatus, placePriority, priorityPositions, rankSourceOf } from "@codecast/shared/contracts/priorities";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { composeLinkHref } from "./composeLink";
 import { lookup } from "./liveEntities";
@@ -152,7 +152,21 @@ export function paintTier(row: PriorityRow, stepKey: string, tier: PriorityStepT
   if (!step) return;
   step.tier = tier;
   step.tier_set_by = "person";
+  paintMilestones(row);
+}
+
+/**
+ * After a milestone press: its counts, and the status its critical path now
+ * gives it (convex lib/priorityLinks settleStatus): done once the last
+ * critical milestone is, keeping its place; active again once one reopens.
+ * A reopened one with no place shows last, where the server's echo puts it.
+ */
+function paintMilestones(row: PriorityRow): void {
   row.counts = criticalCounts(row.steps);
+  const next = pathStatus(row, row.steps);
+  if (!next) return;
+  row.status = next;
+  row.done_at = next === "done" ? criticalDoneAt(row.steps) ?? Date.now() : null;
 }
 
 /**
@@ -213,7 +227,7 @@ export function paintStepDone(row: PriorityRow, stepKey: string, done: boolean, 
   step.done_set_by = "person";
   if (done) step.done_at = step.done_at ?? now;
   else delete step.done_at;
-  row.counts = criticalCounts(row.steps);
+  paintMilestones(row);
 }
 
 /** The undo of the person's done on a milestone: open again, its done state back with whoever held it (null: the pass). */
@@ -224,7 +238,7 @@ export function paintUndoStepDone(row: PriorityRow, stepKey: string, setBy: Prio
   delete step.done_at;
   if (setBy) step.done_set_by = setBy;
   else delete step.done_set_by;
-  row.counts = criticalCounts(row.steps);
+  paintMilestones(row);
 }
 
 export function paintTitle(row: PriorityRow, title: string): void {
@@ -247,7 +261,7 @@ export function paintDrop(s: PaintState, row: PriorityRow, stepKey: string): voi
   if (row.mapped_links) row.mapped_links = row.mapped_links.filter((l) => l.key !== stepKey);
   const detail = detailOf(s, row.short_id);
   if (detail?.links) detail.links = detail.links.filter((l) => l.key !== stepKey);
-  row.counts = criticalCounts(row.steps);
+  paintMilestones(row);
 }
 
 /** The person marks a priority done: it leaves the ranking and the pass keeps it done. */
