@@ -117,7 +117,7 @@ export async function passCore(ctx: Ctx, userId: Id<"users">, decisionId: string
     const target = await ctx.db.get(to.id as Id<"users">);
     if (!target || target.is_bot) return { error: "Pass it to a person or a role" };
     if (String(target._id) !== String(userId) && !(teamId && (await isTeamMember(ctx, target._id, teamId)))) {
-      return { error: `${target.name ?? "They"} is not on this session's team` };
+      return { error: `${target.name ?? "They"} is not on this decision's team` };
     }
     await ctx.db.patch(row._id, { passed_to, escalated: undefined, holder: { kind: "user", id: to.id }, holder_key: `user:${to.id}`, asked_user_ids: [target._id], updated_at: now });
     await syncDecisionInbox(ctx, row._id, [target._id], now, true, { announce: false });
@@ -144,16 +144,15 @@ export async function passCore(ctx: Ctx, userId: Id<"users">, decisionId: string
 // a role manager is told (escalationRoles) and the person above it gets the
 // card, so a person can always answer. No manager: the workspace's admins
 // (escalationTargetIds). The owner is the person holding it now, else the caller.
-export async function escalationTargets(ctx: Ctx, teamId: Id<"teams">, ownerId: Id<"users">, byId?: Id<"users">): Promise<Id<"users">[]> {
-  const memberships = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect();
+export async function escalationTargets(ctx: Ctx, teamId: Id<"teams">, ownerId: Id<"users">, byId?: Id<"users">, org?: TeamOrg): Promise<Id<"users">[]> {
+  const { memberships, users, roles } = org ?? (await teamOrg(ctx, teamId));
   const members = [];
   for (const m of memberships) {
-    const u = await ctx.db.get(m.user_id);
+    const u = users.get(String(m.user_id));
     if (u) members.push({ user_id: String(m.user_id), role: m.role, is_bot: !!u.is_bot });
   }
-  const roles: any[] = await ctx.db.query("org_roles").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect();
   const managerIds: string[] = [];
-  for (const p of await escalationManagers(ctx, teamId, ownerId, memberships)) {
+  for (const p of escalationManagers({ memberships, users, roles }, ownerId)) {
     for (const id of p.kind === "user" ? [String(p.user_id)] : peopleAboveRole(roles, p.role_id)) {
       if (!managerIds.includes(id)) managerIds.push(id);
     }
@@ -161,10 +160,38 @@ export async function escalationTargets(ctx: Ctx, teamId: Id<"teams">, ownerId: 
   return escalationTargetIds(String(ownerId), managerIds, members, byId ? String(byId) : undefined) as Id<"users">[];
 }
 
-async function escalationManagers(ctx: Ctx, teamId: Id<"teams">, ownerId: Id<"users">, memberships?: any[]): Promise<OrgParty[]> {
-  const all: any[] = memberships ?? await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect();
+// A team's people and roles, read once for an escalation and its panel.
+type TeamOrg = { memberships: any[]; users: Map<string, any>; roles: any[] };
+async function teamOrg(ctx: Ctx, teamId: Id<"teams">): Promise<TeamOrg> {
+  const memberships: any[] = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect();
+  const users = new Map<string, any>();
+  for (const m of memberships) {
+    const u = await ctx.db.get(m.user_id);
+    if (u) users.set(String(m.user_id), u);
+  }
   const roles: any[] = await ctx.db.query("org_roles").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect();
-  return managersMap(all, new Set(roles.filter((r) => r.status !== "retired").map((r) => String(r._id))), roles).get(String(ownerId)) ?? [];
+  return { memberships, users, roles };
+}
+
+function escalationManagers(org: TeamOrg, ownerId: Id<"users">): OrgParty[] {
+  return managersMap(org.memberships, new Set(org.roles.filter((r) => r.status !== "retired").map((r) => String(r._id))), org.roles).get(String(ownerId)) ?? [];
+}
+
+// The role an escalation is handed to first: the owner's one manager when that
+// is a role, not already holding the card (a role that handed it up sends it on
+// to the people above), with a standing session to hear it. escalateCore passes
+// it there; the pass can still fall through (its runner machine away), and the
+// card then shows where it went. The standing check is reachableRole's short of
+// loading the standing conversation, which moves at streaming rate and would
+// re-run the web's pass panel query (handoffPartyCore) on every streamed token.
+async function escalationRole(ctx: Ctx, managers: OrgParty[], holder: DecisionRow["holder"]): Promise<any | null> {
+  const sole = managers.length === 1 && managers[0].kind === "role" ? managers[0].role_id : null;
+  if (!sole || (holder?.kind === "role" && String(holder.id) === String(sole))) return null;
+  const role: any = await ctx.db.get(sole);
+  if (!role || role.status === "retired" || !role.anchor_id) return null;
+  if (!(await workspaceHasFeature(ctx as any, { team_id: role.team_id, user_id: role.scope_user_id }, "org"))) return null;
+  const anchor: any = await ctx.db.get(role.anchor_id);
+  return anchor?.conversation_id && anchor.status !== "decommissioned" ? role : null;
 }
 
 
@@ -182,14 +209,14 @@ export async function escalateCore(ctx: Ctx, userId: Id<"users">, decisionId: st
   // passed to the role's thread with the note, and the role answers or hands
   // it up its chain. A role with no running session to hear it falls through
   // to the person above the role.
-  const managers = await escalationManagers(ctx, teamId, ownerId);
-  const sole = managers.length === 1 && managers[0].kind === "role" ? managers[0] : null;
-  if (sole && !(row.holder?.kind === "role" && String(row.holder.id) === String(sole.role_id))) {
-    const role: any = await ctx.db.get(sole.role_id);
-    const passed = await passCore(ctx, userId, decisionId, { kind: "role", id: String(sole.role_id) }, note);
-    if ("passed" in passed) return { escalated: true, to: [], roles: [{ id: sole.role_id, handle: role.handle }] };
+  const org = await teamOrg(ctx, teamId);
+  const managers = escalationManagers(org, ownerId);
+  const first = await escalationRole(ctx, managers, row.holder);
+  if (first) {
+    const passed = await passCore(ctx, userId, decisionId, { kind: "role", id: String(first._id) }, note);
+    if ("passed" in passed) return { escalated: true, to: [], roles: [{ id: first._id, handle: first.handle }] };
   }
-  const to = await escalationTargets(ctx, teamId, ownerId, userId);
+  const to = await escalationTargets(ctx, teamId, ownerId, userId, org);
   if (to.length === 0) return { error: String(ownerId) === String(userId) ? "Nobody is above you: no manager and no other admin in this workspace" : "Nobody else is above the owner: take it yourself instead" };
   const now = Date.now();
   const from = handoffFrom(row);
@@ -209,7 +236,7 @@ export async function escalateCore(ctx: Ctx, userId: Id<"users">, decisionId: st
   // Each role among several equal managers hears it and may recommend; the
   // people above them hold the card (escalationTargets).
   const roles: Array<{ id: Id<"org_roles">; handle: string }> = [];
-  for (const p of sole ? [] : managers) {
+  for (const p of managers.length === 1 ? [] : managers) {
     if (p.kind !== "role") continue;
     const role: any = await ctx.db.get(p.role_id);
     const told = await tellRole(ctx, p.role_id, { content: `A person who reports to you escalated ${row.short_id ?? "a decision"}: "${row.question.split("\n")[0].slice(0, 160)}". Their note: ${note}. Read it with cast decide show ${row.short_id ?? ""}; recommend with cast decide recommend. The first answer settles it.`, from_conversation_id: row.conversation_id });
@@ -264,32 +291,17 @@ export async function handoffPartyCore(ctx: Ctx, userId: Id<"users">, decisionId
   const teamId = row.team_id;
   if (!teamId) return { _id: String(row._id), team_id: null, people: [], escalate_to: [], escalate_role: null };
   if (!(await isTeamMember(ctx, userId, teamId))) return null;
-  const memberships: any[] = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect();
+  const org = await teamOrg(ctx, teamId);
   const people: HandoffPerson[] = [];
-  for (const m of memberships) {
-    const u = await ctx.db.get(m.user_id);
-    if (!u || u.is_bot) continue;
+  for (const u of org.users.values()) {
+    if (u.is_bot) continue;
     people.push({ _id: String(u._id), name: u.name ?? null, email: u.email ?? null, image: u.image ?? null, github_avatar_url: u.github_avatar_url ?? null, github_username: u.github_username ?? null });
   }
   const owner = (row.holder?.kind === "user" ? row.holder.id : userId) as Id<"users">;
-  const escalate_to = (await escalationTargets(ctx, teamId, owner, userId)).map(String);
-  const managers = await escalationManagers(ctx, teamId, owner);
-  const sole = managers.length === 1 && managers[0].kind === "role" ? managers[0] : null;
-  const role: any = sole && !(row.holder?.kind === "role" && String(row.holder.id) === String(sole.role_id)) ? await ctx.db.get(sole.role_id) : null;
-  const escalate_role = role && (await roleHasStanding(ctx, role)) ? { _id: String(role._id), name: role.name, handle: role.handle } : null;
+  const escalate_to = (await escalationTargets(ctx, teamId, owner, userId, org)).map(String);
+  const role = await escalationRole(ctx, escalationManagers(org, owner), row.holder);
+  const escalate_role = role ? { _id: String(role._id), name: role.name, handle: role.handle } : null;
   return { _id: String(row._id), team_id: String(teamId), people, escalate_to, escalate_role };
-}
-
-// Whether escalateCore's pass to this role would find a session to hear it:
-// reachableRole's reads short of loading the standing conversation (which
-// moves at streaming rate). The same fact the web reads as an org tree role's
-// `standing`. A runner machine gone away still falls through to the people
-// above on the server; the card then shows where it really went.
-async function roleHasStanding(ctx: Ctx, role: any): Promise<boolean> {
-  if (role.status === "retired" || !role.anchor_id) return false;
-  if (!(await workspaceHasFeature(ctx as any, { team_id: role.team_id, user_id: role.scope_user_id }, "org"))) return false;
-  const anchor: any = await ctx.db.get(role.anchor_id);
-  return !!anchor?.conversation_id && anchor.status !== "decommissioned";
 }
 
 export const handoffParty = query({

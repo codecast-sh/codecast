@@ -220,7 +220,7 @@ describe("handoff party", () => {
     const row = tables.session_decisions[0];
     row.team_id = OTHER; // a session in Acme working Union's task: the card is Union's
     expect((await handoffPartyCore(ctx, HOST, String(row._id)))?.people.map((p) => p._id).sort()).toEqual([HOST, "users_far"].sort());
-    expect(await passCore(ctx, HOST, String(row._id), { kind: "user", id: MATE })).toEqual({ error: "Mate is not on this session's team" });
+    expect(await passCore(ctx, HOST, String(row._id), { kind: "user", id: MATE })).toEqual({ error: "Mate is not on this decision's team" });
     expect(await passCore(ctx, HOST, String(row._id), { kind: "user", id: "users_far" })).toEqual({ passed: true });
   });
 

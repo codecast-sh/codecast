@@ -387,7 +387,7 @@ describe("the team's open line decisions", () => {
   // server kept it in the person's queue. Thrown, the client takes the paint back.
   test("a pass the server refuses throws, and the decision stays where it was", async () => {
     const { ana, eve, decision, dispatch, t } = await withDecision();
-    await expect(dispatch(String(ana), "passDecision", [String(decision), { kind: "user", id: String(eve) }])).rejects.toThrow(/not on this session's team/);
+    await expect(dispatch(String(ana), "passDecision", [String(decision), { kind: "user", id: String(eve) }])).rejects.toThrow(/not on this decision's team/);
     const row = await t.run((ctx) => ctx.db.get(decision));
     expect(row?.passed_to).toBeUndefined();
     expect(row?.asked_user_ids?.map(String)).toEqual([String(ana)]);

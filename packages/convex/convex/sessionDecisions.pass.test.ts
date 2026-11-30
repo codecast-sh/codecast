@@ -26,7 +26,7 @@ describe("passing a decision", () => {
   test("to someone off the session's team, a bot, or a stranger's decision is refused", async () => {
     const { ctx, tables } = seed({ users: [{ _id: HOST, name: "Host" }, { _id: BOSS, name: "Boss" }, { _id: OWNER2, name: "Owner Two" }, { _id: "users_bot", name: "Bot", is_bot: true }] });
     await askApproach(ctx);
-    expect(await passCore(ctx, HOST, "sd-1", { kind: "user", id: OWNER2 })).toEqual({ error: "Owner Two is not on this session's team" });
+    expect(await passCore(ctx, HOST, "sd-1", { kind: "user", id: OWNER2 })).toEqual({ error: "Owner Two is not on this decision's team" });
     expect(await passCore(ctx, HOST, "sd-1", { kind: "user", id: "users_bot" })).toEqual({ error: "Pass it to a person or a role" });
     expect(await passCore(ctx, "users_nobody" as any, "sd-1", { kind: "user", id: BOSS })).toEqual({ error: "Unauthorized: not your decision" });
     expect(tables.session_decisions[0].passed_to).toBeUndefined();
