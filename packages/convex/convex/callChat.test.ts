@@ -323,11 +323,12 @@ describe("scheduleFedSessionSettle", () => {
 
 describe("a finished Scribe folds out of the inbox once", () => {
   const link = (over: Record<string, unknown> = {}) => ({ _id: "l1", transcript_id: "t1", conversation_id: "conv1", added_by: "ua", created_at: 1_000, updated_at: 1_000, scribe_end_at: 2_000, ...over });
-  const world = (o: { conv?: Record<string, unknown>; status?: string; link?: Record<string, unknown>; triage?: any[] } = {}) => ctxWith({
+  const world = (o: { conv?: Record<string, unknown>; status?: string; link?: Record<string, unknown>; triage?: any[]; sends?: any[] } = {}) => ctxWith({
     conversations: [{ ...conversation, ...o.conv }],
     call_session_links: [link(o.link)],
     managed_sessions: [{ _id: "m1", conversation_id: "conv1", user_id: "ua", agent_status: o.status ?? "idle" }],
     session_viewer_triage: o.triage ?? [],
+    pending_messages: o.sends ?? [],
   });
   const fold = (c: any) => call(foldScribe, c, { conversation_id: "conv1" });
   const stashed = (c: any) => !!c.db._tables.conversations[0].inbox_stashed_at;
@@ -373,6 +374,19 @@ describe("a finished Scribe folds out of the inbox once", () => {
       expect(stashed(c)).toBe(false);
       expect(owed(c)).toBe(false);
     }
+  });
+
+  test("a person writing to it after the end takes the thread: the fold is cancelled, busy or not", async () => {
+    const send = (over: Record<string, unknown>) => ({ _id: "p1", conversation_id: "conv1", content: "also list the action items", status: "delivered", created_at: 2_500, ...over });
+    for (const status of ["working", "idle"]) {
+      const c = world({ status, sends: [send({ human: true })] });
+      expect(await fold(c)).toEqual({ folded: false, reason: "person_engaged" });
+      expect(owed(c)).toBe(false);
+      expect(stashed(c)).toBe(false);
+    }
+    // The end itself and what came before it, or a program's send, are not a person taking over.
+    const before = world({ sends: [send({ human: true, created_at: 1_500 }), send({ _id: "p2", created_at: 2_500 })] });
+    expect(await fold(before)).toEqual({ folded: true });
   });
 
   test("a pin wins, the row's own or a teammate's", async () => {
