@@ -8984,6 +8984,9 @@ async function enrichInboxSessionRow(
     // reading pull_requests per card.
     pr_status: conv.pr_status ?? null,
     ...fleetRowFields(conv),
+    // Set while it waits in the work queue (workQueue.ts): its messages are
+    // held, so no client may read the wait as a stuck send and resume it.
+    start_queue_key: conv.start_queue_key ?? null,
     // Harness /loop state (see loopState.ts) — an armed self-wakeup makes this
     // session a standing machine intent, so the trigger set can row it like an
     // armed trigger. Stopped loops are a server-side tombstone only.
@@ -9216,6 +9219,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     worktree_name: child.worktree_name,
     worktree_branch: child.worktree_branch,
     ...fleetRowFields(child),
+    start_queue_key: child.start_queue_key ?? null,
     workflow_run_id: null,
     is_workflow_sub: child.is_workflow_sub || false,
     is_workflow_primary: false,

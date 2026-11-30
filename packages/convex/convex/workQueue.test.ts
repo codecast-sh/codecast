@@ -143,7 +143,7 @@ describe("the drain", () => {
     const list = await w.asUser.query(api.workQueue.list, {});
     expect(list.rows.map((r: any) => r.title)).toEqual(["firstlate", "firstearlier", "second", "none"]);
     expect(list.rows.map((r: any) => r.rank)).toEqual([1, 1, 2, null]);
-    expect(list.rows[0].priority).toEqual({ id: "pri-1", title: "pri-1" });
+    expect(list.rows[0].priority).toEqual({ id: "pri-1", title: "pri-1", rank: 1 });
     expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [firstLate]: 1, [firstEarlier]: 2, [second]: 3, [none]: 4 });
     expect(list.machines.map((m: any) => [m.device_id, m.room.state])).toEqual([["small", "full"], ["big", "full"]]);
 
@@ -295,6 +295,42 @@ describe("move and Start now", () => {
     expect(await w.asUser.mutation(api.dispatch.dispatch, { action: "startQueuedNow", args: [a] })).toEqual({ device: "mac" });
     expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [c]: 1, [b]: 2 });
     expect(await w.starts()).toEqual([{ conversation: a, device: "mac" }]);
+  });
+
+  test("starts_on names where the next drain starts each row, and the drain does just that", async () => {
+    const w = await world({ machines: [{ id: "big", free: 2 * GB }, { id: "mini", free: 2 * GB }, { id: "aws", roots: ["/elsewhere"], free: 100 * GB }] });
+    const [r1, r2, r3, r4] = [await w.conv("r1"), await w.conv("r2"), await w.conv("r3"), await w.conv("r4")];
+    await w.start(r1);
+    await w.start(r2, { targetDeviceId: "mini" });
+    await w.start(r3);
+    await w.start(r4);
+    // aws has room but holds no checkout any row can run in: it names nothing.
+    let list = await w.asUser.query(api.workQueue.list, {});
+    expect(list.rows.map((r: any) => r.starts_on)).toEqual([null, null, null, null]);
+    expect(list.machines.find((m: any) => m.device_id === "aws").room.state).toBe("room");
+
+    await w.setMachine("big", { free: 40 * GB });
+    await w.setMachine("mini", { free: 20 * GB });
+    list = await w.asUser.query(api.workQueue.list, {});
+    const preview = list.rows.map((r: any) => [r.title, r.starts_on?.device_id ?? null]);
+    // Top first onto the freest machine; the pinned row onto its pin; each machine then waits its spacing.
+    expect(preview).toEqual([["r1", "big"], ["r2", "mini"], ["r3", null], ["r4", null]]);
+    expect(list.rows[0].starts_on).toEqual({ device_id: "big", name: "big" });
+
+    await w.drain();
+    expect(await w.starts()).toEqual(preview.filter(([, d]) => d).map(([c, d]) => ({ conversation: { r1, r2 }[c as "r1" | "r2"], device: d })));
+  });
+
+  test("the chip's rank is the priority's rank now; the order keeps the rank it queued with", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const p1 = await w.priority("pri-1", 1);
+    const p2 = await w.priority("pri-2", 2);
+    const id = await w.conv("a", { priority_id: p2 });
+    await w.start(id);
+    await w.asUser.mutation(api.workQueue.move, { id, before_id: null });
+    await w.t.run((ctx) => ctx.db.patch(p1, { status: "done" } as any));
+    const [row] = (await w.asUser.query(api.workQueue.list, {})).rows;
+    expect([row.rank, row.priority.rank]).toEqual([2, 1]);
   });
 
   test("a row someone else asked for names them; the runner's own rows name nobody", async () => {
