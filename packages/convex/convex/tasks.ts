@@ -700,7 +700,7 @@ export async function recalcPlanProgress(ctx: any, planId: Id<"plans">, updatedT
     // unit of work. New subtasks are kept out of task_ids at create time; this
     // guard also excludes any that landed there before that rule existed, so
     // one agent decomposition can never inflate a plan bar or auto-close it.
-    if (t && !t.parent_id && isSameWorkspace(t, workspaceForResource(plan))) {
+    if (t && t.status !== "dropped" && !t.parent_id && isSameWorkspace(t, workspaceForResource(plan))) {
       total++;
       if (t.status === "done") done++;
       else if (t.status === "in_progress" || t.status === "in_review") in_progress++;
