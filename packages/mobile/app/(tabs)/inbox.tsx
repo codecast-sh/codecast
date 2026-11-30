@@ -32,7 +32,7 @@ import { bootMark } from '@/lib/bootProfile';
 import { setAppMenuOpen } from '@/lib/appMenu';
 import { MenuButton } from '@/components/nav/MenuButton';
 import { closeWithAdvice, holdKill, showNotice, useUndoBar } from '@/lib/undoBar';
-import { appAlert, appPrompt, showActionSheet, type SheetItem } from '@/lib/popups';
+import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
 import { closeDetail, reviewedKill } from '@/lib/sessionVerbs';
 import { useInboxPlacement } from '@/hooks/useInboxPlacement';
 import Feather from '@expo/vector-icons/Feather';
@@ -48,7 +48,7 @@ import { useInboxPriorityView, usePrioritySections } from '@/hooks/useInboxPrior
 import { useSubagentLines } from '@/hooks/useSubagentLines';
 import { flatAllItems, sectionItems, withSharedBlockers, type InboxListItem } from '@/lib/inboxListItems';
 import { movedWeight } from '@codecast/web/lib/railActivity';
-import { workspaceChoices } from '@codecast/web/lib/sessionWorkspace';
+import { workspaceSheetItems } from '@/lib/workspaceSheet';
 import { useDormantSplit } from '@/hooks/useDormantSplit';
 
 // A thrown Convex query error (e.g. searchConversations timing out on a
@@ -324,17 +324,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     // Same verb as the web card's right-click menu, same store action, so the
     // dot the phone lights is the dot the desktop shows.
     const markUnread = () => useInboxStore.getState().markSessionUnread(session._id);
-    // The web menu's "Move to workspace": only on the viewer's own session, and
-    // only when there is somewhere else to go. The store action records its
-    // own Undo on the bar.
     const store = useInboxStore.getState();
-    const workspaces = workspaceChoices(session, store.teams as any, store.currentUser?._id);
-    const openWorkspacePicker = () => showActionSheet('Move to workspace', (workspaces ?? []).map((c) => ({
-      label: c.name,
-      icon: c.teamId ? 'users' : 'lock',
-      selected: c.current,
-      onPress: () => { if (!c.current) useInboxStore.getState().moveSessionToWorkspace(session._id, c.teamId); },
-    })));
     const kill = () => reviewedKillOf(session);
     showActionSheet(sessionTitle(session), [
       { label: 'Close', detail: closeDetail(session, store as any, Date.now()), icon: 'x', onPress: () => handleClose(session._id) },
@@ -342,7 +332,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       { label: favoriteLabel, icon: 'star', onPress: toggleFavorite },
       { label: 'Mark unread', icon: 'circle', onPress: markUnread },
       { label: 'Label…', icon: 'tag', onPress: () => openLabelPicker(session) },
-      ...(workspaces && workspaces.length > 1 ? [{ label: 'Move to workspace…', icon: 'users', onPress: openWorkspacePicker } satisfies SheetItem] : []),
+      ...workspaceSheetItems(session),
       { label: 'Stash', icon: 'archive', onPress: () => handleStash(session._id) },
       { label: 'Kill session', icon: 'x-octagon', destructive: true, onPress: kill },
     ]);

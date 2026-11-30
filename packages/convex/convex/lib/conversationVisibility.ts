@@ -9,7 +9,9 @@
 // for a read check all joined one import cycle, and every function in them
 // loaded the same 3.26 MB bundle (ct-92329). Keep access.ts free of imports
 // that lead back into the function modules.
-import { isTeamOwnedConversation, keepTeamSessionVisible } from "./viewerTriage";
+import { isTeamOwnedConversation, keepTeamSessionVisible, refuseHidingTeamSession, TEAM_SESSION_STAYS_SHARED } from "./viewerTriage";
+import { buildMoveToTeamUpdate, isTeamMember, PRIVATE_LOCK } from "../privacy";
+import { advanceCommentsAccessRevision } from "../commentViewWrites";
 import type { Scheduler } from "convex/server";
 import { Id } from "../_generated/dataModel";
 import { flagPriorityRewrite } from "./prioritySessionCount";
@@ -107,4 +109,31 @@ async function refreshViewingAccess(
     if (!row.viewing_access) continue;
     await ctx.db.patch(row._id, { viewing_access: { ...row.viewing_access, ...moved } });
   }
+}
+
+/**
+ * The session menu's "Move to workspace" (dispatch moveSessionToWorkspace): a
+ * team id shares the session with exactly that team, null makes it Personal.
+ * The owner's choice, whatever folder the session runs in. Refuses anyone but
+ * the owner, a team the owner is not in, and a team-owned session leaving its
+ * team.
+ */
+export async function moveConversationToWorkspace(ctx: any, userId: Id<"users">, convId: string, teamId: string | null): Promise<void> {
+  const id = ctx.db.normalizeId("conversations", convId);
+  const conv = id ? await ctx.db.get(id) : null;
+  if (!conv) throw new Error("Conversation not found");
+  if (conv.user_id.toString() !== userId.toString()) throw new Error("Unauthorized");
+  if (teamId === null) {
+    await refuseHidingTeamSession(ctx, conv._id, { is_private: true });
+    await patchConversationVisibility(ctx, conv, PRIVATE_LOCK);
+  } else {
+    const team = ctx.db.normalizeId("teams", teamId);
+    if (!team || !(await isTeamMember(ctx, userId, team))) throw new Error("Not a member of this team");
+    if (conv.team_id && conv.team_id !== team && (await isTeamOwnedConversation(ctx, conv._id, conv))) {
+      throw new Error(TEAM_SESSION_STAYS_SHARED);
+    }
+    await patchConversationVisibility(ctx, conv, buildMoveToTeamUpdate(conv, team));
+  }
+  // Who can read it changed: a viewer who regains access re-reads its comments (SRV-02).
+  await advanceCommentsAccessRevision(ctx, conv);
 }
