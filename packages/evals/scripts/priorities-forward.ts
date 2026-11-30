@@ -34,7 +34,7 @@ import { PRIORITY_PASS_SYSTEM, type PassPriority } from '../../convex/convex/lib
 import type { EvalChunk, EvalResult, EvalState } from '../../convex/convex/priorityPassEval';
 import type { PassInputs } from '../../convex/convex/priorityPassInputs';
 import { evalsApiKey } from '../src/adapters/apiCall';
-import { JUDGE_MODEL, convexRun, modelJudge, producedOf, replayScope, score, type Golden, type Produced, type Score } from './priorities-measure';
+import { JUDGE_MODEL, PRIORITY_DEFINITION, convexRun, modelJudge, producedOf, replayScope, score, type Golden, type Produced, type Score } from './priorities-measure';
 
 const MINUTE = 60_000;
 const DAY = 86_400_000;
@@ -300,10 +300,9 @@ export function churn(run: Replay) {
 
 // ---------------------------------------------------------------- the list's shape
 
-/** What a priority is, in the person's words (ct-103720): the shape judge reads every produced priority against it. */
 const SHAPE_SYSTEM = `You read a list of one person's priorities, made by a program, against an ideal list for the same moment and the person's own definition of a priority.
 
-The definition: a priority is a strategic initiative, a big open problem they work through over weeks that changes what the product is. It needs their judgment again and again. A fix restores what the product was meant to do and runs without them. Fixes, polish, cleanup, bug reports, support for one user and one-off sessions are never priorities, not even gathered into a polish bucket. One level only.
+The definition: ${PRIORITY_DEFINITION}
 
 For every listed priority, give:
 - kind: "initiative" when it is a strategic initiative by that definition; otherwise what it is: "fix" (restores what was meant to work: a bug, a regression, reliability of an existing feature), "polish" (small improvements, cleanup, a bucket of small items), "support" (one user's problem or request), "one_off" (a single session's errand or question), or "standing" (an ongoing role or duty, not an outcome).

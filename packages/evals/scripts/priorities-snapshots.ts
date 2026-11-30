@@ -24,7 +24,7 @@ import { join } from 'node:path';
 
 import { modelCost, parseJsonBlock, postMessages, replyText } from '../../convex/convex/lib/anthropic';
 import { evalsApiKey } from '../src/adapters/apiCall';
-import { castTaskStatus, convexRun, modelJudge, replayScope, score, type Golden, type GoldenPriority, type Produced } from './priorities-measure';
+import { PRIORITY_DEFINITION, castTaskStatus, convexRun, modelJudge, replayScope, score, type Golden, type GoldenPriority, type Produced } from './priorities-measure';
 
 const MODEL = 'claude-opus-5-5';
 const argv = process.argv;
@@ -391,7 +391,7 @@ const SYNTH_SYSTEM = (cut: string, workspaces: string[]) => `You are an expert r
 
 AS OF ${cut}. Each digest describes its session only up to ${cut}. A goal that is not yet visible by then does not exist yet; leave it out. A milestone done after ${cut} is not done. Never use knowledge of what came later.
 
-A priority is a strategic initiative: a big open problem they work through over weeks that changes what the product is. It needs their judgment again and again. A fix restores what the product was meant to do and runs without them, so fixes, polish, cleanup, bug reports, support for one user and one-off sessions are never priorities, not even gathered into a polish or maintenance bucket: those sessions are one_off. There is one level only: no goal above the priorities, and parts of one initiative are one priority, not several. Most people carry about 5 to 12 at once and a small or new workspace may hold one or two, but never pad or cut to reach a number. For each:
+${PRIORITY_DEFINITION} Those sessions serve no priority. Most people carry about 5 to 12 at once and a small or new workspace may hold one or two, but never pad or cut to reach a number. For each:
 - title: the outcome in their terms; short: at most 3 words.
 - workspace: one of ${workspaces.join(', ')}. A priority never spans workspaces: work toward one outcome in two workspaces is two priorities.
 - status: active (being worked on or still wanted at ${cut}), done (its outcome reached by ${cut}, with evidence), or set_aside_or_quiet (started, then dropped or gone quiet).

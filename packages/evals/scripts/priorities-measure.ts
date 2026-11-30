@@ -47,6 +47,9 @@ import type { EvalAsk, EvalSession } from '../../convex/convex/priorityClassifie
 import { evalsApiKey } from '../src/adapters/apiCall';
 import { REPO_ROOT } from '../src/paths';
 
+/** What a priority is, in the person's words (ct-103720): the ideal snapshots are written to it and the shape judge reads produced lists against it. */
+export const PRIORITY_DEFINITION = `A priority is a strategic initiative: a big open problem they work through over weeks that changes what the product is. It needs their judgment again and again. A fix restores what the product was meant to do and runs without them, so fixes, polish, cleanup, bug reports, support for one user and one-off sessions are never priorities, not even gathered into a polish or maintenance bucket. There is one level only: no goal above the priorities, and parts of one initiative are one priority, not several.`;
+
 /** The judge: matching by meaning across differently worded lists is the hard part of the score, so it runs on the strong model. */
 export const JUDGE_MODEL = STRONG_MODEL;
 export const BAR = { recall: 0.75, precision: 0.75, sessions: 0.75, false_done: 0 } as const;
