@@ -69,6 +69,7 @@ export interface ConversationDiffLayoutProps {
   guest?: boolean;
   showMessageInput?: boolean;
   onSendAndAdvance?: () => void;
+  onAnswerAdvance?: ConversationViewProps["onAnswerAdvance"];
   onSendAndDismiss?: () => void;
   autoFocusInput?: boolean;
   backHref?: string;
@@ -127,6 +128,7 @@ export function ConversationDiffLayout({
   guest,
   showMessageInput,
   onSendAndAdvance,
+  onAnswerAdvance,
   onSendAndDismiss,
   autoFocusInput,
   backHref: backHrefProp,
@@ -310,6 +312,7 @@ export function ConversationDiffLayout({
     guest,
     showMessageInput,
     onSendAndAdvance,
+    onAnswerAdvance,
     onSendAndDismiss,
     autoFocusInput,
     fallbackStickyContent,

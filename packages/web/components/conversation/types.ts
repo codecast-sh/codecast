@@ -249,6 +249,9 @@ export type ConversationViewProps = {
   // density modes). Distinct from !isOwner, which also covers signed-in teammates.
   guest?: boolean;
   onSendAndAdvance?: () => void;
+  /** Called after an answer to the agent's question card is sent: the inbox
+   *  advances to the next Needs-you item. Only the inbox's own pane sets it. */
+  onAnswerAdvance?: () => void;
   onSendAndDismiss?: () => void;
   autoFocusInput?: boolean;
   // Raw last user message of the session (server preview slice). The view

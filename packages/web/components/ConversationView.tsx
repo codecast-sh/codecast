@@ -319,7 +319,7 @@ function recordVirtHeight(key: string, size: number) {
 // that adds a hook here keeps the fiber and crashes on the shifted hook slot
 // ("Should have a queue"). The dev sizing happens inside the body instead.
 const ConversationViewInner = (
-  function ConversationView({ conversation, commits = [], pullRequests = [], backHref, backLabel = "Back", headerExtra, headerLeft, headerEnd, hasMoreAbove, hasMoreBelow, isLoadingOlder, isLoadingNewer, onLoadOlder, onLoadNewer, onJumpToStart, onJumpToEnd, onJumpToTimestamp, highlightQuery: propHighlightQuery, onClearHighlight: propClearHighlight, embedded, showMessageInput = true, targetMessageId, targetNonce, isJumpingToTarget, onTargetSettled, isOwner = true, guest = false, onSendAndAdvance, onSendAndDismiss, autoFocusInput, fallbackStickyContent: rawFallbackStickyContent, onBack, subHeaderContent, hideHeader, onSubmitWithIntent, onSendOverride, composerNode, leadNode, leadPinned, stickyPrompt = true, initialDensity, foldWorkingTurns: foldAsked = false, openAtTop = false, composerPlaceholder, hostsCommentRail = true, hideHeaderTitle, liveTail = false }: ConversationViewProps, ref: ForwardedRef<ConversationViewHandle>) {
+  function ConversationView({ conversation, commits = [], pullRequests = [], backHref, backLabel = "Back", headerExtra, headerLeft, headerEnd, hasMoreAbove, hasMoreBelow, isLoadingOlder, isLoadingNewer, onLoadOlder, onLoadNewer, onJumpToStart, onJumpToEnd, onJumpToTimestamp, highlightQuery: propHighlightQuery, onClearHighlight: propClearHighlight, embedded, showMessageInput = true, targetMessageId, targetNonce, isJumpingToTarget, onTargetSettled, isOwner = true, guest = false, onSendAndAdvance, onAnswerAdvance, onSendAndDismiss, autoFocusInput, fallbackStickyContent: rawFallbackStickyContent, onBack, subHeaderContent, hideHeader, onSubmitWithIntent, onSendOverride, composerNode, leadNode, leadPinned, stickyPrompt = true, initialDensity, foldWorkingTurns: foldAsked = false, openAtTop = false, composerPlaceholder, hostsCommentRail = true, hideHeaderTitle, liveTail = false }: ConversationViewProps, ref: ForwardedRef<ConversationViewHandle>) {
   devRenderCount("ConversationView2");
   const renderStart = performance.now();
   // Clean mode is the seat's own setting (anchors.clean_chat): the page asks
@@ -748,6 +748,12 @@ const ConversationViewInner = (
     requestAnimationFrame(() => scrollToBottomFnRef.current());
     sendInlineMessage(effectiveConversationId, content, undefined, clientId);
   }, [conversation, effectiveConversationId, sendInlineMessage, addOptimisticMsg, setUserScrolled]);
+  // A question card's answer is sent first, then the inbox moves on to the
+  // next item waiting on the person, as the composer's Alt+Enter does.
+  const handleAnswerAndAdvance = useCallback((content: string) => {
+    void handleSendInlineMessage(content);
+    onAnswerAdvance?.();
+  }, [handleSendInlineMessage, onAnswerAdvance]);
   // Narrow subscription: this monolith only reads agent_status, permission_mode,
   // session_id, is_connected, tmux_session and team_id from the session row — but
   // the row's identity churns every ~1s heartbeat (updated_at / last_heartbeat /
@@ -4321,6 +4327,7 @@ const ConversationViewInner = (
           mainDivergentPreview={msg.message_uuid ? conversation?.main_divergent_previews_by_fork?.[msg.message_uuid] : undefined}
           model={msg.model}
           onSendInlineMessage={canAnswerSession ? handleSendInlineMessage : undefined}
+          onAnswerQuestion={canAnswerSession && onAnswerAdvance ? handleAnswerAndAdvance : undefined}
           isConversationActive={conversation?.status === "active"}
           globalImageMap={globalImageMap}
           globalFileMap={globalFileMap}

@@ -1094,6 +1094,7 @@ function AssistantBlockImpl({
   mainDivergentPreview,
   model,
   onSendInlineMessage,
+  onAnswerQuestion,
   isConversationActive,
   globalImageMap,
   globalFileMap,
@@ -1143,6 +1144,8 @@ function AssistantBlockImpl({
   mainDivergentPreview?: string;
   model?: string;
   onSendInlineMessage?: (content: string) => void;
+  /** Answers a question card; unset, the card answers through onSendInlineMessage. */
+  onAnswerQuestion?: (content: string) => void;
   isConversationActive?: boolean;
   globalImageMap?: Record<string, ImageData[]>;
   globalFileMap?: Record<string, SentFileData[]>;
@@ -1222,7 +1225,7 @@ function AssistantBlockImpl({
     ) : isTodoTool(tc.name) ? (
       <TodoWriteBlock key={tc.id} tool={tc} />
     ) : isAskTool(tc.name) ? (
-      <AskUserQuestionBlock key={tc.id} tool={tc} result={result} onSendMessage={onSendInlineMessage} />
+      <AskUserQuestionBlock key={tc.id} tool={tc} result={result} onSendMessage={onAnswerQuestion ?? onSendInlineMessage} />
     ) : tc.name === "TaskList" ? (
       <TaskListBlock key={tc.id} tool={tc} result={result} taskRecordMap={taskRecordMap} />
     ) : tc.name === "TaskCreate" || tc.name === "TaskUpdate" || tc.name === "TaskGet" ? (

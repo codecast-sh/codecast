@@ -268,6 +268,7 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
           onJumpToTimestamp={jumpToTimestamp}
           isOwner={isOwnSession}
           onSendAndAdvance={isOwnSession ? onSendAndAdvance : undefined}
+          onAnswerAdvance={isOwnSession ? onSendAndAdvance : undefined}
           onSendAndDismiss={isOwnSession ? onSendAndDismiss : undefined}
           autoFocusInput={autoFocusInput}
           backHref="/inbox"
