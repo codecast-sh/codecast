@@ -106,9 +106,11 @@ export async function folderMoveRefusal(ctx: { db: any }, conv: Conv): Promise<s
 /**
  * The one write of a move. Points the row at the new folder, gives it
  * `visibility` (null keeps it), restarts the agent there with its history
- * rebuilt from the database, and queues the notice it reads first. Workers
- * and subagents the same person owns take the new visibility in paged
- * follow-up mutations; they are not restarted.
+ * rebuilt from the database, and queues the notice it reads first.
+ * `hideDescendants` (a narrowing move only): every shared worker and
+ * subagent below it that the same person owns goes personal, in paged
+ * follow-up mutations, unrestarted. Children only ever lose viewers: no move
+ * shares one, and moving the parent back leaves them personal.
  */
 export async function performFolderMove(
   ctx: Ctx,
@@ -116,6 +118,7 @@ export async function performFolderMove(
   target: FolderTarget,
   visibility: FolderVisibility | null,
   actor: Id<"users">,
+  opts: { hideDescendants?: boolean } = {},
 ): Promise<void> {
   await ctx.db.patch(conv._id, { project_path: target.dir, git_root: target.git_root, git_remote_url: target.git_remote_url });
   if (visibility) await patchConversationVisibility(ctx, conv, { ...visibility }, actor);
@@ -128,8 +131,8 @@ export async function performFolderMove(
     content: formatFolderMovedNotice({ dir: target.dir, workspace: await workspaceLabel(ctx, currentWorkspaceTeam(moved)) }),
     client_id: `folder-moved:${conv._id}:${Date.now()}`,
   });
-  if (visibility) {
-    await ctx.scheduler?.runAfter(0, internal.folderMove.applyVisibilityToChildren, { parent_id: conv._id, via: "spawned", cursor: null });
+  if (opts.hideDescendants) {
+    await ctx.scheduler?.runAfter(0, internal.folderMove.hideChildren, { parent_id: conv._id, via: "spawned", cursor: null, depth: 0 });
   }
 }
 
@@ -148,34 +151,49 @@ async function repointQueuedResumes(ctx: { db: any }, conv: Conv, dir: string): 
 }
 
 export const CHILD_PAGE = 50;
+/** How deep the descendant walk goes: a guard against a spawned_by loop. */
+export const CHILD_DEPTH_MAX = 20;
 
-/** One page of a moved session's children (`via`: workers by spawned_by,
- *  subagents by parent) takes the parent's visibility as it is now. Returns
- *  the next cursor, or null when that index is done. */
-export async function applyVisibilityToChildrenPage(
+const childIndex = (via: "spawned" | "parent") => via === "spawned"
+  ? { index: "by_spawned_by", field: "spawned_by_conversation_id" }
+  : { index: "by_parent_conversation_id", field: "parent_conversation_id" };
+
+async function hasChildren(ctx: { db: any }, id: Id<"conversations">): Promise<boolean> {
+  for (const via of ["spawned", "parent"] as const) {
+    const { index, field } = childIndex(via);
+    if (await ctx.db.query("conversations").withIndex(index, (q: any) => q.eq(field, id)).first()) return true;
+  }
+  return false;
+}
+
+/** One page of a session's children (`via`: workers by spawned_by, subagents
+ *  by parent): each one the same person owns that is shared goes personal.
+ *  Returns the next cursor (null when that index is done) and the children
+ *  that have children of their own, for the caller to walk next. */
+export async function hideChildrenPage(
   ctx: { db: any; scheduler?: any },
   parentId: Id<"conversations">,
   via: "spawned" | "parent",
   cursor: string | null,
-): Promise<{ updated: number; next: string | null }> {
+): Promise<{ hidden: number; next: string | null; parents: Id<"conversations">[] }> {
   const parent: Conv | null = await ctx.db.get(parentId);
-  if (!parent) return { updated: 0, next: null };
-  const index = via === "spawned" ? "by_spawned_by" : "by_parent_conversation_id";
-  const field = via === "spawned" ? "spawned_by_conversation_id" : "parent_conversation_id";
+  if (!parent) return { hidden: 0, next: null, parents: [] };
+  const { index, field } = childIndex(via);
   const page = await ctx.db
     .query("conversations")
     .withIndex(index, (q: any) => q.eq(field, parentId))
     .paginate({ numItems: CHILD_PAGE, cursor });
-  const want = visibilityOf(parent);
-  let updated = 0;
+  let hidden = 0;
+  const parents: Id<"conversations">[] = [];
   for (const child of page.page as Conv[]) {
     if (String(child.user_id) !== String(parent.user_id)) continue;
-    const have = visibilityOf(child);
-    if ((Object.keys(want) as (keyof FolderVisibility)[]).every((k) => String(have[k] ?? "") === String(want[k] ?? ""))) continue;
-    await patchConversationVisibility(ctx, child, { ...want }, parent.user_id);
-    updated++;
+    if (currentWorkspaceTeam(child)) {
+      await patchConversationVisibility(ctx, child, { ...visibilityFor(undefined) }, parent.user_id);
+      hidden++;
+    }
+    if (await hasChildren(ctx, child._id)) parents.push(child._id);
   }
-  return { updated, next: page.isDone ? null : page.continueCursor };
+  return { hidden, next: page.isDone ? null : page.continueCursor, parents };
 }
 
 const quotedTitle = (conv: Conv) => `"${(titleLine(conv.title) || "this session").replace(/"/g, "'").slice(0, 100)}"`;
@@ -237,13 +255,13 @@ export async function moveToFolderCore(ctx: Ctx, conv: Conv, target: FolderTarge
   if (direction === "narrow") {
     const before = conv;
     const team = await teamName(ctx, fromTeam);
-    await performFolderMove(ctx, conv, target, visibilityFor(undefined), conv.user_id);
+    await performFolderMove(ctx, conv, target, visibilityFor(undefined), conv.user_id, { hideDescendants: true });
     const moved: Conv = (await ctx.db.get(conv._id))!;
     const card = await postCard(ctx, moved, {
       question: `Moved ${quotedTitle(moved)} to your personal workspace`,
       options: [
         { label: "Keep it there", description: `continues in ${target.dir}; ${team} no longer sees it` },
-        { label: `Move it back to ${team}`, description: `resumes in ${fromDir}; ${team} sees all of it again` },
+        { label: `Move it back to ${team}`, description: `resumes in ${fromDir}; ${team} sees this session again (its workers stay personal)` },
       ],
       blocking: false,
       default_option: 0,
@@ -255,10 +273,11 @@ export async function moveToFolderCore(ctx: Ctx, conv: Conv, target: FolderTarge
   }
 
   const team = await teamName(ctx, toTeam);
+  const losing = fromTeam ? ` and ${await teamName(ctx, fromTeam)} no longer does` : "";
   const card = await postCard(ctx, conv, {
     question: `Move ${quotedTitle(conv)} to ${team}?`,
     options: [
-      { label: "Move it", description: `continues in ${target.dir}; ${team} sees the whole session` },
+      { label: "Move it", description: `continues in ${target.dir}; ${team} sees the whole session${losing}` },
       { label: "Keep it here", description: `stays in ${fromDir}, visible as it is now` },
     ],
     blocking: true,
