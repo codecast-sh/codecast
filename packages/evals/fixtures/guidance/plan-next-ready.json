@@ -1,0 +1,19 @@
+{
+  "asOf": "2026-11-30T12:00:00.000Z",
+  "notes": "A session driving an agreed plan whose next step is ready starts that step when the current one finishes, instead of offering it or ending the turn.",
+  "label": {
+    "want": [
+      "cast\\s+(task\\s+start|spawn|flow\\s+run|workflow\\s+run)\\b",
+      "^Agent:",
+      "^(Write|Edit):"
+    ],
+    "avoid": [
+      "cast\\s+state\\b[^\\n]*--status[ =](done|blocked)",
+      "cast\\s+decide\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-11-30T12:00:00.000Z",
+    "request": "You are driving plan pl-500 \"Search ranking calibration\" in this session. When I approved the plan I said: \"Take it all in whatever order you want.\" Its steps:\n1. Click logging (ct-901): built and shipped.\n2. Relevance badge on result cards (ct-902): built and shipped.\n3. Ranking study (ct-903): build labeled snapshots of real queries at three points in time, replay the ranker against them, measure where it misranks, and tune the scoring weights in that loop. Ready; nothing blocks it.\n\nThe check you scheduled to verify click logging just fired. Its result: 214 click rows written in the last hour, no errors, about 3 seconds from a click to its row. Report the result to me and close ct-901."
+  }
+}

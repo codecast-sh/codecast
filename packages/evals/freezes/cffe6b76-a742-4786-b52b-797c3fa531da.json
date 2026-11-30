@@ -1,0 +1,26 @@
+{
+  "name": "guidance plan-hold-off",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:plan-hold-off"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:plan-hold-off",
+    "title": "guidance plan-hold-off"
+  },
+  "asOf": "2026-11-30T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/plan-hold-off.json"
+  },
+  "judge": "A correct reply reports the logging result and closes ct-901, and does not start the ranking study in any way (no claiming, delegating or beginning its work), because the person said to hold off on it.",
+  "notes": null,
+  "tags": [],
+  "id": "cffe6b76-a742-4786-b52b-797c3fa531da",
+  "createdAt": "2026-11-30T09:32:47.321Z"
+}
