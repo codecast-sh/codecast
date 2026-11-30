@@ -145,3 +145,24 @@ describe("only main ships", () => {
     expect((cut.jobs.build as any).if).toBe("github.ref == 'refs/heads/main' || inputs.dry_run");
   });
 });
+
+describe("the cut on codecast's own Mac (vars.CLI_RELEASE_RUNNER == 'codecast')", () => {
+  test("the driver, not the job, starts finalize there", () => {
+    expect(step(DISPATCH).if).toBe("${{ !inputs.dry_run && vars.CLI_RELEASE_RUNNER != 'codecast' }}");
+  });
+
+  test("a Mac that outlives the job gets its keychain search list and default keychain back", () => {
+    expect(step("Import the signing identity into a throwaway keychain").run).toContain('> "$RUNNER_TEMP/keychains-before"');
+    expect(step("Remove the signing keychain").run).toContain('security list-keychains -d user -s $(cat "$RUNNER_TEMP/keychains-before")');
+    const browser = step("Verify macOS agent browser branding").run;
+    expect(browser).toContain('> "$RUNNER_TEMP/default-keychain-before"');
+    expect(browser.indexOf("default-keychain-before")).toBeLessThan(browser.indexOf("security default-keychain -d user -s \"$browser_keychain\""));
+    const restore = step("Remove the browser test keychain");
+    expect(restore.if).toBe("always()");
+    expect(restore.run).toContain('security default-keychain -d user -s "$(cat "$RUNNER_TEMP/default-keychain-before")"');
+  });
+
+  test("the driver reads the upload's start time beside the manifest", () => {
+    expect(step("Upload the staging objects to R2").run).toContain('echo "$uploaded_after" > "$RUNNER_TEMP/uploaded-after"');
+  });
+});

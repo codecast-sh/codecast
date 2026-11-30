@@ -1178,7 +1178,7 @@ export async function pullSession(
   sessionId: string,
   host: RemoteHost,
   move: MoveResult,
-  opts: { aloneInCheckout?: (remoteRoot: string) => Promise<boolean>; hostFolderInRepo?: boolean } = {},
+  opts: { aloneInCheckout?: (remoteRoot: string) => Promise<boolean>; hostFolderInRepo?: boolean; leaveFiles?: boolean } = {},
 ): Promise<{ ff: boolean; reason?: string; appliedWork?: boolean; conflicts?: string[]; hostKept?: string; hostCleared?: boolean }> {
   // transcript back (rsync into the project dir)
   const remoteJsonl = path.posix.join(move.remoteProjectDir, `${sessionId}.jsonl`);
@@ -1196,7 +1196,8 @@ export async function pullSession(
     const why = await pullPath(host, b);
     if (why) console.error(`WARNING: ${b.local} did not come back: ${why}`);
   }
-  // working tree back
+  // working tree back, unless the move asked to leave it there
+  if (opts.leaveFiles) return { ff: true, hostKept: "the files stayed on the host, as the move asked" };
   // A host folder in no repository holds no git work to replay, and copying it
   // over a checkout here would replace that checkout's files with the host's
   // loose copies: its files stay on the host.
