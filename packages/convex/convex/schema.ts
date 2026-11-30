@@ -1427,6 +1427,19 @@ export default defineSchema({
     subagent_slot_device: v.optional(v.string()),
     subagent_caps: v.optional(v.object({ per_session: v.number(), per_machine: v.number() })),
     subagent_queued_start: v.optional(v.any()),
+    // The work queue (workQueue.ts, shared/contracts/workQueue): present only
+    // while a brand-new session waits for a machine with room. The key orders
+    // the queue (rank × 1e13 + queued_at; a drag sets the midpoint of its new
+    // neighbours); `start_queue` holds when it queued, its frozen rank, the
+    // machine it was pinned to, and the enqueueStartSession opts the drain
+    // starts it with.
+    start_queue_key: v.optional(v.number()),
+    start_queue: v.optional(v.object({
+      at: v.number(),
+      rank: v.union(v.number(), v.null()),
+      device: v.union(v.string(), v.null()),
+      start: v.any(),
+    })),
     // Bring this isolated worker's changes into its parent's checkout when it
     // finishes done (agent definition merge_back, or cast spawn --merge-back).
     merge_back_on_done: v.optional(v.boolean()),
@@ -1773,6 +1786,8 @@ export default defineSchema({
     // Sparse and written only at a worker's start, queue and end: the fleet's
     // running and queued rows for one user (subagentFleet.ts).
     .index("by_user_subagent_slot", ["user_id", "subagent_slot", "subagent_slot_at"])
+    // Sparse: only rows waiting in the work queue, in drain order (workQueue.ts).
+    .index("by_user_start_queue", ["user_id", "start_queue_key"])
     .index("by_restored_from", ["restored_from_conversation_id"])
     // Sparse and written only by the priorities pass: the sessions one
     // priority holds (priorityPassRun.ts, priorities.ts). No updated_at key,
@@ -3600,6 +3615,9 @@ export default defineSchema({
     // other picker go through isReservedDevice): work reaches it only by name (a --device pick, a move, a
     // line slot) or because it already runs there. Absent means any work may land here.
     reserved_for: v.optional(v.string()),
+    // When the work queue last started a session here (workQueue.ts): the
+    // machine takes no other queued start for QUEUE_START_SPACING_MS.
+    queue_started_at: v.optional(v.number()),
     // Git-plane health per repo with live sessions on this device (gitPlane.ts),
     // heartbeat-reported: is origin a real rendezvous URL, does fetch succeed,
     // how far HEAD sits from upstream. Metadata only — never file content or
