@@ -167,15 +167,15 @@ export function DayCardHost({ children }: { children: ReactNode }) {
  * opens a card (it would say 0 messages). Memoized: a row whose shape
  * changes (Compact) keeps its strip.
  */
-export const DayStrip = memo(function DayStrip(props: { counts: number[]; days: readonly string[]; todayIndex: number; peak: number; page?: boolean; pending?: boolean }) {
+export const DayStrip = memo(function DayStrip(props: { counts: number[]; days: readonly string[]; todayIndex: number; peak: number; page?: boolean; pending?: boolean; className?: string }) {
   const cards = useContext(DayCardsContext);
   if (!cards && !props.pending) return <DayCardHost><DayStrip {...props} /></DayCardHost>;
-  const { counts, days, todayIndex, peak, page, pending } = props;
+  const { counts, days, todayIndex, peak, page, pending, className } = props;
   const max = page ? 56 : 24;
   const top = Math.max(1, peak);
   const column = (age: number) => cn("flex flex-col items-center justify-end", page ? "min-w-0 flex-1" : cn("w-[20px] [@container(max-width:40rem)]:w-[7px]", rowDayHide(age)));
   const strip = (
-    <span data-day-strip data-pending={pending || undefined} className={cn("relative flex items-end", page ? "w-full gap-1.5" : "gap-1 [@container(max-width:40rem)]:gap-[2px]")}>
+    <span data-day-strip data-pending={pending || undefined} className={cn("relative flex items-end", page ? "w-full gap-1.5" : "gap-1 [@container(max-width:40rem)]:gap-[2px]", pending && className)}>
       {!pending && (
         <StripTap label="Messages typed, last ten days" card={<StripDaysCard counts={counts} days={days} todayIndex={todayIndex} />} />
       )}
@@ -212,7 +212,8 @@ export const DayStrip = memo(function DayStrip(props: { counts: number[]; days: 
     </span>
   );
   // The strip is a registered mark (quiet: each day has its own card), so the legend lists it; a pending one draws no data yet.
-  return pending ? strip : <Mark id="priority.ten_days" quiet className={page ? "w-full" : undefined}>{strip}</Mark>;
+  // `className` lands on the outermost element: the mark's box, or the strip itself while pending.
+  return pending ? strip : <Mark id="priority.ten_days" quiet className={cn(page && "w-full", className)}>{strip}</Mark>;
 });
 
 /** A strip's ten days in one card (StripTap): drawn only once the card opens. */

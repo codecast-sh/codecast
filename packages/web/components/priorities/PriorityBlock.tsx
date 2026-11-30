@@ -152,9 +152,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
           </span>
           {!renaming && <PriorityMenu row={row} reveal="group-hover/head:opacity-100" onRename={() => setRenaming(true)} className={headFloats ? HEAD_MENU_FLOAT : undefined} />}
         </span>
-        <span className="flex [@container(max-width:16rem)]:hidden">
-          <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} />
-        </span>
+        <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} className="[@container(max-width:16rem)]:hidden" />
       </div>
       {drawn && (
         <div data-milestones-wrap hidden={compact || undefined} className={wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1"}>
