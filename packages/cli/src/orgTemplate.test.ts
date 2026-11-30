@@ -66,6 +66,7 @@ class Server {
     webUrl: () => "https://codecast.sh/",
     callingSession: () => undefined,
     realCwd: () => this.dir,
+    deviceId: () => "device-home",
     // Blob traffic outside the API: the snapshot upload and its download.
     fetchUrl: (async (url: any, init?: any) => {
       const href = String(url);
@@ -130,7 +131,11 @@ class Server {
         return { anchor_id: "anchor-1", conversation_id: "standing-1" };
       }
       case "/cli/sessions": return { conversations: this.anchors.map((a) => ({ conversation_id: a.conversation_id, project_path: this.standingPath || this.dir })) };
-      case "/cli/tasks/list": return this.triggers;
+      // As the server: a scoped read returns the triggers armed from that session plus the named ones.
+      case "/cli/tasks/list": {
+        if (body.originating_conversation_id === undefined && !body.refs) return this.triggers;
+        return this.triggers.filter((t) => (body.originating_conversation_id && t.originating_conversation_id === body.originating_conversation_id) || (body.refs ?? []).some((r: string) => r === t._id || r === t.short_id));
+      }
       case "/cli/tasks/create": {
         const row = { ...body, _id: `trigger-${this.triggers.length + 1}`, short_id: `tr-${this.triggers.length + 1}`, status: body.status === "paused" && this.honorsPausedCreate ? "paused" : "scheduled", run_at: body.status === "paused" && this.honorsPausedCreate ? undefined : body.run_at ?? Date.now(), run_count: 0 };
         this.triggers.push(row); return { task_id: row._id, short_id: row.short_id };
@@ -703,7 +708,7 @@ describe("manifest v2 hires", () => {
     await expect(evidenceTemplate(server.deps, "acme-growth", "ads_read", { ...options, status: "pass", source: "ct-1" })).rejects.toThrow(/Not an evidence check/);
     // The server row is registered by the receipt's key with everything but secret values.
     expect(bound.instanceId).toBe("inst-1");
-    expect(server.instances[0]).toMatchObject({ instance_key: bound.key, instance: "acme-growth", template_id: "growth", version: "2.0.0", digest: bound.template.hash, project_id: "project-1", role_id: "role-1", phase: "ready", config: { "product.slug": "acme" }, host: { dir: server.dir }, team_id: "team-1" });
+    expect(server.instances[0]).toMatchObject({ instance_key: bound.key, instance: "acme-growth", template_id: "growth", version: "2.0.0", digest: bound.template.hash, project_id: "project-1", role_id: "role-1", phase: "ready", config: { "product.slug": "acme" }, host: { dir: server.dir, device_id: "device-home" }, team_id: "team-1" });
     expect(JSON.stringify(server.instances[0])).not.toContain(secret);
     // Rerun: nothing new created, same ledgers, same row.
     const again = await bindTemplate(server.deps, "acme-growth", options);

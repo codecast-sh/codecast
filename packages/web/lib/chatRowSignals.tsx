@@ -21,8 +21,9 @@ export function channelSignals(
   channel: ChatRailChannel,
   viewer: string,
   teamMembers: ChatMember[],
-): { control: React.ReactNode; trailing: React.ReactNode } {
+): { control: React.ReactNode; trailing: React.ReactNode; unread: boolean } {
   return {
+    unread: (channel.mentionCount ?? 0) > 0 || (channel.unreadCount ?? 0) > 0,
     control: (
       <Suspense fallback={null}>
         <OccupancyChip roomKey={chatViewRoomKey(channel, viewer, teamMembers)} className="flex-shrink-0" />
@@ -30,8 +31,15 @@ export function channelSignals(
     ),
     trailing: (
       <span className="flex items-center gap-1.5">
+        {(channel.mentionCount ?? 0) > 0 ? (
+          <NavCount n={channel.mentionCount ?? 0} tone="bg-sol-red text-white" small kind="mention" />
+        ) : (channel.unreadCount ?? 0) > 0 ? (
+          <span className="w-1.5 h-1.5 rounded-full bg-sol-cyan flex-shrink-0" aria-label="Unread" />
+        ) : null}
         {/* A mirrored channel wears the Slack mark as its label: its name is
-            the Slack channel's name, so the mark says where the name is from. */}
+            the Slack channel's name, so the mark says where the name is from. It
+            sits last so every row's mark lines up in one column, whatever
+            unread signal stands beside it. */}
         {channel.slack && (
           <SlackLogo
             className="nav-slack-mark w-2 h-2 flex-shrink-0"
@@ -40,11 +48,6 @@ export function channelSignals(
             title={`${MIRROR_STATE_LABEL[channel.slack.state]} · #${channel.slack.name}`}
           />
         )}
-        {(channel.mentionCount ?? 0) > 0 ? (
-          <NavCount n={channel.mentionCount ?? 0} tone="bg-sol-red text-white" small kind="mention" />
-        ) : (channel.unreadCount ?? 0) > 0 ? (
-          <span className="w-1.5 h-1.5 rounded-full bg-sol-cyan flex-shrink-0" aria-label="Unread" />
-        ) : null}
       </span>
     ),
   };
