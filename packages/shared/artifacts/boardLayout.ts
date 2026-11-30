@@ -74,6 +74,11 @@ export function parseItem(line: string): BoardItem | null {
   if (kind === "card") {
     fields.ref = rest.trim();
     if (!fields.ref) return null;
+  } else if (kind === "stamp" && /^@[\w.-]+$/.test(rest.trim())) {
+    // A sticker of a person or a role: drawn as their face (or the role's art) with their name under it.
+    fields.who = rest.trim().slice(1).toLowerCase();
+    w = h = typeof fields.size === "number" ? fields.size : sizeW ?? sizeH ?? 56;
+    fields.size = w;
   } else if (kind === "stamp") {
     const name = rest.trim().replace(/^:(.*):$/, "$1");
     fields.emoji = name || "👍";

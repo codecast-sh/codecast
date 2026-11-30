@@ -89,7 +89,7 @@ export function describeElement(el: ArtifactElement, view: Pick<ArtifactView, "g
       break;
     }
     case "stamp": {
-      parts.push(String(el.emoji ?? "👍"), fmtBox(b));
+      parts.push(typeof el.who === "string" ? `@${el.who}` : String(el.emoji ?? "👍"), fmtBox(b));
       const c = center(b);
       const on = view.elements.find((o) => o.key !== el.key && !hidden.has(o.key) && o.kind !== "frame" && o.kind !== "connector" && o.kind !== "stamp" && contains(elementBox(o), { ...c, w: 0, h: 0 }));
       if (on) parts.push(`on ${on.key}`);
@@ -205,7 +205,7 @@ export const boardSpec: ArtifactSpec = {
     "Folding: `collapse <doc> <frame>` shrinks a frame to a title pill that hides and carries what it holds; `expand <doc> <frame>` opens it in place. `reflow <doc> <frame>` lays a frame's contents out and sizes it to fit; `reflow <doc>` organizes the whole board. `move` on a frame carries everything in it.",
     "Courtesy: an agent's layout never moves, resizes, swallows or hides a person's element. A collapse reflows the frames around it only up to the one holding a person's work, and is refused if it would hide one; frame, expand, reflow and move refuse and write nothing when they would touch one (a person can press Reflow or Organize); an add, card, place or page --at inside a frame leaves the frame as it was when growing it would.",
     "Colors: yellow orange red pink violet blue cyan green gray. Shapes: rect ellipse diamond pill triangle hexagon cylinder (a database) star.",
-    "Stickers: `stamp 🎉` is a small emoji reaction; `stamp rocket` (any illustration name) places the painted illustration as a 120px sticker.",
+    "Stickers: `stamp 🎉` is a small emoji reaction; `stamp rocket` (any illustration name) places the painted illustration as a 120px sticker; `stamp @handle` places a person's face (or a role's icon) with their name under it, 56px.",
     "Fields for `apply`: every element x y w h z rot group; sticky text color icon; text text size weight(bold) color align(left|center|right); shape shape text color solid icon; frame title color ref (a codecast id; its chip is the title); connector from to (keys) or x1 y1 x2 y2, curve(curved|elbow) arrow(end|both|none) label label_at(0..1) color dash width; pen points [x,y,...] color width opacity; stamp emoji size; card ref; page slug caption; image src alt. Text takes **bold**, *italic*, - lists and links.",
     "Live codecast objects go on as cards: `cast board card <doc> ct-123`. Stickies into tasks: `cast task create` each, then `cast board card <doc> <ct-id> --replace <sticky key>` (same key, arrows stay attached).",
     "A page you published (`cast publish`) goes on live with `cast board page <doc> <url> --near <key>`: put it beside the stickies or frame it supports, so the room sees it next to the idea. Republishing the same file updates it in place.",

@@ -73,6 +73,7 @@ function resolver(root: HTMLElement): (css: string) => string {
 }
 
 async function dataUrl(url: string): Promise<string | null> {
+  if (url.startsWith("data:image/")) return url;
   try {
     const blob = await (await fetch(url)).blob();
     // An error page is not a picture: drawing it would leave a broken image in the export.
@@ -113,10 +114,12 @@ function textBlock(ls: (Line | string)[], x: number, y: number, size: number, o:
   }).join("");
 }
 
-export type ExportInput = { elements: BoardEl[]; byKey: Map<string, BoardEl>; root: HTMLElement; only?: string[] };
+/** Who a `stamp @handle` sticker shows: a person's face, or a role's painted art, and the name under it. */
+export type BoardPerson = { name: string; image?: string; art?: string };
+export type ExportInput = { elements: BoardEl[]; byKey: Map<string, BoardEl>; root: HTMLElement; only?: string[]; people?: Record<string, BoardPerson> };
 
 /** The board (or the elements in `only`, with the arrows between them) as a standalone SVG document. */
-export async function boardSvg({ elements, byKey, root, only }: ExportInput): Promise<string> {
+export async function boardSvg({ elements, byKey, root, only, people = {} }: ExportInput): Promise<string> {
   const c = resolver(root);
   const keep = only?.length ? new Set(only) : null;
   // What folded frames hold stays folded in the picture; an arrow into a fold ends at its pill.
@@ -144,7 +147,9 @@ export async function boardSvg({ elements, byKey, root, only }: ExportInput): Pr
   const obstacles = elbowObstacles(shown);
   const art = new Map<string, string | null>();
   for (const e of els) {
-    const a = boardArtFor(e.kind === "stamp" ? e.emoji : e.icon);
+    const who = e.kind === "stamp" && typeof e.who === "string" ? people[e.who] : undefined;
+    if (who?.image && !art.has(who.image)) art.set(who.image, await dataUrl(who.image));
+    const a = boardArtFor(e.kind === "stamp" ? (who?.art ?? e.emoji) : e.icon);
     if (a && !art.has(a)) art.set(a, await dataUrl(BOARD_ART_URLS[a]));
     if (e.kind === "image" && typeof e.src === "string" && !art.has(e.src)) art.set(e.src, await dataUrl(e.src));
     const thumb = e.kind === "page" ? pageInfoOf(String(e.slug ?? "")).thumb : null;
@@ -254,6 +259,22 @@ export async function boardSvg({ elements, byKey, root, only }: ExportInput): Pr
         break;
       }
       case "stamp": {
+        if (typeof e.who === "string") {
+          const p = people[e.who] ?? { name: e.who };
+          const r = b.w / 2, cx = b.x + r, cy = b.y + r;
+          const face = p.image ? art.get(p.image) : p.art ? art.get(boardArtFor(p.art) ?? "") : null;
+          const id = `who-${e.key}`;
+          const label = (p.name || e.who).split(/\s+/)[0]!;
+          const fs = Math.max(11, Math.round(b.w * 0.24));
+          const lw = label.length * fs * 0.6 + 12;
+          out.push(`<g${rot}><circle cx="${cx}" cy="${cy}" r="${r + 2}" fill="#fff" stroke="${c("var(--sol-border)")}" stroke-width="1"/>`
+            + (face
+              ? `<clipPath id="${id}"><circle cx="${cx}" cy="${cy}" r="${r - 1}"/></clipPath><image href="${face}" x="${b.x + 1}" y="${b.y + 1}" width="${b.w - 2}" height="${b.h - 2}" clip-path="url(#${id})" preserveAspectRatio="xMidYMid slice"/>`
+              : `<text x="${cx}" y="${cy + fs * 0.6}" font-size="${fs * 1.6}" font-weight="600" text-anchor="middle" fill="${text}">${esc(label.slice(0, 1).toUpperCase())}</text>`)
+            + `<rect x="${cx - lw / 2}" y="${b.y + b.h - fs * 0.4}" width="${lw}" height="${fs * 1.5}" rx="${fs * 0.75}" fill="${c("var(--sol-card)")}" stroke="${c("var(--sol-border)")}"/>`
+            + `<text x="${cx}" y="${b.y + b.h + fs * 0.7}" font-size="${fs}" font-weight="600" text-anchor="middle" fill="${text}">${esc(label)}</text></g>`);
+          break;
+        }
         const a = boardArtFor(e.emoji);
         if (a && art.get(a)) out.push(`<image href="${art.get(a)}" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}"${rot}/>`);
         else out.push(`<text x="${b.x + b.w / 2}" y="${b.y + b.h * 0.82}" font-size="${b.w * 0.78}" text-anchor="middle"${rot}>${esc(typeof e.emoji === "string" ? e.emoji : "👍")}</text>`);
