@@ -82,7 +82,7 @@ export const INBOX_ROW_FIELDS = [
   "inbox_pinned_at", "is_pinned", "inbox_dismissed_at", "inbox_stashed_at", "inbox_stash_hidden",
   "inbox_snoozed_until", "inbox_killed_at", "inbox_closed_at", "inbox_adopted_at", "headless_launch", "runs_in_parent", "is_deferred", "inbox_deferred_at", "inbox_rest", "inbox_rest_at", "user_rest",
   "settle_verdict", "is_favorite",
-  "has_pending", "last_user_message", "pending_api_error", "pending_api_error_at", "pending_api_error_kind", "session_error", "hosted_stop",
+  "has_pending", "last_user_message", "pending_api_error", "pending_api_error_at", "pending_api_error_kind", "session_error", "hosted_stop", "tool_blocker",
   "idle_summary", "thread_state", "thread_state_at", "thread_state_msg_count", "thread_state_status",
   "open_comment_threads", "last_comment_at", "last_comment_author", "last_comment_author_id", "last_comment_excerpt",
   "active_plan", "active_task", "agent_task_id", "armed_trigger_kind", "parked_wake_kind", "waiting_on", "last_turn_at", "pin_predates_user_message", "loop_state", "pr_status",

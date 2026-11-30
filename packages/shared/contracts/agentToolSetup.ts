@@ -116,3 +116,84 @@ export type AgentToolSetupStatus =
       supported: boolean;
       detail?: string;
     };
+
+/**
+ * The setup a session's agent hit and only a person can do: the tool whose
+ * marker a command printed, and when. Stamped on the conversation at message
+ * ingest (conversations.tool_blocker) so the inbox can file every session
+ * stuck on the same machine's setup under one card, from a fact the machine
+ * printed rather than the agents' own wording.
+ */
+export type ToolBlocker = { tool: AgentSetupTool; at: number };
+
+type BlockerRow = { timestamp?: number; tool_results?: ReadonlyArray<{ content?: unknown }> | null };
+
+/** The newest blocker a batch of rows reports, when it is newer than the one on the row. */
+export function nextToolBlocker(rows: ReadonlyArray<BlockerRow>, current: ToolBlocker | null | undefined): ToolBlocker | null {
+  let found: ToolBlocker | null = null;
+  for (const row of rows) {
+    for (const result of row.tool_results ?? []) {
+      if (typeof result.content !== "string" || !hasAgentSetupMarker(result.content)) continue;
+      const { tool } = extractAgentSetup(result.content);
+      const at = row.timestamp ?? 0;
+      if (tool && (!found || at >= found.at)) found = { tool, at };
+    }
+  }
+  if (!found || (current && current.at >= found.at)) return null;
+  return found;
+}
+
+/**
+ * The setup a session still waits on: its blocker, until the next turn opens,
+ * whoever opens it (conversations.last_turn_at: a person, the Continue press,
+ * a lead's message, a trigger or a wake). A retry that works inside the same
+ * turn leaves it set, but that turn then ends on the agent's own word, and only
+ * a turn that ends in Needs You is ever grouped.
+ */
+export function openToolBlocker(row: { tool_blocker?: { tool: string; at: number } | null; last_turn_at?: number | null }): AgentSetupTool | null {
+  const b = row.tool_blocker;
+  if (!b || !isAgentSetupTool(b.tool)) return null;
+  return b.at > (row.last_turn_at ?? 0) ? b.tool : null;
+}
+
+/** A row that can carry the stamp (the inbox row type takes it from here). */
+export type ToolBlockerRow = { tool_blocker?: { tool: string; at: number } | null };
+
+/** Several Needs You sessions open on the same setup of the same machine: one card, one fix. */
+export type SharedBlockerGroup<T> = { key: string; tool: AgentSetupTool; deviceId: string | null; since: number; sessions: T[] };
+
+type GroupableRow = ToolBlockerRow & { _id: string; owner_device_id?: string | null };
+
+/**
+ * Files the sessions waiting on the same machine's setup (an open
+ * tool_blocker with the same tool and machine) into one group each, when at
+ * least `min` share it; everything else stays a row of its own, in order.
+ * Groups come in the order of their first session.
+ */
+export function groupSharedBlockers<T extends GroupableRow>(rows: readonly T[], min = 2): { groups: SharedBlockerGroup<T>[]; rest: T[] } {
+  const byKey = new Map<string, SharedBlockerGroup<T>>();
+  for (const row of rows) {
+    const b = row.tool_blocker;
+    if (!b || !isAgentSetupTool(b.tool)) continue;
+    const deviceId = row.owner_device_id ?? null;
+    const key = `${b.tool}:${deviceId ?? ""}`;
+    const group = byKey.get(key) ?? { key, tool: b.tool, deviceId, since: b.at, sessions: [] };
+    group.sessions.push(row);
+    group.since = Math.min(group.since, b.at);
+    byKey.set(key, group);
+  }
+  const groups = [...byKey.values()].filter((g) => g.sessions.length >= min);
+  const grouped = new Set(groups.flatMap((g) => g.sessions.map((s) => s._id)));
+  return { groups, rest: rows.filter((row) => !grouped.has(row._id)) };
+}
+
+/** The card's headline: the blocker as a person names it. */
+export const SHARED_BLOCKER_TITLE: Record<AgentSetupTool, string> = {
+  browser: "Chrome extension not connected",
+  computer: "Mac app permissions missing",
+};
+
+/** The blocker's part of the inbox wake signature: written on a failed command and over once the next turn opens, never on heartbeats. */
+export function toolBlockerSig(row: ToolBlockerRow): string {
+  return row.tool_blocker ? `${row.tool_blocker.tool}:${row.tool_blocker.at}` : "";
+}

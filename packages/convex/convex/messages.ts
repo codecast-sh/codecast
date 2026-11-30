@@ -1,4 +1,4 @@
-import { endedEscalationPatch, isCompactionSummaryMessage, isHostedAgentType } from "@codecast/shared/contracts";
+import { endedEscalationPatch, isCompactionSummaryMessage, isHostedAgentType, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
 import { isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { listSessionPartyIds } from "./sessionOwners";
@@ -1313,6 +1313,8 @@ export const addMessage = mutation({
     // inbox activity line; see schema.activity).
     const nextActivity = deriveActivity([{ role: args.role, timestamp: msgTimestamp, tool_calls: safeToolCalls }], conversation.activity, now);
     if (nextActivity) convPatch.activity = nextActivity;
+    const toolBlocker = nextToolBlocker([{ timestamp: msgTimestamp, tool_results: safeToolResults }], conversation.tool_blocker as ToolBlocker | undefined);
+    if (toolBlocker) convPatch.tool_blocker = toolBlocker;
     // Fold harness-loop events (ScheduleWakeup / scheduled_task_fire) into the
     // conversation's loop_state so the inbox trigger set sees the armed loop.
     const singleMsg = [{ role: args.role, subtype: args.subtype, timestamp: msgTimestamp, tool_calls: args.tool_calls }];
@@ -2059,6 +2061,8 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     // inbox activity line; see schema.activity).
     const nextActivity = deriveActivity(args.messages, conversation.activity, Date.now());
     if (nextActivity) convPatch.activity = nextActivity;
+    const toolBlocker = nextToolBlocker(args.messages, conversation.tool_blocker as ToolBlocker | undefined);
+    if (toolBlocker) convPatch.tool_blocker = toolBlocker;
     const agentStatusProjection = getAddMessagesAgentStatusProjection(args.messages);
     let agentStatusProbe = agentStatusProjection
       ? nextAgentStatusProbe(conversation.agent_status_probe, agentStatusProjection, Date.now())

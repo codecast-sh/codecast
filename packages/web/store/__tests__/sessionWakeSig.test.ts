@@ -92,6 +92,12 @@ describe("sessionStructuralSig — real bucket/order changes flip it", () => {
     ).not.toBe(sessionStructuralSig(base));
   });
 
+  it("flips when the agent hits a setup only a person can do, and when it clears", () => {
+    const blocked = session("a", { tool_blocker: { tool: "browser", at: T } });
+    expect(sessionStructuralSig(blocked)).not.toBe(sessionStructuralSig(base));
+    expect(sessionStructuralSig(session("a", { tool_blocker: null }))).toBe(sessionStructuralSig(base));
+  });
+
   it("flips when an open poll arrives (awaiting_input -> needs input)", () => {
     expect(sessionStructuralSig(session("a", { awaiting_input: true }))).not.toBe(
       sessionStructuralSig(base),

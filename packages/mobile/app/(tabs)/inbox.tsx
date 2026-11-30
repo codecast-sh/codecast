@@ -10,7 +10,7 @@ import { useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme, useAppearanceKey } from '@/constants/Theme';
 import {
-  SessionData, SwipeableSessionItem, InboxRowEnvProvider, sessionTitle, projectColor,
+  SessionData, SwipeableSessionItem, InboxRowEnvProvider, sessionTitle, projectColor, SharedBlockerCard,
 } from '@/components/SessionItem';
 import {
   useInboxStore, type InboxSession, type BucketItem,
@@ -46,7 +46,7 @@ import { SessionStatusMark } from '@/components/marks';
 import { SECTION_HEADER_STATUS } from '@codecast/web/lib/sessionStatus';
 import { useInboxPriorityView, usePrioritySections } from '@/hooks/useInboxPriorityView';
 import { useSubagentLines } from '@/hooks/useSubagentLines';
-import { flatAllItems, sectionItems, type InboxListItem } from '@/lib/inboxListItems';
+import { flatAllItems, sectionItems, withSharedBlockers, type InboxListItem } from '@/lib/inboxListItems';
 import { movedWeight } from '@codecast/web/lib/railActivity';
 import { useDormantSplit } from '@/hooks/useDormantSplit';
 
@@ -401,9 +401,9 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   // `count` is the chokepoint's section count (flat cards plus members nested
   // under a same-bucket lead) — the header number web, the tally and the CLI
   // agree on; items.length is only the flat cards.
-  const renderSection = useCallback((label: string, items: InboxSession[], color?: string, collapseKey?: string, count?: number): InboxListItem[] => {
+  const renderSection = useCallback((label: string, items: InboxSession[], color?: string, collapseKey?: string, count?: number, lead?: InboxListItem[]): InboxListItem[] => {
     const key = collapseKey ?? label;
-    return sectionItems(label, items, { key, collapsed: !!collapsedSections?.[key], color, count });
+    return sectionItems(label, items, { key, collapsed: !!collapsedSections?.[key], color, count, lead });
   }, [collapsedSections]);
 
   // One heading for every lens: sentence case in the interface face, muted
@@ -553,7 +553,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     sections.push(renderSection('New', statusNew, Theme.blue, "New", countOf(statusNew, newSessions, sectionCounts.newSessions)));
     // Top-down "who acts next": you (Needs You, Done to review), the agent
     // (Working), a machine (Sleeping) — same order as the web panel.
-    sections.push(renderSection('Needs You', statusNeedsInput, Theme.accent, "Needs You", countOf(statusNeedsInput, needsInput, sectionCounts.needsInput)));
+    sections.push(withSharedBlockers(statusNeedsInput, countOf(statusNeedsInput, needsInput, sectionCounts.needsInput), (g) => <SharedBlockerCard group={g} onOpen={openSession} />, (rows, n, lead) => renderSection('Needs You', rows, Theme.accent, "Needs You", n, lead)));
     sections.push(renderSection("Done", statusDone, Theme.cyan, undefined, countOf(statusDone, done, sectionCounts.done)));
     // A card moved out of Dormant takes its nested rows' count along, as web's rail does.
     const keep = showSubagents ? subagentKeepOf(subagentFilter, coarseNow, currentSessionId) : null;
@@ -565,7 +565,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     sections.push(renderSection('Sleeping', statusSleeping, Theme.blue, "Dormant", plus(dormantCount, -moved([...filteredDormantWorking, ...filteredShipping]))));
     return sections.flat();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sessionsSig gates the sessions map; manualOrderKey gates the getState() manual-order read
-  }, [activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusNeedsInput, statusDone, statusSleeping, statusShipping, filteredWorking, filteredDormant, filteredDormantWorking, filteredShipping, filteredNew, statusNew, renderSection, viewMode, sortedAll, subsByParent, showSubagents, subagentFilter, oldestFirst, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, sectionCounts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
+  }, [activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusNeedsInput, statusDone, statusSleeping, statusShipping, filteredWorking, filteredDormant, filteredDormantWorking, filteredShipping, filteredNew, statusNew, renderSection, openSession, viewMode, sortedAll, subsByParent, showSubagents, subagentFilter, oldestFirst, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, sectionCounts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
 
   // Stashed (agent alive, kill-all) and Closed buckets — the web panel's two
   // hidden sections, collapsed by default behind count toggles.
