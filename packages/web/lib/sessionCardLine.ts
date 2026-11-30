@@ -6,6 +6,7 @@
 // the one that says the most and leaves the rest to the line's tooltip.
 
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
+import { ordinal } from "@codecast/shared/contracts";
 import { NOTICE_ROW_WORD } from "./hostedNotice";
 import { sessionStartupState } from "./sessionLifecycle";
 import { statusFailure, type SessionStatus, type StatusLive, type StatusRow } from "./sessionStatus";
@@ -43,6 +44,8 @@ export type CardLineInput = {
   stashHidden?: boolean;
   /** The hidden stash is a Close a machine woke (isClosedHidden): what brings it back. */
   closedBack?: string;
+  /** Its place in the work queue (1 = next) while it waits for a machine with room (workQueuePlaces). */
+  queuedPlace?: number | null;
 };
 
 export type CardLine = {
@@ -56,6 +59,8 @@ export type CardLine = {
   prompt: boolean;
   /** Everything the line left out, for its tooltip. */
   rest: string[];
+  /** The reason is its place in the work queue: the card draws the moon and links the reason to the queue. */
+  queuedPlace: number | null;
 };
 
 const MERGE_WORDS: Record<string, string> = {
@@ -72,7 +77,9 @@ export function snoozeUntilWords(until: number): string {
   return new Date(until).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-function reasonOf(input: CardLineInput): { reason: string | null; reasonTitle?: string } {
+type Reason = { reason: string | null; reasonTitle?: string; queuedPlace?: number };
+
+function reasonOf(input: CardLineInput): Reason {
   const { row, status, now } = input;
   const live = input.live ?? {};
   // The person's own move in flight outranks whatever the row last said: the
@@ -81,6 +88,7 @@ function reasonOf(input: CardLineInput): { reason: string | null; reasonTitle?: 
     if (live.restarting) return { reason: "Restarting", reasonTitle: "Kill and restart in flight" };
     if (live.pendingSend && !input.hosted) return { reason: "Sending", reasonTitle: "Sent; waiting for the agent to confirm delivery" };
     if (row.subagent_slot === "queued") return { reason: "Queued", reasonTitle: "Waiting for a subagent slot" };
+    if (input.queuedPlace) return { reason: `Queued · ${ordinal(input.queuedPlace)}`, reasonTitle: "Waiting for a machine with room. Open the queue on Resources.", queuedPlace: input.queuedPlace };
   }
   switch (status) {
     case "error": {
@@ -126,7 +134,7 @@ function reasonOf(input: CardLineInput): { reason: string | null; reasonTitle?: 
 
 /** The card's second line. */
 export function sessionCardLine(input: CardLineInput): CardLine {
-  const { reason, reasonTitle } = reasonOf(input);
+  const { reason, reasonTitle, queuedPlace } = reasonOf(input);
   const prompt = input.prompt?.trim() || "";
   const draft = input.row._hasDraft ? (input.draft?.trim() || "") : "";
   // A session handing its plan to an implementation session says so with a
@@ -136,5 +144,5 @@ export function sessionCardLine(input: CardLineInput): CardLine {
   const rest: string[] = [];
   if (input.stateLine && input.summary && text !== input.summary) rest.push(input.summary.trim());
   if (prompt && text !== prompt) rest.push(`> ${prompt}`);
-  return { reason, reasonTitle, text, prompt: !draft && !about && !!prompt, rest };
+  return { reason, reasonTitle, text, prompt: !draft && !about && !!prompt, rest, queuedPlace: queuedPlace ?? null };
 }

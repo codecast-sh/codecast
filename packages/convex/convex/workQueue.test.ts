@@ -285,6 +285,17 @@ describe("move and Start now", () => {
     expect((await w.row(id)).start_queue_key).toBeUndefined();
     await expect(w.asUser.mutation(api.workQueue.startNow, { id })).rejects.toThrow("not waiting");
   });
+
+  test("the web's drag and Start now reach the queue through dispatch", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const [a, b, c] = [await w.conv("a"), await w.conv("b"), await w.conv("c")];
+    for (const id of [a, b, c]) await w.start(id);
+    await w.asUser.mutation(api.dispatch.dispatch, { action: "moveQueuedStart", args: [c, a] });
+    expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [c]: 1, [a]: 2, [b]: 3 });
+    expect(await w.asUser.mutation(api.dispatch.dispatch, { action: "startQueuedNow", args: [a] })).toEqual({ device: "mac" });
+    expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [c]: 1, [b]: 2 });
+    expect(await w.starts()).toEqual([{ conversation: a, device: "mac" }]);
+  });
 });
 
 describe("cast spawn", () => {
