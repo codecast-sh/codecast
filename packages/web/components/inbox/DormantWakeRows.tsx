@@ -23,7 +23,7 @@ export function WakeWhen({ when }: { when: DormantWakeLabel["when"] }) {
 // the claim and marks it unverified, so the card explains why it still asks.
 // A park the server saw and the classifier dropped (a wait or run quiet past
 // its trust, a run while its session's daemon is not reporting) is named even when the
-// pin itself is too old to show (its stamp outlives the pin's 48h), and a pin
+// thread has run past the pin itself (threadStateView hides it), and a pin
 // older than the session's last turn says so: that, not the wake, is why it
 // asks.
 export function DormantClaimRow({ session, isActive, hasOtherRows, onOpen }: {
@@ -36,8 +36,9 @@ export function DormantClaimRow({ session, isActive, hasOtherRows, onOpen }: {
   const watchRows = useLiveWatchRows(session, now).length;
   if (hasOtherRows || watchRows > 0) return null;
   // Only a pin that still DECLARES dormant earns the row; any other declared
-  // status means no wake was claimed. A stale pin (threadStateView returns
-  // null) earns it only through a server park it still names.
+  // status means no wake was claimed. A pin the thread ran past
+  // (threadStateView returns null) earns it only through a server park it
+  // still names; an old pin in a quiet thread still makes the claim.
   if (session.thread_state_status !== "dormant") return null;
   const ts = threadStateView(session, session.message_count ?? 0, now);
   const park = serverParkOf(session, now);
