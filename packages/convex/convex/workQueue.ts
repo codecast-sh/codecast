@@ -24,13 +24,14 @@ import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { listResourceSnapshots } from "./machineResources";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
-import { activeGroup, positionsOf } from "./lib/priorityGroup";
+import { startRank } from "./lib/startQueueRank";
 import {
   deviceDisplayName,
   isClosedSession,
   movedKey,
   placeStart,
   queueKey,
+  respacedKeys,
   roomOf,
   startNowDevice,
   type QueueDevice,
@@ -72,20 +73,6 @@ async function machinesOf(ctx: Ctx, userId: Id<"users">, now: number): Promise<M
   }));
 }
 
-/**
- * A session's rank: its priority's position among its owner's active
- * priorities in its workspace. A worker with no priority of its own takes its
- * parent's. Null when it has none (or the priority is not active).
- */
-export async function startRank(ctx: Ctx, conv: Doc<"conversations">): Promise<number | null> {
-  let priorityId = conv.priority_id;
-  if (!priorityId && conv.parent_conversation_id) priorityId = (await ctx.db.get(conv.parent_conversation_id))?.priority_id;
-  if (!priorityId) return null;
-  const p: Doc<"priorities"> | null = await ctx.db.get(priorityId);
-  if (!p || p.status !== "active") return null;
-  return positionsOf(await activeGroup(ctx, p.user_id, p.workspace)).get(String(p._id)) ?? null;
-}
-
 function queueStartOf(conv: Doc<"conversations">): QueueStart {
   const start = conv.start_queue?.start ?? {};
   const paths = [start.gitRoot ?? conv.git_root, start.projectPath ?? conv.project_path].filter((p): p is string => !!p);
@@ -113,6 +100,9 @@ export async function leaveStartQueue(ctx: Ctx, conv: { _id: Id<"conversations">
 async function startQueued(ctx: Ctx, conv: Doc<"conversations">, device: string | null, machines: Machine[], now: number): Promise<Id<"daemon_commands"> | null> {
   const start = conv.start_queue!.start as StartOpts;
   await leaveStartQueue(ctx, conv);
+  // A fleet worker's start window begins now, not when it took its slot and
+  // queued here (subagentFleet atRest).
+  if (conv.subagent_slot === "running") await ctx.db.patch(conv._id, { subagent_slot_at: now });
   let commandId: Id<"daemon_commands"> | null = null;
   try {
     commandId = await enqueueStartSession(ctx, conv.user_id, {
@@ -120,6 +110,7 @@ async function startQueued(ctx: Ctx, conv: Doc<"conversations">, device: string 
       conversationId: conv._id,
       createdAt: now,
       targetDeviceId: device ?? start.targetDeviceId ?? null,
+      fromStartQueue: true,
     });
   } catch (err) {
     await ctx.db.patch(conv._id, { session_error: err instanceof Error ? err.message : String(err), updated_at: now });
@@ -163,15 +154,31 @@ export async function drainStartQueue(ctx: Ctx, userId: Id<"users">, now = Date.
 export async function joinStartQueue(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations">, opts: StartOpts): Promise<Id<"daemon_commands"> | null> {
   const now = Date.now();
   const rank = await startRank(ctx, conv);
-  const { queueable: _q, createdAt: _c, conversationId: _id, ...rest } = opts;
-  // Stored as plain data: undefined fields dropped, ids as strings.
-  const start = JSON.parse(JSON.stringify(rest));
+  const start = storedStart(opts);
   await ctx.db.patch(conv._id, {
     start_queue_key: queueKey(rank, now),
     start_queue: { at: now, rank, device: opts.targetDeviceId ?? null, start },
   });
   const started = await drainStartQueue(ctx, userId, now);
   return started.get(String(conv._id)) ?? null;
+}
+
+/** A start's opts as the queue stores them: plain data, undefined fields dropped, ids as strings. */
+function storedStart(opts: StartOpts): Record<string, any> {
+  const { queueable: _q, createdAt: _c, conversationId: _id, fromStartQueue: _f, ...rest } = opts;
+  return JSON.parse(JSON.stringify(rest));
+}
+
+/**
+ * A start asked for a row still waiting in the queue (a model, effort or
+ * folder change through reconfigureSession, a project switch): the row keeps
+ * its place and the drain starts it with these opts laid over the stored
+ * ones. Starting it here would run it past the queue without its prompt.
+ */
+export async function updateQueuedStart(ctx: Ctx, conv: Doc<"conversations">, opts: StartOpts): Promise<null> {
+  const start = { ...conv.start_queue!.start, ...storedStart(opts) };
+  await ctx.db.patch(conv._id, { start_queue: { ...conv.start_queue!, start, device: start.targetDeviceId ?? null } });
+  return null;
 }
 
 /** Each queued row's place (1 = next), by conversation id. */
@@ -205,8 +212,20 @@ export const move = mutation({
     const others = (await queuedRows(ctx, userId)).filter((r) => r._id !== args.id);
     const at = args.before_id === null ? others.length : others.findIndex((r) => r._id === args.before_id);
     if (at < 0) throw new Error("That row is no longer waiting");
-    const key = movedKey(others[at - 1]?.start_queue_key ?? null, others[at]?.start_queue_key ?? null);
-    await ctx.db.patch(args.id, { start_queue_key: key });
+    let keys = others.map((r) => r.start_queue_key!);
+    const before = keys[at - 1] ?? null;
+    const after = keys[at] ?? null;
+    let key = movedKey(before, after);
+    // Halving one gap again and again runs out of distinct keys: spread the
+    // queue apart, in order, before placing the row.
+    if (before !== null && after !== null && (after - before < 1 || key === before || key === after)) {
+      const spread = respacedKeys(keys);
+      for (const [i, r] of others.entries()) if (spread[i] !== keys[i]) await ctx.db.patch(r._id, { start_queue_key: spread[i] });
+      keys = spread;
+      key = movedKey(keys[at - 1], keys[at]);
+    }
+    const conv = await ctx.db.get(args.id);
+    await ctx.db.patch(args.id, { start_queue_key: key, start_queue: { ...conv!.start_queue!, moved: true } });
     return null;
   },
 });
@@ -218,6 +237,10 @@ export const startNow = mutation({
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication required");
     const conv = await ownQueuedRow(ctx, userId, args.id);
+    if (leftForGood(conv)) {
+      await leaveStartQueue(ctx, conv);
+      return { device: null, error: "This session was killed or closed, so it will not start" };
+    }
     const now = Date.now();
     const machines = await machinesOf(ctx, userId, now);
     const device = startNowDevice(queueStartOf(conv), machines);

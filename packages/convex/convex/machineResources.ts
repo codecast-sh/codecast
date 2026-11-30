@@ -235,7 +235,14 @@ export const report = mutation({
     if (token?.device_id && token.device_id !== args.snapshot.deviceId) throw new Error("The reporting token belongs to another machine");
     const stored = await storeResourceSnapshot(ctx, auth.userId, args.snapshot);
     // A fresh reading may give a machine room: start what the work queue now admits.
-    if (stored.accepted) await drainStartQueue(ctx, auth.userId);
+    if (stored.accepted) {
+      // A work queue bug must never cost a machine its report.
+      try {
+        await drainStartQueue(ctx, auth.userId);
+      } catch (err) {
+        console.error("work queue drain failed after a resource report", err);
+      }
+    }
     return stored;
   },
 });

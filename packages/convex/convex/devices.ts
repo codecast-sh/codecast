@@ -43,7 +43,7 @@ import { deviceManagementFor } from "./lib/teamPolicyGuard";
 import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
 import { sanitizeSshHost } from "./sshHost";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
-import { joinStartQueue } from "./workQueue";
+import { joinStartQueue, updateQueuedStart } from "./workQueue";
 
 export { sanitizeSshHost };
 
@@ -226,6 +226,10 @@ export async function enqueueStartSession(
     // room (workQueue.ts). Restarts, moves, handoffs and the queue's own
     // starts never pass it.
     queueable?: boolean;
+    // The work queue's own start of a queued row (its drain, Start now).
+    // Every other start for a row still in the queue updates what it will
+    // start with instead (workQueue.updateQueuedStart).
+    fromStartQueue?: boolean;
   },
 ): Promise<Id<"daemon_commands"> | null> {
   const conv = await ctx.db.get(opts.conversationId);
@@ -243,6 +247,7 @@ export async function enqueueStartSession(
   // A hosted conversation runs in this backend; no machine starts it.
   localAgentTypeOf(conv?.agent_type);
   localAgentTypeOf(opts.agentType);
+  if (conv?.start_queue_key !== undefined && !opts.fromStartQueue) return await updateQueuedStart(ctx, conv, opts);
   const projectPath = opts.projectPath ?? conv?.project_path ?? null;
   const gitRoot = opts.gitRoot ?? conv?.git_root ?? null;
 

@@ -46,6 +46,7 @@ import { moveSessionCount } from "./prioritySessionCount";
 import { isWorker, passActivity, passOn, pinsAskForPass, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
 import { classifierReads } from "./priorityClassifierHook";
 import { readerFor } from "./priorityAccess";
+import { rerankQueued } from "./startQueueRank";
 
 type Ctx = { db: any };
 type Priority = Doc<"priorities">;
@@ -421,6 +422,8 @@ export async function linkSession(ctx: Ctx, conv: Conv, priorityId: Id<"prioriti
   const across = (await sessionVisibility(ctx).workspaceOf(conv)) !== priority.workspace;
   if (across && ((by !== "classifier" && !(by === "link" && follows)) || String(priority.user_id) !== String(conv.user_id) || !(await passOn(ctx, conv.user_id, priority.workspace)))) return false;
   await ctx.db.patch(conv._id, { priority_id: priority._id, priority_step_key: stepKey, priority_set_by: set_by, priority_across: across || undefined });
+  // A session still waiting to start takes its new priority's rank in the work queue.
+  if (conv.start_queue_key !== undefined) await rerankQueued(ctx, conv._id);
   await moveSessionCount(ctx, conv.priority_id, priority._id);
   await replayDonePin(ctx, conv, priority._id, stepKey);
   return true;

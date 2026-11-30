@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   NO_PRIORITY_RANK, QUEUE_MIN_FREE_BYTES, QUEUE_MIN_TOTAL_BYTES, QUEUE_START_SPACING_MS,
-  canRun, movedKey, ordinal, placeStart, queueKey, roomOf, startNowDevice,
+  QUEUE_KEY_GAP, canRun, movedKey, ordinal, placeStart, queueKey, respacedKeys, roomOf, startNowDevice,
   type QueueDevice, type QueueSample,
 } from "./workQueue";
 import { RESOURCE_STALE_MS } from "./systemResources";
@@ -55,6 +55,10 @@ describe("queueKey", () => {
     expect(Number.isSafeInteger(queueKey(null, NOW))).toBe(true);
     expect(queueKey(5000, NOW)).toBe(queueKey(NO_PRIORITY_RANK, NOW));
   });
+  test("respacing keeps the order, opens every gap to a second, and leaves wide gaps alone", () => {
+    expect(respacedKeys([10, 10.5, 10.75, 5000, 5000])).toEqual([10, 10 + QUEUE_KEY_GAP, 10 + 2 * QUEUE_KEY_GAP, 5000, 5000 + QUEUE_KEY_GAP]);
+    expect(respacedKeys([])).toEqual([]);
+  });
   test("a drag lands between its neighbours, or past an end", () => {
     expect(movedKey(10, 20)).toBe(15);
     expect(movedKey(10, null)).toBeGreaterThan(10);
@@ -105,6 +109,8 @@ describe("placeStart", () => {
     // An offline or unreporting machine does not hold it back either.
     expect(placeStart(path, [{ device: dev("a", { online: false }), sample: sample({ memoryAvailable: GB }) }], NOW)).toEqual({ start: true, device: null });
     expect(placeStart(path, [{ device: dev("a"), sample: null }], NOW)).toEqual({ start: true, device: null });
+    // Nor does one whose reports stopped: a stale sample counts like none.
+    expect(placeStart(path, [{ device: dev("a"), sample: sample({ at: NOW - RESOURCE_STALE_MS - 1, memoryAvailable: GB }) }], NOW)).toEqual({ start: true, device: null });
     expect(placeStart(path, [], NOW)).toEqual({ start: true, device: null });
   });
   test("the two-minute spacing holds a second start back", () => {
