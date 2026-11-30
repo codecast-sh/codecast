@@ -84,27 +84,46 @@ export async function storeResourceSnapshot(ctx: MutationCtx, userId: Id<"users"
   const incident = device.is_remote ? null : sustainedResourcePressure(history, now);
   const alert = overloadAlertDue(incident, existing?.overload_alert, now);
   const stamp = alert ? { overload_alert: { since: alert.since, level: alert.level, at: now } } : {};
-  const session_attendance = await sessionAttendance(ctx, userId, snapshot, existing?.session_attendance ?? [], now);
+  const ranked = await workQueueOn(ctx, userId);
+  const session_attendance = await sessionAttendance(ctx, userId, snapshot, existing?.session_attendance ?? [], now, ranked);
   if (existing) await ctx.db.patch(existing._id, { ...data, ...stamp, session_attendance });
   else await ctx.db.insert("machine_resources", { ...data, ...stamp, session_attendance });
   if (alert) await notifyOverload(ctx, userId, device, snapshot, alert, now);
-  return { accepted: true, background_sessions, unattended_sessions: await unattendedSessions(ctx, session_attendance, now), ...(await sessionRanks(ctx, userId, session_attendance)) };
+  return { accepted: true, background_sessions, unattended_sessions: await unattendedSessions(ctx, session_attendance, now), ...(ranked ? await sessionRanks(ctx, data.snapshot, [...session_attendance, ...(existing?.session_attendance ?? [])]) : {}) };
+}
+
+/** Whether the work_queue feature is on for the machine's owner; a failed read is off, so a work queue bug never costs a report. */
+async function workQueueOn(ctx: MutationCtx, userId: Id<"users">): Promise<boolean> {
+  try {
+    return await workspaceHasFeature(ctx, { user_id: userId }, "work_queue");
+  } catch (err) {
+    console.error("work queue flag read failed in a resource report", err);
+    return false;
+  }
 }
 
 /**
- * With the work_queue feature on, `ranks`: each of the owner's sessions live
- * on this machine with a rank (its priority's position, lib/startQueueRank),
- * by conversation id. The daemon serves its typecheck asks in that order (cli
- * checkCapacity ranks.json). Feature off, nothing, and the daemon goes back to
- * oldest first. A work queue bug must never cost a machine its report.
+ * With the work_queue feature on (the caller's check), `ranks`: each of the
+ * owner's sessions live on this machine with a rank (its priority's position,
+ * lib/startQueueRank), by conversation id. The daemon serves its typecheck
+ * asks in that order (cli checkCapacity ranks.json); with no `ranks` it goes
+ * back to oldest first. Live means in the stored snapshot, whose process list
+ * a timed-out capture carries over (withCarriedProcesses): that capture sends
+ * none, and ranks read from it would come back empty on a loaded machine,
+ * exactly when asks queue. Each session's priority comes from this report's
+ * attendance, else the last one's. A work queue bug must never cost a machine
+ * its report.
  */
-async function sessionRanks(ctx: MutationCtx, userId: Id<"users">, attendance: SessionAttendance[]): Promise<{ ranks?: Record<string, number> }> {
+async function sessionRanks(ctx: MutationCtx, snapshot: MachineResourceSnapshot, attendance: SessionAttendance[]): Promise<{ ranks?: Record<string, number> }> {
   try {
-    if (!(await workspaceHasFeature(ctx, { user_id: userId }, "work_queue"))) return {};
+    const known = new Map<string, SessionAttendance>();
+    for (const a of attendance) if (!known.has(a.session_id)) known.set(a.session_id, a);
+    const live = new Set(snapshot.processes.flatMap(p => (p.sessionId ? [p.sessionId] : [])));
     const readGroup = groupMemo();
     const ranks: Record<string, number> = {};
-    for (const a of attendance) {
-      if (!a.conversation_id || !a.priority_id) continue;
+    for (const id of live) {
+      const a = known.get(id);
+      if (!a?.conversation_id || !a.priority_id) continue;
       const rank = await priorityRank(ctx, a.priority_id, readGroup);
       if (rank !== null) ranks[String(a.conversation_id)] = rank;
     }
@@ -139,7 +158,7 @@ type SessionAttendance = NonNullable<Doc<"machine_resources">["session_attendanc
  * report's way: on a busy Mac the report lost every retry to addMessages and
  * the snapshot was dropped (~60 per 6h, 2026-11-23).
  */
-async function sessionAttendance(ctx: MutationCtx, userId: Id<"users">, snapshot: MachineResourceSnapshot, known: SessionAttendance[], now: number): Promise<SessionAttendance[]> {
+async function sessionAttendance(ctx: MutationCtx, userId: Id<"users">, snapshot: MachineResourceSnapshot, known: SessionAttendance[], now: number, ranked: boolean): Promise<SessionAttendance[]> {
   const cached = new Map(known.map(a => [a.session_id, a]));
   const ids = new Set<string>();
   for (const p of snapshot.processes) if (p.sessionId) ids.add(p.sessionId);
@@ -149,8 +168,8 @@ async function sessionAttendance(ctx: MutationCtx, userId: Id<"users">, snapshot
     if (hit && now - hit.at < ATTENDANCE_REREAD_MS) { out.push(hit); continue; }
     const managed = await ctx.db.query("managed_sessions").withIndex("by_session_id", q => q.eq("session_id", session_id)).first();
     const conv = managed?.conversation_id ? await ctx.db.get(managed.conversation_id) : null;
-    // Its rank's priority is read here too, on the same clock, and only for the owner's own sessions.
-    const priority_id = conv && conv.user_id === userId ? await rankPriorityId(ctx, conv) : undefined;
+    // With the work queue on, its rank's priority is read here too, on the same clock, and only for the owner's own sessions.
+    const priority_id = ranked && conv && conv.user_id === userId ? await rankPriorityId(ctx, conv) : undefined;
     out.push({ session_id, ...(conv ? { conversation_id: conv._id } : {}), ...(priority_id ? { priority_id } : {}), unattended: isUnattendedConversation(conv), at: now });
   }
   return out;

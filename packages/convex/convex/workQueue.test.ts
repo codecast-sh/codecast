@@ -245,11 +245,29 @@ describe("typecheck asks served by rank", () => {
     expect(other.ranks).toEqual({ [elsewhere]: 1 });
   });
 
+  test("a report whose process capture timed out still answers the ranks, from the process list it carries over", async () => {
+    const { w, a, b } = await seed(true);
+    await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: reportOf("mac", ["s-a", "s-b"]) as any });
+    // Past the once-a-minute throttle; the next capture misses its budget and sends no processes.
+    await w.t.run(async (ctx) => {
+      const r = await ctx.db.query("machine_resources").withIndex("by_user_device", (q) => q.eq("user_id", w.user).eq("device_id", "mac")).unique();
+      await ctx.db.patch(r!._id, { received_at: Date.now() - 120_000 });
+    });
+    const timedOut = { ...snapshot("mac", Date.now() + 1, { id: "mac" }), limitations: ["Process capture failed or timed out; process totals and session attribution are unavailable."] };
+    const reply: any = await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: timedOut as any });
+    expect(reply.accepted).toBe(true);
+    expect(reply.ranks).toEqual({ [b]: 1, [a]: 2 });
+  });
+
   test("with the feature off the answer carries no ranks", async () => {
     const { w } = await seed(false);
-    const reply: any = await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: reportOf("mac", ["s-a", "s-b"]) as any });
+    const reply: any = await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: reportOf("mac", ["s-a", "s-b", "s-worker"]) as any });
     expect(reply.accepted).toBe(true);
     expect("ranks" in reply).toBe(false);
+    // Nor is any rank's priority read or kept for later.
+    const stored = await w.t.run((ctx) => ctx.db.query("machine_resources").withIndex("by_user_device", (q) => q.eq("user_id", w.user).eq("device_id", "mac")).unique());
+    expect(stored!.session_attendance!.map((x) => x.session_id).sort()).toEqual(["s-a", "s-b", "s-worker"]);
+    expect(stored!.session_attendance!.every((x) => x.priority_id === undefined)).toBe(true);
   });
 
   test("/resources lists each machine's waiting asks in served order, naming only sessions the viewer may read", async () => {
