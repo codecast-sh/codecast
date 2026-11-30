@@ -322,6 +322,8 @@ export type QueueRow = {
   priority: { id: string; title: string | null } | null;
   project_path: string | null;
   author_user_id: string | null;
+  /** Who asked for it, when that is not the runner (null otherwise). */
+  author_name: string | null;
   pinned: { device_id: string; name: string } | null;
   queued_at: number;
 };
@@ -345,6 +347,7 @@ export const list = query({
     for (const [i, r] of rows.entries()) {
       const p: Doc<"priorities"> | null = r.priority_id ? await ctx.db.get(r.priority_id) : null;
       const pin = r.start_queue?.device ?? null;
+      const author: Doc<"users"> | null = r.author_user_id && r.author_user_id !== userId ? await ctx.db.get(r.author_user_id) : null;
       out.push({
         id: String(r._id),
         short_id: r.short_id ?? null,
@@ -354,6 +357,7 @@ export const list = query({
         priority: p ? { id: p.short_id, title: p.title ?? null } : null,
         project_path: r.project_path ?? r.git_root ?? null,
         author_user_id: r.author_user_id ? String(r.author_user_id) : null,
+        author_name: author ? author.name ?? author.email ?? null : null,
         pinned: pin ? { device_id: pin, name: names.get(pin) ?? pin } : null,
         queued_at: r.start_queue?.at ?? r._creationTime,
       });

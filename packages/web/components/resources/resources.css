@@ -45,6 +45,7 @@
 @container res-list (min-width: 640px) {
   .res-procs { grid-template-columns: 4rem minmax(0, 1fr) 5.5rem 4.5rem 5rem 5rem; }
   .res-machine { grid-template-columns: minmax(0, 14rem) 1fr 1fr auto; }
+  .res-machine.res-machine-q { grid-template-columns: minmax(0, 14rem) 1fr 1fr auto auto; }
   .res-sm { display: block; }
   .res-sm-flex { display: flex; }
   .res-filter { max-width: 16rem; }
