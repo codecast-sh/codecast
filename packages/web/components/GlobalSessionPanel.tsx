@@ -2811,10 +2811,12 @@ function SessionListPanelImpl({
     topLevel.sort((a, b) => Number(rowLive(b)) - Number(rowLive(a)));
     // Closed, the bucket still draws the open session's card (or the card
     // hosting it) under its head, as a collapsed section does (renderSection).
-    const peek = !expanded && activeSessionId
+    // As there, a bucket whose only card is the open one draws no peek.
+    const hostingActive = !expanded && activeSessionId
       ? topLevel.filter((sess) => sess._id === activeSessionId
         || [...(subMap.get(sess._id) ?? []), ...(globalSubByParent.get(sess._id) ?? [])].some((sub) => sub._id === activeSessionId))
       : [];
+    const peek = hostingActive.length < topLevel.length ? hostingActive : [];
     return (
       <div className={modern ? undefined : "border-t border-sol-border/30"}>
         <HiddenBucketHead modern={modern} label={label} count={showSubagents ? items.length : topLevel.length} variant={variant} expanded={expanded} onToggle={onToggle} liveCount={killLiveButton ? 0 : liveCount} action={killLiveButton ?? headerAction} />
@@ -2973,8 +2975,11 @@ function SessionListPanelImpl({
       || (globalSubByParent.get(i._id) || []).some((sub) => sub._id === activeSessionId);
     // A collapsed section still draws the open session's card (or the card
     // hosting it) under its header: a peek that locates the session without
-    // opening the section, gone as soon as another session opens.
-    const peek = collapsed && activeSessionId ? items.filter(hostsActive) : [];
+    // opening the section, gone as soon as another session opens. When that
+    // card is the section's only one, the header alone locates it, and a peek
+    // would leave collapsing looking like it did nothing (ct-103568).
+    const hostingActive = collapsed && activeSessionId ? items.filter(hostsActive) : [];
+    const peek = hostingActive.length < items.length ? hostingActive : [];
     const isDragOverSection = dragOverSectionKey === key;
     // The flat views draw a nested row under its card (underParent): it rides
     // that card's slot, and one its session owns adds to no count.
