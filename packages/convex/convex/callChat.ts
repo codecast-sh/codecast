@@ -24,7 +24,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { huddleChatLineHeader, isAskDelivery, isHuddlePass, isMeetRoomKey, isRecRoomKey, isRoomlessKey, isToolResultCarrier, reportedWorkIds } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, huddleChatLineHeader, isAskDelivery, isHuddlePass, isMeetRoomKey, isRecRoomKey, isRoomlessKey, isToolResultCarrier, reportedWorkIds } from "@codecast/shared/contracts";
 import { characterOf } from "@codecast/shared/contracts/sessionCharacter";
 import { authorizeRoom, canReadRoomlessCall } from "./callRooms";
 import { MAX_ATTACHMENTS } from "./chatText";
@@ -40,6 +40,7 @@ export const AGENT_LINE_MAX = 1800;
 // settles the status, so the mirror waits before reading the replies,
 // and looks once more if nothing new had landed yet.
 const MIRROR_DELAY_MS = 4_000;
+const SCRIBE_FOLD_DELAY_MS = 30_000;
 const MIRROR_RETRY_MS = 15_000;
 const MIRROR_ATTEMPTS = 2;
 // The most rows one mirror walks past the watermark: a few turns of tool calls.
@@ -508,28 +509,52 @@ export async function scheduleFedSessionSettle(ctx: any, conversationId: Id<"con
   return true;
 }
 
-/** Scribe works for the board, not the inbox. Once its call has ended, a turn
- *  that settles cleanly (no error, no prompt open, nothing still queued for
- *  it, so the final pass is in) stashes the session: out of the inbox, its
- *  history kept. A Scribe that stops or dies is left in the inbox, and one
- *  that stalls after the fold comes back by the stall rule (notifications.ts). */
-export async function foldFinishedScribe(ctx: any, conversationId: Id<"conversations">, status: string): Promise<boolean> {
-  if (status === "stopped" || status === "permission_blocked") return false;
-  const links = await ctx.db
+/** Scribe works for the board, not the inbox. Once it was told the call
+ *  ended (transcripts.markRouteSent stamps the link), the next settle
+ *  schedules one look, a beat later so a turn the end started and an API
+ *  error's sync both land first. A non-Scribe pays one indexed read. */
+export async function scheduleScribeFold(ctx: any, conversationId: Id<"conversations">): Promise<boolean> {
+  const owed = await ctx.db
     .query("call_session_links")
-    .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId))
-    .collect();
-  if (links.length === 0) return false;
-  const conv = await ctx.db.get(conversationId);
-  if (!conv || conv.session_error || conv.has_pending_messages) return false;
-  if (conv.inbox_stashed_at || conv.inbox_dismissed_at || conv.inbox_killed_at || conv.inbox_pinned_at) return false;
-  const refs = new Set([String(conv._id), conv.short_id, conv.session_id].filter(Boolean));
-  for (const link of links) {
-    const t = await ctx.db.get(link.transcript_id);
-    if (t?.status !== "ended") continue;
-    if (!t.routes.some((r: any) => r.kind === "session" && r.role === "scribe" && refs.has(r.target))) continue;
-    await ctx.db.patch(conv._id, { inbox_stashed_at: Date.now() });
-    return true;
-  }
-  return false;
+    .withIndex("by_conversation_scribe_end", (q: any) => q.eq("conversation_id", conversationId).gt("scribe_end_at", 0))
+    .first();
+  if (!owed) return false;
+  await ctx.scheduler.runAfter(SCRIBE_FOLD_DELAY_MS, internal.callChat.foldScribe, { conversation_id: conversationId });
+  return true;
 }
+
+/** The one fold a finished Scribe gets. While it is busy again (the final
+ *  pass, words queued for it) the debt waits for the next settle; otherwise
+ *  it is paid once, and the session is stashed only when that turn ended
+ *  clean and nobody pinned it. A later turn never folds it again, and a
+ *  Scribe that errored stays in the inbox. */
+export const foldScribe = internalMutation({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args) => {
+    const owed = await ctx.db
+      .query("call_session_links")
+      .withIndex("by_conversation_scribe_end", (q: any) => q.eq("conversation_id", args.conversation_id).gt("scribe_end_at", 0))
+      .collect();
+    if (owed.length === 0) return { folded: false, reason: "not_owed" };
+    const conv = await ctx.db.get(args.conversation_id);
+    const session = await ctx.db
+      .query("managed_sessions")
+      .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", args.conversation_id))
+      .first();
+    if (!conv || !session) return { folded: false, reason: "gone" };
+    const status = session.agent_status ?? "";
+    if (ACTIVE_AGENT_STATUSES.has(status) || conv.has_pending_messages) return { folded: false, reason: "busy" };
+    for (const link of owed) await ctx.db.patch(link._id, { scribe_end_at: undefined });
+    const errored = status === "stopped" || status === "permission_blocked" || !!conv.session_error || !!conv.pending_api_error;
+    if (errored) return { folded: false, reason: "errored" };
+    if (conv.inbox_stashed_at || conv.inbox_dismissed_at || conv.inbox_killed_at || conv.inbox_pinned_at) return { folded: false, reason: "person_triaged" };
+    const viewerPin = await ctx.db
+      .query("session_viewer_triage")
+      .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv._id))
+      .filter((q: any) => q.neq(q.field("inbox_pinned_at"), undefined))
+      .first();
+    if (viewerPin) return { folded: false, reason: "person_triaged" };
+    await ctx.db.patch(conv._id, { inbox_stashed_at: Date.now(), inbox_stash_hidden: undefined });
+    return { folded: true };
+  },
+});

@@ -357,7 +357,11 @@ export const callTables = {
       to_seq: v.number(),
       at: v.number(),
     }))),
+    // Scribe was told the call ended: one fold out of the inbox is owed once
+    // the turn answering it settles cleanly (callChat.foldScribe clears it).
+    scribe_end_at: v.optional(v.number()),
   })
     .index("by_transcript", ["transcript_id"])
-    .index("by_conversation", ["conversation_id"]),
+    .index("by_conversation", ["conversation_id"])
+    .index("by_conversation_scribe_end", ["conversation_id", "scribe_end_at"]),
 };
