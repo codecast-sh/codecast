@@ -335,13 +335,33 @@ function StateRows({ rows, onOpenDecision }: { rows: ThreadStateRow[]; onOpenDec
     <div className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1 text-[12.5px] leading-normal break-words">
       {rows.map((row, i) => {
         const ask = !!row.label && ASK_LABELS.has(row.label);
+        const label = (
+          <span className={`text-meta ${ask ? "pt-[5px] font-semibold text-sol-yellow" : "pt-px text-sol-text-dim"}`}>
+            {row.label}
+          </span>
+        );
+        if (ask && onOpenDecision) {
+          // With a decision open below, the whole ask row is the way to the
+          // card: its label, the box and the gap between them. The row spans
+          // both columns as a subgrid so the gap belongs to it, not the grid.
+          // Pills, buttons and the command keep their own clicks.
+          return (
+            <div
+              key={i}
+              onClick={(e) => { if (!(e.target as HTMLElement).closest("a, button, code")) onOpenDecision(); }}
+              title="Open the decision"
+              className="group/ask col-span-2 grid cursor-pointer grid-cols-subgrid"
+            >
+              {label}
+              <AskLine text={row.text} onOpenDecision={onOpenDecision} />
+            </div>
+          );
+        }
         return (
           <React.Fragment key={i}>
-            <span className={`text-meta ${ask ? "pt-[5px] font-semibold text-sol-yellow" : "pt-px text-sol-text-dim"}`}>
-              {row.label}
-            </span>
+            {label}
             {ask ? (
-              <AskLine text={row.text} onOpenDecision={onOpenDecision} />
+              <AskLine text={row.text} />
             ) : row.label === "Done" ? (
               <span className="min-w-0 text-sol-text-muted">
                 {items(row.text).map((item, j) => (
@@ -384,13 +404,9 @@ function AskLine({ text, onOpenDecision }: { text: string; onOpenDecision?: () =
     <div className="min-w-0 -ml-2 rounded-md border border-sol-yellow/20 bg-sol-yellow/[0.08] px-2 py-1 text-sol-text">
       {prose && (onOpenDecision ? (
         // The prose may hold live pills (links), which cannot sit inside a
-        // button: the row takes the click unless a pill inside took it, and
-        // Open is the real control for the keyboard.
-        <div
-          onClick={(e) => { if (!(e.target as HTMLElement).closest("a, button")) onOpenDecision(); }}
-          title="Open the decision"
-          className="group/ask flex min-w-0 cursor-pointer items-start gap-2"
-        >
+        // button: the row in StateRows takes the click unless a pill inside
+        // took it, and Open is the real control for the keyboard.
+        <div className="flex min-w-0 items-start gap-2">
           <span className="min-w-0 flex-1 group-hover/ask:underline"><RowText text={prose} /></span>
           <button
             type="button"
