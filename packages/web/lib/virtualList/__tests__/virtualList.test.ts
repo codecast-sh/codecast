@@ -343,6 +343,69 @@ describe("scroll seek", () => {
   });
 });
 
+import { watchGutterPress } from "../scrollSeek";
+
+// ct-103980: the gutter check reads no layout while the press is dispatched.
+describe("watchGutterPress", () => {
+  const g = globalThis as any;
+  const setup = () => {
+    const frames: Array<() => void> = [];
+    const win = new EventTarget();
+    const prev = { window: g.window, raf: g.requestAnimationFrame };
+    g.window = win;
+    g.requestAnimationFrame = (fn: () => void) => frames.push(fn);
+    let reads = 0;
+    const sc = Object.defineProperties(new EventTarget(), {
+      clientWidth: { get() { reads++; return 500; } },
+      clientLeft: { get() { reads++; return 0; } },
+      getBoundingClientRect: { value() { reads++; return { left: 100 }; } },
+    }) as unknown as HTMLElement;
+    const log: string[] = [];
+    const detach = watchGutterPress(sc, () => { log.push("held"); return () => log.push("released"); });
+    const press = (clientX: number) => {
+      const e = new Event("pointerdown") as any;
+      e.clientX = clientX;
+      sc.dispatchEvent(e);
+    };
+    const up = () => win.dispatchEvent(new Event("pointerup"));
+    const afterFrame = async () => { frames.splice(0).forEach((f) => f()); await new Promise((r) => setTimeout(r, 0)); };
+    const restore = () => { detach(); g.window = prev.window; g.requestAnimationFrame = prev.raf; };
+    return { press, up, afterFrame, log, reads: () => reads, restore };
+  };
+
+  test("a gutter press is held after the frame and released on pointerup, with no read inside the press", async () => {
+    const t = setup();
+    try {
+      t.press(650);
+      expect(t.reads()).toBe(0);
+      await t.afterFrame();
+      expect(t.log).toEqual(["held"]);
+      t.up();
+      expect(t.log).toEqual(["held", "released"]);
+    } finally { t.restore(); }
+  });
+
+  test("a press on the content is never held", async () => {
+    const t = setup();
+    try {
+      t.press(300);
+      await t.afterFrame();
+      t.up();
+      expect(t.log).toEqual([]);
+    } finally { t.restore(); }
+  });
+
+  test("a gutter press that ends before the frame is held and released at once", async () => {
+    const t = setup();
+    try {
+      t.press(650);
+      t.up();
+      await t.afterFrame();
+      expect(t.log).toEqual(["held", "released"]);
+    } finally { t.restore(); }
+  });
+});
+
 import { scrollOutranRows } from "../coverage";
 
 describe("scrollOutranRows", () => {

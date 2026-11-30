@@ -232,6 +232,7 @@ import { useScrollSeek } from "../hooks/useScrollSeek";
 import { adjustScrollForResizeRule } from "../lib/virtualList/resizeAdjust";
 import type { MountedRows } from "../lib/virtualList/coverage";
 import { createScrollSync, type ScrollSync } from "../lib/virtualList/scrollSync";
+import { watchGutterPress } from "../lib/virtualList/scrollSeek";
 import { lazyNamed } from "../lib/lazyNamed";
 import { rememberReadingSpot, readingSpotForOpen } from "../lib/transcriptReadingSpot";
 
@@ -3157,22 +3158,13 @@ const ConversationViewInner = (
     };
     // A press in the scrollbar gutter (outside the client box) is a drag or a
     // track click; either may end at the bottom.
-    const onPointerDown = (e: PointerEvent) => {
-      if (e.target !== sc || e.offsetX <= sc.clientWidth) return;
+    const detachGutter = watchGutterPress(sc, () => {
       scrollbarHeldRef.current = true;
-      const up = () => {
-        scrollbarHeldRef.current = false;
-        movingDown();
-        window.removeEventListener("pointerup", up, true);
-        window.removeEventListener("pointercancel", up, true);
-      };
-      window.addEventListener("pointerup", up, true);
-      window.addEventListener("pointercancel", up, true);
-    };
+      return () => { scrollbarHeldRef.current = false; movingDown(); };
+    });
     sc.addEventListener("touchstart", onTouchStart, { passive: true });
     sc.addEventListener("touchmove", onTouchMove, { passive: true });
     window.addEventListener("keydown", onKeyDown, true);
-    sc.addEventListener("pointerdown", onPointerDown);
     const onWheel = (e: WheelEvent) => {
       release();
       if (e.deltaY > 0) movingDown();
@@ -3191,7 +3183,7 @@ const ConversationViewInner = (
       sc.removeEventListener("touchstart", onTouchStart);
       sc.removeEventListener("touchmove", onTouchMove);
       window.removeEventListener("keydown", onKeyDown, true);
-      sc.removeEventListener("pointerdown", onPointerDown);
+      detachGutter();
       for (const ev of readerEvents) sc.removeEventListener(ev, release);
     };
   }, [setUserScrolled, virtualizer]);

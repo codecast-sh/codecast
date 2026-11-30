@@ -120,6 +120,51 @@ export function createScrollSeekTracker(onChange: (seeking: boolean) => void, o:
 }
 
 /**
+ * Watch for presses in `sc`'s scrollbar gutter (outside its client box): a
+ * thumb drag or a track click. `held` runs with the press's time once the
+ * press is known to be in the gutter, and the function it returns runs with
+ * the time the press ends. Returns the detach.
+ *
+ * Where the press landed is read after the frame it starts has laid out, never
+ * inside the pointerdown (ct-103980). offsetX and clientWidth lay out the page
+ * when it is dirty, and on a long transcript that layout took up to 1.2 s
+ * before the press was answered, for a check almost every press fails (the
+ * press is on the transcript, not its scrollbar). After the frame's own
+ * layout the same reads are free. A press that ends first is still reported,
+ * held and released at once.
+ */
+export function watchGutterPress(sc: HTMLElement, held: (at: number) => (at: number) => void): () => void {
+  let live = true;
+  const onDown = (e: PointerEvent) => {
+    if (e.target !== sc) return;
+    const x = e.clientX;
+    const at = performance.now();
+    let endedAt: number | null = null;
+    let release: ((at: number) => void) | null = null;
+    const stop = () => {
+      window.removeEventListener("pointerup", end, true);
+      window.removeEventListener("pointercancel", end, true);
+    };
+    const end = () => {
+      stop();
+      endedAt = performance.now();
+      release?.(endedAt);
+    };
+    window.addEventListener("pointerup", end, true);
+    window.addEventListener("pointercancel", end, true);
+    requestAnimationFrame(() => setTimeout(() => {
+      if (!live) return stop();
+      const inGutter = x > sc.getBoundingClientRect().left + sc.clientLeft + sc.clientWidth;
+      if (!inGutter) return stop();
+      release = held(at);
+      if (endedAt != null) release(endedAt);
+    }, 0));
+  };
+  sc.addEventListener("pointerdown", onDown);
+  return () => { live = false; sc.removeEventListener("pointerdown", onDown); };
+}
+
+/**
  * Wire the tracker to a scroller's own events. `wrote` takes the list's own
  * scroll writes; `reader` says whether the reader is scrolling right now.
  */
@@ -130,17 +175,10 @@ export function attachScrollSeek(sc: HTMLElement, onChange: (seeking: boolean) =
   const onKey = (e: KeyboardEvent) => {
     if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) t.input(now());
   };
-  const onDown = (e: PointerEvent) => {
-    if (e.target !== sc || e.offsetX <= sc.clientWidth) return;
-    t.drag(true, now());
-    const up = () => {
-      t.drag(false, now());
-      window.removeEventListener("pointerup", up, true);
-      window.removeEventListener("pointercancel", up, true);
-    };
-    window.addEventListener("pointerup", up, true);
-    window.addEventListener("pointercancel", up, true);
-  };
+  const gutter = watchGutterPress(sc, (at) => {
+    t.drag(true, at);
+    return (end) => t.drag(false, end);
+  });
   // scrollTop is read only for scrolls that can change the answer: a read
   // during the list's own re-anchoring forces a layout of a changed page.
   const onScroll = () => {
@@ -151,7 +189,6 @@ export function attachScrollSeek(sc: HTMLElement, onChange: (seeking: boolean) =
   sc.addEventListener("wheel", onInput, { passive: true });
   sc.addEventListener("touchmove", onInput, { passive: true });
   sc.addEventListener("keydown", onKey);
-  sc.addEventListener("pointerdown", onDown);
   sc.addEventListener("scroll", onScroll, { passive: true });
   return {
     wrote: (top: number) => t.wrote(top),
@@ -161,7 +198,7 @@ export function attachScrollSeek(sc: HTMLElement, onChange: (seeking: boolean) =
       sc.removeEventListener("wheel", onInput);
       sc.removeEventListener("touchmove", onInput);
       sc.removeEventListener("keydown", onKey);
-      sc.removeEventListener("pointerdown", onDown);
+      gutter();
       sc.removeEventListener("scroll", onScroll);
     },
   };

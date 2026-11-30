@@ -52,6 +52,12 @@ export function ShortcutTooltip({ label, action, accel, hint, side = "bottom", a
   const hoverOff = useContext(HoverCardsOff);
   const [armed, setArmed] = useState(eager);
   const [open, setOpen] = useState(false);
+  // A press on the trigger drops the label at once instead of fading it out
+  // (ct-103980). Radix closes a tooltip on pointerdown, and its fade-out reads
+  // the content's computed style inside that pointerdown to find the exit
+  // animation: on a long transcript that style read held the press for about
+  // a second. Unmounting the content skips the read. The next show restores it.
+  const [pressed, setPressed] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
 
@@ -112,12 +118,12 @@ export function ShortcutTooltip({ label, action, accel, hint, side = "bottom", a
   const parts = defs.length > 0 ? formatShortcutParts(defs[0]) : accel ? formatAcceleratorParts(accel) : null;
   return (
     <TooltipProvider delayDuration={300}>
-      <Tooltip open={open && !held} onOpenChange={(v) => { cancelFirstShow(); setOpen(v); }}>
-        <TooltipTrigger asChild ref={(node) => { triggerRef.current = node; }} onPointerLeave={cancelFirstShow} onBlur={cancelFirstShow}>{children}</TooltipTrigger>
+      <Tooltip open={open && !held} onOpenChange={(v) => { cancelFirstShow(); if (v) setPressed(false); setOpen(v); }}>
+        <TooltipTrigger asChild ref={(node) => { triggerRef.current = node; }} onPointerDown={() => setPressed(true)} onPointerLeave={cancelFirstShow} onBlur={cancelFirstShow}>{children}</TooltipTrigger>
         {/* Bounded width + wrap: a label that carries a sentence (a trigger's
             standing prompt, a long path) folds into lines instead of running
             one unbroken row across the viewport and clipping. */}
-        <TooltipContent
+        {!pressed && <TooltipContent
           side={side}
           align={align}
           collisionPadding={8}
@@ -132,7 +138,7 @@ export function ShortcutTooltip({ label, action, accel, hint, side = "bottom", a
             </span>
           )}
           {hint && <span className="text-sol-text-dim">{hint}</span>}
-        </TooltipContent>
+        </TooltipContent>}
       </Tooltip>
     </TooltipProvider>
   );
