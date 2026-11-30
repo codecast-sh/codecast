@@ -202,8 +202,11 @@ function matchMapSlots(drawn: readonly ArtifactElement[], slots: readonly { slot
   const cruxes = new Set(slots.filter((s) => kind(s.slot) === "crux").map((s) => s.text));
   const free = (s: { slot: string }) => pieces.filter((e) => !used.has(e.key) && kind(e.slot) === kind(s.slot));
   const underSame = (s: { slot: string }, e: ArtifactElement) => kind(s.slot) !== "side" || e.under === cruxWords(s.slot);
-  // A side whose crux the tree no longer asks (reworded or dropped) may be found under another crux.
-  const underGone = (s: { slot: string }, e: ArtifactElement) => kind(s.slot) === "side" && !cruxes.has(String(e.under));
+  // A side whose crux the tree no longer asks (reworded or dropped) may be found under a crux that is itself new,
+  // never under one the old map already asked: that crux keeps its own sides.
+  const oldCruxes = new Set(pieces.filter((e) => kind(e.slot) === "crux").flatMap((e) => [String(e.drawn), String(e.text)]));
+  const underGone = (s: { slot: string }, e: ArtifactElement) =>
+    kind(s.slot) === "side" && !cruxes.has(String(e.under)) && !oldCruxes.has(String(cruxWords(s.slot)));
   const take = (s: { slot: string }, found: readonly ArtifactElement[]) => found.find((e) => e.slot === s.slot) ?? found[0];
   const hold = (s: { slot: string }, e: ArtifactElement | undefined) => {
     if (e) { held.set(s.slot, { key: e.key, box: elementBox(e) }); used.add(e.key); }
@@ -345,7 +348,8 @@ const map: ArtifactVerb = {
       f.w = Math.max(Number(f.w), Math.round(keptBox.x + keptBox.w + 40 - at.x));
       f.h = Math.max(Number(f.h), Math.round(keptBox.y + keptBox.h + 40 - at.y));
     }
-    // A person's arrow into a piece the redraw replaced now points at what fills that place.
+    // A person's arrow into a piece the redraw replaced now points at what fills that place. The server
+    // counts a re-point as an edit, so the arrow becomes the agent's; it still connects where it did.
     const replaced = new Map(gone.flatMap((e) => (typeof e.slot === "string" && laid.slots.has(e.slot) ? [[e.key, laid.slots.get(e.slot)!] as const] : [])));
     const repoint: ArtifactOp[] = view.elements.flatMap((c) => {
       if (c.kind !== "connector" || !isPersonElement(c)) return [];

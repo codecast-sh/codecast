@@ -613,18 +613,14 @@ export function isPersonElement(el: ArtifactElement | undefined): boolean {
 const GEOMETRY = ["x", "y", "w", "h", "x1", "y1", "x2", "y2"] as const;
 const GEOMETRY_SET = new Set<string>(GEOMETRY);
 
-/** An arrow's ends re-attached (a crux map redraw re-points an arrow whose end it replaced): where it lands, not what it says. */
-const REATTACH = new Set(["from", "to"]);
-
 /**
- * A set that only moves, resizes or re-attaches (x, y, w, h, x1..y2, an arrow's
- * from/to). The server keeps the element's `by` for it, so a person's Organize
- * or drag leaves an agent's frames the agent's, and an agent's layout never
- * makes a person's sticky or arrow its own.
+ * A set that only moves or resizes (x, y, w, h, x1..y2). The server keeps the
+ * element's `by` for it, so a person's Organize or drag leaves an agent's
+ * frames the agent's, and an agent's layout never makes a person's sticky its own.
  */
 export function layoutOnly(set: Record<string, unknown>): boolean {
   const fields = Object.keys(set);
-  return fields.length > 0 && fields.every((f) => GEOMETRY_SET.has(f) || REATTACH.has(f));
+  return fields.length > 0 && fields.every((f) => GEOMETRY_SET.has(f));
 }
 
 /** The board after one batch, `by` kept, so a check can read both sides. */
