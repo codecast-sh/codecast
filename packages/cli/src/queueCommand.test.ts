@@ -45,3 +45,18 @@ test("a server that cannot be reached leaves the local queues readable", () => {
   expect(text).toContain("Workers  unavailable: offline");
   expect(text).toContain("Typecheck watchers  0/6 running");
 });
+
+test("the start queue lists each waiting session's place, rank and wait", () => {
+  const base = { check: { cap: 6, running: [], waiting: [] }, interactive_jobs: { cap: 8, running: [], waiting: [] }, slots: [], workers: { error: "offline" } };
+  const text = renderQueueReport({
+    ...base,
+    start_queue: { rows: [
+      { id: "jx7aaaa111", short_id: "jx7aaaa", title: "ship the queue", place: 1, rank: 2, queued_at: now - 4 * 60_000 },
+      { id: "jx7bbbb222", short_id: "jx7bbbb", title: "tidy", place: 2, rank: null, queued_at: now - 60_000 },
+    ] },
+  }, now);
+  expect(text).toContain("Waiting to start  2 waiting for a machine with room");
+  expect(text).toContain("1st  jx7aaaa  rank 2, waiting 4m  ship the queue");
+  expect(text).toContain("2nd  jx7bbbb  no priority, waiting 1m  tidy");
+  expect(renderQueueReport({ ...base, start_queue: { rows: [] } }, now)).toContain("Waiting to start  nothing waiting");
+});

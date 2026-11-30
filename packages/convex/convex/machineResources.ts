@@ -5,6 +5,7 @@ import { verifyApiToken } from "./apiTokens";
 import { resourceSnapshot } from "./machineResourcesSchema";
 import { RESOURCE_HISTORY_LIMIT, RESOURCE_PROCESS_LIMIT, deviceDisplayName, fmtBytes, fmtCpu, isUnattendedConversation, sustainedResourcePressure, type MachineResourceSnapshot, type ResourceIncident, type ResourcePoint } from "@codecast/shared/contracts";
 import { emitNotification } from "./notificationRouter";
+import { drainStartQueue } from "./workQueue";
 import type { Doc } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
@@ -232,7 +233,10 @@ export const report = mutation({
     if (!auth) throw new Error("Authentication required");
     const token = await ctx.db.get(auth.tokenId);
     if (token?.device_id && token.device_id !== args.snapshot.deviceId) throw new Error("The reporting token belongs to another machine");
-    return storeResourceSnapshot(ctx, auth.userId, args.snapshot);
+    const stored = await storeResourceSnapshot(ctx, auth.userId, args.snapshot);
+    // A fresh reading may give a machine room: start what the work queue now admits.
+    if (stored.accepted) await drainStartQueue(ctx, auth.userId);
+    return stored;
   },
 });
 
