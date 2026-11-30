@@ -183,6 +183,24 @@ export type ResourceActions = {
   onSetBackground?: (deviceId: string, sessionId: string, background: boolean) => void;
 };
 
+export type WorkQueueRow = import("@codecast/convex/convex/workQueue").QueueRow & {
+  /** The priority's workspace, for the chip's mark (null: not among the viewer's ranks). */
+  workspace: string | null;
+  /** Who asked for it, when that is not the viewer. */
+  ownerName: string | null;
+};
+
+/** The work queue as /resources draws it (hooks/useWorkQueue useWorkQueueView). */
+export type WorkQueueView = {
+  /** Waiting rows in queue order. */
+  rows: WorkQueueRow[];
+  /** Each machine's working count and room, by device id. */
+  machines: Map<string, import("@codecast/convex/convex/workQueue").QueueMachine>;
+  onMove: (id: string, beforeId: string | null) => void;
+  /** Resolves to the name of the machine it started on (null: its normal route). */
+  onStartNow: (id: string) => Promise<string | null>;
+};
+
 export type ResourceMonitorProps = {
   machines: ResourceMachine[];
   sessions: ResourceSession[];
@@ -198,4 +216,8 @@ export type ResourceMonitorProps = {
   sampleNotice?: string;
   /** A machine whose offload review opens on arrival (a notification's link). */
   openOffload?: string;
+  /** The work queue, while the work_queue feature is on (components/resources/WorkQueue). */
+  queue?: WorkQueueView;
+  /** Open on all machines, at the queue (a card's "Queued · Nth" links to /resources#queue). */
+  openQueue?: boolean;
 };

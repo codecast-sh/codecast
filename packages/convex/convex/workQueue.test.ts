@@ -285,6 +285,27 @@ describe("move and Start now", () => {
     expect((await w.row(id)).start_queue_key).toBeUndefined();
     await expect(w.asUser.mutation(api.workQueue.startNow, { id })).rejects.toThrow("not waiting");
   });
+
+  test("the web's drag and Start now reach the queue through dispatch", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const [a, b, c] = [await w.conv("a"), await w.conv("b"), await w.conv("c")];
+    for (const id of [a, b, c]) await w.start(id);
+    await w.asUser.mutation(api.dispatch.dispatch, { action: "moveQueuedStart", args: [c, a] });
+    expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [c]: 1, [a]: 2, [b]: 3 });
+    expect(await w.asUser.mutation(api.dispatch.dispatch, { action: "startQueuedNow", args: [a] })).toEqual({ device: "mac" });
+    expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [c]: 1, [b]: 2 });
+    expect(await w.starts()).toEqual([{ conversation: a, device: "mac" }]);
+  });
+
+  test("a row someone else asked for names them; the runner's own rows name nobody", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const bea = await w.t.run((ctx) => ctx.db.insert("users", { name: "Bea Example" } as any));
+    const mine = await w.conv("mine", { author_user_id: w.user });
+    const theirs = await w.conv("theirs", { author_user_id: bea });
+    for (const id of [mine, theirs]) await w.start(id);
+    const { rows } = await w.asUser.query(api.workQueue.list, {});
+    expect(rows.map((r: any) => [r.title, r.author_name])).toEqual([["mine", null], ["theirs", "Bea Example"]]);
+  });
 });
 
 describe("cast spawn", () => {

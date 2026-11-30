@@ -250,6 +250,7 @@ export const LOCAL_ONLY_UNDO_KEYS: Record<string, string> = {
   callDetails:
     "Written by setCallAgentFace and the speaker corrections (assignCallSpeaker, confirmCallSpeaker, moveCallLineSpeaker), which are never undoable.",
   myVoiceprint: "Written only by setVoiceIdEnabled and deleteMyVoiceprints, which delete voice samples and are never undoable.",
+  workQueuePlaces: "Written only by moveQueuedStart, which another drag reverses, and startQueuedNow, which starts a session; neither is undoable.",
   orgPersonDetails:
     "Written by setOrgPersonProfile, whose spec carries an inverse with the prior about text; nothing else writes it.",
   anchors: "Written only by setAnchorCleanChat, which re-sends the seat its opening and is never undoable.",
