@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { deviceId as localDeviceId } from "./remote/device.js";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -189,8 +190,19 @@ async function recoverStack(deps: OrgInitDeps, receipt: TemplateReceipt): Promis
   }
   save(receipt);
 }
-async function triggerRows(deps: OrgInitDeps): Promise<any[]> {
-  const rows = await request(deps, "/cli/tasks/list", {});
+/**
+ * The triggers an instance manages: the ones armed from its standing session
+ * (every routine it created carries its marker) and every one its receipt or
+ * the caller names, never the account's whole history of triggers.
+ */
+async function triggerRows(deps: OrgInitDeps, receipt?: TemplateReceipt, extra: string[] = []): Promise<any[]> {
+  const refs = receipt ? [...new Set([
+    ...Object.values(receipt.routines ?? {}).map((r) => r.triggerId).filter((id): id is string => !!id),
+    ...Object.values(receipt.retiredByCutover ?? {}).filter((id): id is string => typeof id === "string"),
+    ...extra,
+  ])] : extra;
+  const scope = receipt?.role?.sessionId ? { originating_conversation_id: receipt.role.sessionId, refs } : refs.length && !receipt ? { refs } : {};
+  const rows = await request(deps, "/cli/tasks/list", scope);
   if (!Array.isArray(rows)) throw new Error("Trigger list did not return complete rows");
   return rows;
 }
@@ -205,7 +217,7 @@ function managedTrigger(row: any, receipt: TemplateReceipt, id: string): void {
 }
 async function adoptRoutines(deps: OrgInitDeps, receipt: TemplateReceipt, adopt: string[], persist = true): Promise<void> {
   if (!adopt.length) return;
-  const rows = await triggerRows(deps);
+  const rows = await triggerRows(deps, receipt, adopt.map((spec) => spec.split("=")[1] ?? ""));
   const seen = new Set<string>();
   const changes: Array<[string, any]> = [];
   for (const spec of adopt) {
@@ -323,7 +335,7 @@ async function ensureRoutines(deps: OrgInitDeps, receipt: TemplateReceipt): Prom
  * cadence; a cutover at the cadence the adopted trigger runs at.
  */
 async function createManagedRoutine(deps: OrgInitDeps, receipt: TemplateReceipt, artifact: TemplateArtifact, routine: OrgTemplate["routines"][number], slot: { triggerId?: string; attempted?: boolean }, every: number): Promise<any> {
-  let rows = await triggerRows(deps);
+  let rows = await triggerRows(deps, receipt);
   let row = slot.triggerId ? triggerFor(rows, slot.triggerId) : rows.find((r: any) => r.context_summary === marker(receipt, routine.id));
   if (!row) {
     if (slot.attempted) throw new Error(`Routine ${routine.id} creation outcome unknown; refusing a duplicate request`);
@@ -333,7 +345,7 @@ async function createManagedRoutine(deps: OrgInitDeps, receipt: TemplateReceipt,
     slot.triggerId = created.task_id;
     if (!slot.triggerId) throw new Error("Trigger creation returned no id");
     save(receipt);
-    rows = await triggerRows(deps);
+    rows = await triggerRows(deps, receipt);
     row = triggerFor(rows, slot.triggerId);
   }
   if (rows.filter((r: any) => r.context_summary === marker(receipt, routine.id)).length !== 1) throw new Error(`Multiple triggers for routine ${routine.id}`);
@@ -346,7 +358,7 @@ async function createManagedRoutine(deps: OrgInitDeps, receipt: TemplateReceipt,
     // A backend that ignores the status is paused at once instead.
     if (row.run_count !== 0 || row.status === "running" || row.schedule_type !== "recurring" || row.interval_ms !== every) throw new Error(`Routine ${routine.id} was not safely gated; manual review required`);
     if (row.status !== "paused") await request(deps, "/cli/tasks/pause", { task_id: row._id });
-    row = triggerFor(await triggerRows(deps), row._id);
+    row = triggerFor(await triggerRows(deps, receipt), row._id);
     if (row.status !== "paused" || row.run_count !== 0) throw new Error(`Pause verification failed for ${routine.id}`);
     slot.attempted = false;
     save(receipt);
@@ -443,7 +455,7 @@ function instanceFileOf(manifest: OrgTemplate, receipt: TemplateReceipt, paths: 
 async function registerInstance(deps: OrgInitDeps, receipt: TemplateReceipt, artifact: TemplateArtifact, options: TemplateOptions): Promise<void> {
   const row = await request(deps, "/cli/org/template/instance", {
     instance_key: receipt.key, instance: receipt.instance, template_id: receipt.template.id, version: receipt.template.version, digest: receipt.template.hash,
-    project_id: receipt.project.id, role_id: receipt.role!.id, host: { machine: os.hostname(), dir: receipt.project.dir }, phase: "ready",
+    project_id: receipt.project.id, role_id: receipt.role!.id, host: { machine: os.hostname(), dir: receipt.project.dir, device_id: (deps.deviceId ?? localDeviceId)() }, phase: "ready",
     config: receipt.config ?? {}, bindings: receipt.bindings, ledgers: receipt.ledgers, setup_text: setupText(artifact, receipt, true), from_session: options.session || sessionIdFromEnv() || undefined, ...boundary(receipt),
     routines: Object.fromEntries(Object.entries(receipt.routines).map(([id, r]) => [id, { triggerId: r.triggerId, external: r.external, retired: r.retired }])),
     ...(options.updatePolicy ? { update_policy: options.updatePolicy } : {}),
@@ -488,7 +500,7 @@ export async function cutoverTemplate(deps: OrgInitDeps, instance: string, names
       const routine = artifact.manifest.routines.find((r) => r.id === id)!;
       let journal = receipt.cutover?.[id];
       if (!journal) {
-        const row = triggerFor(await triggerRows(deps), state.triggerId!);
+        const row = triggerFor(await triggerRows(deps, receipt), state.triggerId!);
         if (row.project_path !== receipt.project.dir) throw new Error(`Adopted trigger ${row.short_id ?? row._id} for ${id} runs in another directory`);
         if (!Number.isSafeInteger(row.interval_ms) || row.interval_ms <= 0) throw new Error(`Adopted trigger ${row.short_id ?? row._id} for ${id} has no recurring cadence to carry`);
         journal = (receipt.cutover ??= {})[id] = { adopted: row._id, intervalMs: row.interval_ms, wasLive: row.status !== "paused" };
@@ -496,10 +508,10 @@ export async function cutoverTemplate(deps: OrgInitDeps, instance: string, names
       }
       if (!state.external) continue;
       await createManagedRoutine(deps, receipt, artifact, routine, journal, journal.intervalMs);
-      const old = triggerFor(await triggerRows(deps), journal.adopted);
+      const old = triggerFor(await triggerRows(deps, receipt), journal.adopted);
       if (old.status !== "paused" && old.status !== "completed") {
         await request(deps, "/cli/tasks/pause", { task_id: old._id });
-        if (triggerFor(await triggerRows(deps), old._id).status !== "paused") throw new Error(`Pause verification failed for ${old.short_id ?? old._id}; the managed routine for ${id} stays paused`);
+        if (triggerFor(await triggerRows(deps, receipt), old._id).status !== "paused") throw new Error(`Pause verification failed for ${old.short_id ?? old._id}; the managed routine for ${id} stays paused`);
       }
       receipt.routines[id] = { every: state.every, triggerId: journal.triggerId, paused: true, actualIntervalMs: journal.intervalMs, ...(journal.wasLive ? {} : { held: true }) };
       (receipt.retiredByCutover ??= {})[id] = journal.adopted;
@@ -511,7 +523,7 @@ export async function cutoverTemplate(deps: OrgInitDeps, instance: string, names
     if (receipt.cutover && !Object.keys(receipt.cutover).length) delete receipt.cutover;
     save(receipt);
     await armReadyRoutines(deps, receipt, tree);
-    const rows = await triggerRows(deps);
+    const rows = await triggerRows(deps, receipt);
     return { cutover: Object.fromEntries(Object.entries(done).map(([id, d]) => [id, { ...d, on: ["scheduled", "running"].includes(triggerFor(rows, d.to).status) }])), skipped, receipt };
   });
 }
@@ -797,13 +809,13 @@ async function armReadyRoutines(deps: OrgInitDeps, receipt: TemplateReceipt, tre
   const armed: string[] = [];
   for (const [id, state] of Object.entries(receipt.routines)) {
     if (!state.triggerId || state.external || state.retired || state.attempted || state.held || !ready[id]?.ready) continue;
-    let row = triggerFor(await triggerRows(deps), state.triggerId);
+    let row = triggerFor(await triggerRows(deps, receipt), state.triggerId);
     managedTrigger(row, receipt, id);
     const gate = !row.precheck || row.precheck === "exit 1";
     const neverOn = row.run_count === 0 && (!row.run_at || row.precheck === "exit 1");
     if (row.status !== "paused" || !gate || !(neverOn || state.rearm)) continue;
     await request(deps, "/cli/org/template/activate", { task_id: row._id });
-    row = triggerFor(await triggerRows(deps), row._id);
+    row = triggerFor(await triggerRows(deps, receipt), row._id);
     if (row.status !== "scheduled") throw new Error(`Turning on ${id} did not take; it is ${row.status}`);
     state.paused = false;
     delete state.rearm;
@@ -816,10 +828,10 @@ async function armReadyRoutines(deps: OrgInitDeps, receipt: TemplateReceipt, tre
 async function pauseRetiredAdopted(deps: OrgInitDeps, receipt: TemplateReceipt, id: string): Promise<void> {
   const adopted = receipt.retiredByCutover?.[id];
   if (!adopted) return;
-  const row = (await triggerRows(deps)).find((r) => r._id === adopted);
+  const row = (await triggerRows(deps, receipt, [adopted])).find((r) => r._id === adopted);
   if (!row || ["paused", "completed", "cancelled"].includes(row.status)) return;
   await request(deps, "/cli/tasks/pause", { task_id: row._id });
-  if (triggerFor(await triggerRows(deps), row._id).status !== "paused") throw new Error(`The trigger ${row.short_id ?? row._id} that ${id} replaced is live again and would not pause; refusing to run the routine twice`);
+  if (triggerFor(await triggerRows(deps, receipt), row._id).status !== "paused") throw new Error(`The trigger ${row.short_id ?? row._id} that ${id} replaced is live again and would not pause; refusing to run the routine twice`);
 }
 /**
  * A hire accepted on the web (org-hire.md H3) has a server row awaiting its
@@ -872,7 +884,7 @@ async function readStatus(deps: OrgInitDeps, instance: string, options: Template
   if (receipt.role) { verifyRole(tree, receipt); if (receipt.role.sessionId) await verifyStanding(deps, tree, receipt); }
   // A routine that became ready since the last host step turns on here.
   await armReadyRoutines(deps, receipt, tree);
-  const rows = await triggerRows(deps);
+  const rows = await triggerRows(deps, receipt);
   const artifact = verifiedArtifact(receipt);
   const roleRow = receipt.role ? verifyRole(tree, receipt) : undefined;
   const trust = roleRow ? roleRow.trust ?? defaultTrustFor(roleRow) : "understand";
@@ -910,7 +922,7 @@ export async function templateInstructions(deps: OrgInitDeps, instance: string, 
     if (receipt.phase !== "ready" || receipt.upgrade || !entry || !state?.triggerId || state.external || state.retired || state.attempted) throw new Error("Routine is unverified, external, pending, or retired");
     if (verifyRole(tree, receipt).status !== "active") throw new Error("Role is paused or inactive");
     await verifyStanding(deps, tree, receipt);
-    const row = triggerFor(await triggerRows(deps), state.triggerId);
+    const row = triggerFor(await triggerRows(deps, receipt), state.triggerId);
     managedTrigger(row, receipt, routine);
     if (!["scheduled", "running"].includes(row.status) || row.precheck === "exit 1") throw new Error("Routine remains paused or gated for review");
     file = entry.prompt;
@@ -947,11 +959,11 @@ function verifyRelease(receipt: TemplateReceipt, release: TemplateReceipt["templ
   return verifiedArtifact({ ...receipt, template: release });
 }
 async function pauseRoutine(deps: OrgInitDeps, receipt: TemplateReceipt, id: string, ref: string): Promise<any> {
-  let row = triggerFor(await triggerRows(deps), ref);
+  let row = triggerFor(await triggerRows(deps, receipt, [ref]), ref);
   managedTrigger(row, receipt, id);
   if (!["paused", "scheduled"].includes(row.status)) throw new Error(`Routine ${id} must finish before upgrade recovery`);
   if (row.status !== "paused") await request(deps, "/cli/tasks/pause", { task_id: row._id });
-  row = triggerFor(await triggerRows(deps), ref);
+  row = triggerFor(await triggerRows(deps, receipt, [ref]), ref);
   if (row.status !== "paused") throw new Error(`Pause verification failed for ${id}`);
   return row;
 }
@@ -959,12 +971,12 @@ async function finishUpgrade(deps: OrgInitDeps, receipt: TemplateReceipt): Promi
   const intent = receipt.upgrade!;
   verifyRelease(receipt, intent.from);
   const target = verifyRelease(receipt, intent.direction === "forward" ? intent.to : intent.from);
-  const live = await triggerRows(deps);
+  const live = await triggerRows(deps, receipt);
   for (const [id, state] of Object.entries(receipt.routines)) {
     if (!state.external && state.triggerId && triggerFor(live, state.triggerId).status === "running") throw new Error(`Routine ${id} must finish before upgrade recovery`);
   }
   for (const [id, change] of Object.entries(intent.cadence)) {
-    let row = triggerFor(await triggerRows(deps), change.triggerId);
+    let row = triggerFor(await triggerRows(deps, receipt), change.triggerId);
     managedTrigger(row, receipt, id);
     if (row.interval_ms !== change.before && row.interval_ms !== change.after) throw new Error(`Routine ${id} cadence changed outside this upgrade; keep paused and review before recovery`);
     row = await pauseRoutine(deps, receipt, id, change.triggerId);
@@ -972,7 +984,7 @@ async function finishUpgrade(deps: OrgInitDeps, receipt: TemplateReceipt): Promi
     const wanted = intent.direction === "forward" ? change.after : change.before;
     if (row.interval_ms !== wanted) {
       const result = await request(deps, "/cli/tasks/update", { task_id: row._id, interval_ms: wanted });
-      row = triggerFor(await triggerRows(deps), row._id);
+      row = triggerFor(await triggerRows(deps, receipt), row._id);
       if (!result.success || row.interval_ms !== wanted || row.status !== "paused") throw new Error(`Cadence update verification failed for ${id}`);
     }
     receipt.routines[id].paused = true;
@@ -986,7 +998,7 @@ async function finishUpgrade(deps: OrgInitDeps, receipt: TemplateReceipt): Promi
     const state = receipt.routines[id];
     if (!state) continue;
     if (state.external) { state.retired = true; save(receipt); continue; }
-    const rows = await triggerRows(deps);
+    const rows = await triggerRows(deps, receipt);
     const matches = rows.filter((row: any) => row.context_summary === marker(receipt, id));
     if (matches.length > 1) throw new Error(`Multiple triggers for routine ${id}`);
     const row = state.triggerId ? triggerFor(rows, state.triggerId) : matches[0];
@@ -1044,7 +1056,7 @@ export async function upgradeTemplate(deps: OrgInitDeps, instance: string, sourc
     const added = next.manifest.routines.filter((r) => !receipt.routines[r.id]);
     const removed = before.manifest.routines.filter((r) => !next.manifest.routines.some((n) => n.id === r.id));
     const cadenceChanged = next.manifest.routines.filter((r) => receipt.routines[r.id] && receipt.routines[r.id].every !== r.every);
-    const observed = await triggerRows(deps);
+    const observed = await triggerRows(deps, receipt);
     const cadenceOverrides = Object.entries(receipt.routines).filter(([, r]) => r.triggerId && (r.external || triggerFor(observed, r.triggerId).interval_ms !== intervalMs(r.every))).map(([id, r]) => ({ id, interval_ms: triggerFor(observed, r.triggerId!).interval_ms, external: !!r.external }));
     const changedFiles = {
       added: [...next.files.keys()].filter((name) => !before.files.has(name)),
