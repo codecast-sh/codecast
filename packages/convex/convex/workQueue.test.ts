@@ -607,6 +607,33 @@ describe("rank follows the priority until a drag", () => {
     await w.t.run(async (ctx) => { await linkSession(ctx, (await ctx.db.get(b))!, p1, undefined); });
     expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [c]: 1, [a]: 2, [b]: 3 });
   });
+
+  // A session filed onto another workspace's priority (priority_across) ranks
+  // by that list, which its own workspace's queue still orders it by.
+  test("a session the classifier files onto a team priority takes that priority's team rank", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    await w.priority("own-1", 1, `user:${w.user}`);
+    await w.priority("t-1", 1);
+    await w.priority("t-2", 2);
+    const t3 = await w.priority("t-3", 3);
+    const [a, b] = [await w.conv("a"), await w.conv("b")];
+    for (const id of [a, b]) expect(await w.start(id)).toBeNull();
+    expect(await w.t.run(async (ctx) => linkSession(ctx, (await ctx.db.get(b))!, t3, undefined, "classifier"))).toBe(true);
+    const row = await w.row(b);
+    expect(row.priority_across).toBe(true);
+    expect(row.start_queue.rank).toBe(3);
+    expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [b]: 1, [a]: 2 });
+  });
+
+  test("a worker with no priority of its own under a parent filed across takes the parent's rank when it queues", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    await w.priority("t-1", 1);
+    const t2 = await w.priority("t-2", 2);
+    const parent = await w.conv("parent", { priority_id: t2, priority_across: true });
+    const worker = await w.conv("worker", { parent_conversation_id: parent, is_subagent: true });
+    expect(await w.start(worker)).toBeNull();
+    expect((await w.row(worker)).start_queue.rank).toBe(2);
+  });
 });
 
 describe("follow-ups", () => {
