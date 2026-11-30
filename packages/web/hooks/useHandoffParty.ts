@@ -5,13 +5,14 @@
 // tree the store already holds for it. A card from another one reads its
 // team's roles from `viewerRoles` (every workspace's) and its people and
 // escalation targets from `decisionHandoffParties`, fed here while the card's
-// pass control is mounted.
+// pass or escalate panel is open (the row stays in the store for the next open).
 import { useMemo } from "react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { rosterEscalationTargets, useInboxStore } from "../store/inboxStore";
 import { windowOrgTree } from "../store/orgSlice";
 import { isForeignCard, teamMembersOf } from "../lib/activeTeam";
 import { rolesAndPeopleOptions, type AssigneeOption } from "../lib/assigneeOptions";
+import { escalationRole } from "../lib/decisions/escalationRole";
 import { useTeamRosterIdentity } from "./useTeamRoster";
 import { useOrgRoles } from "./useOrgRoles";
 import { entityIdArgs, useSyncCollection } from "./useSyncCollection";
@@ -25,10 +26,10 @@ export function handoffPartyRows(party: unknown): unknown[] | null {
   return party ? [party] : null;
 }
 
-export function useHandoffParty(decisionId: string): { people: AssigneeOption[]; roles: AssigneeOption[]; escalateTo: string[] } {
+export function useHandoffParty(decisionId: string, open: boolean): { people: AssigneeOption[]; roles: AssigneeOption[]; escalateTo: string[] } {
   const foreign = useInboxStore((s) => isForeignCard(s, decisionId));
   const team = useInboxStore((s) => String(decisionOf(s, decisionId)?.team_id ?? ""));
-  useSyncCollection("decisionHandoffParties", api.decisionHandoff.handoffParty, foreign ? entityIdArgs("decision_id", decisionId) : "skip", feedOpts);
+  useSyncCollection("decisionHandoffParties", api.decisionHandoff.handoffParty, foreign && open ? entityIdArgs("decision_id", decisionId) : "skip", feedOpts);
 
   // This workspace's card: what the store holds for the open workspace.
   const roster = useTeamRosterIdentity();
@@ -46,11 +47,7 @@ export function useHandoffParty(decisionId: string): { people: AssigneeOption[];
     if (!foreign) {
       const { people, roles } = rolesAndPeopleOptions(roster, orgRoles);
       const owner = holderKey?.startsWith("user:") ? holderKey.slice(5) : String(meId ?? "");
-      // The owner's one manager is a role with a standing session to hear it,
-      // not already holding it: escalateCore (and the escalateDecision paint) pass it there first.
-      const managers = orgTree?.people.find((p) => String(p.user_id) === owner)?.managers ?? [];
-      const sole = managers.length === 1 && managers[0].kind === "role" ? managers[0].role_id : null;
-      const role = sole && holderKey !== `role:${sole}` ? orgTree?.roles.find((r) => r._id === sole && r.status === "active" && !!r.standing) : undefined;
+      const role = escalationRole(owner, orgTree, holderKey);
       if (role) return { people, roles, escalateTo: [`${role.name} @${role.handle}`] };
       const ids = rosterEscalationTargets(owner, orgTree, members, meId);
       return { people, roles, escalateTo: ids.map((id) => people.find((p) => p.key === id)?.label ?? "a teammate") };

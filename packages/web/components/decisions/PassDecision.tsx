@@ -30,7 +30,7 @@ export function PassDecision({ decisionId, open, onOpenChange, onPassed, keys = 
   const ref = useRef<HTMLDivElement>(null);
   const [step, setStep] = useState<Step>({ kind: "pick" });
   const [note, setNote] = useState("");
-  const { people, roles, escalateTo: upTo } = useHandoffParty(decisionId);
+  const { people, roles, escalateTo: upTo } = useHandoffParty(decisionId, open);
   const meId = useInboxStore((s) => s.currentUser?._id as string | undefined);
   const holderKey = useInboxStore((s) => (s.sessionDecisions[decisionId] ?? s.decisionDetails[decisionId]?.decision)?.holder_key);
   const passDecision = useInboxStore((s) => s.passDecision);

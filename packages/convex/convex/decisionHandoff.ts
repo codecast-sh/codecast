@@ -252,13 +252,15 @@ export type HandoffParty = { _id: string; team_id: string | null; people: Handof
 // The card's team (session_decisions.team_id, as openForHandoff reads it), its
 // people and whom Escalate would reach now: the owner's one manager when that
 // is a role with a session to hear it (escalateCore passes it there first),
-// else the people above them.
-// Read off the row and the team, never the asking conversation: that moves at
-// streaming rate and would re-run this for every open picker. The roster is
-// the caller's own team's, so membership is the gate.
+// else the people above them. Gated as every hand-off is (userMayRead), then
+// on membership of the card's team. The access check can read the asking
+// conversation, which moves at streaming rate, so the web subscribes only
+// while a picker is open (useHandoffParty).
 export async function handoffPartyCore(ctx: Ctx, userId: Id<"users">, decisionId: string): Promise<HandoffParty | null> {
   const row: DecisionRow | null = await findDecision(ctx, decisionId);
   if (!row || row.status !== "pending") return null;
+  // Whoever cannot read the card learns nothing of it, its own team's members included (a private session's).
+  if (!(await userMayRead(ctx, userId, row))) return null;
   const teamId = row.team_id;
   if (!teamId) return { _id: String(row._id), team_id: null, people: [], escalate_to: [], escalate_role: null };
   if (!(await isTeamMember(ctx, userId, teamId))) return null;
