@@ -7,9 +7,10 @@ import { buildModels, lastDays, milestonesByState, sessionRowMark, sessionRowSta
 import { milestoneStartHref, type PriorityWrites } from '@codecast/web/lib/priorities';
 import { parseComposeLink } from '@codecast/web/lib/composeLink';
 import { buildSections, itemRows, pageControls, sectionItems } from '@codecast/web/lib/prioritySections';
-import { DEFAULT_FILTERS, facetCounts, kindsOfModels, peopleOf } from '@codecast/web/lib/priorityFilters';
+import { DEFAULT_FILTERS, facetCounts, kindsOfModels, pageRows, peopleOf } from '@codecast/web/lib/priorityFilters';
+import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import {
-  CLEAR_ALL_FILTERS, filterSheetSections, filtersOn, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
+  CLEAR_ALL_FILTERS, completedBar, filterSheetSections, timelineMilestones, filtersOn, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
   age, connectedOf, dayBar, dayLabel, groupBySheet, milestoneMark, toggleHidden, workflowRef, milestoneMenu, milestoneSections, moveToItems, priorityMenu, sectionRuns, sessionLabel, sessionMenu, sessionTargets, startCompose,
 } from './prioritiesList';
 import { linkedCreateArgs, openCompose, useCompose } from './compose';
@@ -287,6 +288,15 @@ describe('the menus press web\'s writes', () => {
     expect(calls).toEqual([['move', 'pri-7', 1]]);
   });
 
+  it('the moves count only open priorities: a completed one has no place to move past', () => {
+    const { writes } = recorder();
+    // pri-9's every critical milestone is done: it is the Completed timeline's, so pri-7 (#2) is last of two.
+    const completed = row({ short_id: 'pri-9', rank: null, steps: [step('s1', 'Only', { done: true, done_at: NOW })] });
+    const mixed = [row({ short_id: 'pri-1', rank: 1 }), row(), completed];
+    expect(moveToItems(row(), mixed, writes).map((i) => i.label)).toEqual(['#1', '#2']);
+    expect(priorityMenu(row(), mixed, writes, noUi).items.map((i) => i.label)).not.toContain('Move down');
+  });
+
   it("a milestone's ⋯: Done or Undone, Rename, tier, Drop, Correct", () => {
     const { calls, writes } = recorder();
     const s = row().steps[1];
@@ -528,5 +538,46 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
     expect(hiddenByFiltersText(12, 0)).toEqual({ hidden: '12 more hidden by filters', needsYou: null });
     expect(hiddenByFiltersText(3, 1, false)).toEqual({ hidden: '3 hidden by filters', needsYou: '1 needs you' });
     expect(hiddenByFiltersText(3, 2).needsYou).toBe('2 need you');
+  });
+});
+
+describe('the Completed timeline (web lib/priorityTimeline, drawn by components/priorities/CompletedTimeline)', () => {
+  const DAY = 24 * HOUR;
+  const done = (key: string, at: number, over: Record<string, unknown> = {}) => step(key, key, { done: true, done_at: at, ...over });
+  // Two completed (one by its critical path, one marked done), one open, one set aside with its critical path done.
+  const rows = [
+    row({ _id: 'a', short_id: 'pri-a', title: 'Critical path done', rank: null, first_seen_at: NOW - 3 * DAY, steps: [done('c1', NOW - 2 * DAY), done('c2', NOW - HOUR), step('p1', 'Open polish', { tier: 'polish' }), done('p0', NOW - DAY, { tier: 'polish' })] }),
+    row({ _id: 'b', short_id: 'pri-b', title: 'Marked done', status: 'done', rank: null, done_at: NOW - DAY - HOUR, steps: [done('c1', NOW - 5 * DAY)] }),
+    row({ _id: 'c', short_id: 'pri-c', title: 'Still open', rank: 1 }),
+    row({ _id: 'd', short_id: 'pri-d', title: 'Set aside', status: 'set_aside', rank: null, steps: [done('c1', NOW)] }),
+  ];
+
+  it('holds the completed priorities newest first, and every entry has a model the phone draws it from', () => {
+    const t = completedTimeline(rows, DEFAULT_FILTERS, [], undefined, NOW);
+    const entries = t.days.flatMap((d) => d.entries);
+    expect(entries.map((e) => e.row.short_id)).toEqual(['pri-a', 'pri-b']);
+    expect(entries[0].critical).toBe(2);
+    const models = new Map(buildModels(pageRows(rows), undefined, () => undefined, lastDays(10, NOW)).map((m) => [m.row.short_id, m]));
+    expect(entries.every((e) => models.has(e.row.short_id))).toBe(true);
+  });
+
+  it('a status filter shows it only with Completed picked', () => {
+    expect(completedTimeline(rows, { ...DEFAULT_FILTERS, statuses: ['active'] }, [], undefined, NOW).count).toBe(0);
+    expect(completedTimeline(rows, { ...DEFAULT_FILTERS, statuses: ['active', 'completed'] }, [], undefined, NOW).count).toBe(2);
+  });
+
+  it("an entry's polish is open ones first, then done, under POLISH x/y; its critical ones fold apart", () => {
+    const m = model(rows[0]);
+    const { critical, polish, polishCount } = timelineMilestones(m);
+    expect(critical.map((x) => x.key)).toEqual(['c1', 'c2']);
+    expect(polish.map((x) => x.key)).toEqual(['p1', 'p0']);
+    expect(polishCount).toBe('1/2');
+    expect(timelineMilestones(model(rows[1])).polish).toEqual([]);
+  });
+
+  it("a day's bar: a 2pt line when empty, else height and green by its share of the busiest day", () => {
+    expect(completedBar(0, 3)).toEqual({ height: 2, green: null });
+    expect(completedBar(3, 3)).toEqual({ height: 18, green: 100 });
+    expect(completedBar(1, 4)).toEqual({ height: 5, green: 51 });
   });
 });
