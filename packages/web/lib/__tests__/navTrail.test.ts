@@ -22,6 +22,10 @@ const { placeOf, placeSection, placeKey, crumbsForTitle } = await import("../nav
 const walk = (paths: Array<[string, "push" | "traverse" | "back" | "up"]>) =>
   paths.reduce((trail, [path, move], i) => stepTrail(trail, path, move, i), [] as ReturnType<typeof stepTrail>);
 const paths = (t: { path: string }[]) => t.map((e) => e.path);
+// Real sessions have 32-character ids; anything else is a new session's local stub.
+const S1 = "s1".padEnd(32, "0");
+const A = "a".padEnd(32, "0");
+const B = "b".padEnd(32, "0");
 
 beforeEach(() => {
   dom.window.sessionStorage.clear();
@@ -30,9 +34,9 @@ beforeEach(() => {
 
 describe("stepTrail", () => {
   test("a move pushes, and back names the page before", () => {
-    const t = walk([["/inbox", "push"], ["/inbox?s=s1", "push"], ["/tasks/ct-1", "push"]]);
-    expect(paths(t)).toEqual(["/inbox", "/inbox?s=s1", "/tasks/ct-1"]);
-    expect(backEntry(t, "/tasks/ct-1")?.path).toBe("/inbox?s=s1");
+    const t = walk([["/inbox", "push"], [`/inbox?s=${S1}`, "push"], ["/tasks/ct-1", "push"]]);
+    expect(paths(t)).toEqual(["/inbox", `/inbox?s=${S1}`, "/tasks/ct-1"]);
+    expect(backEntry(t, "/tasks/ct-1")?.path).toBe(`/inbox?s=${S1}`);
   });
 
   test("the back control pops to the entry it named, however deep", () => {
@@ -52,28 +56,42 @@ describe("stepTrail", () => {
   });
 
   test("a link back to the page you came from is a move, not a step back", () => {
-    const t = walk([["/docs/d1", "push"], ["/inbox?s=s1", "push"], ["/docs/d1", "push"]]);
-    expect(paths(t)).toEqual(["/docs/d1", "/inbox?s=s1", "/docs/d1"]);
-    expect(backEntry(t, "/docs/d1")?.path).toBe("/inbox?s=s1");
+    const t = walk([["/docs/d1", "push"], [`/inbox?s=${S1}`, "push"], ["/docs/d1", "push"]]);
+    expect(paths(t)).toEqual(["/docs/d1", `/inbox?s=${S1}`, "/docs/d1"]);
+    expect(backEntry(t, "/docs/d1")?.path).toBe(`/inbox?s=${S1}`);
   });
 
   test("stepping through the list you came from replaces: Back still says the list", () => {
     const t = walk([["/tasks", "push"], ["/tasks/ct-1", "push"], ["/tasks/ct-2", "push"], ["/tasks/ct-3", "push"]]);
     expect(paths(t)).toEqual(["/tasks", "/tasks/ct-3"]);
-    const inbox = walk([["/inbox", "push"], ["/inbox?s=a", "push"], ["/inbox?s=b", "push"]]);
-    expect(paths(inbox)).toEqual(["/inbox", "/inbox?s=b"]);
+    const inbox = walk([["/inbox", "push"], [`/inbox?s=${A}`, "push"], [`/inbox?s=${B}`, "push"]]);
+    expect(paths(inbox)).toEqual(["/inbox", `/inbox?s=${B}`]);
+  });
+
+  test("a new session stacks: Back returns to the session before it, and its stub takes the server id", () => {
+    const opened = walk([["/inbox", "push"], [`/inbox?s=${A}`, "push"], ["/inbox?s=stub-1", "push"]]);
+    expect(paths(opened)).toEqual(["/inbox", `/inbox?s=${A}`, "/inbox?s=stub-1"]);
+    expect(backEntry(opened, "/inbox?s=stub-1")?.path).toBe(`/inbox?s=${A}`);
+    const created = stepTrail(opened, `/inbox?s=${B}`, "push", 9);
+    expect(paths(created)).toEqual(["/inbox", `/inbox?s=${A}`, `/inbox?s=${B}`]);
+    // Left empty and unsent, the blank is not a place to come back to; left
+    // with a draft or sent, it is.
+    expect(paths(stepTrail(opened, "/tasks/ct-1", "push", 9))).toEqual(["/inbox", `/inbox?s=${A}`, "/tasks/ct-1"]);
+    expect(paths(stepTrail(opened, "/tasks/ct-1", "push", 9, undefined, true))).toEqual(["/inbox", `/inbox?s=${A}`, "/inbox?s=stub-1", "/tasks/ct-1"]);
+    // Back to the session it was opened from, empty: the step back, not [A, A].
+    expect(paths(stepTrail(opened, `/conversation/${A}`, "push", 9))).toEqual(["/inbox", `/conversation/${A}`]);
   });
 
   test("a subtask opened from a task opened elsewhere pushes: Back returns to the task", () => {
-    const t = walk([["/inbox?s=s1", "push"], ["/tasks/ct-1", "push"], ["/tasks/ct-2", "push"]]);
-    expect(paths(t)).toEqual(["/inbox?s=s1", "/tasks/ct-1", "/tasks/ct-2"]);
+    const t = walk([[`/inbox?s=${S1}`, "push"], ["/tasks/ct-1", "push"], ["/tasks/ct-2", "push"]]);
+    expect(paths(t)).toEqual([`/inbox?s=${S1}`, "/tasks/ct-1", "/tasks/ct-2"]);
   });
 
   test("the same place in another spelling or view takes the newer address", () => {
     const t = walk([["/tasks", "push"], ["/tasks?view=board", "push"]]);
     expect(paths(t)).toEqual(["/tasks?view=board"]);
-    const conv = walk([["/conversation/s1", "push"], ["/inbox?s=s1", "push"]]);
-    expect(paths(conv)).toEqual(["/inbox?s=s1"]);
+    const conv = walk([[`/conversation/${S1}`, "push"], [`/inbox?s=${S1}`, "push"]]);
+    expect(paths(conv)).toEqual([`/inbox?s=${S1}`]);
     const plan = walk([["/plans", "push"], ["/plans?plan=pl-1", "push"]]);
     expect(paths(plan)).toEqual(["/plans", "/plans?plan=pl-1"]);
   });
@@ -139,13 +157,13 @@ describe("placeOf", () => {
   });
 
   test("a session's place is the inbox, in either spelling", () => {
-    expect(placeKey("/conversation/s1")).toBe(placeKey("/inbox?s=s1"));
-    expect(placeOf("/inbox?s=s1").parent).toEqual({ label: "Inbox", href: "/inbox" });
+    expect(placeKey(`/conversation/${S1}`)).toBe(placeKey(`/inbox?s=${S1}`));
+    expect(placeOf(`/inbox?s=${S1}`).parent).toEqual({ label: "Inbox", href: "/inbox" });
     expect(placeOf("/inbox").parent).toBeNull();
   });
 
   test("every object page lights the section that holds it", () => {
-    expect(placeSection("/conversation/s1")).toBe("inbox");
+    expect(placeSection(`/conversation/${S1}`)).toBe("inbox");
     expect(placeSection("/pr/acme/web/42")).toBe("code");
     expect(placeSection("/workflows/runs/r1")).toBe("workflows");
     expect(placeSection("/team/ada")).toBe("org");

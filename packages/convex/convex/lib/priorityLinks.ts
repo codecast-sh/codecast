@@ -37,11 +37,14 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { PriorityRef } from "@codecast/shared/contracts/priorities";
 import { isRunLog } from "@codecast/shared/contracts";
 import { attributePlans, type PlanFacts } from "@codecast/shared/contracts/priorityDerive";
+import { criticalDoneAt, lastPriorityKey, pathStatus } from "@codecast/shared/contracts/priorities";
 import { stepDone } from "./priorityPassSteps";
+import { activeGroup } from "./priorityGroup";
 import { sessionVisibility } from "./prioritySessionVisibility";
 import { moveSessionCount } from "./prioritySessionCount";
 import { isWorker, passActivity, pinsAskForPass, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
 import { classifierReads } from "./priorityClassifierHook";
+import { readerFor } from "./priorityAccess";
 
 type Ctx = { db: any };
 type Priority = Doc<"priorities">;
@@ -77,6 +80,34 @@ function ownPriorities(ctx: Ctx, userId: Id<"users">, workspace: string): Promis
       .then((rows: Priority[]) => rows.filter((p) => p.status !== "merged").sort((a, b) => Number(b.status === "active") - Number(a.status === "active"))));
   }
   return reads.get(key)!;
+}
+
+/** The most of one workspace's active priorities, every member's, a task hook reads. */
+const WORKSPACE_ACTIVE_READ = 300;
+const workspaceReads = new WeakMap<object, Map<string, Promise<Priority[]>>>();
+
+/**
+ * Every member's active priorities in one workspace, the most recently active
+ * first, once per mutation. Bounded: a workspace holds a handful of active
+ * priorities per member (tens in all), and WORKSPACE_ACTIVE_READ caps it. No
+ * index reaches a milestone's refs, and a milestone filed for someone else
+ * (`cast task create --under pri-N`) names a task its owner neither filed nor
+ * linked a session to, so only this read finds it. Read only for a task
+ * pulled from a call (Scribe's case): the read conflicts with every pass
+ * writing a priority in the workspace, and any other task's milestone on a
+ * teammate's priority is caught by its owner's next pass.
+ */
+function workspaceActivePriorities(ctx: Ctx, workspace: string): Promise<Priority[]> {
+  let reads = workspaceReads.get(ctx.db);
+  if (!reads) workspaceReads.set(ctx.db, (reads = new Map()));
+  if (!reads.has(workspace)) {
+    reads.set(workspace, ctx.db
+      .query("priorities")
+      .withIndex("by_workspace_status_active", (q: any) => q.eq("workspace", workspace).eq("status", "active"))
+      .order("desc")
+      .take(WORKSPACE_ACTIVE_READ));
+  }
+  return reads.get(workspace)!;
 }
 
 type Place = { user: Id<"users">; workspace: string };
@@ -185,7 +216,29 @@ export async function recomputeStepDone(ctx: Ctx, priorityId: Id<"priorities">, 
   const next: Step = !evidence.done ? { ...base, done: false } : evidence.session ? { ...base, done: true, done_at: evidence.at, done_set_by: "evidence" } : { ...base, done: true, done_at: evidence.at };
   if (next.done === step.done && next.done_at === step.done_at && next.done_set_by === step.done_set_by) return false;
   await ctx.db.patch(p._id, { steps: p.steps.map((s, k) => (k === i ? next : s)), updated_at: Date.now() });
+  await settleStatus(ctx, p._id);
   return true;
+}
+
+/**
+ * Bring a priority's status in line with its critical path after a milestone
+ * moved (pathStatus): done when its last critical milestone finished, at that
+ * milestone's time; active again when one reopened. Done keeps its place, so
+ * a milestone press undone moments later puts it back where it was; only once
+ * the pass has since ended that place does it come back after every active
+ * one. Never a set-aside, merged, or person-held status.
+ */
+export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Promise<void> {
+  const p: Priority | null = await ctx.db.get(priorityId);
+  const next = p && pathStatus(p, p.steps);
+  if (!p || !next) return;
+  const now = Date.now();
+  if (next === "done") await ctx.db.patch(p._id, { status: "done", done_at: criticalDoneAt(p.steps) ?? now, updated_at: now });
+  else {
+    const placed = p.person_pos != null || p.ai_rank != null;
+    const ai_rank = placed ? p.ai_rank : lastPriorityKey(await activeGroup(ctx, p.user_id, p.workspace));
+    await ctx.db.patch(p._id, { status: "active", done_at: undefined, ai_rank, updated_at: now });
+  }
 }
 
 // ── Evidence hooks ──────────────────────────────────────────────────────────
@@ -193,13 +246,14 @@ export async function recomputeStepDone(ctx: Ctx, priorityId: Id<"priorities">, 
 /**
  * A task closed or reopened (lib/taskWrite patchTask, issueSync, orgInit
  * setTaskStatus): every milestone naming it, among the priorities of its
- * owner and of the people whose sessions link it, in the task's workspace
- * (the only workspace whose pass can name it, wherever those sessions are).
+ * owner and of the people whose sessions link it, and, for a task pulled from
+ * a call, among every active priority there, in the task's workspace (the only workspace whose pass can
+ * name it, wherever those sessions are).
  * Each of those people's pass there is asked for (lib/priorityPassSchedule),
  * unless the session that made the change is a machine's (a role's seat, a
  * trigger's run, a workflow's): those come round the clock (pinsAskForPass).
  */
-export async function taskStatusChanged(ctx: Ctx & { scheduler?: any }, task: Pick<Doc<"tasks">, "_id" | "short_id" | "user_id" | "workspace" | "conversation_ids" | "created_from_conversation">, acting?: Conv | Id<"conversations"> | null): Promise<void> {
+export async function taskStatusChanged(ctx: Ctx & { scheduler?: any }, task: Pick<Doc<"tasks">, "_id" | "short_id" | "user_id" | "workspace" | "conversation_ids" | "created_from_conversation" | "from_call">, acting?: Conv | Id<"conversations"> | null): Promise<void> {
   const workspace = task.workspace;
   if (!workspace || !(await prioritiesOn(ctx, workspace))) return;
   const rail: Array<{ conversation_id: Id<"conversations"> }> = await ctx.db
@@ -208,7 +262,16 @@ export async function taskStatusChanged(ctx: Ctx & { scheduler?: any }, task: Pi
     .take(LINKED_SESSIONS);
   const sessions = await sessionsOf(ctx, [...(task.conversation_ids ?? []), task.created_from_conversation, ...rail.map((r) => r.conversation_id)]);
   const places = [task.user_id, ...sessions.map((c) => c.user_id)].map((user) => ({ user, workspace }));
-  for (const { priority, key } of await stepsNaming(ctx, places, { kind: "task", id: task.short_id })) await recomputeStepDone(ctx, priority, key);
+  const named = await stepsNaming(ctx, places, { kind: "task", id: task.short_id });
+  // A task pulled from a call: milestones on anyone else's active priority here that name it, and their owners' passes.
+  for (const p of task.from_call ? await workspaceActivePriorities(ctx, workspace) : []) {
+    if (named.some((n) => String(n.priority) === String(p._id))) continue;
+    const keys = p.steps.filter((st) => st.refs.some((r) => r.kind === "task" && r.id === task.short_id)).map((st) => st.key);
+    if (!keys.length) continue;
+    for (const key of keys) named.push({ priority: p._id, key });
+    places.push({ user: p.user_id, workspace });
+  }
+  for (const { priority, key } of named) await recomputeStepDone(ctx, priority, key);
   // The acting session, read only now that priorities is on here (a caller may hand its id).
   const actor: Conv | null = typeof acting === "string" ? await ctx.db.get(acting) : acting ?? null;
   if (actor && !pinsAskForPass(actor)) return;
@@ -310,8 +373,11 @@ export async function mappedMilestone(ctx: Ctx, conv: Conv): Promise<string | nu
 
 // ── Links ───────────────────────────────────────────────────────────────────
 
-/** Who linked a session, weakest first: the pass (unmarked), the classifier, a known link, the person. */
-const STRENGTH = { pass: 0, classifier: 1, link: 2, person: 3 } as const;
+/**
+ * Who linked a session, weakest first: the pass (unmarked) and the classifier, alike; a known link; the person. A
+ * classifier's filing is a first guess: the pass may move it, and the classifier itself never moves a filed session.
+ */
+const STRENGTH = { pass: 0, classifier: 0, link: 2, person: 3 } as const;
 type LinkedBy = "link" | "classifier" | "pass";
 const strengthOf = (by: Conv["priority_set_by"]) => STRENGTH[by ?? "pass"];
 
@@ -321,21 +387,23 @@ const strengthOf = (by: Conv["priority_set_by"]) => STRENGTH[by ?? "pass"];
  * counts, and mark who linked it: a known link ("link"), the classifier
  * (priorityClassifier.ts), or the pass's strength (unmarked, for a fork of a
  * session the pass placed). Precedence: the person > a known link > the
- * classifier > the pass, so a link never overwrites a stronger one, the
- * classifier maps only a session mapped nowhere, and the pass moves neither a
- * link nor the classifier's (priorityPassRun applyPlan). Refused (false) for
- * a session the person placed, someone else's priority, a merged one, one the
+ * classifier and the pass, alike, so a link never overwrites a stronger one,
+ * the classifier maps only a session mapped nowhere, and the pass moves a
+ * classifier's filing but never a link's (priorityPassRun applyPlan).
+ * `teammate` lets a session map to a priority of someone else's that its
+ * owner can read (linkFromStart judges that). Refused (false) for a session
+ * the person placed, someone else's priority (without `teammate`), a merged one, one the
  * person said the session is not part of, a milestone they dropped, or
  * another workspace; a no-op when the session is already there, linked the
  * same way. It reads the
  * priority itself: callers find it in the per-mutation cache (ownPriorities),
  * whose rows may be stale on anything but ids, refs and keys.
  */
-export async function linkSession(ctx: Ctx, conv: Conv, priorityId: Id<"priorities">, step: string | undefined, by: LinkedBy = "link"): Promise<boolean> {
+export async function linkSession(ctx: Ctx, conv: Conv, priorityId: Id<"priorities">, step: string | undefined, by: LinkedBy = "link", teammate = false): Promise<boolean> {
   if (strengthOf(conv.priority_set_by) > STRENGTH[by] || (by === "classifier" && conv.priority_id)) return false;
   if ((conv.priority_not ?? []).some((id) => String(id) === String(priorityId))) return false;
   const priority: Priority | null = await ctx.db.get(priorityId);
-  if (!priority || priority.status === "merged" || String(priority.user_id) !== String(conv.user_id) || !(await prioritiesOn(ctx, priority.workspace))) return false;
+  if (!priority || priority.status === "merged" || (!teammate && String(priority.user_id) !== String(conv.user_id)) || !(await prioritiesOn(ctx, priority.workspace))) return false;
   const target = priority.steps.find((s) => s.key === step);
   if (target?.dropped) return false;
   const stepKey = target ? step : undefined;
@@ -348,12 +416,21 @@ export async function linkSession(ctx: Ctx, conv: Conv, priorityId: Id<"prioriti
   return true;
 }
 
-/** A session `starter` started from a milestone's Start (dispatch createSession `priority`, `priority_step`): only on a priority of their own. */
+/**
+ * A session `starter` started from a milestone's Start (dispatch createSession
+ * `priority`, `priority_step`): on a priority of their own, or a teammate's
+ * they can read (lib/priorityAccess Reader.canRead), on a milestone it shows
+ * them (Reader.stepsFor). Either way it is a known link, which the owner's
+ * pass leaves where it is (priorityPassRun applyPlan).
+ */
 export async function linkFromStart(ctx: Ctx, starter: Id<"users">, convId: Id<"conversations">, shortId: string, stepKey: string | undefined): Promise<boolean> {
   const p: Priority | null = await ctx.db.query("priorities").withIndex("by_short_id", (q: any) => q.eq("short_id", shortId.trim().toLowerCase())).first();
-  if (!p || String(p.user_id) !== String(starter)) return false;
   const conv: Conv | null = await ctx.db.get(convId);
-  return !!conv && linkSession(ctx, conv, p._id, stepKey);
+  if (!p || !conv || String(conv.user_id) !== String(starter)) return false;
+  if (String(p.user_id) === String(starter)) return linkSession(ctx, conv, p._id, stepKey);
+  const r = await readerFor(ctx, starter);
+  if (!(await r.canRead(p)) || (stepKey && !(await r.stepsFor(p)).some((s) => s.key === stepKey))) return false;
+  return linkSession(ctx, conv, p._id, stepKey, "link", true);
 }
 
 /** What the plan attribution rules read of a plan (priorityDerive PlanFacts). */

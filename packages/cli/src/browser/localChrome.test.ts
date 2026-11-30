@@ -22,6 +22,18 @@ describe("realChromePid", () => {
     expect(realChromePid([{ pid: 1, command: `${CHROME} --remote-debugging-port=1 --user-data-dir=/x` }])).toBeNull();
     expect(realChromePid([])).toBeNull();
   });
+
+  test("asked for one browser, a running Chrome is not Brave's answer", () => {
+    const BRAVE = "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser";
+    const procs = [
+      { pid: 90468, command: CHROME },
+      { pid: 82082, command: `${BRAVE} --user-data-dir=/tmp/probe --remote-debugging-port=9555` },
+    ];
+    expect(realChromePid(procs, "brave")).toBeNull();
+    expect(realChromePid([...procs, { pid: 4100, command: BRAVE }], "brave")).toBe(4100);
+    expect(realChromePid([...procs, { pid: 4100, command: BRAVE }], "chrome")).toBe(90468);
+    expect(realChromePid([{ pid: 7, command: "/opt/microsoft/msedge/msedge --flag" }], "edge")).toBe(7);
+  });
 });
 
 // A click on "open tab" for a closed tab is answered by every engine, and a
