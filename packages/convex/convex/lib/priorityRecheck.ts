@@ -25,6 +25,9 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { PRIORITY_PASS_MODEL } from "./priorityPass";
 import { prioritiesOn } from "./priorityPassSchedule";
 import { worstCaseCost } from "./teamBudget";
+import { RECHECK_CAPS, type RecheckEvent } from "./priorityRecheckPrompt";
+
+export type { RecheckEvent };
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -39,12 +42,10 @@ const EVENTS_KEPT = 10;
 /** The most of a pair's rechecks of the last day a spend check reads. */
 const DAY_READ = 500;
 
-export const RECHECK_CAPS = { prompt_chars: 12_000, max_tokens: 400 } as const;
 export const RECHECK_MODEL = PRIORITY_PASS_MODEL;
 /** The worst a call can cost: the largest prompt and every output token. */
 export const RECHECK_HOLD_USD = worstCaseCost(RECHECK_MODEL, RECHECK_CAPS.prompt_chars + 2_000, RECHECK_CAPS.max_tokens);
 
-export type RecheckEvent = { kind: "pr_merged" | "shipped" | "done_pin"; at: number; ref?: string };
 
 /** A priority whose milestones a recheck may judge: not done, set aside or merged. */
 export const recheckablePriority = (p: Pick<Doc<"priorities">, "status">): boolean => p.status === "active" || p.status === "quiet";

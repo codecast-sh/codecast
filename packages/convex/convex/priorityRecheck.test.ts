@@ -210,6 +210,58 @@ describe("what it never judges", () => {
   });
 });
 
+describe("what the call reads", () => {
+  /** What claim hands the model for Ana's milestone `step` of `prio`, asked now. */
+  const claimed = async (w: RW, prio: Id<"priorities">, step = "s1") => {
+    await w.t.run((ctx) => askRecheck(ctx, { priority_id: prio, priority_step_key: step }, { kind: "pr_merged", at: Date.now() }));
+    const row = (await rechecks(w)).find((r) => r.priority_id === prio && r.status === "pending")!;
+    await w.t.run((ctx) => ctx.db.patch(row._id, { due_at: Date.now() - 1 }));
+    const c = await w.t.mutation(fn.priorityRecheck.claim, { recheck_id: row._id });
+    return c.input as { sessions: Array<{ title: string; typed: Array<{ text: string }> }> };
+  };
+
+  test("never a teammate's session on the milestone", async () => {
+    const w = await recheckWorld();
+    await onStep(w, w.benConv, "s1");
+    expect((await claimed(w, w.prio)).sessions.map((s) => s.title)).toEqual(["Session jx7team"]);
+  });
+
+  test("never a session that left the priority's workspace", async () => {
+    const w = await recheckWorld();
+    // Moved to Ana's other team since: it reads there now, not in Acme.
+    await onStep(w, w.oldConv, "s1");
+    await w.t.run((ctx) => ctx.db.patch(w.oldConv, { team_id: w.other } as any));
+    expect((await claimed(w, w.prio)).sessions.map((s) => s.title)).toEqual(["Session jx7team"]);
+  });
+
+  test("never a session filed under a team whose data may not go to the model vendor", async () => {
+    const w = await recheckWorld();
+    const personal = await w.t.run(async (ctx) => {
+      await ctx.db.insert("team_memberships", { user_id: w.ana, team_id: w.acme, role: "member", joined_at: 1 } as any);
+      const clinic = await ctx.db.insert("teams", { name: "Clinic", invite_code: "clinic", created_at: 1, policy: { regulated_data: true } } as any);
+      const clinicConv = await ctx.db.insert("conversations", {
+        user_id: w.ana, team_id: clinic, is_private: true, agent_type: "claude_code", session_id: "jx7clin", short_id: "jx7clin", title: "Patient intake",
+        started_at: 1, updated_at: 1, message_count: 1, status: "active",
+      } as any);
+      const id = await ctx.db.insert("priorities", {
+        user_id: w.ana, workspace: `user:${w.ana}`, short_id: "pri-2", title: "Laptop", summary: "going", status: "active", ai_rank: 1, steps: [step("s1")],
+        first_seen_at: 1, last_active_at: w.now, pass_at: 1, created_at: 1, updated_at: 1, session_count: 2,
+      } as any);
+      for (const c of [clinicConv, w.personalConv]) await ctx.db.patch(c, { priority_id: id, priority_step_key: "s1" } as any);
+      return id;
+    });
+    expect((await claimed(w, personal)).sessions.map((s) => s.title)).toEqual(["Session jx7mine"]);
+  });
+
+  test("what the person typed is only the priority owner's own messages, never a teammate's in the same session", async () => {
+    const w = await recheckWorld();
+    await w.send(w.ana, w.teamConv, w.now - 2 * H, "ship the grader");
+    await w.send(w.ben, w.teamConv, w.now - H, "looks finished to me");
+    const [s] = (await claimed(w, w.prio)).sessions;
+    expect(s.typed.map((t) => t.text)).toEqual(["ship the grader"]);
+  });
+});
+
 describe("the daily ceiling", () => {
   test("a pair whose passes spent the day's ceiling gets no call; rechecks' spend counts toward the pass's ceiling", async () => {
     const w = await recheckWorld();

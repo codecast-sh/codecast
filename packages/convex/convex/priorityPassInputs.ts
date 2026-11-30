@@ -135,6 +135,16 @@ export const inWorkspace = async (vis: SessionVisibility, conv: Doc<"conversatio
   String(conv.user_id) === String(userId) && (await vis.workspaceOf(conv)) === workspace;
 
 /** The pair's newest runs by start, newest first; runs started in one millisecond in creation order (the index's own tie-break). */
+/** Whether a session read in `workspace` may go to the model vendor: not when its team's data may not. One read per team per call of vendorReadable. */
+export function vendorReadable(ctx: { db: any }, workspace: string): (conv: Doc<"conversations">) => Promise<boolean> {
+  const refusals = new Map<string, boolean>();
+  return async (conv) => {
+    const key = String(conv.team_id ?? "");
+    if (!refusals.has(key)) refusals.set(key, (await vendorRefusalFromDb(ctx, { workspace, conversationId: conv._id }, "anthropic")) !== null);
+    return !refusals.get(key);
+  };
+}
+
 export const recentRuns = (ctx: { db: any }, userId: Id<"users">, workspace: string): Promise<Doc<"priority_pass_runs">[]> =>
   ctx.db
     .query("priority_pass_runs")
@@ -437,13 +447,7 @@ export const passInputs = internalQuery({
     const since = overlap ? cursor_at - OVERLAP_MS : cursor_at;
     const fresh = (at: number, landed: number) => !overlap || at > cursor_at || landed > overlap.set_at;
 
-    // A session may go to the model unless its team's data may not; one read per team.
-    const refusals = new Map<string, boolean>();
-    const mayRead = async (conv: Doc<"conversations">) => {
-      const key = String(conv.team_id ?? "");
-      if (!refusals.has(key)) refusals.set(key, (await vendorRefusalFromDb(ctx, { workspace: args.workspace, conversationId: conv._id }, "anthropic")) !== null);
-      return !refusals.get(key);
-    };
+    const mayRead = vendorReadable(ctx, args.workspace);
 
     // Touched sessions: the person's own, in this workspace.
     const convs = new Map<string, Doc<"conversations"> | null>();
