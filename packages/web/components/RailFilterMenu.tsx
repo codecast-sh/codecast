@@ -4,7 +4,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { showUndoToast } from "../store/undoStack";
 import { undoAsOne } from "../store/undoActions";
-import { Check, ChevronLeft, ChevronRight, EyeOff, Filter, FilterX, ListFilter, Plus, Search, Trash2, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, EyeOff, Filter, FilterX, ListFilter, Plus, Search, Target, Trash2, X } from "lucide-react";
 import {
   useInboxStore,
   useTrackedStore,
@@ -23,6 +23,7 @@ import { getLabelColor } from "../lib/labelColors";
 import { OWNS_MODIFIER_CLICK } from "../lib/openIntent";
 import { folderShortList, type FolderActivity } from "../lib/railFolderFilter";
 import { priorityMenuRows } from "../store/priorityChips";
+import { useWorkspaceFeature } from "../lib/teamFeatures";
 import { ContextMenu, useContextMenu, CtxItem, CtxHeader, CtxSeparator } from "./ui/context-menu";
 import {
   DropdownMenu,
@@ -252,6 +253,9 @@ export function RailFilterMenu({
 
   // ── Folders ──────────────────────────────────────────────────────────────
   const priorityRows = useMemo(() => priorityMenuRows(priorityCounts, projectFilters), [priorityCounts, projectFilters]);
+  // The priorities grouping needs Priorities on in this workspace (Top N rows
+  // show while any workspace has it).
+  const canGroupByPriority = useWorkspaceFeature("priorities");
   const countByFolder = useMemo(() => new Map([...projectCounts, ...machineCounts, ...priorityRows, ...workspaceCounts]), [projectCounts, machineCounts, priorityRows, workspaceCounts]);
   const shortFolders = useMemo(() => {
     const list = folderShortList(folders, projectActivity);
@@ -483,6 +487,25 @@ export function RailFilterMenu({
                   <DropdownMenuSeparator />
                 </>
               )}
+              {priorityRows.length > 0 && (
+                <>
+                  {/* Sessions serving the viewer's N highest-ranked priorities
+                      in this workspace (store/priorityOrder), then the switch
+                      to the inbox grouped by priority: above folders and
+                      machines, so neither list pushes it out of reach. */}
+                  <DropdownMenuLabel className={groupLabel}>Priorities</DropdownMenuLabel>
+                  {priorityRows.map(([name]) => folderItem(name))}
+                  {canGroupByPriority && <DropdownMenuItem
+                    data-filter-group-by="priorities"
+                    onSelect={() => useInboxStore.getState().setInboxViewMode("priorities")}
+                    className={`${ROW} text-sol-text-dim`}
+                  >
+                    <Target className="w-3.5 h-3.5 flex-shrink-0" />
+                    <span>Group by priority</span>
+                  </DropdownMenuItem>}
+                  <DropdownMenuSeparator />
+                </>
+              )}
               {folders.length > 0 && (
                 <>
                   {/* A folder is where a session ran (its repo root, else its
@@ -512,15 +535,6 @@ export function RailFilterMenu({
                   {/* The machine a session runs on (owner_device_id). */}
                   <DropdownMenuLabel className={groupLabel}>Machines</DropdownMenuLabel>
                   {machineCounts.map(([name]) => folderItem(name))}
-                  <DropdownMenuSeparator />
-                </>
-              )}
-              {priorityRows.length > 0 && (
-                <>
-                  {/* Sessions serving the viewer's N highest-ranked priorities
-                      in this workspace (store/priorityOrder). */}
-                  <DropdownMenuLabel className={groupLabel}>Priorities</DropdownMenuLabel>
-                  {priorityRows.map(([name]) => folderItem(name))}
                   <DropdownMenuSeparator />
                 </>
               )}

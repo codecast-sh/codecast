@@ -15,7 +15,7 @@ import { closeDomWindow } from "../../test-helpers/domGlobals";
 //   2. Priorities sits above Folders and Machines in the popover;
 //   3. the Priorities section offers grouping the inbox by priority.
 
-const dom = new JSDOM("<!doctype html><html><body></body></html>");
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost/" });
 const restoreGlobals = replaceGlobals({
   window: dom.window,
   document: dom.window.document,
@@ -49,7 +49,8 @@ beforeEach(() => {
     extraBucketFilters: [],
     extraProjectFilters: [],
     activeProjectPath: null,
-    teams: [{ _id: "t1", name: "Union" }, { _id: "t2", name: "Acme" }],
+    // Union has Priorities on, so the personal workspace offers the grouping.
+    teams: [{ _id: "t1", name: "Union", features: { priorities: true } }, { _id: "t2", name: "Acme" }],
     currentUser: { _id: "u1" },
     machineRoster: MACHINES.map(([k]) => ({ device_id: k.slice(3), label: `box-${k.slice(3)}` })),
   } as any);

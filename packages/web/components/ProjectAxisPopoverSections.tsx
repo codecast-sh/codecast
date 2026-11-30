@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Target } from "lucide-react";
 import { clickProjectChip } from "../store/chipFilterClicks";
 import type { ProjectFilterTerm } from "../store/inboxStore";
 import { getLabelColor } from "../lib/labelColors";
@@ -14,7 +14,9 @@ import { folderShortList, type FolderActivity } from "../lib/railFolderFilter";
  * menu on right-click. Folders show the five worked in most
  * (lib/railFolderFilter) plus any in the filter, the rest behind "N more
  * folders", so a long folder list never pushes machines and priorities out of
- * reach; the fold closes with the popover, which unmounts this.
+ * reach; the fold closes with the popover, which unmounts this. Under the
+ * Top N rows, "Group by priority" switches the inbox to the priorities view,
+ * so a person looking for that grouping finds it where they look first.
  */
 export function ProjectAxisPopoverSections({
   sections,
@@ -24,6 +26,7 @@ export function ProjectAxisPopoverSections({
   projectPathByName,
   onPick,
   onContextMenu,
+  onGroupByPriority,
 }: {
   sections: Array<[string, Array<[string, number]>]>;
   folderActivity?: Record<string, FolderActivity>;
@@ -33,6 +36,8 @@ export function ProjectAxisPopoverSections({
   /** After a pick; `shift` keeps the popover open for another term. */
   onPick: (shift: boolean) => void;
   onContextMenu: (e: React.MouseEvent, name: string) => void;
+  /** Switches the inbox to the priorities view; the Priorities section offers it. */
+  onGroupByPriority?: () => void;
 }) {
   const [foldersOpen, setFoldersOpen] = useState(false);
   const folderRows = sections.find(([heading]) => heading === "Folders")?.[1] ?? [];
@@ -79,6 +84,17 @@ export function ProjectAxisPopoverSections({
               </div>
             );
           })}
+          {heading === "Priorities" && onGroupByPriority && (
+            <button
+              type="button"
+              data-popover-group-by="priorities"
+              onClick={onGroupByPriority}
+              className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-sol-text-muted hover:text-sol-text hover:bg-sol-bg-alt/60 modern:mx-1 modern:w-[calc(100%-0.5rem)] modern:min-h-control-sm modern:rounded-control modern:px-2 modern:py-1 modern:text-ui"
+            >
+              <Target className="w-3 h-3 flex-shrink-0" />
+              <span className="flex-1 text-left truncate">Group by priority</span>
+            </button>
+          )}
           {heading === "Folders" && foldedAway > 0 && (
             <button
               type="button"

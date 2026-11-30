@@ -227,7 +227,7 @@ test("⇧-click adds a term and keeps the menu open; ⌥+Enter on the keyboard h
   expect(m.button().textContent).toBe("Not littlebird");
 });
 
-test("the menu reads Projects, Folders, Machines, Priorities, then Labels", async () => {
+test("the menu reads Priorities, Folders, Machines, then Labels", async () => {
   useInboxStore.setState({ machineRoster: [{ device_id: "m2", label: "jb-m2-pro" }] } as any);
   const m = await mount([["pr:3", 2], ["pr:5", 3], ["pr:10", 5]], [["mc:m2", 4]]);
   try {
@@ -236,7 +236,7 @@ test("the menu reads Projects, Folders, Machines, Priorities, then Labels", asyn
     const headings = [...menu.querySelectorAll<HTMLElement>("[role=group], [data-radix-collection-item], div")]
       .map((el) => el.textContent?.trim())
       .filter((t): t is string => ["Folders", "Machines", "Priorities", "Labels"].includes(t ?? ""));
-    expect([...new Set(headings)]).toEqual(["Folders", "Machines", "Priorities", "Labels"]);
+    expect([...new Set(headings)]).toEqual(["Priorities", "Folders", "Machines", "Labels"]);
     expect(m.folders().filter((f) => f?.startsWith("pr:"))).toEqual(["pr:3", "pr:5", "pr:10"]);
     expect(document.querySelector('[data-filter-folder="pr:5"]')?.textContent).toContain("Top 5");
     // No count on a Top N row: what its filter keeps differs by view.
@@ -274,6 +274,29 @@ test("one workspace: no Workspaces section", async () => {
   const m = await mount();
   await m.open();
   expect(document.querySelector("[data-sv-rail-filter-menu]")?.textContent).not.toContain("Workspaces");
+});
+
+test("Group by priority in the Priorities section switches the inbox to the priorities view", async () => {
+  useInboxStore.setState({ teams: [{ _id: "t1", name: "Union", features: { priorities: true } }] } as any);
+  useInboxStore.getState().setInboxViewMode("grouped");
+  try {
+    const m = await mount([["pr:3", 2], ["pr:5", 3], ["pr:10", 5]]);
+    await m.open();
+    const entry = document.querySelector<HTMLElement>('[data-filter-group-by="priorities"]')!;
+    expect(entry.textContent).toContain("Group by priority");
+    await act(async () => entry.click());
+    expect(useInboxStore.getState().inboxViewMode()).toBe("priorities");
+  } finally {
+    useInboxStore.getState().setInboxViewMode("grouped");
+    useInboxStore.setState({ teams: [] } as any);
+  }
+});
+
+test("Top N shown but Priorities off in this workspace: no Group by priority entry", async () => {
+  const m = await mount([["pr:3", 2], ["pr:5", 3], ["pr:10", 5]]);
+  await m.open();
+  expect(document.querySelector("[data-sv-rail-filter-menu]")?.textContent).toContain("Priorities");
+  expect(document.querySelector('[data-filter-group-by="priorities"]')).toBeNull();
 });
 
 test("no session in the top 10: no Priorities section", async () => {

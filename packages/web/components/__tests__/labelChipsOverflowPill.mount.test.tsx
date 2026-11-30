@@ -184,17 +184,17 @@ const openPopover = async (pill: HTMLElement) => {
 };
 const TOP_N: Array<[string, number]> = [["pr:3", 2], ["pr:5", 3], ["pr:10", 5]];
 
-test("the popover reads Projects, Folders, Machines, Priorities, then Labels", async () => {
+test("the popover reads Priorities, Machines, then Labels", async () => {
   useInboxStore.setState({ machineRoster: [{ device_id: "m2", label: "jb-m2-pro" }] } as any);
   const { container, root, pill } = await mountRow([["mc:m2", 4]], TOP_N);
   try {
     const pop = await openPopover(pill);
     const text = pop.textContent ?? "";
     const at = (s: string) => text.indexOf(s);
-    expect(at("Machines")).toBeGreaterThanOrEqual(0);
-    expect(at("Machines")).toBeLessThan(at("Priorities"));
-    expect(at("Priorities")).toBeLessThan(at("Labels"));
-    expect([...pop.querySelectorAll<HTMLElement>("[data-popover-axis-row]")].map((el) => el.dataset.popoverAxisRow)).toEqual(["mc:m2", "pr:3", "pr:5", "pr:10"]);
+    expect(at("Priorities")).toBeGreaterThanOrEqual(0);
+    expect(at("Priorities")).toBeLessThan(at("Machines"));
+    expect(at("Machines")).toBeLessThan(at("Labels"));
+    expect([...pop.querySelectorAll<HTMLElement>("[data-popover-axis-row]")].map((el) => el.dataset.popoverAxisRow)).toEqual(["pr:3", "pr:5", "pr:10", "mc:m2"]);
     // Top N rows carry no count; machine rows keep theirs.
     expect(pop.querySelector('[data-popover-axis-row="pr:10"]')?.textContent?.trim()).toBe("Top 10");
     expect(pop.querySelector('[data-popover-axis-row="mc:m2"]')?.textContent).toContain("4");
@@ -230,6 +230,30 @@ test("the pill stays reachable for Top N even when every label chip fits", async
   } finally {
     await act(() => root.unmount());
     container.remove();
+  }
+});
+
+test("the +N count is every row the popover holds and the chip row does not draw, and a pick does not move it", async () => {
+  useInboxStore.setState({ teams: [{ _id: "t1", name: "Union" }], currentUser: { _id: "u1" }, machineRoster: [{ device_id: "m2", label: "jb-m2-pro" }] } as any);
+  const { container, root, pill } = await mountRow([["mc:m2", 4]], TOP_N, { [A]: 1, [B]: 2 }, [["ws:team:t1", 7], ["ws:user:u1", 3]]);
+  try {
+    const pop = await openPopover(pill);
+    const rows = [...pop.querySelectorAll<HTMLElement>("[data-popover-axis-row]")].map((el) => el.dataset.popoverAxisRow!);
+    const drawn = new Set([...container.querySelectorAll("button")].map((b) => b.textContent?.trim()));
+    const notDrawn = rows.filter((k) => !drawn.has(pop.querySelector(`[data-popover-axis-row="${k}"]`)?.textContent?.trim()));
+    expect(pill.textContent?.trim()).toBe(`+${notDrawn.length}`);
+    const before = pill.textContent?.trim();
+    expect(pill.getAttribute("title")).toBe(`${notDrawn.length} more filters`);
+    for (const key of ["ws:team:t1", "pr:3", "mc:m2"]) {
+      await act(() => useInboxStore.setState({ activeProjectFilter: key } as any));
+      expect(pill.textContent?.trim()).toBe(before);
+      await act(() => useInboxStore.setState({ activeProjectFilter: null } as any));
+      expect(pill.textContent?.trim()).toBe(before);
+    }
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    useInboxStore.setState({ teams: [], currentUser: null, machineRoster: [], activeProjectFilter: null } as any);
   }
 });
 

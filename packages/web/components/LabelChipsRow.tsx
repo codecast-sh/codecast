@@ -20,6 +20,7 @@ import { clickBucketChip, clickProjectChip } from "../store/chipFilterClicks";
 import { axisKeyShowsCount, projectAxisNoun, workProjectIdOfChipKey } from "../store/workProjects";
 import { useProjectAxisLabel } from "../hooks/useProjectAxisLabel";
 import { ProjectAxisPopoverSections } from "./ProjectAxisPopoverSections";
+import { useWorkspaceFeature } from "../lib/teamFeatures";
 import type { FolderActivity } from "../lib/railFolderFilter";
 import { priorityMenuRows } from "../store/priorityChips";
 import { useRouter } from "next/navigation";
@@ -109,6 +110,9 @@ export function LabelChipsRow({
     [s.activeProjectFilter, s.activeProjectPath, s.chipFilterExclude, s.extraProjectFilters],
   );
   const priorityRows = useMemo(() => priorityMenuRows(priorityCounts, projectFilters), [priorityCounts, projectFilters]);
+  // The priorities grouping needs Priorities on in this workspace; Top N rows
+  // show while any workspace has it, so the entry asks for itself.
+  const canGroupByPriority = useWorkspaceFeature("priorities");
   // The row's project-axis chips: folders and projects. Machines and Top N
   // live in the popover; one joins the row only while it is in the filter, so
   // the filter stays visible with the popover closed.
@@ -116,9 +120,16 @@ export function LabelChipsRow({
     () => [...projectCounts, ...[...machineCounts, ...priorityRows, ...workspaceCounts].filter(([name]) => projectFilters.some((t) => t.id === name))],
     [projectCounts, machineCounts, priorityRows, workspaceCounts, projectFilters],
   );
-  // Popover rows the row never draws (machines, Top N and workspaces out of the
-  // filter): the +N pill counts them, so the popover is reachable even when every chip fits.
-  const popoverOnlyCount = [...machineCounts, ...priorityRows, ...workspaceCounts].filter(([name]) => !projectFilters.some((t) => t.id === name)).length;
+  // Rows whose home is the popover (machines, Top N, workspaces): the +N pill
+  // counts every one, picked or not, so the number holds still while a person
+  // picks from it (ct-103907: it read +483, +485, +484 between opens). A
+  // picked one also shows as a row chip, a mirror of the filter, and never
+  // counts again as a clipped chip.
+  const popoverHomeKeys = useMemo(
+    () => new Set([...machineCounts, ...priorityRows, ...workspaceCounts].map(([name]) => `project:${name}`)),
+    [machineCounts, priorityRows, workspaceCounts],
+  );
+  const popoverOnlyCount = popoverHomeKeys.size;
 
   // Modifier-click hints, rendered as real keycaps (never bare glyphs in text).
   const clickHint = (...mods: string[]) => (
@@ -279,7 +290,7 @@ export function LabelChipsRow({
     return () => { io.disconnect(); ioRef.current = null; };
   });
 
-  const hiddenCount = hiddenKeys.size;
+  const hiddenCount = [...hiddenKeys].filter((k) => !popoverHomeKeys.has(k)).length;
   // Filter terms whose in-row chip is clipped away — each gets a pinned twin
   // after the row, so a shift-built list never loses a term into the +N pill.
   const hiddenLabelTerms = labelFilters.filter((t) => hiddenKeys.has(`label:${t.id}`));
@@ -739,7 +750,7 @@ export function LabelChipsRow({
               setEmptyOpen(true);
             }
           }}
-          title={`${hiddenCount + zeroHiddenCount + popoverOnlyCount} more: every workspace, project, folder, machine, priority and label`}
+          title={`${hiddenCount + zeroHiddenCount + popoverOnlyCount} more filters`}
           // Outside the clip shell, so the shell can collapse to nothing and
           // the pill still paints and still takes clicks. flex-shrink-0 is what
           // holds its width while the shell (flex-1 min-w-0) gives way first —
@@ -758,7 +769,11 @@ export function LabelChipsRow({
           className="fixed z-[9999] w-64 overflow-y-auto rounded-lg border border-sol-border/70 bg-sol-bg shadow-2xl shadow-black/30 py-1 modern:rounded-card modern:border-sol-border modern:bg-sol-card modern:shadow-popover"
         >
           <ProjectAxisPopoverSections
-            sections={[["Workspaces", workspaceCounts], ["Projects", workProjects], ["Folders", folders], ["Machines", machineCounts], ["Priorities", priorityRows]]}
+            sections={[["Workspaces", workspaceCounts], ["Projects", workProjects], ["Priorities", priorityRows], ["Folders", folders], ["Machines", machineCounts]]}
+            onGroupByPriority={canGroupByPriority ? () => {
+              useInboxStore.getState().setInboxViewMode("priorities");
+              setPopoverOpen(false);
+            } : undefined}
             folderActivity={projectActivity}
             chipLabel={chipLabel}
             projectFilters={projectFilters}
