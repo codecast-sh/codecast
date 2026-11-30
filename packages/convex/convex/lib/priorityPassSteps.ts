@@ -124,11 +124,6 @@ export function withDone(step: PriorityStep, judged: boolean | undefined, was: P
   return done ? { ...rest, done, done_at: was?.done ? was.done_at ?? now : now } : { ...rest, done };
 }
 
-export const criticalDone = (steps: PriorityStep[]) => {
-  const critical = steps.filter((s) => s.tier === "critical" && !s.dropped);
-  return critical.length > 0 && critical.every((s) => s.done);
-};
-
 /** A step carrying something the person set (its tier, title or done state, or its drop), or a done state evidence set. */
 export const isPersonHeld = (s: PriorityStep): boolean =>
   s.tier_set_by === "person" || s.title_set_by === "person" || doneHeld(s) || !!s.dropped;
