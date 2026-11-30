@@ -21,8 +21,7 @@ import { milestoneStartHref } from "../../lib/priorities";
 import { dayDate } from "../../lib/priorityBreakdown";
 import { deployPillState } from "../../lib/deploys/deployPill";
 import { deployMarkId } from "../../lib/marks/work";
-import { MILESTONE_STATE_WORD, TOUCH_AREA, type MilestoneModel } from "../../lib/priorityList";
-import type { SessionStatus } from "../../lib/sessionStatus";
+import { MILESTONE_MARK, MILESTONE_STATE_WORD, TOUCH_AREA, type MilestoneModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { useTrackedStore } from "../../store/inboxStore";
 import { stableRefId } from "../../store/wakeSig";
@@ -229,9 +228,6 @@ function StripDaysCard({ counts, days, todayIndex }: { counts: number[]; days: r
   );
 }
 
-/** The session language's mark for each state a milestone can show without being an action. */
-const QUIET_MARK: Record<"working" | "dormant" | "idle" | "done", SessionStatus> = { working: "working", dormant: "dormant", idle: "idle", done: "done" };
-
 /** The 24px box a state mark sits in, the milestone line's first column. */
 const BOX = "flex size-6 shrink-0 items-center justify-center";
 
@@ -291,11 +287,11 @@ export function NewSessionMark({ href }: { href: string }) {
   );
 }
 
-/** A quiet state as its mark alone: working, sleeping, idle, done. */
-function QuietMark({ kind }: { kind: keyof typeof QUIET_MARK }) {
+/** A quiet state as its mark alone: a live session's inbox mark (working, shipping, done, an error…), or a done milestone's check. */
+function QuietMark({ kind }: { kind: keyof typeof MILESTONE_MARK }) {
   return (
     <span data-state={kind} role="img" aria-label={MILESTONE_STATE_WORD[kind]} className={BOX}>
-      <SessionStatusMark status={QUIET_MARK[kind]} size={13} />
+      <SessionStatusMark status={MILESTONE_MARK[kind]} size={13} />
     </span>
   );
 }

@@ -1,6 +1,6 @@
 // Run: cd packages/shared && bun test contracts/priorityDerive.test.ts
 import { describe, expect, test } from "bun:test";
-import { attributePlans, isWorkflowSession, milestoneStateOf, orderByState, orderSessions, type PlanFacts } from "./priorityDerive";
+import { attributePlans, isWorkflowSession, milestoneStateOf, orderByState, orderSessions, type LiveKind, type PlanFacts } from "./priorityDerive";
 
 const plan = (id: string, size: number, status = "active"): PlanFacts => ({ id, short_id: id, title: id, done: 0, total: size, size, status });
 // The doc's shapes: pl-1075 "Every change merges green through one flow" (37 tasks), pl-619 a 140-task program.
@@ -63,7 +63,9 @@ describe("attributePlans", () => {
 const s = (state: any, last_active_at: number, workflow = false, id = `${state}${last_active_at}`) => ({ id, state, workflow, last_active_at });
 type S = ReturnType<typeof s>;
 const m = (sessions: S[], done = false) => ({ done, sessions });
-const OWN = { canStart: true };
+// A session's state is its kind unless the test gives it the inbox's own (`kind`), as web lib/priorityList kindOfSession does.
+const kindOf = (x: { state: any; kind?: LiveKind }): LiveKind => x.kind ?? x.state;
+const OWN = { canStart: true, kindOf };
 
 describe("milestoneStateOf", () => {
   test("needs you > working > dormant > idle, whatever order the sessions come in", () => {
@@ -95,7 +97,17 @@ describe("milestoneStateOf", () => {
   test("no live session: start on an active priority, else nothing", () => {
     expect(milestoneStateOf(m([s("killed", 9), s("done", 9)]), OWN).kind).toBe("start");
     expect(milestoneStateOf(m([]), OWN).kind).toBe("start");
-    expect(milestoneStateOf(m([]), { canStart: false }).kind).toBe("none");
+    expect(milestoneStateOf(m([]), { canStart: false, kindOf }).kind).toBe("none");
+  });
+
+  test("the rail's order: an error, then working, shipping, done (finished), sleeping, idle; a done milestone stays done unless one asks", () => {
+    const k = (kind: LiveKind, at: number) => ({ ...s("idle", at, false, kind), kind });
+    const all = [k("idle", 9), k("dormant", 8), k("finished", 7), k("shipping", 6), k("working", 5), k("error", 4)];
+    expect(milestoneStateOf(m(all), OWN).kind).toBe("error");
+    expect(milestoneStateOf(m(all.slice(0, 5)), OWN).kind).toBe("working");
+    expect(milestoneStateOf(m(all.slice(0, 4)), OWN)).toEqual({ kind: "shipping", session: all[3] });
+    expect(milestoneStateOf(m(all.slice(0, 3)), OWN).kind).toBe("finished");
+    expect(milestoneStateOf(m(all, true), OWN)).toEqual({ kind: "done" });
   });
 });
 

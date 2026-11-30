@@ -47,6 +47,7 @@ export function Legend() {
               <Row icon={<NeedsYouBox />} word={MILESTONE_STATE_WORD.needs_you} />
               <Row icon={<NewSessionBox />} word={MILESTONE_STATE_WORD.start} />
               <Row icon={<SessionStatusMark status="working" size={13} />} word={MILESTONE_STATE_WORD.working} />
+              <Row icon={<SessionStatusMark status="shipping" size={13} />} word={MILESTONE_STATE_WORD.shipping} />
               <Row icon={<SessionStatusMark status="dormant" size={13} />} word={MILESTONE_STATE_WORD.dormant} />
               <Row icon={<SessionStatusMark status="idle" size={13} />} word={MILESTONE_STATE_WORD.idle} />
               <Row icon={<SessionStatusMark status="done" size={13} />} word={MILESTONE_STATE_WORD.done} />
