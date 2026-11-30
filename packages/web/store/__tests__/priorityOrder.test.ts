@@ -4,9 +4,9 @@ import { priorityOrderSig, priorityPlaceReader, priorityRanks, rankLabelOf, sort
 import { withLiveRanks } from "../../lib/priorities";
 
 // The inbox's Priorities view: the status sections stay, each sorted by the
-// viewer's priority a session serves: the active workspace's (rank, then
-// milestone order), then other workspaces' by rank (priorityRanks), every other
-// session last in its existing order: unlinked, a teammate's priority, one with
+// viewer's priority a session serves: by rank in any workspace (other
+// workspaces' from priorityRanks), the active workspace's first on a tie, then
+// milestone order, every other session last in its existing order: unlinked, a teammate's priority, one with
 // no rank, or one in another workspace whose rank has not loaded.
 // computeVisualOrder is what Ctrl+J/K walks and walkOrder (Ctrl+I) reads.
 
@@ -123,11 +123,12 @@ describe("sortByPriority", () => {
     ]);
   });
 
-  it("puts another workspace's ranked sessions after this workspace's, before the unranked, by rank", () => {
+  it("sorts by rank across workspaces, the active workspace's first on a tie, before the unranked", () => {
     const ranks = { ...elsewhere, pFar: { _id: "pFar", workspace: "team:other", rank: 2, short_id: "pri-10", title: "Far" }, pNear: { _id: "pNear", workspace: PERSONAL, rank: 3, short_id: "pri-11", title: "Near" } };
     const extra = [session("far", link("pFar")), session("near", link("pNear"))];
+    // Another workspace's #1 (other) sits above this workspace's #2 (bs1); each tie at #1 and #2 puts this workspace's first.
     expect(sortByPriority([...extra, ...rows.filter((s) => s.is_idle)], readerOf(priorities, ranks)).map(tag)).toEqual([
-      "a1", "a2", "anostep", "bs1", "other", "far", "near", "none1", "b", "theirs", "aside", "none2",
+      "a1", "a2", "anostep", "other", "bs1", "far", "near", "none1", "b", "theirs", "aside", "none2",
     ]);
   });
 

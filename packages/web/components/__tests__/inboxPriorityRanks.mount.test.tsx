@@ -182,10 +182,10 @@ test("in the Priorities view a card shows its rank and title, another workspace'
   expect(link(ELSEWHERE)?.getAttribute("aria-label")).toBe("Your priority #2: Personal goal in your personal workspace");
   expect(link(ELSEWHERE)?.getAttribute("href")).toBe("/priorities/pri-9");
   expect(chip(ELSEWHERE)?.querySelectorAll("svg").length).toBe(2);
-  // This workspace's ranks first, then the other workspace's, then the rest.
+  // By rank whatever the workspace: the personal #2 above this workspace's #7, then the rest.
   const order = cardOrder(m.host);
-  expect(order.indexOf(FIRST)).toBeLessThan(order.indexOf(SECOND));
-  expect(order.indexOf(SECOND)).toBeLessThan(order.indexOf(ELSEWHERE));
+  expect(order.indexOf(FIRST)).toBeLessThan(order.indexOf(ELSEWHERE));
+  expect(order.indexOf(ELSEWHERE)).toBeLessThan(order.indexOf(SECOND));
   for (const rest of [UNLINKED, TEAMMATES, UNKNOWN]) expect(order.indexOf(ELSEWHERE)).toBeLessThan(order.indexOf(rest));
   await m.unmount();
 });

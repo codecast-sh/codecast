@@ -3,9 +3,9 @@
 // brings into the bundle). In every view a row filed under one of the
 // viewer's priorities carries its rank and title, and its workspace's mark
 // when that is not the active one. The Priorities view also sorts each status
-// section by that priority, the active workspace's first (its rank then its
-// milestone), then other workspaces' by rank, every other session after in
-// the order it had. Pinned keeps the person's order, so the inbox does not
+// section by that priority's rank in whichever workspace holds it (the active
+// workspace's first on a tie, then its milestone), every other session after
+// in the order it had. Pinned keeps the person's order, so the inbox does not
 // pass it through `sort`.
 import { priorityOrderSig, priorityPlaceReader, rankLabelOf, sortByPriority, type PriorityOrderState, type PriorityRankLabel } from '@codecast/web/store/priorityOrder';
 
