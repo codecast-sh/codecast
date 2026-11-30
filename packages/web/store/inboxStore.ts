@@ -5818,16 +5818,18 @@ export function resolveInboxCompact(ui: { inbox_compact?: boolean; visual_style?
 
 // Resolve the active inbox view mode from client UI state. Shared by the
 // inboxViewMode getter and computeVisualOrder so every consumer agrees on
-// which ordering is on screen. A stored Priorities view in a workspace with
-// Priorities off reads as the grouped view, so nothing sorts or labels by the
-// cached ranks there.
+// which ordering is on screen. With no view chosen, a workspace with
+// Priorities on opens on the Priorities view and every other one on the
+// grouped view. A stored Priorities view in a workspace with Priorities off
+// reads as the grouped view, so nothing sorts or labels by the cached ranks
+// there.
 export type InboxViewModeSource = {
   clientState?: { ui?: { inbox_view_mode?: InboxViewMode; inbox_flat_view?: boolean; active_team_id?: string | null } };
   teams?: readonly unknown[] | null;
 };
 export function resolveInboxViewMode(s: InboxViewModeSource): InboxViewMode {
   const ui = s.clientState?.ui;
-  const mode = ui?.inbox_view_mode ?? (ui?.inbox_flat_view ? "time" : "grouped");
+  const mode = ui?.inbox_view_mode ?? (ui?.inbox_flat_view ? "time" : "priorities");
   if (mode === "priorities" && !workspaceFeatureEnabled((s.teams ?? []) as Parameters<typeof workspaceFeatureEnabled>[0], ui?.active_team_id, "priorities")) return "grouped";
   return mode;
 }
@@ -8285,7 +8287,6 @@ function recordVisitInDraft(draft: any, visit: Omit<RecentVisit, "ts">) {
 
 // The store's current view settings as a history snapshot (lib/inboxViewHistory).
 function snapshotInboxViewFromDraft(draft: any): InboxViewSnapshot {
-  const ui = draft.clientState?.ui ?? {};
   // Extras copy to plain objects: the snapshot lands in history.pushState,
   // which structured-clones — never hand it live draft proxies.
   const extras: BucketFilterTerm[] = (draft.extraBucketFilters ?? []).map((t: BucketFilterTerm) => ({ id: t.id, exclude: !!t.exclude }));
@@ -8297,7 +8298,7 @@ function snapshotInboxViewFromDraft(draft: any): InboxViewSnapshot {
     exclude: !!draft.chipFilterExclude,
     ...(extras.length ? { extras } : {}),
     ...(projectExtras.length ? { projectExtras } : {}),
-    mode: ui.inbox_view_mode ?? (ui.inbox_flat_view ? "time" : "grouped"),
+    mode: resolveInboxViewMode(draft),
   };
 }
 
