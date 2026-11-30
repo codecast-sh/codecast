@@ -6,7 +6,7 @@ import {
   REACT_COMPILER_RUNTIME,
   REACT_COMPILER_SOURCES,
   inReactCompilerSources,
-  reactCompilerBabelOptions,
+  reactCompilerBabelPluginOptions,
   reactCompilerCompiles,
   reactCompilerOff,
   reactCompilerPathFilter,
@@ -52,7 +52,6 @@ describe("the switch", () => {
     const off = { ...on, REACT_COMPILER: "0" };
     expect(reactCompilerOff(off)).toBe(true);
     expect(reactCompilerCompiles(abs("components/conversation/markdown.tsx"), off)).toBe(false);
-    expect(reactCompilerBabelOptions(abs("components/conversation/markdown.tsx"), off)).toEqual({});
     expect(reactCompilerPathFilter(off).test(abs("components/conversation/markdown.tsx"))).toBe(false);
   });
 
@@ -65,10 +64,17 @@ describe("the switch", () => {
     expect(reactCompilerSources({})).toBe(REACT_COMPILER_SOURCES);
   });
 
-  test("a listed file gets the compiler as its only babel plugin; any other file gets none, so the build skips babel for it", () => {
-    const listed = reactCompilerBabelOptions(abs("components/conversation/markdown.tsx"), on) as { plugins: [string, object][] };
-    expect(listed.plugins.map(([name]) => name)).toEqual([REACT_COMPILER_PLUGIN]);
-    expect(reactCompilerBabelOptions(abs("components/MessageInput.tsx"), on)).toEqual({});
+  test("the build's babel pass runs the compiler alone, on listed files only, whatever query the id carries", () => {
+    const opts = reactCompilerBabelPluginOptions(on);
+    expect(opts.plugins.map(([name]) => name)).toEqual([REACT_COMPILER_PLUGIN]);
+    const passes = (id: string) => opts.include.some((r) => r.test(id)) && !opts.exclude.some((r) => r.test(id));
+    expect(passes(abs("components/conversation/markdown.tsx"))).toBe(true);
+    expect(passes(`${abs("components/conversation/markdown.tsx")}?t=1700000000000`)).toBe(true);
+    expect(passes(abs("components/AssignmentBadge.tsx"))).toBe(true);
+    expect(passes(abs("components/MessageInput.tsx"))).toBe(false);
+    expect(passes(abs("components/AssignmentBadgeMenu.tsx"))).toBe(false);
+    expect(passes(abs("components/conversation/classify.test.ts"))).toBe(false);
+    expect(passes(abs("components/conversation/__tests__/x.tsx"))).toBe(false);
   });
 
   test("the path filter matches the list and nothing else", () => {
