@@ -289,6 +289,31 @@ describe("reads", () => {
     expect(res.lanes.some((l: any) => l.truncated)).toBe(false);
   });
 
+  test("history: a session no priority holds counts on the one priority whose milestones reach it, through a task or by name", async () => {
+    const { t, as, ada, acme, ws, p2, p3, c1, c2 } = await world();
+    const lanesOf = async () => Object.fromEntries((await as(ada).query(pri.history, { days: 15, workspace: ws })).lanes.map((l: any) => [l.key, l.total]));
+    const refs = (p: Id<"priorities">, r: Array<{ kind: string; id: string }>) => t.run((ctx) => ctx.db.patch(p, { steps: [{ ...step("s1", "critical"), refs: r }] } as any));
+    await t.run(async (ctx) => {
+      for (const [short_id, conversation_ids] of [["ct-1", [c2]], ["ct-2", [c1]]] as const) {
+        await ctx.db.insert("tasks", { user_id: ada, team_id: acme, workspace: ws, short_id, title: short_id, status: "done", conversation_ids, created_at: NOW, updated_at: NOW } as any);
+      }
+    });
+
+    // jx7two2 worked ct-1, a task of pri-2's milestone: its typing leaves unassigned for pri-2.
+    await refs(p2, [{ kind: "task", id: "ct-1" }]);
+    expect(await lanesOf()).toEqual({ "pri-1": 2, "pri-2": 1 });
+    // A milestone naming the session reaches it the same way.
+    await refs(p2, [{ kind: "session", id: "jx7two2" }]);
+    expect(await lanesOf()).toEqual({ "pri-1": 2, "pri-2": 1 });
+    // Reached by two priorities, it counts in neither.
+    await refs(p3, [{ kind: "task", id: "ct-1" }]);
+    expect(await lanesOf()).toEqual({ "pri-1": 2, unassigned: 1 });
+    // A session a priority holds stays there, whatever else reaches it.
+    await refs(p3, [{ kind: "task", id: "ct-2" }]);
+    expect((await lanesOf())["pri-1"]).toBe(2);
+    expect((await lanesOf())["pri-3"]).toBeUndefined();
+  });
+
   const membershipOf = (t: any, user: Id<"users">, team: Id<"teams">) =>
     t.run(async (ctx: any) => (await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", user)).collect()).find((m: any) => m.team_id === team)!._id);
 
