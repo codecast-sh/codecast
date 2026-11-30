@@ -125,7 +125,7 @@ import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchP
 import { buildAccountUsage, buildUsageReport, loadLocalUsageProfiles, renderAccountUsage, renderUsageReport } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
-import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps } from "@codecast/shared/contracts";
+import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, ordinal } from "@codecast/shared/contracts";
 /** Parallel agents for plan orchestrate and autopilot when no --max is given and no subagent cap is configured (0 = no limit is not a wave size). */
 const ORCHESTRATE_DEFAULT_MAX = 3;
 import type { CumulativeChange } from "@codecast/shared/diff";
@@ -12830,7 +12830,7 @@ program
       }
     }
 
-    const roster: { short_id: string; conversation_id: string; prompt: string; parent_short_id?: string; worktree?: string; workspace?: "isolated" | "shared"; branch?: string; ports?: Record<string, number>; seed?: Record<string, unknown>; queued?: boolean }[] = [];
+    const roster: { short_id: string; conversation_id: string; prompt: string; parent_short_id?: string; worktree?: string; workspace?: "isolated" | "shared"; branch?: string; ports?: Record<string, number>; seed?: Record<string, unknown>; queued?: boolean; start_queue_place?: number }[] = [];
     // A worker counts against this machine's fleet limits (cast config
     // subagents.per_session / per_machine); past them it waits in a queue.
     const fleetCaps = normalizeSubagentCaps(config.subagents);
@@ -12992,7 +12992,7 @@ program
         process.exit(1);
       }
       const result = await resp.json() as any;
-      roster.push({ short_id: result.short_id, conversation_id: result.conversation_id, prompt, parent_short_id: result.parent_short_id, worktree: worktree?.name, ...(cloud ? { workspace: "isolated" as const } : {}), branch: worktree?.branch, ports: worktree?.ports, seed: worktree?.seed, ...(result.queued ? { queued: true } : {}) });
+      roster.push({ short_id: result.short_id, conversation_id: result.conversation_id, prompt, parent_short_id: result.parent_short_id, worktree: worktree?.name, ...(cloud ? { workspace: "isolated" as const } : {}), branch: worktree?.branch, ports: worktree?.ports, seed: worktree?.seed, ...(result.queued ? { queued: true } : {}), ...(result.start_queue_place ? { start_queue_place: result.start_queue_place as number } : {}) });
     }
 
     let labelResult: { createdLabel: boolean; failures: number } | null = null;
@@ -13027,7 +13027,7 @@ program
       const wt = s.workspace === "shared"
         ? `  ${c.yellow}shared checkout ${s.branch}${c.reset}${portsNote}`
         : s.worktree ? `  ${c.yellow}${s.worktree}${c.reset}${portsNote}` : "";
-      const queued = s.queued ? `  ${c.yellow}queued${c.reset}` : "";
+      const queued = s.queued ? `  ${c.yellow}queued${c.reset}` : s.start_queue_place ? `  ${c.yellow}queued ${ordinal(s.start_queue_place)}: starts when a machine has room${c.reset}` : "";
       console.log(`  ${c.cyan}${s.short_id}${c.reset}${wt}${queued}  ${promptGist(s.prompt)}`);
     }
     const waiting = roster.filter((s) => s.queued).length;

@@ -8,6 +8,7 @@ import { verifyApiToken } from "./apiTokens";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuard";
 import { inheritedChildPrivacy, resolveCreationPrivacy } from "./privacy";
 import { admitSubagent, startSpawnedSession, type QueuedStart } from "./subagentFleet";
+import { startQueuePlace } from "./workQueue";
 import { checkoutInUseMessage, deviceDisplayName, fromConvexAgentType, isHostedAgentType, isReservedDevice, normalizeSubagentCaps, resolveAgentLaunch, toConvexAgentType, type AgentDefinitionSpec, type CloudWorkspaceMode, type SubagentCaps } from "@codecast/shared/contracts";
 import { resolveDefinitionFor } from "./agentDefinitions";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, resolveCloudDevice } from "./cloudPlacement";
@@ -198,6 +199,9 @@ export async function spawnSessionCore(
     // A worker under a parent (`cast spawn --subagent`): the machine it counts
     // against and the limits from the spawner's config (subagentFleet.ts).
     fleet?: { device: string | null; caps: SubagentCaps };
+    // `cast spawn`: a brand-new session whose start may wait in the work
+    // queue (workQueue.ts). A handoff continues running work and never waits.
+    queueable?: boolean;
     // Merge this isolated worker's changes into its parent's checkout when it
     // finishes done.
     mergeBackOnDone?: boolean;
@@ -206,7 +210,7 @@ export async function spawnSessionCore(
     // asked is the role's seat, not a person who wants it, so it gets no owner row.
     roleStarted?: boolean;
   },
-): Promise<{ conversationId: Id<"conversations">; shortId: string; queued?: boolean }> {
+): Promise<{ conversationId: Id<"conversations">; shortId: string; queued?: boolean; startQueuePlace?: number | null }> {
   const now = Date.now();
   const sessionId = crypto.randomUUID();
   const agentType = opts.agentType || "claude_code";
@@ -313,11 +317,11 @@ export async function spawnSessionCore(
       caps: opts.fleet.caps,
       start,
     });
-    return { conversationId, shortId, queued };
+    return { conversationId, shortId, queued, startQueuePlace: await startQueuePlace(ctx, conversationId) };
   }
-  await startSpawnedSession(ctx, runnerUserId, conversationId, start);
+  await startSpawnedSession(ctx, runnerUserId, conversationId, start, { queueable: !!opts.queueable && !opts.handoffFrom });
 
-  return { conversationId, shortId };
+  return { conversationId, shortId, startQueuePlace: await startQueuePlace(ctx, conversationId) };
 }
 
 
@@ -506,7 +510,7 @@ export const createSessionFromCli = mutation({
       cloudPark = { deviceId: args.cloud_device_id, workspace: "shared", checkoutPath: args.cloud_checkout_path };
     }
 
-    const { conversationId, shortId, queued } = await spawnSessionCore(ctx, userId, {
+    const { conversationId, shortId, queued, startQueuePlace: startPlace } = await spawnSessionCore(ctx, userId, {
       agentType: asDef.agentType ?? args.agent_type,
       projectPath: args.project_path,
       gitRoot: args.git_root,
@@ -534,6 +538,7 @@ export const createSessionFromCli = mutation({
       fleet: subagentFields && args.subagent_caps !== undefined ? { device: args.spawn_device_id ?? null, caps: normalizeSubagentCaps(args.subagent_caps) } : undefined,
       mergeBackOnDone: !!subagentFields && !!asDef.isolated && (args.merge_back ?? asDef.mergeBack ?? false),
       roleStarted,
+      queueable: true,
     });
     // A cloud spawn (`cast spawn --cloud`) under a team policy with cloud
     // hosts off: refused after the insert, which the throw rolls back, so the
@@ -557,6 +562,8 @@ export const createSessionFromCli = mutation({
         ? subagentFields.parent_conversation_id.toString().slice(0, 7)
         : undefined,
       queued: queued || undefined,
+      // Its place in the work queue (workQueue.ts) when its start waits for a machine with room.
+      start_queue_place: startPlace ?? undefined,
     };
   },
 });
