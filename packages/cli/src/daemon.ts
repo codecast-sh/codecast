@@ -4150,16 +4150,11 @@ export function refreshLocalProjectRoots(): Promise<void> {
   const home = process.env.HOME || "";
   if (localRootsRefresh?.home === home) return localRootsRefresh.promise;
   const generation = ++localRootsGeneration;
-  // The folders the person chose to sync are their projects on every machine
-  // that has them, wherever under home they sit (folderOnThisMachine).
+  // The folders the person chose to sync are their projects on every machine that has them (folderOnThisMachine).
   const chosen = (activeConfig?.sync_mode === "selected" ? activeConfig.sync_projects ?? [] : []).map(f => folderOnThisMachine(f, home)).filter(f => f !== home);
   const launched = [...startedSessionTmux.values()].map(s => s.projectPath).filter((p): p is string => !!p).concat(chosen);
-  const config = activeConfig;
   const promise = (async () => {
-    // Folders sessions ran in count only where those sessions sync: the roots
-    // reach the server and anyone sharing this device.
-    const ranIn = config ? await recentSessionFolders(home, (f) => !transcriptScopeRefusal(f, config)) : [];
-    const started = [...new Set([...launched, ...ranIn])].slice(0, MAX_PROJECT_ROOTS);
+    const started = [...new Set([...launched, ...await recentSessionFolders(home, (f) => !!activeConfig && !transcriptScopeRefusal(f, activeConfig))])].slice(0, MAX_PROJECT_ROOTS);
     let roots: string[];
     if (daemonWorkersEnabled()) {
       try {
