@@ -4,7 +4,7 @@ import { withoutUndo } from "../../../store/undoStack";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useConvex, useMutation } from "convex/react";
 import { fetchLocalSessions, fetchPathsExist, useDirListing, useDirSearch, type LocalFolder } from "../../../lib/fsBrowse";
-import { splitDirQuery, type DiskDir } from "../../../lib/utils";
+import { resolveCustomPath, splitDirQuery, type DiskDir } from "../../../lib/utils";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Button } from "../../../components/ui/button";
@@ -236,7 +236,10 @@ export default function SyncPage() {
     return listing.dirs.filter((d) => d.name.toLowerCase().startsWith(prefix));
   })();
   const searchUnavailable = !pathLike && !!found && found.query === query && !!found.unavailable;
-  const typedPath = pathLike ? (query.startsWith("~") ? (home ? home + query.slice(1) : null) : query)?.replace(/\/+$/, "") || null : null;
+  const typedPath = pathLike ? resolveCustomPath(query, home) ?? null : null;
+  // A path ending in "/" browses into that folder: the folder itself is an
+  // answer too, and the listing says whether it is on this machine.
+  const browsingTyped = pathLike && query.endsWith("/");
 
   if (!user || !syncSettings) {
     return null;
@@ -613,9 +616,13 @@ export default function SyncPage() {
   const listedPaths = new Set(shareRows.flatMap((row) => row.checkouts.map((checkout) => checkout.path)));
   const { rows: diskRows, worktreeHits } = foldDiskDirs(diskDirs ?? [], listedPaths);
   const worktreeMatchOf = (row: ShareRow) => row.checkouts.flatMap((checkout) => worktreeHits.get(checkout.path) ?? []);
-  // A path that matches nothing here can still be added: its rule waits for
-  // the folder to appear (another machine, a clone not made yet).
-  const offerTyped = !!typedPath && !listedPaths.has(typedPath) && diskDirs !== null && diskDirs.length === 0;
+  // The typed path itself is offered when browsing into it, or when nothing
+  // here matched: its rule then waits for the folder to appear (another
+  // machine, a clone not made yet). Its label says only what the daemon said.
+  const offerTyped = !!typedPath && diskDirs !== null && !listedPaths.has(typedPath)
+    && !diskRows.some((r) => r.path === typedPath) && (browsingTyped || diskDirs.length === 0);
+  const typedMissing = localFolders !== null && !!listing
+    && (browsingTyped ? listing.path === typedPath && !listing.exists : diskDirs !== null && diskDirs.length === 0);
 
   const filteredProjects = shareRows.filter((row) => {
     if (!query) return true;
@@ -806,7 +813,6 @@ export default function SyncPage() {
                               </span>
                               {!synced && local && <span className="flex-shrink-0 text-sol-text-dim">· not synced</span>}
 
-
                             </div>
                             {query && worktreeMatchOf(project).length > 0 && (
                               <div className="truncate text-meta text-sol-text-dim">{worktreeLine(worktreeMatchOf(project))}</div>
@@ -870,14 +876,10 @@ export default function SyncPage() {
         ) : (
           !query && (
           <div className="px-4 py-8 text-center text-sm text-sol-text-muted">
-            {(
-              <>
-                <p>Nothing has synced yet, so nothing is shared.</p>
-                <p className="mt-1 text-xs text-sol-text-dim">
-                  Folders show up here as your agents run. To set a rule before that, add a folder above.
-                </p>
-              </>
-            )}
+            <p>Nothing has synced yet, so nothing is shared.</p>
+            <p className="mt-1 text-xs text-sol-text-dim">
+              Folders show up here as your agents run. To set a rule before that, add a folder above.
+            </p>
           </div>
           )
         )}
@@ -886,7 +888,7 @@ export default function SyncPage() {
           <NotListedFolders
             key={query}
             rows={diskRows}
-            typedPath={offerTyped ? typedPath : null}
+            typed={offerTyped ? { path: typedPath!, missing: typedMissing } : null}
             looking={diskDirs === null}
             emptyLabel={diskDirs !== null && !diskRows.length && !offerTyped
               ? localFolders === null

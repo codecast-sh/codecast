@@ -9,10 +9,10 @@ const ROW = "flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-sol-bg
 
 /** The "Not listed" group under Sharing's listed folders: each with an Add,
  *  then a typed path that is not on this machine, then one status line. */
-export function NotListedFolders({ rows, typedPath, looking, emptyLabel, adding, onAdd, prettyPath }: {
+export function NotListedFolders({ rows, typed, looking, emptyLabel, adding, onAdd, prettyPath }: {
   rows: NotListedRow[];
-  /** A typed absolute path no folder here matched; it can still be added. */
-  typedPath: string | null;
+  /** The typed path itself, offered first; `missing` when the daemon said it is not on this machine. */
+  typed: { path: string; missing: boolean } | null;
   looking: boolean;
   emptyLabel: string | null;
   adding: boolean;
@@ -27,6 +27,18 @@ export function NotListedFolders({ rows, typedPath, looking, emptyLabel, adding,
         <span className="text-mark font-semibold uppercase tracking-[0.14em] text-sol-text-dim">Not listed</span>
       </div>
       <div className="divide-y divide-sol-border/40">
+        {typed && (
+          <div className={ROW}>
+            <div className="flex min-w-0 flex-1 items-center gap-3">
+              <Folder className="h-4 w-4 flex-shrink-0 text-sol-text-dim" />
+              <div className="min-w-0">
+                <div className="truncate font-mono text-sm text-sol-text-muted">{prettyPath(typed.path)}</div>
+                {typed.missing && <div className="text-meta text-sol-text-dim">Not on this Mac</div>}
+              </div>
+            </div>
+            <Button variant="outline" size="sm" disabled={adding} onClick={() => onAdd(typed.path)}>Add</Button>
+          </div>
+        )}
         {shown.map((dir) => (
           <div key={dir.path} className={ROW}>
             <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -48,18 +60,6 @@ export function NotListedFolders({ rows, typedPath, looking, emptyLabel, adding,
           >
             Show {rows.length - shown.length} more
           </button>
-        )}
-        {typedPath && (
-          <div className={ROW}>
-            <div className="flex min-w-0 flex-1 items-center gap-3">
-              <Folder className="h-4 w-4 flex-shrink-0 text-sol-text-dim" />
-              <div className="min-w-0">
-                <div className="truncate font-mono text-sm text-sol-text-muted">{prettyPath(typedPath)}</div>
-                <div className="text-meta text-sol-text-dim">Not on this Mac</div>
-              </div>
-            </div>
-            <Button variant="outline" size="sm" disabled={adding} onClick={() => onAdd(typedPath)}>Add</Button>
-          </div>
         )}
         {looking && <div className="px-4 py-2.5 text-sm text-sol-text-dim sm:px-5">Looking…</div>}
         {emptyLabel && <div className="px-4 py-2.5 text-sm text-sol-text-dim sm:px-5">{emptyLabel}</div>}

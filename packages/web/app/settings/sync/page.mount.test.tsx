@@ -63,8 +63,10 @@ async function verify() {
     useDirListing: (_c: any, q: string, home: string | undefined, base: string | undefined, opts: { enabled: boolean }) => {
       const dir = opts.enabled ? splitDirQuery(q, home, base)?.dir : undefined;
       if (!dir) return { listing: null, home: undefined };
-      const path = dir.replace(/^~(?=\/|$)/, "/Users/me");
-      return { listing: { home: "/Users/me", path, exists: true, dirs: fx.dirsIn?.[path] ?? [] }, home: "/Users/me" };
+      // The daemon resolves what it is asked: ~ expanded, slashes normalized.
+      const path = dir.replace(/^~(?=\/|$)/, "/Users/me").replace(/\/{2,}/g, "/").replace(/(.)\/$/, "$1");
+      const exists = !(fx.missing ?? []).includes(path);
+      return { listing: { home: "/Users/me", path, exists, dirs: exists ? fx.dirsIn?.[path] ?? [] : [] }, home: "/Users/me" };
     },
     fetchLocalSessions: async () => fx.local ?? null,
     fetchPathsExist: async (_c: any, paths: string[]) =>
@@ -139,6 +141,27 @@ async function verify() {
   fx.dirsIn = { "/Users/me/code": [{ name: "garden", path: "/Users/me/code/garden", repo: true }] };
   await act(async () => { setValue("~/code/ga"); });
   assert.match(text(), /~\/code\/garden/);
+  // A trailing "/" browses into the folder, and offers the folder itself first:
+  // it is on this Mac, so it is not labelled otherwise.
+  await act(async () => { setValue("~/code/"); });
+  assert.match(text(), /~\/code\/garden/);
+  assert.ok(!/Not on this Mac/.test(text()), "an existing folder is not called missing");
+  await act(async () => { addButtons()[0].click(); });
+  assert.equal(calls.pop(), 'updateSyncSettings:{"sync_projects":["/Users/me/code"]}', "the browsed folder itself, slash dropped");
+  toasts.pop();
+  // An existing empty folder is offered without a claim it is missing; a missing one says so.
+  fx.dirsIn["/Users/me/code/empty"] = [];
+  await act(async () => { setValue("~/code/empty/"); });
+  assert.equal(addButtons().length, 1);
+  assert.ok(!/Not on this Mac/.test(text()));
+  fx.missing = ["/Users/me/nowhere"];
+  await act(async () => { setValue("~/nowhere/"); });
+  assert.match(text(), /Not on this Mac/);
+  // A doubled slash is written as the folder git and the daemon would name.
+  await act(async () => { setValue("~/code//fresh"); });
+  await act(async () => { addButtons()[0].click(); });
+  assert.equal(calls.pop(), 'updateSyncSettings:{"sync_projects":["/Users/me/code/fresh"]}');
+  toasts.pop();
   // One Add at a time: each write replaces the whole list, so a second before
   // the first lands would drop the first.
   fx.disk = { app: [{ name: "app1", path: "/Users/me/app1", repo: false }, { name: "app2", path: "/Users/me/app2", repo: false }] };
