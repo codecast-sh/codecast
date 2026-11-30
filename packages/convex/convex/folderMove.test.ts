@@ -206,7 +206,7 @@ describe("moveToFolder: narrowing moves now and offers it back", () => {
     await w.move("jx00001", SIT_REPO);
     await w.runScheduled("folderMove:hideChildren");
     for (const id of [worker, subagent, workersSubagent]) {
-      expect(visOf(await w.row(id))).toEqual({ team_id: undefined, is_private: "true", auto_shared: undefined, team_visibility: undefined });
+      expect(visOf(await w.row(id))).toEqual({ team_id: undefined, is_private: "true", auto_shared: undefined, team_visibility: "private" });
       expect(await w.commands(id)).toHaveLength(0);
     }
     // Another person's session under it is theirs to share or not.
@@ -300,9 +300,25 @@ describe("moveToFolder: widening waits on the owner's card", () => {
     await w.runScheduled("folderMove:hideChildren");
     expect(String((await w.row(parent)).team_id)).toBe(String(w.ids.lab));
     for (const id of [worker, workersSubagent]) {
-      expect(visOf(await w.row(id))).toEqual({ team_id: undefined, is_private: "true", auto_shared: undefined, team_visibility: undefined });
+      expect(visOf(await w.row(id))).toEqual({ team_id: undefined, is_private: "true", auto_shared: undefined, team_visibility: "private" });
       expect(await w.commands(id)).toHaveLength(0);
     }
+  });
+
+  test("a hidden worker stays hidden through a resume's path restamp and a mapping save", async () => {
+    const w = await world();
+    const parent = await w.conv();
+    const worker = await w.conv({ spawned_by_conversation_id: parent });
+    await w.move("jx00001", SIT_REPO);
+    await w.runScheduled("folderMove:hideChildren");
+    // The worker still sits in Union's folder: its daemon reports a new session id from there.
+    await w.t.mutation(api.conversations.updateSessionId, { api_token: JASON, conversation_id: worker, session_id: "new-sid", project_path: UNION_REPO, git_root: UNION_REPO });
+    expect((await w.row(worker)).is_private).toBe(true);
+    // Saving Union's folder mapping again backfills sessions under it.
+    await w.t.mutation(internal.users.backfillDirectoryTeamMappingConversations, { user_id: w.ids.jason, path_prefix: UNION_REPO, source: "git_root" });
+    const after = await w.row(worker);
+    expect(after.is_private).toBe(true);
+    expect(after.team_id).toBeUndefined();
   });
 
   test("a widening never shares a child, a locked-private one included", async () => {
