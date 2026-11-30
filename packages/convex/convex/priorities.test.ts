@@ -6,7 +6,7 @@ import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { internal } from "./_generated/api";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
-import { HISTORY_SESSION_DAYS_CAP } from "./priorityRead";
+import { HISTORY_SESSION_DAYS_CAP, OWN_LINKED } from "./priorityRead";
 import { countSessionSend } from "./lib/sessionSendDaily";
 import { sessionListedToTeam, sessionSharedWithTeam } from "./lib/prioritySessionVisibility";
 import type { Id } from "./_generated/dataModel";
@@ -355,6 +355,25 @@ describe("reads", () => {
     await refs(p3, [{ kind: "task", id: "ct-2" }]);
     expect((await lanesOf())["pri-1"]).toBe(2);
     expect((await lanesOf())["pri-3"]).toBeUndefined();
+  });
+
+  test("history: the viewer's least recently active priority still reaches its session, past the list's 40 linked", async () => {
+    const { t, as, ada, acme, ws, p2, c2 } = await world();
+    await t.run(async (ctx) => {
+      await ctx.db.insert("tasks", { user_id: ada, team_id: acme, workspace: ws, short_id: "ct-1", title: "ct-1", status: "done", conversation_ids: [c2], created_at: NOW, updated_at: NOW } as any);
+      await ctx.db.patch(p2, { last_active_at: NOW - 3 * DAY, steps: [{ key: "s1", title: "Step s1", tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: "ct-1" }], done: false }] } as any);
+      // 41 priorities of hers more recently active than pri-2.
+      for (let i = 0; i < OWN_LINKED + 1; i++) {
+        await ctx.db.insert("priorities", {
+          user_id: ada, workspace: ws, short_id: `pri-${100 + i}`, title: `p${i}`, summary: "", status: "active", steps: [],
+          first_seen_at: NOW, last_active_at: NOW - i, pass_at: NOW, created_at: NOW, updated_at: NOW,
+        } as any);
+      }
+    });
+    for (const workspace of [ws, undefined]) {
+      const lanes = Object.fromEntries((await as(ada).query(pri.history, { days: 15, ...(workspace ? { workspace } : {}) })).lanes.map((l: any) => [l.key, l.total]));
+      expect([lanes["pri-2"], lanes.unassigned]).toEqual([1, undefined]);
+    }
   });
 
   test("history: a priority in another workspace reaching the session counts in a workspace's read as in the all-workspace one", async () => {

@@ -45,7 +45,7 @@ export const TEAMMATE_TOTAL_CAP = 150;
 /** With `all` or a status, across every workspace together: each row's reads add up to about 20 documents, and this backend refuses a query past 4,096 (2,386 at 80 in priorityReadBudget's worst case). */
 export const TEAMMATE_ALL_CAP = 80;
 /** The most of one person's priorities of one status in one workspace any read takes (the active ones a rank orders, a list's own). */
-const OWN_PRIORITIES_READ = 200;
+export const OWN_PRIORITIES_READ = 200;
 /** The most of the viewer's own priorities a list reads in one workspace, newest first, before splitting them by status. */
 export const OWN_SCAN_READ = 1_000;
 /** The most mapped sessions `show` reads. */
