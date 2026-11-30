@@ -823,8 +823,9 @@ ${PAGE_VIEWS_CSS}
     try{origin=new URL(CC.shareUrl).origin;}catch(e){}
     var back=location.href;try{var bu=new URL(back);keepGates(bu.searchParams);back=bu.href;}catch(e){}
     // Signing in leaves this document, and drafts live only in it. They ride
-    // in the relay's own fragment, which no server sees, and the relay hands
-    // them back in the page's.
+    // in the relay's fragment, out of its query and so out of request logs,
+    // and the relay hands them back in the page's. A reader who must sign in
+    // with Google or GitHub first carries them through that redirect too.
     var keep=drafts.filter(function(d){return d.text.trim();}).map(function(d){return {text:d.text,anchor:d.anchor};});
     return origin+"/pages/auth?slug="+encodeURIComponent(CC.slug)+"&back="+encodeURIComponent(back)
       +(keep.length?"#dr="+encodeURIComponent(JSON.stringify(keep)):"");

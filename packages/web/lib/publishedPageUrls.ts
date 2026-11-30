@@ -36,13 +36,14 @@ export { pageShareUrl } from "@codecast/shared/entities";
 // What "open" goes to. A page runs sandboxed on its own origin and cannot see
 // this app's sign-in, so a signed-in person opens it through the comment
 // sign-in relay (app/artifacts/auth), which lands on the page already knowing
-// who they are. The relay keeps `href`'s query and fragment. A guest, and the
-// desktop app (whose links open in the system browser, signed in or not),
-// open the page directly.
+// who they are. The relay keeps `href`'s query and fragment, and go=1 sends
+// anyone it cannot sign in (a reader the link was copied to) straight to the
+// page. A guest, and the desktop app (whose links open in the system browser,
+// signed in or not), open the page directly.
 export function pageOpenUrl(slug: string, href = pageShareUrl(slug)): string {
   if (typeof window === "undefined" || window.__CODECAST_ELECTRON__ || !hasStoredAuthToken()) return href;
   const back = new URL(href, window.location.origin).href;
-  return `${window.location.origin}/pages/auth?slug=${encodeURIComponent(slug)}&back=${encodeURIComponent(back)}`;
+  return `${window.location.origin}/pages/auth?slug=${encodeURIComponent(slug)}&back=${encodeURIComponent(back)}&go=1`;
 }
 
 // The capture `cast publish` took, keyed by version so a republish busts

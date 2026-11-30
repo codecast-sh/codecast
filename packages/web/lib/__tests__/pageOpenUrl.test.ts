@@ -29,6 +29,8 @@ describe("pageOpenUrl", () => {
     expect(url.origin + url.pathname).toBe("https://codecast.sh/pages/auth");
     expect(url.searchParams.get("slug")).toBe("abc123");
     expect(url.searchParams.get("back")).toBe("https://a.codecast.sh/abc123?v=3#o=key");
+    // A copy of this link must still open the page for a reader who is signed out.
+    expect(url.searchParams.get("go")).toBe("1");
   });
 
   test("a relative link resolves against the app before it rides along", () => {
