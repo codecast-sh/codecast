@@ -13,6 +13,7 @@
 //     bun packages/evals/scripts/priorities-snapshots.ts --user <email|user id> --from 2026-11-10 \
 //       --cuts 2026-11-14,2026-11-18,2026-11-25T00:00:00Z --out <dir> [--golden <path>] [--profile <file>] \
 //       [--stage all|universe|transcripts|digests|synth|validate] [--variant v1|v2] [--through Tn] [--limit N | --only id,id]
+//       [--workspace all|personal|team:<id>]   (one workspace's sessions only; all by default)
 //
 // Everything it writes holds the person's real content: it goes under --out, never in the repo.
 
@@ -23,7 +24,7 @@ import { join } from 'node:path';
 
 import { modelCost, parseJsonBlock, postMessages, replyText } from '../../convex/convex/lib/anthropic';
 import { evalsApiKey } from '../src/adapters/apiCall';
-import { castTaskStatus, convexRun, modelJudge, replayScope, score, type Golden, type GoldenPriority, type Produced } from './priorities-measure';
+import { PRIORITY_DEFINITION, castTaskStatus, convexRun, modelJudge, replayScope, score, type Golden, type GoldenPriority, type Produced } from './priorities-measure';
 
 const MODEL = 'claude-opus-5-5';
 const argv = process.argv;
@@ -121,8 +122,13 @@ type UniSession = { id: string; conversation_id: string; title: string; /** The 
 function universe(): UniSession[] {
   const path = join(OUT, `universe${SUFFIX}.json`);
   if (existsSync(path)) return readJson(path);
-  const sessions = readUniverse(join(OUT, `universe${SUFFIX}${SUFFIX ? '.raw' : ''}.json`));
-  if (!SUFFIX) return sessions;
+  const sessions = readUniverse(join(OUT, `universe${SUFFIX}.raw.json`));
+  // passInputs also returns workers the person never typed in: their work reaches the reader through the session that ran them.
+  if (!SUFFIX) {
+    const typed = sessions.filter((s) => s.typed.some((t) => t.at <= LAST));
+    writeJson(path, typed);
+    return typed;
+  }
   // A later cut keeps the earlier run's definition: sessions the person typed in by then (passInputs also returns
   // workers they never typed in). A session the earlier run read keeps its title and kind, so its digests are reused.
   const study = new Map(readJson<UniSession[]>(join(OUT, 'universe.json')).map((s) => [s.id, s]));
@@ -135,7 +141,7 @@ function universe(): UniSession[] {
 function readUniverse(path: string): UniSession[] {
   if (existsSync(path)) return readJson(path);
   const { user_id, workspaces } = replayScope({ window: [FROM, new Date(LAST).toISOString().slice(0, 10)] } as Golden, (name, fallback) => {
-    const v = name === 'user' ? USER : name === 'from' ? FROM : name === 'to' ? new Date(LAST).toISOString().slice(0, 10) : fallback;
+    const v = name === 'user' ? USER : name === 'from' ? FROM : name === 'to' ? new Date(LAST).toISOString().slice(0, 10) : name === 'workspace' ? (flag('workspace') ?? fallback) : fallback;
     if (v === undefined) throw new Error(`--${name} is required`);
     return v;
   });
@@ -385,14 +391,14 @@ const SYNTH_SYSTEM = (cut: string, workspaces: string[]) => `You are an expert r
 
 AS OF ${cut}. Each digest describes its session only up to ${cut}. A goal that is not yet visible by then does not exist yet; leave it out. A milestone done after ${cut} is not done. Never use knowledge of what came later.
 
-A priority is a month-long goal (a day to a month of work) they are driving at, stated in their own terms (use their words where the digests quote them). For each:
+${PRIORITY_DEFINITION} Those sessions serve no priority. Most people carry about 5 to 12 at once and a small or new workspace may hold one or two, but never pad or cut to reach a number. For each:
 - title: the outcome in their terms; short: at most 3 words.
 - workspace: one of ${workspaces.join(', ')}. A priority never spans workspaces: work toward one outcome in two workspaces is two priorities.
 - status: active (being worked on or still wanted at ${cut}), done (its outcome reached by ${cut}, with evidence), or set_aside_or_quiet (started, then dropped or gone quiet).
-- critical: the 3 to 6 core milestones on the 80/20 critical path to the goal being done in their sense, each at most 6 words. Leave polish and follow-ups out. done is true only when the digests show evidence by ${cut} (a merge, a deploy, a live check, their word), not an agent's bare claim. task: the ct-N (or pl-N) that carries it, or null.
+- critical: the few milestones on the critical path to the initiative being done in their sense, each at most 6 words. Leave polish and follow-ups out. done is true only when the digests show evidence by ${cut} (a merge, a deploy, a live check, their word), not an agent's bare claim. task: the ct-N (or pl-N) that carries it, or null.
 ${VARIANT === 'v2' ? V2_SESSION_RULES : V1_SESSION_RULES}
 Labels (titles, shorts, milestone titles) must be safe to show friends: no first names of friends, partner or family, nothing about adult content. Colleague names are fine.
-Prefer fewer, real goals over many fragments: a goal is something they would name if asked what they are driving at this month. Give ids in kebab case.`;
+A priority is something they would name if asked which big problems they are working through. Give ids in kebab case.`;
 
 const SYNTH_SCHEMA = {
   type: 'object',
