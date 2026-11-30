@@ -180,7 +180,7 @@ test("with all, teammates' priorities are capped across every workspace together
   console.log(`priority list with all: ${calls} db calls, ${docs} documents for ${list.priorities.length} rows`);
   expect(docs).toBeLessThan(DOCS_BUDGET);
   const teammates = list.priorities.filter((r: any) => !r.mine);
-  expect(list.milestones_truncated).toBe(true);
+  expect(list.teammates_truncated).toBe(true);
   expect(teammates).toHaveLength(TEAMMATE_ALL_CAP);
   expect(calls).toBeLessThan(3_000);
 });
@@ -205,7 +205,7 @@ test("many team workspaces share one teammate budget, each keeping its share, so
   expect(calls).toBeLessThan(3_000);
   expect(docs).toBeLessThan(DOCS_CAP);
   const teammates = list.priorities.filter((r: any) => !r.mine);
-  expect(list.milestones_truncated).toBe(true);
+  expect(list.teammates_truncated).toBe(true);
   expect(teammates).toHaveLength(TEAMMATE_TOTAL_CAP);
   const perWorkspace = new Map<string, number>();
   for (const r of teammates) perWorkspace.set(r.workspace, (perWorkspace.get(r.workspace) ?? 0) + 1);
