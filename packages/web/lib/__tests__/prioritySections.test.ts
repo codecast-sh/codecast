@@ -87,9 +87,10 @@ describe("Workspace, then person", () => {
     expect(ids(codecast.people[1].active)).toEqual(["ash-c1", "ash-c2"]);
   });
 
-  test("done, quiet and set aside fold into past; merged never shows", () => {
+  test("quiet and set aside fold into past; completed ones are the timeline's; merged never shows", () => {
     const me = s.sections.find((x) => x.key === "team:codecast")!.people[0];
-    expect(ids(me.past)).toEqual(["me-cdone", "me-cquiet", "me-caside"]);
+    expect(ids(me.past)).toEqual(["me-cquiet", "me-caside"]);
+    expect(s.sections.flatMap((x) => x.people.flatMap((p) => [...p.active, ...p.past])).some((r) => r.status === "done")).toBe(false);
     expect(s.sections.flatMap((x) => x.people.flatMap((p) => [...p.active, ...p.past])).some((r) => r.status === "merged")).toBe(false);
   });
 });
@@ -107,7 +108,7 @@ describe("Person, then workspace", () => {
   test("each workspace holds that person's active in rank order and their past", () => {
     const codecast = s.sections[0].workspaces.find((w) => w.key === "team:codecast")!;
     expect(ids(codecast.active)).toEqual(["me-c1", "me-c2", "me-c3"]);
-    expect(ids(codecast.past)).toEqual(["me-cdone", "me-cquiet", "me-caside"]);
+    expect(ids(codecast.past)).toEqual(["me-cquiet", "me-caside"]);
   });
 });
 
@@ -125,7 +126,7 @@ describe("Workspace", () => {
   });
 
   test("one past per section, people in the same order", () => {
-    expect(ids(codecast.past)).toEqual(["me-cdone", "me-cquiet", "me-caside", "ash-cdone"]);
+    expect(ids(codecast.past)).toEqual(["me-cquiet", "me-caside"]);
   });
 
   test("a row's rank is the server's number where it has one, so a lone #5 left after a cap sits with the #5s; else its place in its owner's list", () => {
@@ -286,9 +287,8 @@ describe("sectionItems: one flat keyed list", () => {
       "- ws:team:union/person:ashot", "ash-u1 [ws:team:union ws:team:union/person:ashot]",
       "# ws:team:codecast 6",
       "- ws:team:codecast/person:u-me", "me-c1 [ws:team:codecast ws:team:codecast/person:u-me]", "me-c2 [ws:team:codecast ws:team:codecast/person:u-me]", "me-c3 [ws:team:codecast ws:team:codecast/person:u-me]",
-      "ws:team:codecast/person:u-me/past [ws:team:codecast ws:team:codecast/person:u-me] 3",
+      "ws:team:codecast/person:u-me/past [ws:team:codecast ws:team:codecast/person:u-me] 2",
       "- ws:team:codecast/person:ashot", "ash-c1 [ws:team:codecast ws:team:codecast/person:ashot]", "ash-c2 [ws:team:codecast ws:team:codecast/person:ashot]",
-      "ws:team:codecast/person:ashot/past [ws:team:codecast ws:team:codecast/person:ashot] 1",
       "- ws:team:codecast/person:Zoe", "zoe-c1 [ws:team:codecast ws:team:codecast/person:Zoe]",
     ]);
   });
@@ -298,10 +298,9 @@ describe("sectionItems: one flat keyed list", () => {
     expect(said(list)).toEqual([
       "# person:u-me 4", "- person:u-me/ws:team:union", "me-u1 [person:u-me person:u-me/ws:team:union]",
       "- person:u-me/ws:team:codecast", "me-c1 [person:u-me person:u-me/ws:team:codecast]", "me-c2 [person:u-me person:u-me/ws:team:codecast]", "me-c3 [person:u-me person:u-me/ws:team:codecast]",
-      "person:u-me/ws:team:codecast/past [person:u-me person:u-me/ws:team:codecast] 3",
+      "person:u-me/ws:team:codecast/past [person:u-me person:u-me/ws:team:codecast] 2",
       "# person:ashot 3", "- person:ashot/ws:team:union", "ash-u1 [person:ashot person:ashot/ws:team:union]",
       "- person:ashot/ws:team:codecast", "ash-c1 [person:ashot person:ashot/ws:team:codecast]", "ash-c2 [person:ashot person:ashot/ws:team:codecast]",
-      "person:ashot/ws:team:codecast/past [person:ashot person:ashot/ws:team:codecast] 1",
       "# person:Zoe 1", "- person:Zoe/ws:team:codecast", "zoe-c1 [person:Zoe person:Zoe/ws:team:codecast]",
     ]);
     expect(list[0]).toMatchObject({ mark: { face: { owner: "Jason" } }, name: "You" });
@@ -310,7 +309,7 @@ describe("sectionItems: one flat keyed list", () => {
 
   test("Workspace grouping: every row and fold carries the face, under its workspace heading", () => {
     expect(said(items("workspace", ["team:alpha", `user:${ME}`, "team:union"]))).toEqual([
-      "me-c1 @ []", "ash-c1 @ []", "zoe-c1 @ []", "me-c2 @ []", "ash-c2 @ []", "me-c3 @ []", "ws:team:codecast/past [] 4",
+      "me-c1 @ []", "ash-c1 @ []", "zoe-c1 @ []", "me-c2 @ []", "ash-c2 @ []", "me-c3 @ []", "ws:team:codecast/past [] 2",
     ]);
   });
 
@@ -318,7 +317,7 @@ describe("sectionItems: one flat keyed list", () => {
     const keys = (list: SectionItem[]) => list.filter((i) => i.kind === "row").map((i) => i.key).sort();
     expect(keys(items("workspace_person"))).toEqual(keys(items("person_workspace")));
     expect(keys(items("workspace"))).toEqual(keys(items("workspace_person")));
-    expect(itemRows(items("workspace")).map((r) => r.short_id).sort()).toEqual(ids(ROWS.filter((r) => r.status !== "merged")).sort());
+    expect(itemRows(items("workspace")).map((r) => r.short_id).sort()).toEqual(ids(ROWS.filter((r) => r.status !== "merged" && r.status !== "done")).sort());
   });
 
   test("the viewer alone in one workspace: no heading, rows under nothing", () => {
@@ -335,23 +334,23 @@ describe("filters and sorts (lib/priorityFilters)", () => {
     if (s.groupBy !== "workspace_person") throw new Error(s.groupBy);
     expect(s.sections.map((x) => x.key)).toEqual(["team:union", "team:codecast"]);
     expect(s.sections.map((x) => x.people.map((p) => p.owner))).toEqual([["ashot"], ["ashot"]]);
-    // No status filter: the fold keeps the person's past rows that pass.
-    expect(ids(s.sections[1].people[0].past)).toEqual(["ash-cdone"]);
+    // No status filter: the fold keeps the person's past rows that pass (their done one is the timeline's).
+    expect(ids(s.sections[1].people[0].past)).toEqual([]);
   });
 
   test("the grouping is chosen over the chips' rows, so filtering to one person keeps it", () => {
     expect(withView("workspace", { filters: F({ people: [ME] }) }).groupBy).toBe("workspace");
   });
 
-  test("a status filter lists every matching row, active by rank first then the past order, and drops the fold", () => {
-    const s = withView("workspace_person", { filters: F({ statuses: ["active", "done", "quiet"] }) });
+  test("a status filter lists every matching row, open by rank first then the past order, and drops the fold; Completed stays in the timeline", () => {
+    const s = withView("workspace_person", { filters: F({ statuses: ["active", "completed", "quiet"] }) });
     if (s.groupBy !== "workspace_person") throw new Error(s.groupBy);
     const me = s.sections.find((x) => x.key === "team:codecast")!.people[0];
-    expect(ids(me.active)).toEqual(["me-c1", "me-c2", "me-c3", "me-cdone", "me-cquiet"]);
+    expect(ids(me.active)).toEqual(["me-c1", "me-c2", "me-c3", "me-cquiet"]);
     expect(me.past).toEqual([]);
-    const w = withView("workspace", { filters: F({ statuses: ["active", "done"] }) });
+    const w = withView("workspace", { filters: F({ statuses: ["active", "completed"] }) });
     if (w.groupBy !== "workspace") throw new Error(w.groupBy);
-    expect(ranked(w.sections.find((x) => x.key === "team:codecast")!.active)).toEqual(["me-c1#1", "ash-c1#1", "zoe-c1#1", "me-c2#2", "ash-c2#2", "me-c3#3", "me-cdone#null", "ash-cdone#null"]);
+    expect(ranked(w.sections.find((x) => x.key === "team:codecast")!.active)).toEqual(["me-c1#1", "ash-c1#1", "zoe-c1#1", "me-c2#2", "ash-c2#2", "me-c3#3"]);
     expect(w.sections.every((x) => x.past.length === 0)).toBe(true);
   });
 
@@ -377,5 +376,23 @@ describe("filters and sorts (lib/priorityFilters)", () => {
 
   test("chips count what the filters would list in each workspace", () => {
     expect(pageControls(ROWS, { ...opts(), workspaceCounts: { "team:codecast": 2 } }).workspaces.find((w) => w.key === "team:codecast")!.count).toBe(2);
+  });
+});
+
+describe("a priority whose critical path is complete", () => {
+  const done = (key: string) => ({ key, title: key, tier: "critical" as const, tier_set_by: "pass" as const, refs: [], done: true });
+  const rows = [
+    row({ short_id: "o1", person_pos: 1 }),
+    row({ short_id: "c2", person_pos: 2, steps: [done("s1"), { ...done("s2"), tier: "polish" as const, done: false }] }),
+    row({ short_id: "o3", person_pos: 3 }),
+  ];
+
+  test("leaves its owner's ranked list and the counts, whatever its open polish", () => {
+    const s = buildSections(rows, opts());
+    if (s.groupBy !== "workspace_person") throw new Error(s.groupBy);
+    expect(ids(s.sections[0].people[0].active)).toEqual(["o1", "o3"]);
+    expect(s.sections[0].people[0].past).toEqual([]);
+    expect(visibleCount(rows, [])).toBe(2);
+    expect(pageControls(rows, opts()).workspaces[0].count).toBe(2);
   });
 });
