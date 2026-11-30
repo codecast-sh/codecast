@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { dedupeProjectsByRepoName, defaultMachineId, listedMachines, pathOnMyMachines, resolveMachineSelection, resolveScopedProjects, type MachineCandidate } from "./machinePicker";
+import { dedupeProjectsByRepoName, defaultMachineId, listedMachines, pathOnMyMachines, repoName, resolveMachineSelection, resolveScopedProjects, type MachineCandidate } from "./machinePicker";
 
 const dev = (id: string, over: Partial<MachineCandidate> = {}): MachineCandidate => ({
   device_id: id,
@@ -368,5 +368,18 @@ describe("defaultMachineId with a machine reserved for one job", () => {
 
   it("keeps a conversation it already owns", () => {
     expect(defaultMachineId([line, offload], { projectPath: path, ownerDeviceId: "line-4" })).toBe("line-4");
+  });
+});
+
+describe("repoName", () => {
+  it("is the last path segment", () => {
+    expect(repoName("/Users/a/src/codecast")).toBe("codecast");
+    expect(repoName("/Users/a/src/codecast/")).toBe("codecast");
+  });
+
+  // Sessions do run at the filesystem root. The new-session picker printed it
+  // as "unknown" in its question and as a chip with no name.
+  it("names the filesystem root, which has no segment", () => {
+    expect(repoName("/")).toBe("/");
   });
 });
