@@ -116,6 +116,24 @@ async function teamOwnerRowFor(
   return null;
 }
 
+// Whether `userId` owns sessions through a team, for a caller judging many
+// sessions that already holds the user's workspace keys (heldKeysFor). Same
+// answer as teamOwnerRowFor, but membership comes from `held` and the user is
+// read once, so a team-owned session costs its session_team_owners read alone.
+export function teamOwnershipJudge(
+  ctx: { db: any },
+  userId: Id<"users">,
+  held: Set<string>,
+): (conversation: any) => Promise<boolean> {
+  let bot: Promise<boolean> | undefined;
+  return async (conversation) => {
+    if (!mayBeTeamOwned(conversation)) return false;
+    const rows = await teamOwnerRows(ctx, conversation._id);
+    if (!rows.some((row: any) => held.has(`team:${String(row.team_id)}`))) return false;
+    return !(await (bot ??= ctx.db.get(userId).then((u: any) => !!u?.is_bot)));
+  };
+}
+
 // The people on a team: members who are not agent accounts.
 export async function teamPeopleIds(ctx: { db: any }, teamId: Id<"teams">): Promise<Id<"users">[]> {
   const memberships = await ctx.db

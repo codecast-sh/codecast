@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
-import { agentLineText, claimRoomRows, list, mirrorAgentTurn, post, postEvent, scheduleFedSessionSettle } from "./callChat";
+import { agentLineText, claimRoomRows, foldScribe, list, mirrorAgentTurn, post, postEvent, scheduleFedSessionSettle, scheduleScribeFold } from "./callChat";
 import { setRoomTranscribeOff } from "./calls";
 import { syncAgentFeeds } from "./transcripts";
 import { makeFakeDb } from "./testDb";
@@ -318,6 +318,83 @@ describe("scheduleFedSessionSettle", () => {
     const unfed = ctxWith({ call_agent_feeds: [] });
     expect(await scheduleFedSessionSettle(unfed, "conv1" as any)).toBe(false);
     expect(unfed._scheduled).toHaveLength(0);
+  });
+});
+
+describe("a finished Scribe folds out of the inbox once", () => {
+  const link = (over: Record<string, unknown> = {}) => ({ _id: "l1", transcript_id: "t1", conversation_id: "conv1", added_by: "ua", created_at: 1_000, updated_at: 1_000, scribe_end_at: 2_000, ...over });
+  const world = (o: { conv?: Record<string, unknown>; status?: string; link?: Record<string, unknown>; triage?: any[]; sends?: any[] } = {}) => ctxWith({
+    conversations: [{ ...conversation, ...o.conv }],
+    call_session_links: [link(o.link)],
+    managed_sessions: [{ _id: "m1", conversation_id: "conv1", user_id: "ua", agent_status: o.status ?? "idle" }],
+    session_viewer_triage: o.triage ?? [],
+    pending_messages: o.sends ?? [],
+  });
+  const fold = (c: any) => call(foldScribe, c, { conversation_id: "conv1" });
+  const stashed = (c: any) => !!c.db._tables.conversations[0].inbox_stashed_at;
+  const owed = (c: any) => !!c.db._tables.call_session_links[0].scribe_end_at;
+
+  test("a settle schedules the fold only for a session told its call ended", async () => {
+    const told = world();
+    expect(await scheduleScribeFold(told, "conv1" as any)).toBe(true);
+    expect(told._scheduled.map((s) => s.name)).toEqual(["callChat:foldScribe"]);
+    const untold = world({ link: { scribe_end_at: undefined } });
+    expect(await scheduleScribeFold(untold, "conv1" as any)).toBe(false);
+    expect(untold._scheduled).toHaveLength(0);
+  });
+
+  test("a clean finish stashes it, once: a later turn leaves it where the person put it", async () => {
+    const c = world();
+    expect(await fold(c)).toEqual({ folded: true });
+    expect(stashed(c)).toBe(true);
+    expect(owed(c)).toBe(false);
+    c.db._tables.conversations[0].inbox_stashed_at = undefined;
+    expect(await fold(c)).toEqual({ folded: false, reason: "not_owed" });
+    expect(stashed(c)).toBe(false);
+  });
+
+  test("busy again (its final pass, words queued for it): the fold waits for the next settle", async () => {
+    for (const o of [{ status: "working" }, { conv: { has_pending_messages: true } }]) {
+      const c = world(o);
+      expect(await fold(c)).toEqual({ folded: false, reason: "busy" });
+      expect(owed(c)).toBe(true);
+      expect(stashed(c)).toBe(false);
+    }
+  });
+
+  test("a final pass that errored stays in the inbox, and is never folded later", async () => {
+    for (const o of [
+      { status: "stopped" },
+      { status: "permission_blocked" },
+      { conv: { pending_api_error: true } },
+      { conv: { session_error: "checkout in use" } },
+    ]) {
+      const c = world(o);
+      expect(await fold(c)).toEqual({ folded: false, reason: "errored" });
+      expect(stashed(c)).toBe(false);
+      expect(owed(c)).toBe(false);
+    }
+  });
+
+  test("a person writing to it after the end takes the thread: the fold is cancelled, busy or not", async () => {
+    const send = (over: Record<string, unknown>) => ({ _id: "p1", conversation_id: "conv1", content: "also list the action items", status: "delivered", created_at: 2_500, ...over });
+    for (const status of ["working", "idle"]) {
+      const c = world({ status, sends: [send({ human: true })] });
+      expect(await fold(c)).toEqual({ folded: false, reason: "person_engaged" });
+      expect(owed(c)).toBe(false);
+      expect(stashed(c)).toBe(false);
+    }
+    // The end itself and what came before it, or a program's send, are not a person taking over.
+    const before = world({ sends: [send({ human: true, created_at: 1_500 }), send({ _id: "p2", created_at: 2_500 })] });
+    expect(await fold(before)).toEqual({ folded: true });
+  });
+
+  test("a pin wins, the row's own or a teammate's", async () => {
+    const own = world({ conv: { inbox_pinned_at: 1_500 } });
+    expect(await fold(own)).toEqual({ folded: false, reason: "person_triaged" });
+    const teammate = world({ triage: [{ _id: "vt1", user_id: "ub", conversation_id: "conv1", inbox_pinned_at: 1_500, updated_at: 1_500 }] });
+    expect(await fold(teammate)).toEqual({ folded: false, reason: "person_triaged" });
+    expect(stashed(own) || stashed(teammate)).toBe(false);
   });
 });
 
