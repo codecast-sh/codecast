@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", "file-link", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -205,6 +205,23 @@ await test("diff", "opening a long diff draws its first 150 rows in 2 commits an
       // scroller's height and scrollHeight and the file's offset in it.
       layoutReads: 32,
       reads: ["getBoundingClientRect x23", "scrollHeight x4", "getComputedStyle x3", "offsetHeight x2"],
+    });
+  }
+});
+
+// ct-103705: a click on a file link in a conversation froze the page for a
+// 252 ms frame, 106 ms of it forced layout, under the root's click listener.
+// The click opens the Files pane beside the conversation; everything that
+// runs before the browser can paint (the listener and the microtasks behind
+// it, where React renders a discrete event's update) must read no layout,
+// because every read there lays out a page that has just changed.
+await test("file-link", "opening a file from a link in a conversation opens the Files pane with no layout read before paint", async () => {
+  await setup("file-link");
+  for (const r of await twice()) {
+    expect({ ...pick(r, ["layoutReads", "filesPanes"]), reads: r.detail.layoutReads }).toEqual({
+      // The conversation and the Files pane beside it.
+      filesPanes: 2,
+      layoutReads: 0, reads: [],
     });
   }
 });

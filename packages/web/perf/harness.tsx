@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "file-link" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -69,6 +69,9 @@ w.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
   const h = heightOf(this);
   return { x: 0, y: 0, top: 0, left: 0, right: 700, bottom: h, width: 700, height: h, toJSON() {} };
 };
+// CodeMirror measures text through ranges on its animation frames.
+w.Range.prototype.getClientRects ??= function () { return [] as unknown as DOMRectList; };
+w.Range.prototype.getBoundingClientRect ??= function () { return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON() {} } as DOMRect; };
 w.HTMLElement.prototype.scrollTo = function (this: HTMLElement, x: any, y?: number) { this.scrollTop = typeof x === "object" ? x.top ?? this.scrollTop : y ?? 0; };
 w.HTMLElement.prototype.scrollIntoView = () => {};
 w.HTMLCanvasElement.prototype.getContext = () => ({ font: "", measureText: (t: string) => ({ width: t.length * 7 }) });
@@ -127,7 +130,7 @@ w.IntersectionObserver = NoopObserver;
 w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
 
 for (const [key, value] of Object.entries({
-  window: w, document: w.document, navigator: w.navigator, localStorage: w.localStorage, sessionStorage: w.sessionStorage,
+  window: w, Window: w.Window, document: w.document, navigator: w.navigator, localStorage: w.localStorage, sessionStorage: w.sessionStorage,
   location: w.location, history: w.history, indexedDB, IDBKeyRange,
   HTMLElement: w.HTMLElement, HTMLTextAreaElement: w.HTMLTextAreaElement, HTMLInputElement: w.HTMLInputElement, HTMLAnchorElement: w.HTMLAnchorElement,
   Element: w.Element, Node: w.Node, Text: w.Text, Document: w.Document, DocumentFragment: w.DocumentFragment, ShadowRoot: w.ShadowRoot, SVGElement: w.SVGElement,
@@ -667,6 +670,73 @@ async function setupDiff(): Promise<Bench> {
   };
 }
 
+
+// Opening a file from a link in a conversation (ct-103705): one conversation
+// of 200 cached messages on a plain tab's stage, its last answer naming a
+// file. A run clicks that link, which opens the Files pane beside the
+// conversation (lib/filesPane openConversationPath -> lib/stage openBeside),
+// and counts what ran before the browser could paint: the click's listener
+// and the microtasks queued behind it, where React flushes a discrete event's
+// render. Its first open loads the Files pane's chunks; every run after is
+// that file opened again in a warm app, the open the report caught.
+async function setupFileLink(): Promise<Bench> {
+  const { default: StageSplitView } = await import("../components/stage/StageSplitView");
+  const { stageRenderLayout } = await import("../lib/stage");
+  await seedStore(2000);
+  const id = convId(1);
+  const rows = messages(id, 200);
+  rows[199] = { ...rows[199], content: `${rows[199].content}\n\nThe fix is in /home/perf/src/p1/lib/syncLayer.ts:42.` };
+  useInboxStore.getState().setMessages(id, rows, { hasMoreAbove: true, initialized: true });
+  Object.defineProperty(w, "innerWidth", { value: 1600, configurable: true });
+  const tab = { id: "perf-tab", title: "Session 1", path: `/conversation/${id}`, createdAt: 0 };
+  useInboxStore.setState({ tabs: [tab], activeTabId: tab.id, currentSessionId: id } as any);
+  function Stage() {
+    const t = useInboxStore((s: any) => s.tabs.find((x: any) => x.id === "perf-tab"));
+    return t ? <StageSplitView tab={t} layout={stageRenderLayout(t, false)} isTabActive /> : null;
+  }
+  // Signed in as far as this device knows, so the Files page passes its auth
+  // gate the way it does in a signed-in browser (components/AuthGuard).
+  const { AUTH_JWT_STORAGE_KEY } = await import("../lib/localAuth");
+  w.localStorage.setItem(AUTH_JWT_STORAGE_KEY, "perf");
+  // A daemon serving the conversation's checkout as a vault, already scanned:
+  // the Files pane draws its workspace, not a connect screen.
+  const { useVaultStore } = await import("../store/vaultStore");
+  const vault = { id: "perfvault0001", root: "/home/perf/src/p1", name: "p1", added_at: now };
+  useVaultStore.setState({
+    connection: "connected", vaults: [vault], activeVaultId: vault.id, scannedAt: now, isRepo: true,
+    files: { lib: { path: "lib", mtime: now, size: 0, dir: true }, "lib/syncLayer.ts": { path: "lib/syncLayer.ts", mtime: now, size: 2400 } },
+    connect: async () => {}, refresh: async () => {},
+  } as any);
+  mount();
+  await render(<div data-perf-viewport style={{ height: VIEWPORT }}><Stage /></div>);
+  await until(() => !!host.querySelector("a.fs-link"), "the file link to draw");
+  await settle();
+  const click = async () => {
+    const link = host.querySelector<HTMLAnchorElement>("a.fs-link")!;
+    link.dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    // React renders a discrete event's update in a microtask behind the
+    // listener; drain them, stopping short of any task.
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+  };
+  const close = async () => {
+    await act(async () => { useInboxStore.setState((s: any) => ({ tabs: s.tabs.map((t: any) => (t.id === "perf-tab" ? { ...tab } : t)) })); });
+    await settle();
+  };
+  // Warm: the first open loads the Files pane and its editor.
+  await click();
+  await settle(300);
+  await close();
+  return {
+    run: async () => {
+      const report = await measure(click);
+      report.counts.filesPanes = host.querySelectorAll("[data-stage-leaf]").length;
+      await settle(300);
+      return report;
+    },
+    reset: close,
+  };
+}
+
 // The command palette over a cache the size a busy account holds (measured on
 // one on 2026-11-25): 2,700 sessions, 29,000 rows in the session index, 52,000
 // tasks, 20,000 docs, 640 plans and 4,500 routines. PALETTE_SAMPLE names a JSON
@@ -775,6 +845,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "inbox-owners-push": setupInboxOwnersPush,
   "inbox-priorities-pref": () => setupInboxPrioritiesPref(lent),
   diff: setupDiff,
+  "file-link": setupFileLink,
 };
 
 /** Builds the workload's world, once per process. */
