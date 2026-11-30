@@ -170,6 +170,7 @@ export function PriorityPill({ row, href, label, suffix, wide }: { row: Priority
     <Link
       href={href}
       data-priority-pill={row.short_id}
+      data-copy-ref={row.short_id}
       onClick={(e) => {
         if (!touch || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         e.preventDefault();

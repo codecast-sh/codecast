@@ -1,5 +1,6 @@
 import { useRef, useState, type RefObject } from "react";
 import { Send } from "lucide-react";
+import { cloneWithRefs, renderedText } from "../lib/copyRefs";
 import { chatPlainText, formatChatCopy, type ChatCopyPart } from "../lib/chatCopy";
 import { sendToSession } from "../lib/sendToSession";
 import { useInboxStore } from "../store/inboxStore";
@@ -19,16 +20,9 @@ function rangeOf(node: Node): Range {
   return r;
 }
 
-/** Rendered text of part of a node, with its paragraph breaks. innerText
- *  needs layout, so the fragment is measured off screen for a moment. */
+/** Rendered text of part of a node, each chip as its reference. */
 function fragmentText(range: Range): string {
-  const holder = document.createElement("div");
-  holder.style.cssText = "position:fixed;left:-99999px;top:0;white-space:pre-wrap";
-  holder.appendChild(range.cloneContents());
-  document.body.appendChild(holder);
-  const text = holder.innerText;
-  holder.remove();
-  return text;
+  return renderedText(cloneWithRefs(range) ?? range.cloneContents()).text;
 }
 
 /** The selection as chat lines, or null when the browser's own copy is right:

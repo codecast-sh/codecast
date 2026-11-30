@@ -3,6 +3,7 @@ import Link from "next/link";
 import { MessageSquareQuote } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { formatToolName } from "@codecast/shared/render";
+import { publicUrl } from "@codecast/shared/entities";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { parseMessageRefPayload, truncateEntityLabel, type MessageRef } from "../lib/entityLinks";
 import { cleanTitle } from "../lib/conversationProcessor";
@@ -29,6 +30,8 @@ type Resolution = {
   data: SharedMessageData | null | undefined;
   /** In-app route for the message: the share page, or the session at the message. */
   href: string;
+  /** The message's public link: what a copy of its pill or card takes (lib/copyRefs). */
+  copyRef: string | undefined;
 };
 
 /**
@@ -55,7 +58,9 @@ function useMessageRef(payload: string): Resolution {
       : ref && data?.conversation?._id
         ? `/conversation/${data.conversation._id}#msg-${ref.id}`
         : "#";
-  return { ref, data, href };
+  // A copy takes the message's link, which renders as this message again where it is pasted.
+  const copyRef = href === "#" ? undefined : publicUrl(href);
+  return { ref, data, href, copyRef };
 }
 
 /** The person who typed a message: the named sender, else the session's owner. */
@@ -137,7 +142,7 @@ function MessageDetail({ data, now }: { data: SharedMessageData; now: number }) 
 
 /** A shared message alone on its line: the browsable card. */
 export function SharedMessageCard({ refId, count }: { refId: string; count: number }) {
-  const { ref, data, href } = useMessageRef(refId);
+  const { ref, data, href, copyRef } = useMessageRef(refId);
   // The share page takes `now` as a prop (it hydrates server markup); the card
   // is client-only, so one timestamp per resolution is enough.
   const now = useMemo(() => Date.now(), [data]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -159,6 +164,7 @@ export function SharedMessageCard({ refId, count }: { refId: string; count: numb
       count={count}
       ariaLabel={`Message: ${data ? `${author} in ${title}` : refId}`}
       href={href}
+      copyRef={copyRef}
       openLabel={ref.kind === "share" ? "Open shared message" : "Open in session"}
       footerId={ref.kind === "share" ? "shared message" : `msg-${ref.id.slice(0, 7)}`}
       resolved={!!data}
@@ -192,7 +198,7 @@ export function SharedMessageCard({ refId, count }: { refId: string; count: numb
 
 /** A shared message inside a sentence: the inline pill, titled by the message's lead line. */
 export function SharedMessagePill({ refId }: { refId: string }) {
-  const { ref, data, href } = useMessageRef(refId);
+  const { ref, data, href, copyRef } = useMessageRef(refId);
   if (!ref) return <span>{refId}</span>;
   const message = data?.message;
   const lead = message ? messageLead(message) : "";
@@ -204,6 +210,7 @@ export function SharedMessagePill({ refId }: { refId: string }) {
     <Link
       href={href}
       title={tooltip}
+      data-copy-ref={copyRef}
       className="not-prose inline-flex items-center gap-1 rounded border border-sol-blue/20 bg-sol-blue/10 px-2 py-0.5 align-baseline font-mono text-xs leading-[1.4] text-sol-blue no-underline transition-colors hover:bg-sol-blue/20"
     >
       <MessageSquareQuote className="h-3 w-3 flex-shrink-0" />
