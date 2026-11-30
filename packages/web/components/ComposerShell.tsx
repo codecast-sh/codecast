@@ -79,7 +79,7 @@ export function ComposerShell({
     // ones take `relative` while a picture is open, or the backdrop dims them.
     <div ref={rootRef} data-sv-composer className={`shrink-0 pointer-events-none ${inline || hero ? (lightboxOpen ? "relative" : "") : "sticky bottom-0"} ${lightboxOpen ? "z-[10002]" : "z-10"}`}>
       {!lightboxOpen && !inline && !hero && <ComposerFade />}
-      <div data-cc-composer-frame={variant} data-cc-composer-status={meta ? "" : undefined} className={`${inline || hero ? "" : bare ? "pb-4" : "pb-3"} pointer-events-auto ${!lightboxOpen && !inline && !hero ? "bg-sol-bg" : ""}`}>
+      <div data-cc-composer-frame={variant} className={`${inline || hero ? "" : bare ? "pb-4" : "pb-3"} pointer-events-auto ${!lightboxOpen && !inline && !hero ? "bg-sol-bg" : ""}`}>
         <div data-cc-composer-stack={variant} className="relative">
           {before}
           {/* The composer's status line: always one row tall, so focusing the

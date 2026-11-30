@@ -213,14 +213,14 @@ describe("Modern composer", () => {
     expect(send.className).toContain("modern:opacity-35");
   });
 
-  test("the room under the field is held only while there is a status line", () => {
-    const frame = (meta?: string | null) =>
-      draw(<ComposerShell meta={meta}><span /></ComposerShell>, "modern").querySelector('[data-cc-composer-frame="dock"]')!;
-    expect(frame("Working · 2:13").hasAttribute("data-cc-composer-status")).toBe(true);
-    expect(frame(null).hasAttribute("data-cc-composer-status")).toBe(false);
-    expect(frame().hasAttribute("data-cc-composer-status")).toBe(false);
+  test("the status line sits in the field's footer, holding no room under the field", () => {
     const css = readFileSync(join(import.meta.dir, "..", "..", "..", "app", "globals.css"), "utf8");
-    expect(css).toContain('.modern-style [data-cc-composer-frame="dock"][data-cc-composer-status] { padding-bottom: 32px; }');
+    // No Modern rule pads the docked frame: a band under the field would sit
+    // empty while idle, or move the field each time the status comes and goes.
+    expect(css).not.toMatch(/\.modern-style \[data-cc-composer-frame="dock"\][^{]*\{[^}]*padding/);
+    const meta = css.match(/\.modern-style \[data-cc-composer-stack="dock"\] > \[data-cc-composer-meta\] \{([^}]*)\}/)?.[1] ?? "";
+    expect(meta).toContain("position: absolute;");
+    expect(meta).toContain("bottom: 7px;");
   });
 
   test("a bare, inline or hero composer is not the docked one", () => {

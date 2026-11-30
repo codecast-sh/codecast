@@ -7954,41 +7954,47 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
    a soft shadow; the controls (model and effort, the permission mode, and on
    the new-session page checkout and machine) sit as quiet text buttons in
    its footer, and Send is a filled accent disc at the right, dimmed until
-   there is something to send (ComposerSendButton). The status line moves
-   under the field. All of it is layout from the composer's own data
-   attributes (ComposerShell): nothing on the keystroke path changes, and
-   the field never moves on focus, because it is already full width. */
+   there is something to send (ComposerSendButton). The status line sits in
+   that footer after the controls, so it takes no room of its own and its
+   coming and going moves nothing. All of it is layout from the composer's
+   own data attributes (ComposerShell): nothing on the keystroke path
+   changes, and the field never moves on focus, because it is already full
+   width. */
 .modern-style [data-cc-composer-stack="dock"] { --cc-col-px: 8px; }
 @media (min-width: 640px) {
   .modern-style [data-cc-composer-stack="dock"] { --cc-col-px: 16px; }
 }
-/* Room under the field for the status line, only while there is one. */
-.modern-style [data-cc-composer-frame="dock"][data-cc-composer-status] { padding-bottom: 32px; }
 .modern-style [data-cc-composer-stack="dock"] > :is(form, [data-cc-composer-meta]) {
   max-width: var(--conv-col-w, 56rem);
 }
+/* The meta row laid over the field's footer: controls, then the status. */
 .modern-style [data-cc-composer-stack="dock"] > [data-cc-composer-meta] {
   position: absolute;
-  top: calc(100% + 6px);
+  bottom: 7px;
   left: 0;
   right: 0;
   margin: 0 auto;
-  min-height: 20px;
+  height: 30px;
+  justify-content: flex-start;
+  pointer-events: none;
 }
+.modern-style [data-cc-composer-stack="dock"] > [data-cc-composer-meta] > * { pointer-events: auto; }
 .modern-style [data-cc-composer-stack="dock"] > [data-cc-composer-meta] > p {
+  flex: 1 1 auto;
   min-width: 0;
-  padding-left: 15px;
+  margin-right: 12px;
+  padding-left: 10px;
   font-size: var(--fs-meta);
-  line-height: 20px;
+  line-height: 30px;
   color: var(--sol-text-dim);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .modern-style [data-cc-composer-stack="dock"] [data-cc-composer-controls] {
-  position: absolute;
-  left: calc(var(--cc-col-px) + 8px);
-  bottom: calc(100% + 13px);
+  order: -1;
+  flex: none;
+  margin-left: 8px;
   height: 30px;
   gap: 6px;
 }
@@ -8009,10 +8015,23 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 .modern-style :is([data-cc-composer-box="dock"], [data-cc-composer-box="hero"]):focus-within {
   border-color: color-mix(in srgb, var(--sol-cyan) 40%, var(--sol-border));
 }
+/* Opaque, with a fade at its left edge, so a long status line runs out
+   under the send buttons instead of through them. */
 .modern-style [data-cc-composer-box="dock"] [data-cc-composer-send] {
   position: relative;
   z-index: 1;
   margin-bottom: -38px;
+  background: var(--sol-card);
+}
+.modern-style [data-cc-composer-box="dock"] [data-cc-composer-send]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 100%;
+  width: 24px;
+  background: linear-gradient(to right, transparent, var(--sol-card));
+  pointer-events: none;
 }
 /* The triage verbs under the composer: quiet, on the composer's edges. */
 .modern-style [data-triage-bar] > div > div {
