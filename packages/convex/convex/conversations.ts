@@ -170,6 +170,7 @@ import {
 } from "./favoriteViewWrites";
 import { formatSlugAsTitle, generateShareToken, isNonEmptyMessage } from "./lib/conversationBasics";
 import { inheritLink, mappedMilestone, sessionEvidence, unnamedMilestone, type ServesOutcome } from "./lib/priorityLinks";
+import { askRecheck } from "./lib/priorityRecheck";
 import { pinsAskForPass, prioritiesOn, prioritiesPossibleFor, sessionActivity } from "./lib/priorityPassSchedule";
 import { askClassifier } from "./lib/priorityClassifierHook";
 import { parseServesHint } from "@codecast/shared/contracts/priorities";
@@ -12406,6 +12407,8 @@ export async function performSetThreadState(
   }
   // A pin declaring done is evidence for the milestone the session is mapped to (lib/priorityLinks).
   const serves_outcome = status === "done" ? await sessionEvidence(ctx, conv, at, serves) : null;
+  // A done pin on a milestone the pass judges asks for it to be judged again (lib/priorityRecheck), once per burst.
+  if (status === "done") await askRecheck(ctx, conv, { kind: "done_pin", at });
   // A `blocked` declaration from a HIDDEN session is a claim on the user's
   // eyes — the same claim `cast trigger complete --needs-attention` makes,
   // cleared the same way (agentTasks.completeTaskRun). If the session is
