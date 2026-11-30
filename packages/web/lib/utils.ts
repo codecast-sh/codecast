@@ -160,7 +160,8 @@ export function displayPath(abs: string, home: string | undefined): string {
 }
 
 // One directory entry as the daemon's /fs/dirs route reports it.
-export type DiskDir = { name: string; path: string; repo: boolean };
+/** A folder on disk. `checkout` is set on a linked worktree: the checkout it was made from. */
+export type DiskDir = { name: string; path: string; repo: boolean; checkout?: string };
 
 // What the picker knows about one directory on the machine's disk: the folders
 // directly inside it, or that it doesn't exist. `home` is the daemon's real
