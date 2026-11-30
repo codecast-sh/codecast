@@ -38,7 +38,7 @@ import type { DeviceSnippetChange, ProviderKeyCommand } from "@codecast/shared/c
 import { upsertBinding } from "./capabilityBindings";
 import { Id } from "./_generated/dataModel";
 import { checkRateLimit } from "./rateLimit";
-import { resolveTeamForPath, buildMoveToTeamUpdate, buildShareUpdate, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
+import { resolveTeamForPath, buildShareUpdate, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
 import { applyMembershipVisibilityChange } from "./teams";
 import { isTeamVisibilityLevel } from "./teamVisibility";
 import { resumeConversationSession } from "./daemonCommandUtils";
@@ -91,13 +91,13 @@ import { RECEIPT_OWNS_SERVER_WRITE, hasReceiptCommandId, receiptCommandId, recei
 import { deleteRecordingRun } from "./callRecordings";
 import { addSessionTeamOwnerRow, isSessionOwner, setSessionOwnerRows } from "./sessionOwners";
 import { canUseTeamSessions } from "./lib/teamFeatureGuard";
-import { TEAM_SESSION_STAYS_SHARED, VIEWER_TRIAGE_FIELDS, isTeamOwnedConversation, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
+import { VIEWER_TRIAGE_FIELDS, isTeamOwnedConversation, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
 import { hideConversationForViewer, unhideConversationForViewer } from "./inboxHides";
-import { advanceCommentsAccessRevision, patchCommentWithRevision } from "./commentViewWrites";
+import { patchCommentWithRevision } from "./commentViewWrites";
 import { getComment } from "./commentStore";
 import type { CommentId } from "./lib/conversationCommentRows";
 import { canAccessConversation, canAccessProject, canAccessTask, requireTeamMembership } from "./lib/access";
-import { patchConversationVisibility } from "./lib/conversationVisibility";
+import { moveConversationToWorkspace, patchConversationVisibility } from "./lib/conversationVisibility";
 import { enqueueConfigCommand } from "./users";
 import { patchConversationThroughFavoriteView } from "./favoriteViewWrites";
 import { startShipCore } from "./ship";
@@ -1786,30 +1786,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     // Also rewrites linked work items' stored access key.
     await patchConversationVisibility(ctx, conv, updates);
   },
-
-  // The session menu's "Move to workspace" (inboxStore moveSessionToWorkspace):
-  // a team id shares the session with exactly that team, null makes it
-  // Personal. The owner's choice, whatever folder the session runs in.
-  moveSessionToWorkspace: async (ctx, userId, [convId, teamId]: [string, string | null]) => {
-    const id = ctx.db.normalizeId("conversations", convId);
-    const conv = id ? await ctx.db.get(id) : null;
-    if (!conv) throw new Error("Conversation not found");
-    if (conv.user_id.toString() !== userId.toString()) throw new Error("Unauthorized");
-    if (teamId === null) {
-      await refuseHidingTeamSession(ctx as any, conv._id, { is_private: true });
-      await patchConversationVisibility(ctx, conv, PRIVATE_LOCK);
-    } else {
-      const team = ctx.db.normalizeId("teams", teamId);
-      if (!team || !(await isTeamMember(ctx as any, userId, team))) throw new Error("Not a member of this team");
-      if (conv.team_id && conv.team_id !== team && (await isTeamOwnedConversation(ctx as any, conv._id, conv))) {
-        throw new Error(TEAM_SESSION_STAYS_SHARED);
-      }
-      await patchConversationVisibility(ctx, conv, buildMoveToTeamUpdate(conv, team));
-    }
-    // Who can read it changed: a viewer who regains access re-reads its comments (SRV-02).
-    await advanceCommentsAccessRevision(ctx as any, conv);
-  },
-
+  moveSessionToWorkspace: (ctx, userId, [convId, teamId]: [string, string | null]) => moveConversationToWorkspace(ctx, userId, convId, teamId),
   // "Anyone with the link" on (a client-minted token) or off (null). share_token
   // is not a dispatchable field, so this is its only web write path.
   setShareLink: async (ctx, userId, [convId, token]: [string, string | null]) => {
