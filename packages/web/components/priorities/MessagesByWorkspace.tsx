@@ -14,6 +14,7 @@ import {
   type BreakdownDay, type WorkspaceDays,
 } from "../../lib/priorityBreakdown";
 import { cn } from "../../lib/utils";
+import { rowDayHide } from "../../lib/priorityList";
 import { StripTap } from "./parts";
 
 /** A bar's full height in px. */
@@ -42,7 +43,7 @@ export const MessagesByWorkspace = memo(function MessagesByWorkspace({ days, tod
           <span className="relative flex items-end gap-1 [@container(max-width:40rem)]:gap-[2px]">
             <StripTap label={`Where your messages went in ${s.name}, last ten days`} card={<WorkspaceDaysCard space={s} days={days} todayIndex={todayIndex} />} />
             {s.days.map((d, i) => (
-              <DayBar key={days[i]} space={s} day={d} label={dayDate(days[i])} today={i === todayIndex} allThatDay={totals[i]} peak={peak} />
+              <DayBar key={days[i]} space={s} day={d} label={dayDate(days[i])} age={todayIndex - i} allThatDay={totals[i]} peak={peak} />
             ))}
           </span>
         </div>
@@ -52,10 +53,12 @@ export const MessagesByWorkspace = memo(function MessagesByWorkspace({ days, tod
 });
 
 /** One day's stack: no priority on top, 1–3 at the base; a stub for a day with none. */
-function DayBar({ space, day, label, today, allThatDay, peak }: { space: WorkspaceDays; day: BreakdownDay; label: string; today: boolean; allThatDay: number; peak: number }) {
+/** `age`: days before today; on a narrow page the oldest days drop out as the rows' strips above do (rowDayHide). */
+function DayBar({ space, day, label, age, allThatDay, peak }: { space: WorkspaceDays; day: BreakdownDay; label: string; age: number; allThatDay: number; peak: number }) {
+  const today = age === 0;
   const heights = segmentHeights(day, barHeight(day, peak, BAR));
   return (
-    <span data-day role="img" aria-label={dayAriaLabel(label, day)} className="flex w-[20px] flex-col justify-end [@container(max-width:40rem)]:w-[7px]" style={{ height: BAR }}>
+    <span data-day role="img" aria-label={dayAriaLabel(label, day)} className={cn("flex w-[20px] flex-col justify-end [@container(max-width:40rem)]:w-[7px]", rowDayHide(age))} style={{ height: BAR }}>
       {day.total <= 0 ? (
         <i className={cn("block h-[2px] w-full rounded-[1px]", today ? "bg-sol-green/60" : "bg-sol-text/10")} />
       ) : (

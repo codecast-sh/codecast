@@ -21,7 +21,7 @@ import { milestoneStartHref } from "../../lib/priorities";
 import { dayDate } from "../../lib/priorityBreakdown";
 import { deployPillState } from "../../lib/deploys/deployPill";
 import { deployMarkId } from "../../lib/marks/work";
-import { MILESTONE_MARK, MILESTONE_STATE_WORD, TOUCH_AREA, type MilestoneModel } from "../../lib/priorityList";
+import { MILESTONE_MARK, MILESTONE_STATE_WORD, TOUCH_AREA, rowDayHide, type MilestoneModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { useTrackedStore } from "../../store/inboxStore";
 import { stableRefId } from "../../store/wakeSig";
@@ -158,7 +158,8 @@ export function DayCardHost({ children }: { children: ReactNode }) {
 /**
  * Ten days as bars on the page's one scale (`peak`), shaded by how much was
  * typed, today outlined. Hovering a day opens its card (DayCardHost): the
- * date and the messages. A list row's bars are 20px (7px on a narrow list),
+ * date and the messages. A list row's bars are 20px (7px on a narrow list,
+ * where the oldest days drop out first as it narrows further: rowDayHide),
  * the day columns "Where your messages went" draws under the list; `page`
  * spreads them across the page with a date under each. On a touch screen the
  * strip is one tap target listing all ten days (StripTap). `pending`: the
@@ -172,7 +173,7 @@ export const DayStrip = memo(function DayStrip(props: { counts: number[]; days: 
   const { counts, days, todayIndex, peak, page, pending } = props;
   const max = page ? 56 : 24;
   const top = Math.max(1, peak);
-  const column = cn("flex flex-col items-center justify-end", page ? "min-w-0 flex-1" : "w-[20px] [@container(max-width:40rem)]:w-[7px]");
+  const column = (age: number) => cn("flex flex-col items-center justify-end", page ? "min-w-0 flex-1" : cn("w-[20px] [@container(max-width:40rem)]:w-[7px]", rowDayHide(age)));
   const strip = (
     <span data-day-strip data-pending={pending || undefined} className={cn("relative flex items-end", page ? "w-full gap-1.5" : "gap-1 [@container(max-width:40rem)]:gap-[2px]")}>
       {!pending && (
@@ -201,9 +202,9 @@ export const DayStrip = memo(function DayStrip(props: { counts: number[]; days: 
             )}
           </>
         );
-        if (pending || !cards) return <span key={days[i]} className={column}>{day}</span>;
+        if (pending || !cards) return <span key={days[i]} className={column(todayIndex - i)}>{day}</span>;
         return (
-          <span key={days[i]} className={column} data-card-date={date} data-card-count={c} onMouseEnter={cards.enter} onMouseLeave={cards.leave} onFocus={cards.enter} onBlur={cards.leave}>
+          <span key={days[i]} className={column(todayIndex - i)} data-card-date={date} data-card-count={c} onMouseEnter={cards.enter} onMouseLeave={cards.leave} onFocus={cards.enter} onBlur={cards.leave}>
             {day}
           </span>
         );

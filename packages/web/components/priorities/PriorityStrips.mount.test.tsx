@@ -32,6 +32,17 @@ test("a tap on a day (focus, as a touch screen gives it) opens its card; a day i
   }
 }, 60_000);
 
+test("a row's strip gives way to its title as the list narrows, oldest day first, until none shows", async () => {
+  const page = await mount(view({ layout: "phone" }));
+  try {
+    const columns = [...block(page.container, "pri-1").querySelectorAll("[data-priority-head] [data-day]")].map((d) => d.parentElement!.className);
+    expect(columns).toHaveLength(10);
+    columns.forEach((c, i) => expect(c).toContain(`[@container(max-width:${16 + 9 - i}rem)]:hidden`));
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
 test("the shared day card reads its bar's count live and closes when the bar leaves the page", async () => {
   const { act } = React as any;
   const { DayCardHost, DayStrip } = await import("./parts");

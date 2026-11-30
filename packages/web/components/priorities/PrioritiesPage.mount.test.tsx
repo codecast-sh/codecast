@@ -494,10 +494,10 @@ test("phone, Daylight and desktop: the list's own width picks the layout", async
   const phone = await mount(view({ layout: "phone" }));
   try {
     expect(describeFailures(phone)).toBe("");
-    // Titles wrap to two lines; rows are 44px; the rank is no drag handle.
+    // Titles wrap to two lines; rows keep the desktop's 32px on a mouse and are 44px under a coarse pointer; the rank is no drag handle.
     expect(block(phone.container, "pri-1").querySelector("[data-priority-title]")!.className).toContain("line-clamp-2");
     for (const li of phone.container.querySelectorAll("li[data-milestone]")) {
-      expect(li.querySelector("[role=button]")!.className).toContain("min-h-11");
+      for (const c of ["min-h-8", "[@media(pointer:coarse)]:min-h-11"]) expect(li.querySelector("[role=button]")!.className.split(" ")).toContain(c);
       expect(li.querySelector("[data-milestone-title]")!.className).toContain("line-clamp-2");
     }
     expect(phone.container.querySelector("[data-rank-handle]")).toBeNull();

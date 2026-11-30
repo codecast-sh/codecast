@@ -70,6 +70,8 @@ test("one row per workspace with messages, busiest first, each day stacked 1–3
     expect(rows.map((r) => r.querySelector("[data-workspace-total]")!.textContent)).toEqual(["12", "1"]);
     const busyDays = [...rows[0].querySelectorAll("[data-day]")];
     expect(busyDays).toHaveLength(3);
+    // On a narrow page a day drops out at the same width as in the rows' strips above, oldest first.
+    busyDays.forEach((d, i) => expect(d.className).toContain(`[@container(max-width:${16 + 2 - i}rem)]:hidden`));
     const tiers = (d: Element) => [...d.querySelectorAll("[data-tier]")].map((t) => t.getAttribute("data-tier"));
     expect(busyDays.map(tiers)).toEqual([["top"], [], ["none", "rest", "top"]]);
     expect(busyDays.map((d) => d.getAttribute("aria-label"))).toEqual([
