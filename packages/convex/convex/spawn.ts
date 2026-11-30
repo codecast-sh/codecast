@@ -436,6 +436,10 @@ export const createSessionFromCli = mutation({
     spawn_device_id: v.optional(v.string()),
     // `--merge-back` / `--no-merge-back`; absent = the definition decides.
     merge_back: v.optional(v.boolean()),
+    // A workflow run's station (cli workflow/runner.ts): its hand starts at
+    // once, never in the work queue, since the run's watch kills a hand that
+    // reads quiet. Absent (an older CLI): the hand may queue.
+    workflow_station: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -543,7 +547,7 @@ export const createSessionFromCli = mutation({
       fleet: subagentFields && args.subagent_caps !== undefined ? { device: args.spawn_device_id ?? null, caps: normalizeSubagentCaps(args.subagent_caps) } : undefined,
       mergeBackOnDone: !!subagentFields && !!asDef.isolated && (args.merge_back ?? asDef.mergeBack ?? false),
       roleStarted,
-      queueable: true,
+      queueable: !args.workflow_station,
     });
     // A cloud spawn (`cast spawn --cloud`) under a team policy with cloud
     // hosts off: refused after the insert, which the throw rolls back, so the
