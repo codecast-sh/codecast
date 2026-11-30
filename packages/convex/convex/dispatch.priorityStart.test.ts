@@ -2,7 +2,8 @@
 // dispatchHelpers startWorkspace): a folder or project the person mapped to a
 // team wins; only where nothing names a team does the priority's workspace
 // route the session; and a Start never widens who reads a session. Where the
-// session lands outside the priority's workspace, the link is refused.
+// session lands outside the priority's workspace, it still links, marked across
+// (lib/prioritySessionVisibility placedAcrossWorkspaces).
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
@@ -63,11 +64,11 @@ const UNMAPPED = { project_path: "/tmp/scratch", git_root: "/tmp/scratch" };
 const CODECAST_FOLDER = { project_path: "/work/codecast/app", git_root: "/work/codecast/app" };
 
 describe("Start from a milestone outside the active workspace", () => {
-  test("a folder mapped to another team wins: Union active, a Union folder's Start on a Codecast priority stays in Union, unlinked", async () => {
-    const { t, ada, union } = await world();
+  test("a folder mapped to another team wins: Union active, a Union folder's Start on a Codecast priority stays in Union, linked across", async () => {
+    const { t, ada, union, p1 } = await world();
     const conv = await start(t, ada, "stub-1", { priority: "pri-1" });
     expect(String(conv.team_id)).toBe(String(union));
-    expect(conv.priority_id).toBeUndefined();
+    expect([String(conv.priority_id), conv.priority_set_by, conv.priority_across]).toEqual([String(p1), "link", true]);
   });
 
   test("a folder mapped to the priority's team links, the viewer's priority or a teammate's", async () => {
@@ -85,10 +86,10 @@ describe("Start from a milestone outside the active workspace", () => {
     expect(String(conv.priority_id)).toBe(String(p1));
   });
 
-  test("a Start never widens sharing: an unmapped folder with no pick stays private, so a team priority's link is refused", async () => {
-    const { t, ada, codecast } = await world();
+  test("a Start never widens sharing: an unmapped folder with no pick stays private, linked across to the team priority", async () => {
+    const { t, ada, codecast, p1 } = await world();
     const conv = await start(t, ada, "stub-5", { priority: "pri-1", ...UNMAPPED });
-    expect([String(conv.team_id), conv.is_private, conv.priority_id]).toEqual([String(codecast), true, undefined]);
+    expect([String(conv.team_id), conv.is_private, String(conv.priority_id), conv.priority_across]).toEqual([String(codecast), true, String(p1), true]);
   });
 
   test("Start on the viewer's personal priority from an unmapped folder keeps the session personal, linked", async () => {
@@ -99,12 +100,12 @@ describe("Start from a milestone outside the active workspace", () => {
     expect(String(conv.priority_id)).toBe(String(p3));
   });
 
-  test("Hidden, or a folder locked private, stays private and unlinked", async () => {
-    const { t, ada } = await world();
+  test("Hidden, or a folder locked private, stays private, linked across to the team priority", async () => {
+    const { t, ada, p1 } = await world();
     const hidden = await start(t, ada, "stub-7", { priority: "pri-1", private: true, ...CODECAST_FOLDER });
-    expect([hidden.is_private, hidden.team_visibility, hidden.priority_id]).toEqual([true, "private", undefined]);
+    expect([hidden.is_private, hidden.team_visibility, String(hidden.priority_id), hidden.priority_across]).toEqual([true, "private", String(p1), true]);
     const locked = await start(t, ada, "stub-8", { priority: "pri-1", project_path: "/work/secret/x", git_root: "/work/secret/x" });
-    expect([locked.team_id, locked.is_private, locked.priority_id]).toEqual([undefined, true, undefined]);
+    expect([locked.team_id, locked.is_private, String(locked.priority_id), locked.priority_across]).toEqual([undefined, true, String(p1), true]);
   });
 
   test("an unknown priority leaves the session where its folder puts it", async () => {

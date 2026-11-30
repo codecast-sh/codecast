@@ -5,9 +5,8 @@
 // (convex/dispatch.ts): the row's ⋯ (Move up and down, Move to #, Mark done,
 // Set aside, Restore, Merge into… behind its review, Correct…), each
 // milestone's ⋯ (Done, Rename in place, Move to polish, Drop… behind its
-// review, Correct…), each session's ⋯ (Not this milestone, Not this
-// priority, Move to…), a drag of the rank, and the page's Correct… and
-// correction delete. Rank provenance reads once per surface. A teammate's
+// review, Correct…), a drag of the rank, and the page's Correct… and
+// correction delete (a session's ⋯ is PrioritySessionMenu.mount.test.tsx). Rank provenance reads once per surface. A teammate's
 // priority is not on the list, and shows no write control anywhere.
 // Run: cd packages/web && bun test --isolate components/priorities/PriorityControls.mount.test.tsx
 import { afterAll, beforeEach, expect, mock, test } from "bun:test";
@@ -445,70 +444,6 @@ test("each ⋯ ends its title's row, shown on hover, and always on a phone or a 
   }
 }, 60_000);
 
-test("a session's Move to… lists the person's priorities in their other workspaces under each one's name, and moves there", async () => {
-  useInboxStore.getState().syncTable("priorities", [...rows(), PERSONAL] as any);
-  const page = await mount(<Live />);
-  try {
-    await press(line("pri-1", "s1").querySelector('[role="button"]')!);
-    await page.waitFor(() => !!line("pri-1", "s1").querySelector("[data-connected]"));
-    await openSub(line("pri-1", "s1").querySelector(`[data-session-menu="${FEED.short_id}"]`)!, '[data-act="move-session"]');
-    const group = document.querySelector(`[data-move-workspace="user:${VIEWER_ID}"]`)!;
-    expect(group.textContent).toContain("your personal workspace");
-    expect([...group.querySelectorAll("[data-move-session-priority]")].map((n) => n.getAttribute("data-move-session-priority"))).toEqual(["pri-7"]);
-    // This workspace's own come first, outside any group.
-    expect([...document.querySelectorAll("[data-move-session-priority]")].map((n) => n.getAttribute("data-move-session-priority"))).toEqual(["pri-2", "pri-3", "pri-7"]);
-    await key(group.querySelector('[data-move-session-priority="pri-7"]')!, "ArrowRight");
-    await page.waitFor(() => !!item('[data-move-session-to="pri-7/s1"]'));
-    await press(item('[data-move-session-to="pri-7/s1"]'));
-    await tick();
-    expect((await dispatched("movePrioritySession")).at(-1)).toEqual([FEED.short_id, "pri-1", "pri-7", "s1"]);
-  } finally {
-    await page.unmount();
-    useInboxStore.getState().syncTable("priorities", rows() as any);
-  }
-}, 60_000);
-
-test("a session's ⋯: Not this milestone, Move to… and Not this priority paint and ride their overrides", async () => {
-  const page = await mount(<Live />);
-  try {
-    const open = async () => {
-      await press(line("pri-1", "s1").querySelector('[role="button"]')!);
-      await page.waitFor(() => !!line("pri-1", "s1").querySelector("[data-connected]"));
-    };
-    await open();
-    const sessionMenu = () => line("pri-1", "s1").querySelector(`[data-session-menu="${FEED.short_id}"]`)!;
-    await openSub(sessionMenu(), '[data-act="move-session"]');
-    expect([...document.querySelectorAll("[data-move-session-to]")].map((n) => n.getAttribute("data-move-session-to"))).toEqual(["pri-1/s2"]);
-    expect([...document.querySelectorAll("[data-move-session-priority]")].map((n) => n.getAttribute("data-move-session-priority"))).toEqual(["pri-2", "pri-3"]);
-    await press(item('[data-move-session-to="pri-1/s2"]'));
-    await tick();
-    expect(stored("pri-1").links.map((l: any) => [l.key, l.sessions.map((s: any) => s.short_id)])).toEqual([["s1", []], ["s2", [FEED.short_id]]]);
-    expect(stored("pri-1").sessions[0]).toMatchObject({ short_id: FEED.short_id, step_key: "s2", set_by_person: true });
-    expect(await dispatched("movePrioritySession")).toEqual([[FEED.short_id, "pri-1", "pri-1", "s2"]]);
-
-    await press(line("pri-1", "s2").querySelector('[role="button"]')!);
-    await page.waitFor(() => !!line("pri-1", "s2").querySelector("[data-connected]"));
-    await choose(line("pri-1", "s2").querySelector(`[data-session-menu="${FEED.short_id}"]`)!, '[data-act="not-milestone"]');
-    expect(stored("pri-1").links.every((l: any) => l.sessions.length === 0)).toBe(true);
-    expect(stored("pri-1").sessions[0].step_key).toBeNull();
-    expect((await dispatched("movePrioritySession")).at(-1)).toEqual([FEED.short_id, "pri-1", "pri-1", null]);
-
-    // Back on a milestone, then off the priority. The server's answer lands once
-    // the moves are acknowledged, which the stub dispatch never says.
-    useInboxStore.setState({ pending: {} } as any);
-    useInboxStore.getState().syncTable("priorities", rows() as any);
-    await page.waitFor(() => stored("pri-1").links[0].sessions.length === 1 && !!line("pri-1", "s1"));
-    if (!line("pri-1", "s1").querySelector("[data-connected]")) await open();
-    await page.waitFor(() => !!sessionMenu());
-    await choose(sessionMenu(), '[data-act="not-priority"]');
-    expect(stored("pri-1").sessions).toEqual([]);
-    expect(stored("pri-1").session_count).toBe(0);
-    expect(await dispatched("prioritySessionNotThis")).toEqual([[FEED.short_id, "pri-1"]]);
-  } finally {
-    await page.unmount();
-  }
-}, 60_000);
-
 test("a teammate's priority is on the list under their name, with no drag handle; a set-aside one only once its fold opens", async () => {
   const page = await mount(<Live />);
   try {
@@ -776,34 +711,6 @@ test("Correct…'s Cancel and Save are 44px under a coarse pointer", async () =>
     for (const sel of ["[data-correct-cancel]", "[data-correct-save]"]) expect(document.querySelector(sel)!.className).toContain("[@media(pointer:coarse)]:h-11");
   } finally {
     await page.unmount();
-  }
-}, 60_000);
-
-test("Move to… lists this priority's milestones under its name, polish after a separator; Merge into… and Move to… fit the screen, their names wrapping", async () => {
-  const r1 = stored("pri-1");
-  useInboxStore.getState().syncTable("priorities", [{ ...r1, steps: [...r1.steps, step("p1", "Request digest", "polish")], links: [...r1.links, links("p1", [])] }] as any, { isDelta: true });
-  const page = await mount(<Live />);
-  try {
-    await press(line("pri-1", "s1").querySelector('[role="button"]')!);
-    await page.waitFor(() => !!line("pri-1", "s1").querySelector("[data-connected]"));
-    await openSub(line("pri-1", "s1").querySelector(`[data-session-menu="${FEED.short_id}"]`)!, '[data-act="move-session"]');
-    const list = document.querySelector('[data-sub-list="move-session"]')!;
-    const parts = [...list.children].map((n) => n.hasAttribute("data-move-here") ? `head:${n.textContent}` : n.hasAttribute("data-move-polish") ? "polish-sep" : n.getAttribute("data-move-session-to") ?? (n.getAttribute("role") === "separator" ? "sep" : n.querySelector("[data-move-session-priority]")?.getAttribute("data-move-session-priority") ?? n.getAttribute("data-move-session-priority") ?? n.tagName));
-    expect(parts).toEqual(["head:Cam's eval requests flow", "pri-1/s2", "polish-sep", "pri-1/p1", "sep", "pri-2", "pri-3"]);
-    // Never wider than the room beside its parent menu, and its names wrap rather than clip.
-    expect(list.className).toContain("max-w-[min(20rem,var(--radix-dropdown-menu-content-available-width))]");
-    expect(list.querySelector('[data-move-session-to="pri-1/p1"] span')!.className).toContain("whitespace-normal");
-  } finally {
-    await page.unmount();
-  }
-  const merge = await mount(<Live />);
-  try {
-    await openSub(priorityMenu("pri-3"), '[data-act="merge"]');
-    const list = document.querySelector('[data-sub-list="merge"]')!;
-    expect(list.className).toContain("max-w-[min(20rem,var(--radix-dropdown-menu-content-available-width))]");
-    expect(list.querySelector("[data-merge-into] span:last-child")!.className).toContain("whitespace-normal");
-  } finally {
-    await merge.unmount();
   }
 }, 60_000);
 
