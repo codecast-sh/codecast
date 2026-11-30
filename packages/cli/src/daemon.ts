@@ -849,6 +849,15 @@ function folderFetchFailure(conversationId: string | undefined, recorded: string
   return conversationId && recorded ? folderFetchFailures.reason(`${conversationId}\0${recorded}`) : undefined;
 }
 
+// Why a recorded folder can never be copied here (outside home, private), the
+// same check fetchFolderFromPeers makes before it asks any machine.
+async function folderCantTravel(recorded: string): Promise<string | null> {
+  if (!path.isAbsolute(recorded)) return null;
+  const home = process.env.HOME || "";
+  const { localFolderFor, refusedFolder } = await import("./folderSync.js");
+  return refusedFolder(localFolderFor(recorded, home), home);
+}
+
 // Where a transcript regenerated from Convex should say it ran — and where the
 // session it feeds will run. Resolved exactly like a resume
 // (resolveResumeCwdOrRefuse): the explicit override, then the recorded project
@@ -882,8 +891,9 @@ async function refuseResumeNoLocalCheckout(
   // What the refused command reports as its error, so whoever sent it (a move,
   // a migration) learns the session did not resume here.
   const peerFailure = folderFetchFailure(conversationId, recordedCwd);
-  const refused = peerFailure && recordedCwd
-    ? missingResumeFolderError(recordedCwd, peerFailure)
+  const cantTravel = recordedCwd ? await folderCantTravel(recordedCwd) : null;
+  const refused = (peerFailure || cantTravel) && recordedCwd
+    ? missingResumeFolderError(recordedCwd, peerFailure, cantTravel)
     : `no checkout here for ${recordedCwd ?? "the session's project"}`;
   if (conversationId && syncServiceRef) {
     const owner = await syncServiceRef.getConversationOwner(conversationId).catch(() => null);
@@ -899,7 +909,7 @@ async function refuseResumeNoLocalCheckout(
     // with nothing on screen: name the folder this machine lacks instead.
     if (!noLocalCheckoutBannerActionable({ remote, recordedPath: recordedCwd })) {
       if (owner === deviceId() && recordedCwd) {
-        const err = missingResumeFolderError(recordedCwd, peerFailure);
+        const err = missingResumeFolderError(recordedCwd, peerFailure, cantTravel);
         syncServiceRef.setSessionError(conversationId, err).catch(() => {});
         log(`[REMOTE] resume refused for ${short}: ${err}`);
         return err;

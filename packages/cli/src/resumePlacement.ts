@@ -107,7 +107,10 @@ export function excludedFolderStartError(folder: string, onThisMachine: boolean)
 }
 
 // The same refusal for a session that already ran somewhere else.
-export function missingResumeFolderError(recordedPath: string, peerFailure?: string): string {
+// `cantTravel`: why the folder can't be copied between machines at all
+// (folderSync's refusedFolder, e.g. a /tmp path), so no machine was asked.
+export function missingResumeFolderError(recordedPath: string, peerFailure?: string, cantTravel?: string | null): string {
+  if (cantTravel) return `${cantTravel}, so it can't be copied here from the machine that has it. Start the session on that machine.`;
   if (peerFailure) return `${recordedPath} isn't on this machine and couldn't be fetched from your other machines: ${peerFailure}`;
   return `${recordedPath} isn't on this machine and no repository is recorded to clone. Move the session to a machine that has it.`;
 }
