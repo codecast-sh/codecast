@@ -1,9 +1,9 @@
 // The inbox's priority chips and Priorities order. Every card filed under one
 // of the viewer's priorities names its rank and title (priorityPlaceReader,
 // rankLabelOf); the Priorities view also sorts: each status section by the viewer's
-// priority a session serves, the active workspace's first (its rank, then the
-// milestone's place in that priority), then other workspaces' by rank, every
-// other session after, in the order it already had. A leaf (no store imports)
+// priority a session serves, by its rank in whichever workspace holds it (the
+// active workspace's first on a tie, then the milestone's place in that
+// priority), every other session after, in the order it already had. A leaf (no store imports)
 // so the store and the panel share it without a cycle.
 import { priorityPositions, type PriorityRow } from "@codecast/shared/contracts/priorities";
 import { workspaceFeatureEnabled } from "@codecast/shared/contracts";
@@ -125,13 +125,14 @@ export function rankTitle(label: NonNullable<PriorityRankLabel>, mark: Workspace
   return `Your priority #${label.rank}${label.title ? `: ${label.title}` : ""}${mark ? ` in ${mark.name}` : ""}`;
 }
 
-/** Stable: the active workspace's ranked rows by rank then milestone, then other workspaces' by rank, every other row after in its given order. */
+/** Stable: ranked rows by rank in any workspace, the active workspace's first on a tie, then by milestone; every other row after in its given order. */
 export function sortByPriority<T>(items: readonly T[], placeOf: (s: T) => PriorityStanding): T[] {
   const tier = (p: PriorityStanding) => (!p ? 2 : p.workspace ? 1 : 0);
   const keyed = items.map((s, i) => ({ s, i, p: placeOf(s) }));
   keyed.sort((a, b) =>
-    tier(a.p) - tier(b.p)
-    || (a.p && b.p ? a.p.rank - b.p.rank || a.p.step - b.p.step : 0)
+    (a.p && b.p ? a.p.rank - b.p.rank : 0)
+    || tier(a.p) - tier(b.p)
+    || (a.p && b.p ? a.p.step - b.p.step : 0)
     || a.i - b.i);
   return keyed.map((k) => k.s);
 }

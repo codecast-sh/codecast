@@ -35,7 +35,7 @@ const state = (viewer: string | null = 'me', sessions: Record<string, ReturnType
 describe('priorityInboxView', () => {
   const view = priorityInboxView(state());
 
-  it("sorts a section by this workspace's rank and milestone, then other workspaces' ranks, the rest after in the order they had", () => {
+  it("sorts a section by rank in any workspace, this workspace's first on a tie, then milestone, the rest after in the order they had", () => {
     const rows = [
       row('none-a'),
       row('p2-s1', 'p2', 's1'),
@@ -46,7 +46,7 @@ describe('priorityInboxView', () => {
       row('p1-s1', 'p1', 's1'),
       row('none-b'),
     ];
-    expect(view.sort(rows).map((r) => r._id)).toEqual(['p1-s1', 'p1-s2', 'p2-s1', 'personal', 'none-a', 'teammate', 'not-loaded', 'none-b']);
+    expect(view.sort(rows).map((r) => r._id)).toEqual(['p1-s1', 'p1-s2', 'personal', 'p2-s1', 'none-a', 'teammate', 'not-loaded', 'none-b']);
   });
 
   it('labels a ranked row with its rank, title and other workspace, and every other row with nothing', () => {
