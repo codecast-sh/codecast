@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { computeVisualOrder, placeInboxRows, resolveInboxViewMode, type InboxSession } from "../inboxStore";
-import { priorityPlaceReader, priorityRanks, rankLabelOf, sortByPriority, sortQueueByPriority, walkPick } from "../priorityOrder";
+import { inboxViewModes } from "../inboxViewModes";
+import { priorityOrderSig, priorityPlaceReader, priorityRanks, rankLabelOf, sortByPriority, sortQueueByPriority, walkPick } from "../priorityOrder";
+import { withLiveRanks } from "../../lib/priorities";
 
 // The inbox's Priorities view: the status sections stay, each sorted by the
 // viewer's priority a session serves: the active workspace's (rank, then
@@ -35,7 +37,8 @@ const session = (id: string, extra: Partial<InboxSession> = {}): InboxSession =>
 
 // A rank here is the pass's slot (ai_rank); null is a priority set aside, which has none.
 const priority = (id: string, rank: number | null, steps: string[], user_id = ME) => ({
-  _id: id, short_id: id, status: rank == null ? "set_aside" : "active", ai_rank: rank, person_pos: null, workspace: "team:team_p", last_active_at: 0, user_id,
+  _id: id, short_id: `pri-${id}`, title: `${id} title`, status: rank == null ? "set_aside" : "active", ai_rank: rank, person_pos: null, workspace: "team:team_p", last_active_at: 0, user_id,
+  mine: user_id === ME, counts: { critical_done: 0, critical_total: 0 },
   steps: steps.map((key) => ({ key })),
 });
 const priorities = {
@@ -85,6 +88,23 @@ const state = (mode: "priorities" | "grouped") => ({
   clientState: { ui: { inbox_view_mode: mode, active_team_id: PRIORITIES_TEAM._id } },
 });
 
+describe("the inbox view with none chosen", () => {
+  it("is Priorities in a workspace with the feature on, and grouped elsewhere", () => {
+    const on = { teams: [PRIORITIES_TEAM], clientState: { ui: { active_team_id: PRIORITIES_TEAM._id } } };
+    expect(resolveInboxViewMode(on)).toBe("priorities");
+    expect(resolveInboxViewMode({ ...on, teams: [{ ...PRIORITIES_TEAM, features: { priorities: false } }] })).toBe("grouped");
+    // A chosen view, and the legacy flat flag, still win.
+    expect(resolveInboxViewMode({ ...on, clientState: { ui: { ...on.clientState.ui, inbox_view_mode: "grouped" } } })).toBe("grouped");
+    expect(resolveInboxViewMode({ ...on, clientState: { ui: { ...on.clientState.ui, inbox_flat_view: true } } })).toBe("time");
+  });
+
+  it("lists Priorities first in the picker while the feature is on", () => {
+    const base = { hasLabels: false, hasPlans: false, orgLenses: [], hasTriggers: false, hasMachines: false };
+    expect(inboxViewModes({ ...base, hasPriorities: true }).slice(0, 2)).toEqual(["priorities", "grouped"]);
+    expect(inboxViewModes({ ...base, hasPriorities: false })[0]).toBe("grouped");
+  });
+});
+
 describe("a stored Priorities view in a workspace with the feature off", () => {
   it("reads as the grouped view: no rank order and no rank walk from the cached priorities", () => {
     const on = state("priorities");
@@ -108,10 +128,10 @@ describe("sortQueueByPriority", () => {
 });
 
 /** The reader over these priorities, other workspaces' ranks and a viewer, in team_p. */
-const readerOf = (p: any = priorities, ranks: Record<string, { _id: string; workspace: string; rank: number }> = {}, viewer: string | null = ME) =>
+const readerOf = (p: any = priorities, ranks: Record<string, { _id: string; workspace: string; rank: number; short_id: string; title: string }> = {}, viewer: string | null = ME) =>
   priorityPlaceReader({ priorities: p, priorityRanks: ranks, currentUser: viewer ? { _id: viewer } : null, clientState: { ui: { active_team_id: PRIORITIES_TEAM._id } } });
 const PERSONAL = `user:${ME}`;
-const elsewhere = { pOtherWorkspace: { _id: "pOtherWorkspace", workspace: PERSONAL, rank: 1 } };
+const elsewhere = { pOtherWorkspace: { _id: "pOtherWorkspace", workspace: PERSONAL, rank: 1, short_id: "pri-9", title: "Personal goal" } };
 
 describe("sortByPriority", () => {
   it("orders by rank, then milestone, then unranked in their given order", () => {
@@ -122,7 +142,7 @@ describe("sortByPriority", () => {
   });
 
   it("puts another workspace's ranked sessions after this workspace's, before the unranked, by rank", () => {
-    const ranks = { ...elsewhere, pFar: { _id: "pFar", workspace: "team:other", rank: 2 }, pNear: { _id: "pNear", workspace: PERSONAL, rank: 3 } };
+    const ranks = { ...elsewhere, pFar: { _id: "pFar", workspace: "team:other", rank: 2, short_id: "pri-10", title: "Far" }, pNear: { _id: "pNear", workspace: PERSONAL, rank: 3, short_id: "pri-11", title: "Near" } };
     const extra = [session("far", link("pFar")), session("near", link("pNear"))];
     expect(sortByPriority([...extra, ...rows.filter((s) => s.is_idle)], readerOf(priorities, ranks)).map(tag)).toEqual([
       "a1", "a2", "anostep", "bs1", "other", "far", "near", "none1", "b", "theirs", "aside", "none2",
@@ -135,27 +155,70 @@ describe("sortByPriority", () => {
     expect(placeOf(session("x", link("pTheirs", "s1")))).toBeNull();
     expect(placeOf(session("x", link("pAside", "s1")))).toBeNull();
     expect(readerOf(priorities, elsewhere, null)(session("x", link("pA", "s1")))).toBeNull();
-    expect(placeOf(session("x", link("pB", "s1")))).toEqual({ rank: 2, step: 0, workspace: null });
+    expect(placeOf(session("x", link("pB", "s1")))).toEqual({ rank: 2, step: 0, workspace: null, shortId: "pri-pB", title: "pB title" });
     // A priority whose rank is not loaded anywhere has no chip, not a placeholder.
     expect(rankLabelOf(placeOf(session("x", link("pOtherWorkspace", "s1"))))).toBeNull();
   });
 
-  it("reads another workspace's rank off priorityRanks, labelled with that workspace", () => {
+  it("reads another workspace's rank and title off priorityRanks, labelled with that workspace", () => {
     const placeOf = readerOf(priorities, elsewhere);
-    expect(placeOf(session("x", link("pOtherWorkspace", "s1")))).toEqual({ rank: 1, step: Infinity, workspace: PERSONAL });
-    expect(rankLabelOf(placeOf(session("x", link("pOtherWorkspace"))))).toEqual({ rank: 1, workspace: PERSONAL });
-    expect(rankLabelOf(placeOf(session("x", link("pB", "s1"))))).toEqual({ rank: 2, workspace: null });
-    // One label object per rank and workspace, so a card's prop keeps its identity.
+    expect(placeOf(session("x", link("pOtherWorkspace", "s1")))).toEqual({ rank: 1, step: Infinity, workspace: PERSONAL, shortId: "pri-9", title: "Personal goal" });
+    expect(rankLabelOf(placeOf(session("x", link("pOtherWorkspace"))))).toEqual({ rank: 1, workspace: PERSONAL, shortId: "pri-9", title: "Personal goal" });
+    expect(rankLabelOf(placeOf(session("x", link("pB", "s1"))))).toEqual({ rank: 2, workspace: null, shortId: "pri-pB", title: "pB title" });
+    // One label object per rank, workspace and priority, so a card's prop keeps its identity.
     expect(rankLabelOf(placeOf(session("y", link("pB"))))).toBe(rankLabelOf(placeOf(session("x", link("pB", "s1")))));
+    // A renamed priority is a new label, so its chips redraw.
+    const renamed = readerOf({ ...priorities, pB: { ...priorities.pB, title: "Renamed" } }, elsewhere);
+    expect(rankLabelOf(renamed(session("x", link("pB"))))?.title).toBe("Renamed");
   });
 
-  it("reads the active workspace's rank off its loaded rows, and a lingering row of another workspace off priorityRanks", () => {
+  it("reads the active workspace's rank off its loaded rows, and marks a loaded row of another workspace with that workspace", () => {
     // priorities.list's push has not come yet: the active workspace's rank is in priorityRanks and draws with no mark.
-    const cold = readerOf({}, { pB: { _id: "pB", workspace: `team:${PRIORITIES_TEAM._id}`, rank: 2 } });
-    expect(cold(session("x", link("pB")))).toEqual({ rank: 2, step: Infinity, workspace: null });
-    // A row cached from the personal workspace is not this workspace's rank.
+    const cold = readerOf({}, { pB: { _id: "pB", workspace: `team:${PRIORITIES_TEAM._id}`, rank: 2, short_id: "pri-pB", title: "pB title" } });
+    expect(cold(session("x", link("pB")))).toEqual({ rank: 2, step: Infinity, workspace: null, shortId: "pri-pB", title: "pB title" });
+    // A row loaded from the personal workspace is not this workspace's rank: it is numbered among its own workspace's rows.
     const lingering = { ...priorities, pOtherWorkspace: { ...priority("pOtherWorkspace", 5, ["s1"]), workspace: PERSONAL } };
-    expect(readerOf(lingering, elsewhere)(session("x", link("pOtherWorkspace", "s1")))).toEqual({ rank: 1, step: 0, workspace: PERSONAL });
+    expect(readerOf(lingering, elsewhere)(session("x", link("pOtherWorkspace", "s1")))).toEqual({ rank: 1, step: 0, workspace: PERSONAL, shortId: "pri-9", title: "Personal goal" });
+  });
+});
+
+describe("ranks count open priorities only, as /priorities numbers them (withLiveRanks)", () => {
+  // The viewer's o1, c2 (every critical milestone done), o3 on the scale.
+  const mine = (id: string, person_pos: number, done: boolean, workspace = `team:${PRIORITIES_TEAM._id}`) => ({
+    ...priority(id, null, []), status: "active", person_pos, workspace, rank: null, rank_source: "person",
+    steps: [{ key: "s1", title: "s1", tier: "critical", tier_set_by: "pass", refs: [], done }], counts: { critical_done: done ? 1 : 0, critical_total: 1 },
+  });
+  const world = (workspace?: string) => ({ o1: mine("o1", 1, false, workspace), c2: mine("c2", 2, true, workspace), o3: mine("o3", 3, false, workspace) });
+  const pageRanks = (w: object) => Object.fromEntries(withLiveRanks(Object.values(w) as any).map((r) => [r._id, r.rank]));
+
+  it("a completed priority has no chip, and the open ones after it renumber as on the page", () => {
+    const w = world();
+    expect(pageRanks(w)).toEqual({ o1: 1, c2: null, o3: 2 });
+    const placeOf = readerOf(w);
+    expect(placeOf(session("x", link("o3")))?.rank).toBe(2);
+    expect(placeOf(session("x", link("c2")))).toBeNull();
+    expect(Object.fromEntries(priorityRanks(w as any))).toEqual({ o1: 1, o3: 2 });
+  });
+
+  it("another workspace's chip reads its loaded row over the server's rank, which still counts the completed one; an unloaded row keeps the server's", () => {
+    const w = world(PERSONAL);
+    const server = {
+      c2: { _id: "c2", workspace: PERSONAL, rank: 2, short_id: "pri-c2", title: "c2 title" },
+      o3: { _id: "o3", workspace: PERSONAL, rank: 3, short_id: "pri-o3", title: "o3 title" },
+    };
+    const placeOf = readerOf(w, server);
+    expect(placeOf(session("x", link("o3")))).toMatchObject({ rank: pageRanks(w).o3, workspace: PERSONAL });
+    expect(placeOf(session("x", link("c2")))).toBeNull();
+    expect(readerOf({}, server)(session("x", link("o3")))?.rank).toBe(3);
+    // The phone outside its Priorities view does not trust cached rows: the server's number.
+    const cold = priorityPlaceReader({ priorities: w as any, priorityRanks: server, currentUser: { _id: ME }, clientState: { ui: { active_team_id: PRIORITIES_TEAM._id } } }, { activeRowsLive: false });
+    expect(cold(session("x", link("o3")))?.rank).toBe(3);
+  });
+
+  it("a check-off that completes a priority wakes the order", () => {
+    const w = world();
+    const checked = { ...w, o3: { ...w.o3, steps: [{ ...w.o3.steps[0], done: true }] } };
+    expect(priorityOrderSig({ priorities: checked as any })).not.toBe(priorityOrderSig({ priorities: w as any }));
   });
 });
 
