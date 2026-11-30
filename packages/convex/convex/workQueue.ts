@@ -198,6 +198,10 @@ export async function joinStartQueue(ctx: Ctx, userId: Id<"users">, conv: Doc<"c
   }
 }
 
+/** A create the composer's way that must not wait here (a project trigger's
+ *  first run, dispatch.startSessionAsComposer): a Symbol, so no client sends it. */
+export const START_UNQUEUED = Symbol("start without the work queue");
+
 /** enqueueStartSession's queue step: a queueable start with the feature on joins the queue (its command, or null while it waits); undefined when it starts as usual. */
 export async function joinIfQueueable(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations"> | null, opts: StartOpts): Promise<Id<"daemon_commands"> | null | undefined> {
   if (!opts.queueable || !conv || !(await workspaceHasFeature(ctx, { user_id: userId }, "work_queue"))) return undefined;

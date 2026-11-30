@@ -3,7 +3,7 @@
 // order onto the machine with the most free memory, holds its messages while
 // it waits, and changes nothing with the feature off.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { canDaemonSeePendingMessage, enqueuePendingMessage } from "./pendingMessages";
 import { drainFleet } from "./subagentFleet";
 import { applyHideTransition } from "./cleanup";
@@ -576,6 +576,20 @@ describe("a web composer create", () => {
     // An open tab on the older client sends no target_picked: its machine stays a pin, as before.
     const older = await create({});
     expect((await w.row(older)).start_queue.device).toBe("a");
+  });
+
+  // Triggers do not wait in the queue: a run stamped complete while its session waits ran nothing.
+  test("a project trigger's first run starts at once on a full machine, while a composer create there waits", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const project = await w.t.run((ctx) => ctx.db.insert("projects", { user_id: w.user, workspace: `user:${w.user}`, title: "Sources", status: "active", project_path: "/repo", created_at: w.now, updated_at: w.now } as any));
+    const task = await w.t.run((ctx) => ctx.db.insert("agent_tasks", { user_id: w.user, title: "New lines", prompt: "read them", schedule_type: "event", status: "scheduled", run_count: 0, run_at: Date.now() - 1, project_id: project, event_filter: { event_type: "chat_message" }, created_at: w.now, updated_at: w.now } as any));
+    const run = await w.t.mutation(internal.projectSources.fireProjectTrigger, { task_id: task });
+    expect(run).toBeTruthy();
+    expect((await w.row(run!)).start_queue_key).toBeUndefined();
+    expect(await w.starts()).toEqual([{ conversation: String(run), device: "mac" }]);
+    const composed = await w.asUser.mutation(api.dispatch.dispatch, { action: "createSession", args: [{ agent_type: "claude_code", project_path: "/repo", git_root: "/repo" }] }) as Id<"conversations">;
+    expect((await w.row(composed)).start_queue_key).toBeDefined();
+    expect(await w.starts()).toHaveLength(1);
   });
 });
 

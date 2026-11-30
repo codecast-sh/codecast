@@ -29,7 +29,7 @@ import { performSetDeviceDirectLinks } from "./peerLinks";
 import { performSetDeviceAppearance, type DeviceAppearanceChange } from "./deviceAppearance";
 import { performSetDeviceReservation } from "./deviceReservation";
 import { enqueueStartSession, performRemoveDevices, performSetDeviceShares, performSetDeviceSnippet, performRequestDeviceUpdate, performSetProviderKey } from "./devices";
-import { killUnlessQueued } from "./workQueue";
+import { killUnlessQueued, START_UNQUEUED } from "./workQueue";
 import { performJoinTeamHost, performRemoveTeamHostMember, performRenameTeamHost, performUnregisterTeamHost } from "./teamHosts";
 import { performSetAccountDevices, performSetAccountShares } from "./accountPool";
 import { cancelBot, requestBot } from "./meetingBots";
@@ -1514,7 +1514,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       projectPath: resolvedProjectPath || resolvedGitRoot,
       gitRoot: resolvedGitRoot,
       createdAt: now,
-      queueable: true,
+      queueable: !(opts as any)[START_UNQUEUED],
       // The human behind the create: lets the chokepoint upgrade a dropdown
       // pick of the runner's own cloud host to placement (mobile has no cloud
       // toggle; it sends target_device_id alone).
@@ -3843,8 +3843,8 @@ const SESSION_COMMANDS = {
   resumeSession: api.users.resumeSession,
 };
 
-/** Start a session the way the composer does (createSession), for server code
- *  with no client to dispatch from: a project trigger's first run when the
- *  project has no main session yet (projectSources.fireProjectTrigger). */
+/** Start a session the way the composer does (createSession), for server code with no client to dispatch from:
+ *  a project trigger's first run when the project has no main session yet (projectSources.fireProjectTrigger).
+ *  Triggers never wait in the work queue, so it starts at once. */
 export const startSessionAsComposer = (ctx: HandlerCtx, userId: Id<"users">, opts: Record<string, any>): Promise<Id<"conversations">> =>
-  SIDE_EFFECTS.createSession(ctx, userId, [opts]);
+  SIDE_EFFECTS.createSession(ctx, userId, [{ ...opts, [START_UNQUEUED]: true }]);
