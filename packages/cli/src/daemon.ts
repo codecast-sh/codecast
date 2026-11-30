@@ -103,7 +103,7 @@ import {
 import { readInputIdleMs } from "./inputIdle.js";
 import { folderFetchGate } from "./folderFetchGate.js";
 import { execGitIn, getGitLocation, repoCheckoutRoot } from "./gitLocation.js";
-import { FolderDriftTracker, type DriftToolCall } from "./folderDrift.js";
+import { FolderDriftTracker, type DriftMessage } from "./folderDrift.js";
 import { copyAgentAuthToRemoteAsync, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, currentBranch, listScalewayHosts, readPushableCredentialAsync, remoteHome, shq, type RemoteHost } from "./remote/session-move.js";
 import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, keptLoginNote, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush, primeGhToken } from "./remote/agentAuth.js";
 import { dialRemoteHost, dialsWithoutWaking, hostForDevice, noteDialError, reachableRemoteHost, reachableRemoteHosts, readHosts, sshReachable, toRemoteHost, type CloudHost } from "./browser/cloudHost.js";
@@ -12637,10 +12637,11 @@ const folderDrift = new FolderDriftTracker(os.homedir());
 /**
  * A main session's synced calls concentrated in a repo other than its own
  * (ct-103570): report it, and the server nudges the agent when that repo
- * belongs to another workspace. Never waits on the server.
+ * belongs to another workspace. Sent once per session and repo, whatever
+ * the outcome. Never waits on the server.
  */
-function noteFolderDrift(syncService: SyncService, sessionId: string, conversationId: string, ownDir: string, messages: Array<{ toolCalls?: DriftToolCall[] }>): void {
-  const repo = folderDrift.observe(conversationId, ownDir, messages.flatMap((m) => m.toolCalls ?? []));
+function noteFolderDrift(syncService: SyncService, sessionId: string, conversationId: string, ownDir: string, messages: DriftMessage[]): void {
+  const repo = folderDrift.observe(conversationId, ownDir, messages);
   if (!repo) return;
   void (async () => {
     try {
@@ -12648,7 +12649,6 @@ function noteFolderDrift(syncService: SyncService, sessionId: string, conversati
       const res = await syncService.reportFolderDrift({ session_id: sessionId, dir: repo, git_root: location?.root ?? repo, git_remote_url: location?.remoteUrl });
       log(`[folder-drift] ${sessionId.slice(0, 8)} works in ${repo}: ${res.nudged ? "nudged" : res.reason ?? "not nudged"}`);
     } catch (err) {
-      folderDrift.retryLater(conversationId, repo);
       log(`[folder-drift] report for ${sessionId.slice(0, 8)} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   })();
@@ -13295,11 +13295,7 @@ async function processSessionFilePass(
     syncStats.sessionsActive.add(sessionId);
     // A subagent has no process of its own to register (isSubagentTranscriptPath).
     if (!subagentTranscript) tryRegisterSessionProcess(sessionId, "claude");
-    if (!subagentTranscript && conversationId) {
-      const dirName = path.basename(path.dirname(filePath));
-      const ownDir = pickProjectPath({ decodedSlugPath: (dirName ? decodeProjectDirName(dirName) : undefined) || projectPath, recordedCwd: metadata.cwd, home: process.env.HOME });
-      noteFolderDrift(syncService, sessionId, conversationId, ownDir ?? projectPath, messages);
-    }
+    if (!subagentTranscript && conversationId) noteFolderDrift(syncService, sessionId, conversationId, projectPath, messages);
 
     const askTc = messages.flatMap(m => m.toolCalls || []).find((tc: any) => tc.name === "AskUserQuestion");
     if (askTc && !pendingInteractivePrompts.has(sessionId)) {
