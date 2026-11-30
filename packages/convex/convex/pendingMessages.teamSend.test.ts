@@ -40,6 +40,9 @@ function createDb(seed: Record<string, Rec[]>) {
     async get(id: string) {
       return allRows().find((r) => r._id === id) ?? null;
     },
+    normalizeId(table: string, id: string) {
+      return (tables[table] ?? []).some((r) => r._id === id) ? id : null;
+    },
     async insert(table: string, doc: Rec) {
       counters[table] = (counters[table] ?? 0) + 1;
       const _id = `${table}_${counters[table]}`;

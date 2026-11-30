@@ -12789,6 +12789,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
         (ref.clientId && status.client_id === ref.clientId))
     ) {
       delete (this as any).pendingMessageStatus[convId];
+    } else if (status?.inflight) {
+      // A shared queue row, the server's or the web's client-id placeholder
+      // (draftQueuedRow), leaves "Up next" at once; other senders' rows stay.
+      const ids = [ref.messageId, ref.clientId].filter(Boolean);
+      const kept = status.inflight.filter((r: any) => !ids.includes(r.message_id) && !ids.includes(r.client_id));
+      if (kept.length !== status.inflight.length) status.inflight = kept;
     }
   }),
 

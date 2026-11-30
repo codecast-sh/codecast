@@ -66,4 +66,18 @@ describe("cancel the existing pending message", () => {
     expect((useInboxStore.getState() as any).pendingMessageStatus.conv).toBeUndefined();
     expect(calls[0].slice(0, 2)).toEqual(["cancelPendingMessage", ["conv", { messageId: "msg" }]]);
   });
+
+  test("a shared queue row drawn from its client id leaves Up next at once; other senders' rows stay", async () => {
+    useInboxStore.setState({
+      pendingMessages: {},
+      pendingMessageStatus: { conv: { _id: "conv", conversation_id: "conv", inflight: [
+        { message_id: "client-abc", client_id: "client-abc", status: "held", queued: true, content: "mine" },
+        { message_id: "other", client_id: "other-client", status: "held", queued: true, content: "theirs" },
+      ] } } as any,
+      pending: {},
+    });
+    useInboxStore.getState()._setDispatch(async () => "cancelled");
+    await useInboxStore.getState().cancelPendingMessage("conv", { messageId: "client-abc" });
+    expect((useInboxStore.getState() as any).pendingMessageStatus.conv.inflight.map((r: any) => r.message_id)).toEqual(["other"]);
+  });
 });

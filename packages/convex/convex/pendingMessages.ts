@@ -1425,6 +1425,22 @@ export const updateMessageStatus = mutation({
   },
 });
 
+// A queue row the web drew before the server's echo carries the send's client
+// id as its message_id, so a `messageId` that is not a pending_messages id is
+// looked up as a client id rather than handed to db.get, which throws on it.
+async function findPendingMessageByRef(
+  ctx: { db: any },
+  conversationId: Id<"conversations">,
+  ref: { messageId?: string; clientId?: string },
+): Promise<any> {
+  const serverId = ref.messageId ? ctx.db.normalizeId("pending_messages", ref.messageId) : null;
+  if (serverId) return await ctx.db.get(serverId);
+  const clientId = ref.clientId ?? ref.messageId;
+  return await ctx.db.query("pending_messages")
+    .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conversationId).eq("client_id", clientId))
+    .first();
+}
+
 export async function retryPendingMessageForUser(
   ctx: { db: any; scheduler?: WakeScheduler },
   userId: Id<"users">,
@@ -1433,11 +1449,7 @@ export async function retryPendingMessageForUser(
   ref: { messageId?: string; clientId?: string; force?: boolean },
 ): Promise<string> {
   if (!ref.messageId && !ref.clientId) throw new Error("Message identity required");
-  const message = ref.messageId
-    ? await ctx.db.get(ref.messageId)
-    : await ctx.db.query("pending_messages")
-      .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conversationId).eq("client_id", ref.clientId))
-      .first();
+  const message = await findPendingMessageByRef(ctx, conversationId, ref);
   if (!message) return "not_found";
   if (message.conversation_id !== conversationId) throw new Error("Message belongs to another conversation");
   if (!(await senderOrOwnerCanAct(ctx, message, userId))) throw new Error("Unauthorized: can only retry messages you sent or own");
@@ -1468,11 +1480,7 @@ export async function cancelPendingMessageForUser(
   ref: { messageId?: string; clientId?: string },
 ): Promise<string> {
   if (!ref.messageId && !ref.clientId) throw new Error("Message identity required");
-  const message = ref.messageId
-    ? await ctx.db.get(ref.messageId)
-    : await ctx.db.query("pending_messages")
-      .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conversationId).eq("client_id", ref.clientId))
-      .first();
+  const message = await findPendingMessageByRef(ctx, conversationId, ref);
   if (!message) return "not_found";
   if (message.conversation_id !== conversationId) throw new Error("Message belongs to another conversation");
   if (!(await senderOrOwnerCanAct(ctx, message, userId))) {
