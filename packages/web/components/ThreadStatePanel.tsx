@@ -4,6 +4,8 @@ import React, { memo, useMemo, useRef, useState, useSyncExternalStore } from "re
 import { useLayoutFlag } from "../hooks/useOverflows";
 import { Check, ChevronDown, Copy, Maximize2, X } from "lucide-react";
 import { useDecisionOpener } from "../lib/decisionOpenRegistry";
+import { usePendingDecisionItems } from "../hooks/useDecisionQueue";
+import { navigateHere } from "../lib/openIntent";
 import { toast } from "sonner";
 import { threadStateAskParts, type ThreadStateRow, type ThreadStateStatus } from "@codecast/shared/contracts";
 import { placedInboxVersion, sidebarStatusOf, subscribePlacedInbox, useInboxStore } from "../store/inboxStore";
@@ -80,7 +82,13 @@ export const ThreadStatePanel = memo(function ThreadStatePanel({
 
   // The decision docked under this panel, when there is one: the `You` line
   // usually names it ("answer the card…"), so pressing the line opens it.
-  const openDecision = useDecisionOpener(conversationId);
+  // With open questions in the store but no card docked to open, the line
+  // opens them on the decisions page instead, so it is never a dead end.
+  const docked = useDecisionOpener(conversationId);
+  const pendingAsk = usePendingDecisionItems(conversationId)[0];
+  const openDecision = docked ?? (pendingAsk
+    ? () => navigateHere(`/decisions?s=${conversationId}&d=${encodeURIComponent(pendingAsk.key)}`)
+    : null);
   const priorityLine = usePriorityPinLine(conversationId);
 
   const toggle = () =>
@@ -337,7 +345,12 @@ function StateRows({ rows, onOpenDecision }: { rows: ThreadStateRow[]; onOpenDec
         const ask = !!row.label && ASK_LABELS.has(row.label);
         return (
           <React.Fragment key={i}>
-            <span className={`text-meta ${ask ? "pt-[5px] font-semibold text-sol-yellow" : "pt-px text-sol-text-dim"}`}>
+            {/* The label is part of the ask: pressing `You` opens the decision too. */}
+            <span
+              onClick={ask ? onOpenDecision : undefined}
+              title={ask && onOpenDecision ? "Open the decision" : undefined}
+              className={`text-meta ${ask ? "pt-[5px] font-semibold text-sol-yellow" : "pt-px text-sol-text-dim"} ${ask && onOpenDecision ? "cursor-pointer hover:underline" : ""}`}
+            >
               {row.label}
             </span>
             {ask ? (
