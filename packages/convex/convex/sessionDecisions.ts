@@ -738,15 +738,16 @@ export async function hostedAnswerRefusal(ctx: Ctx, row: { conversation_id?: Id<
   return HOSTED_ANSWER_REFUSED;
 }
 
-export const FOLDER_MOVE_ANSWER_REFUSED = "Only the session's owner answers a folder move card, in person";
+export const FOLDER_MOVE_ANSWER_REFUSED = "Only the session's owner answers a folder move card, on the web or the phone";
 
 // A folder move's card (lib/folderMove.ts) moves who can see the session, so
-// only its owner's own click answers or dismisses it: never a teammate, a
-// role under a grant, a stack default or a session answering for them.
+// only its owner's own click, signed in on the web or the phone, answers or
+// dismisses it: never a teammate, a role under a grant, a stack default, a
+// session answering for them, or the moved session's own `cast decide answer`.
 async function folderMoveCardRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy): Promise<string | null> {
   const conversation: any = row.conversation_id ? await ctx.db.get(row.conversation_id) : null;
   if (!conversation?.folder_move || String(conversation.folder_move.card_id) !== String(row._id)) return null;
-  if (by.kind === "user" && String(by.user_id ?? "") === String(conversation.user_id) && !by.via) return null;
+  if (by.kind === "user" && by.signed_in && String(by.user_id ?? "") === String(conversation.user_id) && !by.via) return null;
   return FOLDER_MOVE_ANSWER_REFUSED;
 }
 

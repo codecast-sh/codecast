@@ -39,7 +39,7 @@ export type FolderVisibility = NonNullable<Conv["folder_move"]>["from_visibility
 export type MoveDirection = "same" | "narrow" | "widen";
 
 /** The team whose workspace the session is in now; undefined is personal. */
-export function currentWorkspaceTeam(conv: Pick<Conv, "team_id" | "is_private" | "auto_shared" | "team_visibility">): Id<"teams"> | undefined {
+export function currentWorkspaceTeam(conv: FolderVisibility): Id<"teams"> | undefined {
   return teamVisibleConvTeam(conv);
 }
 
@@ -309,6 +309,9 @@ export async function settleFolderMoveCard(ctx: Ctx, row: DecisionRow, verdict: 
   if (fm.kind === "narrow") {
     await performFolderMove(ctx, fresh, { dir: fm.from_dir, git_root: fm.from_git_root, git_remote_url: fm.from_git_remote_url }, fm.from_visibility, conv.user_id);
   } else {
-    await performFolderMove(ctx, fresh, { dir: fm.to_dir, git_root: fm.to_git_root, git_remote_url: fm.to_git_remote_url }, visibilityFor(fm.to_team_id), conv.user_id);
+    // Out of team A into team B: A stops seeing the workers too (the card says A no longer sees it).
+    const fromTeam = currentWorkspaceTeam(fm.from_visibility);
+    const leavesTeam = !!fromTeam && String(fromTeam) !== String(fm.to_team_id ?? "");
+    await performFolderMove(ctx, fresh, { dir: fm.to_dir, git_root: fm.to_git_root, git_remote_url: fm.to_git_remote_url }, visibilityFor(fm.to_team_id), conv.user_id, { hideDescendants: leavesTeam });
   }
 }
