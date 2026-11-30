@@ -187,7 +187,7 @@ describe("map verb", () => {
       expect(after.get(a.key)?.text).toBe("Side A, as I'd put it");
       expect(res.status).toContain(`beside the map: ${a.key} "Side A, as I'd put it"`);
       for (const e of after.elements.filter((e) => e.map && e.kind === "sticky" && e.key !== a.key)) expect(overlap(elementBox(e), elementBox(after.get(a.key)!))).toBe(false);
-      // Samvit's face sits on Side Z, not on the person's sticky.
+      // @ravi's face sits on Side Z, not on the person's sticky.
       const z = elementBox(after.elements.find((e) => e.text === "Side Z")!);
       const ravi = after.elements.find((e) => e.kind === "stamp" && e.who === "ravi")!;
       expect(overlap(elementBox(ravi), z)).toBe(true);
