@@ -1511,6 +1511,31 @@ export default defineSchema({
       decision_id: v.optional(v.id("session_decisions")),
       escalation_id: v.optional(v.id("session_decisions")),
     })),
+    // The one notice that told the session's agent its work sits in a repo
+    // another workspace owns (folderMove.reportFolderDrift). Set once, ever.
+    folder_nudge: v.optional(v.object({ dir: v.string(), at: v.number() })),
+    // A folder move waiting on, or offered back by, its card (folderMove.ts):
+    // "narrow" moved already and its card offers the move back with the exact
+    // old visibility; "widen" moved nothing and its card asks first. Cleared
+    // when the card is answered or dismissed.
+    folder_move: v.optional(v.object({
+      card_id: v.id("session_decisions"),
+      kind: v.union(v.literal("narrow"), v.literal("widen")),
+      from_dir: v.string(),
+      from_git_root: v.optional(v.string()),
+      from_git_remote_url: v.optional(v.string()),
+      from_visibility: v.object({
+        team_id: v.optional(v.id("teams")),
+        is_private: v.optional(v.boolean()),
+        auto_shared: v.optional(v.boolean()),
+        team_visibility: v.optional(v.union(v.literal("summary"), v.literal("full"), v.literal("private"))),
+      }),
+      to_dir: v.string(),
+      to_git_root: v.optional(v.string()),
+      to_git_remote_url: v.optional(v.string()),
+      to_team_id: v.optional(v.id("teams")),
+      at: v.number(),
+    })),
     // The pull request this session shepherds, folded for the inbox card and
     // the thread state panel. Single writer: prShepherd.refreshConversationPrStatus.
     // state mirrors pull_requests.shepherd_state.
