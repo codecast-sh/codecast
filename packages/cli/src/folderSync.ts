@@ -98,6 +98,12 @@ function realPathOf(p: string): string {
  *  same folder" in the person's sync lists (shared/team/folderLists.ts). */
 export const localFolderFor = folderOnThisMachine;
 
+/** Why a folder recorded on another machine can never be copied here (outside
+ *  home, private): the check a fetch makes before it asks any machine. */
+export function folderCantTravel(recorded: string, home: string): string | null {
+  return path.isAbsolute(recorded) ? refusedFolder(localFolderFor(recorded, home), home) : null;
+}
+
 export type FolderPlan =
   | { ok: true; dir: string; entries: string[]; bytes: number; files: number }
   | { ok: false; reason: string; missing?: boolean };
