@@ -1,6 +1,8 @@
 // /priorities' filters and sorts as pure functions: matching (AND across
 // facets, OR within one), faceted counts, the sorts' keys, and the address
-// round trip with unknown values dropped and defaults left out.
+// round trip with unknown values dropped and defaults left out. a2 (every
+// critical milestone done) and a3 (done) are completed: listed by Completed,
+// never by Active (lib/__tests__/priorityTimeline.test.ts has the timeline).
 // Run: bun test lib/__tests__/priorityFilters.test.ts
 import { describe, expect, test } from "bun:test";
 import type { MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
@@ -56,8 +58,9 @@ describe("matching", () => {
     expect(ids(filterRows(ROWS, f({ people: ["zoe", ME] }), []))).toEqual(["a1", "a2", "a3", "a4", "z1", "u1"]);
   });
 
-  test("status names the statuses listed; merged never", () => {
-    expect(ids(filterRows(ROWS, f({ statuses: ["done", "set_aside"] }), []))).toEqual(["a3", "a4"]);
+  test("status names the statuses listed; merged never; Completed holds done and critical-complete rows, Active only open ones", () => {
+    expect(ids(filterRows(ROWS, f({ statuses: ["completed", "set_aside"] }), []))).toEqual(["a2", "a3", "a4"]);
+    expect(ids(filterRows(ROWS, f({ statuses: ["active"] }), []))).toEqual(["a1", "z1", "u1"]);
   });
 
   test("milestone state: any open milestone in the set, from the live kinds", () => {
@@ -91,18 +94,18 @@ describe("matching", () => {
 
   test("a page holding one workspace never hides it", () => {
     const one = ROWS.filter((r) => r.workspace === "team:codecast");
-    expect(ids(filterRows(one, f({ statuses: ["active"] }), ["team:codecast"]))).toEqual(["a1", "a2", "z1"]);
+    expect(ids(filterRows(one, f({ statuses: ["active"] }), ["team:codecast"]))).toEqual(["a1", "z1"]);
   });
 });
 
 describe("faceted counts", () => {
-  test("unfiltered: each option counts the active rows it would list", () => {
+  test("unfiltered: each option counts the open rows it would list; Completed counts like the rest", () => {
     const c = facetCounts(ROWS, f(), [], kindsOf);
-    expect(c.people).toEqual({ [ME]: 3, zoe: 1 });
-    expect(c.workspaces).toEqual({ "team:codecast": 3, "team:union": 1 });
-    expect(c.statuses).toEqual({ active: 4, done: 1, set_aside: 1, quiet: 0 });
-    expect(c.milestones).toEqual({ needs_you: 2, working: 1, dormant: 1, idle: 1, start: 1 });
-    expect([c.critical, c.plan, c.listed, c.total]).toEqual([3, 1, 4, 4]);
+    expect(c.people).toEqual({ [ME]: 2, zoe: 1 });
+    expect(c.workspaces).toEqual({ "team:codecast": 2, "team:union": 1 });
+    expect(c.statuses).toEqual({ active: 3, completed: 2, set_aside: 1, quiet: 0 });
+    expect(c.milestones).toEqual({ needs_you: 2, working: 1, dormant: 0, idle: 1, start: 1 });
+    expect([c.critical, c.plan, c.listed, c.total]).toEqual([3, 1, 3, 3]);
   });
 
   test("each facet counts given the others, never itself", () => {
@@ -112,21 +115,21 @@ describe("faceted counts", () => {
     expect(c.workspaces).toEqual({ "team:codecast": 1, "team:union": 0 });
     expect(c.critical).toBe(1);
     expect(c.milestones).toEqual({ needs_you: 1, working: 0, dormant: 0, idle: 0, start: 1 });
-    expect([c.listed, c.total]).toEqual([1, 4]);
+    expect([c.listed, c.total]).toEqual([1, 3]);
   });
 
   test("a hidden workspace narrows the other facets; its own chip still counts", () => {
     const c = facetCounts(ROWS, f(), ["team:union"], kindsOf);
-    expect(c.workspaces).toEqual({ "team:codecast": 3, "team:union": 1 });
-    expect(c.people).toEqual({ [ME]: 2, zoe: 1 });
-    expect(c.listed).toBe(3);
+    expect(c.workspaces).toEqual({ "team:codecast": 2, "team:union": 1 });
+    expect(c.people).toEqual({ [ME]: 1, zoe: 1 });
+    expect(c.listed).toBe(2);
   });
 
   test("status options count rows of that status; with a status filter the listed rows are those statuses", () => {
-    const c = facetCounts(ROWS, f({ statuses: ["done"], q: "broker" }), [], kindsOf);
-    expect(c.statuses).toEqual({ active: 2, done: 1, set_aside: 0, quiet: 0 });
+    const c = facetCounts(ROWS, f({ statuses: ["completed"], q: "broker" }), [], kindsOf);
+    expect(c.statuses).toEqual({ active: 2, completed: 1, set_aside: 0, quiet: 0 });
     expect(c.people).toEqual({ [ME]: 1 });
-    expect([c.listed, c.total]).toEqual([1, 1]);
+    expect([c.listed, c.total]).toEqual([1, 2]);
   });
 });
 
@@ -137,11 +140,11 @@ test("people: once each, the viewer first as You, then by name; merged rows' own
 
 test("what the filters hide: listed-status rows kept off the page, and how many of them need the viewer", () => {
   expect(hiddenByFilters(ROWS, f(), [], kindsOf)).toEqual({ count: 0, needsYou: 0 });
-  // Zoe's z1 asks; a1 (asks), a2 and u1 are hidden by the person filter; past rows never count.
-  expect(hiddenByFilters(ROWS, f({ people: ["zoe"] }), [], kindsOf)).toEqual({ count: 3, needsYou: 1 });
-  expect(hiddenByFilters(ROWS, f({ q: "union" }), ["team:union"], kindsOf)).toEqual({ count: 4, needsYou: 2 });
+  // Zoe's z1 asks; a1 (asks) and u1 are hidden by the person filter; past and completed rows never count.
+  expect(hiddenByFilters(ROWS, f({ people: ["zoe"] }), [], kindsOf)).toEqual({ count: 2, needsYou: 1 });
+  expect(hiddenByFilters(ROWS, f({ q: "union" }), ["team:union"], kindsOf)).toEqual({ count: 3, needsYou: 2 });
   // With a status filter, the hidden ones are of those statuses.
-  expect(hiddenByFilters(ROWS, f({ statuses: ["done"], q: "nothing" }), [], kindsOf)).toEqual({ count: 1, needsYou: 0 });
+  expect(hiddenByFilters(ROWS, f({ statuses: ["completed"], q: "nothing" }), [], kindsOf)).toEqual({ count: 2, needsYou: 0 });
 });
 
 describe("sorts", () => {
@@ -172,24 +175,27 @@ describe("address", () => {
   });
 
   test("round trip: hide carries the workspaces turned off, as the pref does", () => {
-    const filters = f({ people: ["u1", "u2"], statuses: ["done", "quiet"], milestones: ["needs_you", "start"], critical: true, plan: true, q: "broker fix" });
+    const filters = f({ people: ["u1", "u2"], statuses: ["completed", "quiet"], milestones: ["needs_you", "start"], critical: true, plan: true, q: "broker fix" });
     const out = filterParams(filters, "recent", ["team:union", "team:gone"]);
     expect(out.get("hide")).toBe("team:union,team:gone");
     expect(out.get("ws")).toBeNull();
     expect(parseFilterParams(p(out.toString()))).toEqual({ filters, sort: "recent", hidden: ["team:union", "team:gone"] });
   });
 
-  test("unknown values dropped; a workspace the address does not name stays shown", () => {
+  test("unknown values dropped; an old `done` reads as Completed; a workspace the address does not name stays shown", () => {
     expect(parseFilterParams(p("status=done,merged,bogus&ms=working,nope&sort=sideways&critical=yes&hide=team:union,team:union"))).toEqual({
-      filters: f({ statuses: ["done"], milestones: ["working"] }), sort: "rank", hidden: ["team:union"],
+      filters: f({ statuses: ["completed"], milestones: ["working"] }), sort: "rank", hidden: ["team:union"],
     });
+    expect(parseFilterParams(p("status=done,completed")).filters.statuses).toEqual(["completed"]);
+    expect(filterParams(f({ statuses: ["completed"] }), "rank", []).toString()).toBe("status=completed");
     // A positive list is not read: the old `ws` param names nothing.
     expect(parseFilterParams(p("ws=team:union")).hidden).toEqual([]);
   });
 
   test("the remembered filters never keep q, and read back with defaults", () => {
     expect(rememberedFilters(f({ q: "x", plan: true }))).toEqual({ people: [], statuses: [], milestones: [], critical: false, plan: true });
-    expect(storedFilters({ people: ["u1", 3], statuses: ["done", "x"], critical: "yes", q: "never" })).toEqual(f({ people: ["u1"], statuses: ["done"] }));
+    // A pref from before Completed names `done`: it reads as Completed.
+    expect(storedFilters({ people: ["u1", 3], statuses: ["done", "x"], critical: "yes", q: "never" })).toEqual(f({ people: ["u1"], statuses: ["completed"] }));
     expect(storedFilters(undefined)).toEqual(DEFAULT_FILTERS);
     expect(storedSort("newest")).toBe("newest");
     expect(storedSort("bogus")).toBe("rank");

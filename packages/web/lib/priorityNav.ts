@@ -3,7 +3,8 @@
 // (lib/prioritySections), where the focus lands after a store push or a fold,
 // and what Enter, o and s do on a stop. A stop is a priority row (a past
 // fold's rows while it is open), one of the milestones its row draws (not in
-// Compact), or a folded heading.
+// Compact), or a folded heading; after the sections, each Completed timeline
+// entry and the milestones it draws (timelineStops).
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { milestoneStartHref, priorityHref, type StartTask } from "./priorities";
 import type { MilestoneModel, PriorityModel } from "./priorityList";
@@ -80,6 +81,35 @@ export function focusStops(
     }
   }
   return stops;
+}
+
+/** Which milestone lists a timeline entry has open: its critical ones (folded by default) and its polish (open by default). */
+export type TimelineFolds = { criticalOpen: ReadonlySet<string>; polishClosed: ReadonlySet<string> };
+
+/**
+ * The milestones a Completed timeline entry draws, in its order: its
+ * critical ones while that list is open, then its polish unless folded.
+ */
+export function timelineMilestones(model: Pick<PriorityModel, "row" | "milestones">, folds: TimelineFolds): string[] {
+  const id = model.row.short_id;
+  return [
+    ...(folds.criticalOpen.has(id) ? model.milestones.filter((m) => m.tier === "critical").map((m) => m.key) : []),
+    ...(folds.polishClosed.has(id) ? [] : polishInOrder(model.milestones).map((m) => m.key)),
+  ];
+}
+
+/** A timeline entry's polish milestones as it draws them: the open ones, then the done ones. */
+export function polishInOrder<T extends Pick<MilestoneModel, "tier" | "done">>(milestones: readonly T[]): T[] {
+  const polish = milestones.filter((m) => m.tier === "polish");
+  return [...polish.filter((m) => !m.done), ...polish.filter((m) => m.done)];
+}
+
+/** The Completed timeline's stops, which follow the sections': each entry (newest first), then the milestones it draws unless Compact. */
+export function timelineStops(rows: readonly PriorityRow[], opts: { compact: boolean; milestonesOf: (row: PriorityRow) => readonly string[] }): FocusStop[] {
+  return rows.flatMap((row) => [
+    { key: rowFocusKey(row.short_id), kind: "row" as const, short_id: row.short_id, under: [] },
+    ...(opts.compact ? [] : opts.milestonesOf(row).map((step_key) => ({ key: milestoneFocusKey(row.short_id, step_key), kind: "milestone" as const, short_id: row.short_id, step_key, under: [] }))),
+  ]);
 }
 
 /** The next stop's key in `dir`: from no focus, the first (1) or last (-1); it stops at either end, never wraps. */
