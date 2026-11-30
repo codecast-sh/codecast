@@ -49,7 +49,7 @@ import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { HandoffPicker, useOwnersFromStore } from "./OwnersBadge";
 import { ComposerOwnerStrip } from "./conversation/ComposerOwnerStrip";
-import { usePendingMessageStatus } from "../hooks/useSyncPendingPermissions";
+import { usePendingMessageStatus, useStuckSendGate } from "../hooks/useSyncPendingPermissions";
 import { useInboxStore, isConvexId, convHasPendingSend, viewerCommandsSession, type OptimisticImage } from "../store/inboxStore";
 import { useChangedState } from "../hooks/useChangedState";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
@@ -389,7 +389,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // an answered conversation rather than an ask still pending.
   const hostedLast = useInboxStore((s): HostedLast => (hostedConversation ? hostedLastExchange(s.messages[conversationId], s.sessionDecisions, conversationId, Date.now()) : null));
   const [stuckBannerRaised, setShowStuckBanner] = useState(false);
-  const showStuckBanner = stuckBannerRaised && !hostedConversation;
+  const { showStuckBanner, queuedToStart } = useStuckSendGate(conversationId, stuckBannerRaised && !hostedConversation);
   const [isResuming, setIsResuming] = useState(false);
   // Distinct from isResuming: true only while a destructive kill+restart is in flight, so the
   // footer can say "Killing & restarting" instead of the gentler "Waiting for connection".
@@ -728,11 +728,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // Unlike the transient heartbeat this doesn't race propagation — once set, a kill+restart
   // would only destroy a session that already has the message.
   const messageReachedSession = messageStatus?.status === "injected" || messageStatus?.status === "delivered";
-  // A session waiting in the work queue holds its messages until a machine has
-  // room (pendingMessages canDeliverPendingMessage). That is no stuck send: a
-  // resume or restart here would start it past the queue. Read off the row,
-  // which every viewer of it holds, not the viewer's own queue.
-  const queuedToStart = useInboxStore((s) => ((s.sessions[conversationId] ?? s.conversations[conversationId]) as { start_queue_key?: number | null } | undefined)?.start_queue_key != null);
 
   useWatchEffect(() => {
     if (pendingMessageId) return;
@@ -740,10 +735,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       if (!isWaitingForResponse) setShowStuckBanner(false);
       autoResumeTriggeredRef.current = false;
       autoRestartTriggeredRef.current = false;
-      return;
-    }
-    if (queuedToStart) {
-      setShowStuckBanner(false);
       return;
     }
     const age = Date.now() - existingPending.created_at;
@@ -769,7 +760,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       const timer = setTimeout(() => setShowStuckBanner(true), stuckThresholdMs - age);
       return () => clearTimeout(timer);
     }
-  }, [existingPending, pendingMessageId, isWaitingForResponse, stuckThresholdMs, isExistingMessageDead, queuedToStart]);
+  }, [existingPending, pendingMessageId, isWaitingForResponse, stuckThresholdMs, isExistingMessageDead]);
 
   // Agent actively working — or durable proof the message was injected/delivered — proves it
   // reached the session, so clear any stale stuck banner. messageReachedSession is the same
@@ -1055,7 +1046,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   }, [isResuming, isConversationLive, isThinking, isAgentActive, messageReachedSession]);
 
   useWatchEffect(() => {
-    if (!showStuckBanner || !sessionId || isResuming || autoResumeTriggeredRef.current || queuedToStart) return;
+    if (!showStuckBanner || !sessionId || isResuming || autoResumeTriggeredRef.current) return;
     // Agent already processing, or the message already reached tmux — nothing to resume.
     if (isAgentActive || messageReachedSession) return;
     // The daemon is already on it: booting the session ("starting"/"resuming") or
@@ -1071,7 +1062,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     if (!existingPending && !pendingMessageId) return;
     autoResumeTriggeredRef.current = true;
     handleForceResume({ auto: true });
-  }, [showStuckBanner, sessionId, isResuming, isAgentActive, isAgentStarting, isAgentDelivering, messageReachedSession, messageStatus?.status, existingPending, pendingMessageId, handleForceResume, queuedToStart]);
+  }, [showStuckBanner, sessionId, isResuming, isAgentActive, isAgentStarting, isAgentDelivering, messageReachedSession, messageStatus?.status, existingPending, pendingMessageId, handleForceResume]);
 
   // The one allowed automatic kill+restart. Trigger is a CONFIRMED delivery failure, never
   // idleness: the daemon marks a message "undeliverable" only after ~10 failed injects over

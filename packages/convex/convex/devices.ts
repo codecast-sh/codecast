@@ -28,7 +28,6 @@ import { navPromptField } from "./userMessagesFilter";
 import { localAgentTypeOf, findModelOption, deviceDisplayName, formatMachineSwitchNotice, type DeviceNameSource,
   checkoutInUseMessage,
   deviceWakesOnUse,
-  QUEUED_RESUME_REFUSAL,
   posixRepoBasename,
 } from "@codecast/shared/contracts";
 import { isTeamMachineFor, listTeamMachines, resolveSessionLaunchDevice, retainSessionCreator } from "./sessionLaunch";
@@ -43,8 +42,7 @@ import { stampPriorOwnerPage } from "./ownerAttribution";
 import { deviceManagementFor } from "./lib/teamPolicyGuard";
 import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
 import { sanitizeSshHost } from "./sshHost";
-import { workspaceHasFeature } from "./lib/teamFeatureGuard";
-import { joinStartQueue, startQueuedOn, updateQueuedStart } from "./workQueue";
+import { joinIfQueueable, startQueuedOn, startQueuedOnMove, updateQueuedStart, type StartQueueOpts } from "./workQueue";
 
 export { sanitizeSshHost };
 
@@ -221,17 +219,7 @@ export async function enqueueStartSession(
     // upgrade below runs only when it equals the runner: a team agent box's
     // runner is its bot, and parking a teammate's box spawn would strand it.
     callerUserId?: Id<"users"> | null;
-    // A brand-new session's first start (dispatch.createSession, `cast spawn`
-    // through startSpawnedSession, tasks.spawnSessionForTask): with the
-    // work_queue feature on it waits in the work queue until a machine has
-    // room (workQueue.ts). Restarts, moves, handoffs and the queue's own
-    // starts never pass it.
-    queueable?: boolean;
-    // The work queue's own start of a queued row (its drain, Start now).
-    // Every other start for a row still in the queue updates what it will
-    // start with instead (workQueue.updateQueuedStart).
-    fromStartQueue?: boolean;
-  },
+  } & StartQueueOpts,
 ): Promise<Id<"daemon_commands"> | null> {
   const conv = await ctx.db.get(opts.conversationId);
   assertNotRegisterOnly(conv, "a registered session can't be started");
@@ -278,9 +266,8 @@ export async function enqueueStartSession(
     }
   }
 
-  if (opts.queueable && conv && await workspaceHasFeature(ctx, { user_id: userId }, "work_queue")) {
-    return await joinStartQueue(ctx, userId, conv, { ...opts, projectPath, gitRoot });
-  }
+  const joined = await joinIfQueueable(ctx, userId, conv, { ...opts, projectPath, gitRoot });
+  if (joined !== undefined) return joined;
 
   const target = await resolveOwnerDevice(ctx, userId, {
     projectPath,
@@ -567,11 +554,7 @@ export async function performMoveSessionToDevice(
   }
 
   let commandId: string | undefined;
-  // A row still waiting in the work queue never ran: it starts there instead of resuming.
-  // A foreground `cast resume` (resume:false, the CLI runs the agent itself)
-  // must not run one: the drain would start a second.
-  if (args.resume === false && conv.start_queue_key !== undefined) throw new Error(QUEUED_RESUME_REFUSAL);
-  const queued = args.resume !== false ? await startQueuedOn(ctx, args.conversation_id, args.owner_device_id, { start: { projectPath: args.project_path } }) : null;
+  const queued = await startQueuedOnMove(ctx, conv, args.owner_device_id, args.resume, args.project_path);
   if (queued) {
     commandId = queued.commandId ?? undefined;
   } else if (args.resume !== false) {
@@ -673,8 +656,7 @@ export const moveToRemote = mutation({
     }
     const destOnline = online.some((d: any) => d.device_id === dest.device_id);
     if (!destOnline && !dest.is_remote) throw new Error("That device is offline and cannot be woken remotely");
-    // A row still waiting in the work queue never ran, so there is nothing to
-    // transfer: it starts on the destination now, like Start now.
+    // A row still waiting in the work queue starts there now (startQueuedOn).
     const queued = await startQueuedOn(ctx, conv._id, dest.device_id, { requestId: args.request_id });
     if (queued) return { command_id: queued.commandId, source: null, dest: dest.device_id };
 
@@ -735,8 +717,6 @@ export async function performReassignToDevice(
     });
   }
 
-  // A row still waiting in the work queue never ran: Run here starts it there
-  // now, like Start now, instead of resuming a session that has no transcript.
   const queued = await startQueuedOn(ctx, args.conversation_id, args.device_id, { requestId: args.request_id });
   if (queued) return { ok: true, command_id: queued.commandId, device_id: args.device_id, label: device.label };
 
@@ -1006,8 +986,6 @@ export async function performReparentSessionToDevice(
   // Resolve the git remote NOW and embed it in the command, so the destination
   // daemon can clone without depending on the conversation's own (often
   // missing) git_remote_url — see resolveRemoteForReparent.
-  // A row still waiting in the work queue never ran: it starts on the
-  // destination under its new runner instead of resuming.
   const queued = await startQueuedOn(ctx, conv._id, args.device_id, { requestId: args.request_id });
   const remoteUrl = queued ? undefined : await resolveRemoteForReparent(ctx, conv, args.remote_url);
   const commandId = queued ? queued.commandId : await ctx.db.insert("daemon_commands", {
