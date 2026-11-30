@@ -12,15 +12,19 @@ import { INTERACTIVE_JOB_SLOTS_DIR } from "./interactiveJob.js";
 import { listFileSlots, type SlotEntry } from "./lockFile.js";
 import { machineCap } from "./machineCaps.js";
 import { listMachineSlots } from "./machineSlot.js";
-import { queueAhead, queuedLabel, type SlotRow } from "@codecast/shared/contracts";
+import { ordinal, queueAhead, queuedLabel, type SlotRow } from "@codecast/shared/contracts";
 
 type WorkerRow = SlotRow & { title: string | null };
+/** A session waiting in the work queue for a machine with room (convex/workQueue.ts list). */
+export type StartQueueRow = { id: string; short_id: string | null; title: string | null; place: number; rank: number | null; queued_at: number };
 
 export type QueueReport = {
   check: { cap: number; memory?: { heldBytes: number; budgetBytes: number }; running: Array<{ project: string; root: string; pid: number; checking: boolean; errors?: number; holdBytes?: number }>; waiting: Array<{ project: string; root: string; pid: number; at: number }> };
   interactive_jobs: { cap: number; running: SlotEntry[]; waiting: SlotEntry[] };
   slots: Array<{ name: string; cap: number; running: SlotEntry[]; waiting: SlotEntry[] }>;
   workers: { device: string; rows: Array<WorkerRow & { ahead: number | null }> } | { error: string };
+  /** Only with the work_queue feature on; absent when it is off or the server could not say. */
+  start_queue?: { rows: StartQueueRow[] };
 };
 
 export function localQueues(): Pick<QueueReport, "check" | "interactive_jobs" | "slots"> {
@@ -40,6 +44,24 @@ export function localQueues(): Pick<QueueReport, "check" | "interactive_jobs" | 
 
 export function withQueuePositions(rows: WorkerRow[]): Array<WorkerRow & { ahead: number | null }> {
   return rows.map((r) => ({ ...r, ahead: r.slot === "queued" ? queueAhead(r.id, rows) : null }));
+}
+
+type StartQueueList = { on?: boolean; rows: StartQueueRow[] };
+
+async function listStartQueue(): Promise<StartQueueList> {
+  const { convexClient } = await import("./remote/convexClient.js");
+  const cc = await convexClient({ timeoutMs: 10_000 });
+  return (await cc.client.query(cc.api.workQueue.list, { api_token: cc.token })) as StartQueueList;
+}
+
+/** The start queue, only when the work_queue feature is on; off, an older server or a failed read leaves the section out. */
+export async function serverStartQueue(list: () => Promise<StartQueueList> = listStartQueue): Promise<QueueReport["start_queue"]> {
+  try {
+    const res = await list();
+    return res.on === true ? { rows: res.rows } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function serverWorkers(): Promise<QueueReport["workers"]> {
@@ -92,6 +114,14 @@ export function renderQueueReport(r: QueueReport, now = Date.now()): string {
     if (elsewhere) lines.push(`  (${elsewhere} more on your other machines)`);
   }
 
+  if (r.start_queue) {
+    const rows = r.start_queue.rows;
+    lines.push(`Waiting to start  ${rows.length ? `${rows.length} waiting for a machine with room` : "nothing waiting"}`);
+    for (const s of rows) {
+      lines.push(`  ${ordinal(s.place)}  ${(s.short_id ?? s.id.slice(0, 7))}  ${s.rank === null ? "no priority" : `rank ${s.rank}`}, waiting ${ago(s.queued_at, now)}  ${s.title ?? ""}`.trimEnd());
+    }
+  }
+
   lines.push(
     "",
     "Limits: cast config check.reserve_gb <n> · check.per_machine <n> · interactive_jobs.per_machine <n> · local_ci.per_machine <n> · worktree.per_machine <n> · subagents.per_session <n> · subagents.per_machine <n>",
@@ -100,7 +130,8 @@ export function renderQueueReport(r: QueueReport, now = Date.now()): string {
   return lines.join("\n");
 }
 
-export async function runQueueCommand(opts: { json?: boolean }): Promise<void> {
-  const report: QueueReport = { ...localQueues(), workers: await serverWorkers() };
+export async function runQueueCommand(opts: { json?: boolean }, read = { local: localQueues, workers: serverWorkers, startQueue: () => serverStartQueue() }): Promise<void> {
+  const [workers, start_queue] = await Promise.all([read.workers(), read.startQueue()]);
+  const report: QueueReport = { ...read.local(), workers, ...(start_queue ? { start_queue } : {}) };
   console.log(opts.json ? JSON.stringify(report, null, 2) : renderQueueReport(report));
 }

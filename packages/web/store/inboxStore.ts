@@ -1,4 +1,5 @@
 import { resourceOffloadStubs, cancelResourceBatch, requeueMigrationBatch } from "./resourceOffloadActions";
+import { movedQueueOrder, queueOrder, renumberQueue } from "../lib/workQueue";
 import { planSyncChange } from "@codecast/shared/team/syncPlan";
 import { approvesCommandRun } from "@codecast/shared/contracts/commandRun";
 import { GOAL_IDLE_LIMIT_MS, GOAL_MAX_ROUNDS, GOAL_MAX_STALLS, GOAL_RESUME_RESET, goalCanPause, goalCanResume, sessionGoalOf } from "@codecast/shared/contracts/sessionGoal";
@@ -106,6 +107,7 @@ import {
   rowArmedHomes,
   rowVerifiedWake,
   rowPinPredatesTurn,
+  type QueueRow,
 } from "@codecast/shared/contracts/inboxPlacement";
 import { agentStatusAt, liveFactsOf } from "../lib/liveness";
 import { closeSetsAside } from "@codecast/shared/contracts/closeKind";
@@ -1004,6 +1006,8 @@ export type InboxSession = ToolBlockerRow & {
   subagent_slot_device?: string | null;
   subagent_caps?: SubagentCaps | null;
   merge_back?: MergeBackStatus | null;
+  // Set while it waits in the work queue for a machine with room (convex/workQueue.ts).
+  start_queue_key?: number | null;
   // The page an agent offered as a pane (`cast browser pane <url>`). The card
   // wears a small glyph while the offer is unhandled; opening or dismissing it
   // stamps opened_at. See lib/browserPaneOffer.
@@ -3981,7 +3985,7 @@ export const INBOX_PAYLOAD_FRESH_MS = 90_000;
 // clock (ct-47609). Fields the server enrichment ships already
 // currency-filtered (user_rest, settle_verdict) are mapped back onto stamps
 // the shared currency rules accept as current.
-function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow {
+function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow & QueueRow {
   const base = workingSetRowOf(s);
   return {
     ...base,
@@ -4029,6 +4033,7 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     producing_until: s.producing_until ?? null,
     open_tasks: s.open_tasks ?? null,
     open_tasks_at: s.open_tasks_at ?? null,
+    start_queue_key: s.start_queue_key ?? null,
   };
 }
 
@@ -6998,6 +7003,10 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   sendEscape: (convId: string) => Promise<any>;
   stopAndSend: (convId: string, content: string, clientId: string) => Promise<any>;
   startResourceOffload: (args: ResourceOffloadIntent) => Promise<any>;
+  /** Move a queued session to just before `beforeId` (null: the end); dispatch moveQueuedStart. */
+  moveQueuedStart: (id: string, beforeId: string | null) => void;
+  /** Start a queued session now, room or not; resolves to the machine it went to (dispatch startQueuedNow). */
+  startQueuedNow: (id: string) => Promise<{ device: string | null; error?: string }>;
   requestMoveRehearsals: (args: { request_id: string; source_device_id: string; selections: Array<{ conversation_id: string; session_id: string; destination_id: string }> }) => Promise<any>;
   cancelResourceOffload: (batchId: string) => Promise<any>;
   retryMigrationBatch: (batchId: string) => Promise<any>;
@@ -7017,7 +7026,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   confirmSessionCommand: (requestId: string) => void;
   dismissSessionCommand: (requestId: string) => void;
   convCommand: (convId: string, command: string, extraArgs?: Record<string, any>, optimistic?: Record<string, any>) => Promise<any>;
-  createSession: (opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string } }) => Promise<any>;
+  createSession: (opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string } }) => Promise<any>;
   // Create the server session for a DEFERRED stub, sourcing project + agent from
   // the LIVE stub row (the new-session pickers write it via updateSessionProject /
   // setConversationAgent) rather than a begin-time closure. This is what makes a
@@ -7401,6 +7410,10 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   sessionThreads: { links: any[]; nodes: any[] } | null;
   // The hosted assistant's wallet (wallet.mine); null until it first syncs.
   wallet: import("@codecast/convex/convex/lib/wallet").WalletSummary | null;
+  /** Each queued session's place in the work queue (1 = next), by conversation id (workQueue.places); null until it first syncs. */
+  workQueuePlaces: Record<string, number> | null;
+  /** The work queue as /resources draws it (workQueue.list); null until the page first syncs it. */
+  workQueue: { rows: import("@codecast/convex/convex/workQueue").QueueRow[]; machines: import("@codecast/convex/convex/workQueue").QueueMachine[] } | null;
   /** The viewer's voice samples (voiceprints.myVoiceprint): counts only. */
   myVoiceprint: MyVoiceprint | null;
   // Aggregate fleet CPU/memory samples over the last 2h.
@@ -11147,6 +11160,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
   sessionThreads: null,
   wallet: null,
+  workQueuePlaces: null,
+  workQueue: null,
   myVoiceprint: null,
   sessionMetricsAggregate: null,
   migrationCandidates: null,
@@ -12911,6 +12926,19 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const stubs = args.selections.map((s, i) => ({ _id: `${args.request_id}:${i}`, request_id: args.request_id, session_id: s.session_id, destination_id: s.destination_id, status: "pending" as const, result: null, error: null, created_at: at }));
     this.moveRehearsals = [...(this.moveRehearsals ?? []), ...stubs];
   }),
+  // The work queue's places renumbered in their new order, on the draft: the
+  // server renumbers the same way, so its push echoes each locked place.
+  moveQueuedStart: action(function (this: Draft, id: string, beforeId: string | null) {
+    if (!this.workQueuePlaces?.[id]) return;
+    renumberQueue(this.workQueuePlaces, movedQueueOrder(this.workQueuePlaces, id, beforeId));
+  }),
+  startQueuedNow: asyncAction(function (this: Draft, id: string) {
+    const places = this.workQueuePlaces;
+    if (!places?.[id]) return;
+    const order = queueOrder(places).filter((k) => k !== id);
+    delete places[id];
+    renumberQueue(places, order);
+  }),
   cancelResourceOffload: asyncAction(function (this: Draft, batchId: string) {
     const requested_at = Date.now();
     const batch = this.migrationBatches?.find(b => b.batch_id === batchId);
@@ -13025,7 +13053,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // first_message/first_message_client_id ride the dispatch only: a hosted
   // conversation's start queues its first message server side, matched to
   // the optimistic bubble by its client id.
-  createSession: asyncAction(function (this: Draft, opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string } } & SessionStart) {
+  createSession: asyncAction(function (this: Draft, opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string } } & SessionStart) {
     const sessionId = opts.session_id || (Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
     if (!opts.session_id) opts.session_id = sessionId;
     const existing = this.sessions[sessionId];
@@ -13143,6 +13171,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // coin flip. The selection is now deterministic and always stamped, so
     // there is nothing left to second-guess.
     const targetDeviceId = (cur?.target_device_id ?? fallback?.targetDeviceId) as string | null | undefined;
+    // Whether someone chose it (a chip click, a launcher naming its machine) or the picker only shows its
+    // default: the work queue holds a session for a chosen machine and places a default one anywhere with room.
+    const targetPicked = cur?.target_device_id ? cur.picked_device_id === cur.target_device_id : !!fallback?.targetDeviceId;
     // "Run in the cloud" is decided by the machine STAMPED on the stub, never by
     // the store flag (a mirror of the composer's derived mode). A stamped
     // wake-on-use host parks the row unless the folder is one the host already
@@ -13167,7 +13198,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       ...(fallback?.private || (cur?._visibility === "private" && cur?._team !== "team") ? { private: true } : {}),
       ...(!fallback?.private && cur?._team !== "team" && (cur?._visibility === "summary" || cur?._visibility === "full") ? { team_visibility: cur._visibility } : {}),
       ...(cur?._team === "team" && !fallback?.private ? { team: true } : {}),
-      ...(targetDeviceId ? { target_device_id: targetDeviceId } : {}),
+      ...(targetDeviceId ? { target_device_id: targetDeviceId, target_picked: targetPicked } : {}),
       ...(cur?._linkedObject?.type && cur?._linkedObject?.id
         ? { linked_object: cur._linkedObject }
         : {}),

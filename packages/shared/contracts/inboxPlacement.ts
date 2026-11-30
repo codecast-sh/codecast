@@ -144,7 +144,11 @@ export function rowVerifiedWake(
   );
 }
 
-export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired">;
+// conversations.start_queue_key: set while the session waits in the work queue
+// (convex/workQueue.ts). Only the wake inputs read it.
+export type QueueRow = { start_queue_key?: number | null };
+
+export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued">;
 
 // The wake and pin inputs of classifyWorkState, from the row. Every caller
 // (placeProjectableRow, cast sessions, the needs-input push) takes them from
@@ -155,7 +159,7 @@ export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" 
 // with no verified wake, quiet past DORMANT_CLAIM_TTL_MS.
 export function rowWakeInputs(
   row: Parameters<typeof rowVerifiedWake>[0] & Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "thread_state_status">
-    & Partial<Pick<ProjectableInboxRow, "last_turn_allows_park" | "last_message_preview" | "last_user_message">>,
+    & Partial<Pick<ProjectableInboxRow, "last_turn_allows_park" | "last_message_preview" | "last_user_message">> & QueueRow,
   status: { trusted: string | null | undefined; raw: string | null | undefined },
   epoch: number,
   childProducing = false,
@@ -172,6 +176,8 @@ export function rowWakeInputs(
     pinPredatesTurn,
     pinSpeaks,
     dormantClaimExpired: claim && !verifiedWake && epoch - row.updated_at >= DORMANT_CLAIM_TTL_MS,
+    // Waiting in the work queue: no process yet, and the queue's drain starts it.
+    startQueued: row.start_queue_key != null,
   };
 }
 
@@ -199,7 +205,7 @@ export function rowArmedHomes(
 // placeConversationRow and every replica surface delegate here, so a rule can
 // never exist on one side only.
 export function placeProjectableRow(
-  row: ProjectableInboxRow,
+  row: ProjectableInboxRow & QueueRow,
   asking: boolean,
   epoch: number,
 ): InboxPlacement {

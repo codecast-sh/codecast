@@ -20,6 +20,8 @@ import { PageHeader } from "../ui/page-header";
 import { useIsModernStyle } from "../../hooks/useVisualStyle";
 import { Button } from "../ui/button";
 import "./resources.css";
+import { MachineRoom, WorkQueueSection } from "./WorkQueue";
+import type { QueueMachine } from "@codecast/convex/convex/workQueue";
 import { modernButton } from "../ui/modernLook";
 
 const FRESH_DOT: Record<Freshness, string> = {
@@ -93,18 +95,29 @@ function Composition({ machines }: { machines: ResourceMachine[] }) {
   );
 }
 
-function MachineList({ machines, now, onPick }: { machines: ResourceMachine[]; now: number; onPick: (id: string) => void }) {
+/** `rooms`: each machine's working count and room, while the work queue is on (absent, the row is as it always was). */
+function MachineList({ machines, now, onPick, rooms }: { machines: ResourceMachine[]; now: number; onPick: (id: string) => void; rooms?: Map<string, QueueMachine> }) {
   return (
     <div className="border-b border-sol-border/30">
       {machines.map((m) => {
         const f = freshness(m, now);
         const p = m.snapshot?.sample;
         return (
-          <button key={m.deviceId} type="button" onClick={() => onPick(m.deviceId)} className={cn("res-machine grid w-full items-center gap-x-4 border-b border-sol-border/15 px-4 py-2 text-left last:border-b-0 hover:bg-sol-bg-highlight/40", f !== "live" && "opacity-70")}>
-            <span className="flex min-w-0 items-center gap-2 text-[12px] text-sol-text">
-              <MachineIcon m={m} className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
-              <span className="truncate">{m.name}</span>
-            </span>
+          <button key={m.deviceId} type="button" onClick={() => onPick(m.deviceId)} className={cn("res-machine grid w-full items-center gap-x-4 border-b border-sol-border/15 px-4 py-2 text-left last:border-b-0 hover:bg-sol-bg-highlight/40", rooms && "res-machine-q", f !== "live" && "opacity-70")}>
+            {rooms ? (
+              <span className="flex min-w-0 flex-col">
+                <span className="flex min-w-0 items-center gap-2 text-[12px] text-sol-text">
+                  <MachineIcon m={m} className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
+                  <span className="truncate">{m.name}</span>
+                </span>
+                <MachineRoom machine={rooms.get(m.deviceId)} compact />
+              </span>
+            ) : (
+              <span className="flex min-w-0 items-center gap-2 text-[12px] text-sol-text">
+                <MachineIcon m={m} className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
+                <span className="truncate">{m.name}</span>
+              </span>
+            )}
             <span className="res-sm-flex items-center gap-2 text-meta tabular-nums text-sol-blue">
               <MiniTrace points={m.history} f={(q) => q.cpuPercent} max={100} />
               {p?.cpuPercent !== undefined ? `${p.cpuPercent.toFixed(0)}% CPU` : ""}
@@ -113,6 +126,7 @@ function MachineList({ machines, now, onPick }: { machines: ResourceMachine[]; n
               <MiniTrace points={m.history} f={memoryUsedPct} max={100} />
               {p ? `${fmtBytes(memoryUsed(p))} / ${fmtBytes(p.memoryTotal)}` : ""}
             </span>
+            {rooms && <MachineRoom machine={rooms.get(m.deviceId)} />}
             <span className="flex items-center gap-1.5 text-meta text-sol-text-muted">
               <span className={cn("h-1.5 w-1.5 rounded-full", FRESH_DOT[f])} />
               {m.asleep && !m.online ? "asleep" : f === "live" ? `${p?.pressure ?? ""} pressure` : f === "stale" || f === "offline" ? `${FRESH_LABEL[f]} · ${fmtAgo(m.receivedAt, now)}` : FRESH_LABEL[f]}
@@ -124,9 +138,10 @@ function MachineList({ machines, now, onPick }: { machines: ResourceMachine[]; n
   );
 }
 
-export function ResourceMonitor({ machines, sessions, ready, now, plans = [], runs = [], actions, actionsDisabledReason, sampleNotice, openOffload }: ResourceMonitorProps) {
+export function ResourceMonitor({ machines, sessions, ready, now, plans = [], runs = [], actions, actionsDisabledReason, sampleNotice, openOffload, queue, openQueue }: ResourceMonitorProps) {
   const reporting = machines.filter((m) => m.snapshot || m.online);
-  const defaultMachine = (openOffload && machines.some((m) => m.deviceId === openOffload) ? openOffload : undefined)
+  const defaultMachine = (openQueue ? "all" : undefined)
+    ?? (openOffload && machines.some((m) => m.deviceId === openOffload) ? openOffload : undefined)
     ?? plans.find((p) => p.incident)?.deviceId
     ?? reporting.find((m) => m.role === "local" && freshness(m, now) === "live")?.deviceId
     ?? reporting[0]?.deviceId ?? "all";
@@ -287,7 +302,8 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
                 </div>
               )}
               <OffloadRuns runs={runs.filter((r) => !launchedRuns.includes(r))} sessions={sessions} destinations={destinations} now={now} actions={actions} actionsDisabledReason={actionsDisabledReason} />
-              {machine ? <HealthStrip machine={machine} freshness={fr!} now={now} /> : <MachineList machines={machines} now={now} onPick={setMachineId} />}
+              {machine ? <HealthStrip machine={machine} freshness={fr!} now={now} /> : <MachineList machines={machines} now={now} onPick={setMachineId} rooms={queue?.machines} />}
+              {queue && <WorkQueueSection view={queue} now={now} machineName={machine?.name} machineId={machine?.deviceId} onAll={() => setMachineId("all")} />}
               <Composition machines={scope} />
 
               <div className="sticky top-0 z-[2] flex flex-wrap items-center gap-2 border-b border-sol-border/30 bg-sol-bg px-3 py-1.5">

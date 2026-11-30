@@ -49,7 +49,7 @@ import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { HandoffPicker, useOwnersFromStore } from "./OwnersBadge";
 import { ComposerOwnerStrip } from "./conversation/ComposerOwnerStrip";
-import { usePendingMessageStatus } from "../hooks/useSyncPendingPermissions";
+import { usePendingMessageStatus, useStuckSendGate } from "../hooks/useSyncPendingPermissions";
 import { useInboxStore, isConvexId, convHasPendingSend, viewerCommandsSession, type OptimisticImage } from "../store/inboxStore";
 import { useChangedState } from "../hooks/useChangedState";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
@@ -389,7 +389,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // an answered conversation rather than an ask still pending.
   const hostedLast = useInboxStore((s): HostedLast => (hostedConversation ? hostedLastExchange(s.messages[conversationId], s.sessionDecisions, conversationId, Date.now()) : null));
   const [stuckBannerRaised, setShowStuckBanner] = useState(false);
-  const showStuckBanner = stuckBannerRaised && !hostedConversation;
+  const { showStuckBanner, queuedToStart } = useStuckSendGate(conversationId, stuckBannerRaised && !hostedConversation);
   const [isResuming, setIsResuming] = useState(false);
   // Distinct from isResuming: true only while a destructive kill+restart is in flight, so the
   // footer can say "Killing & restarting" instead of the gentler "Waiting for connection".
@@ -1070,7 +1070,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // the agent to be inactive, because a long-running/busy agent can trip "undeliverable" purely
   // from being busy past the retry budget, and must never be killed mid-task. Fires once.
   useWatchEffect(() => {
-    if (autoRestartTriggeredRef.current || hostedConversation) return;
+    if (autoRestartTriggeredRef.current || hostedConversation || queuedToStart) return;
     if (messageStatus?.status !== "undeliverable") return;
     if (isAgentActive || messageReachedSession) return;
     if (!conversationId || !isConvexId(conversationId)) return;
@@ -1089,7 +1089,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
           toastWriteError(err, "Session restart failed");
         }
       });
-  }, [messageStatus?.status, isAgentActive, messageReachedSession, conversationId, ghostRestartContext, handleRestartResult, hostedConversation]);
+  }, [messageStatus?.status, isAgentActive, messageReachedSession, conversationId, ghostRestartContext, handleRestartResult, hostedConversation, queuedToStart]);
 
   // The draft id with a debounced write in flight (lib/pendingDraftWrites).
   const draftPendingIdRef = useRef<string | null>(null);
@@ -2793,7 +2793,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                 ) : ((isSessionStarting && !agentStatus) || isAgentStarting) && !showStuckBanner ? (
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
-                    Starting session...
+                    {queuedToStart ? "Waiting to start" : "Starting session..."}
                   </span>
                 ) : pendingRowHoldReason(existingPending) ? (
                   // Held on purpose: the message's bubble says why, and nothing is being processed.
@@ -2801,10 +2801,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                 ) : (pendingMessageId || existingPending) && !showStuckBanner && (isAgentStarting || isAgentDelivering) ? (
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
-                    {agentStatus === "resuming" ? "Resuming session..." : isAgentStarting ? "Starting session..." : "Delivering..."}
+                    {queuedToStart ? "Waiting to start" : agentStatus === "resuming" ? "Resuming session..." : isAgentStarting ? "Starting session..." : "Delivering..."}
                   </span>
                 ) : (pendingMessageId || existingPending) && !showStuckBanner && !agentStatus ? (
-                  runnerSilence ? (
+                  runnerSilence && !queuedToStart ? (
                     <span className="flex items-center gap-1.5">
                       <span className="w-2 h-2 rounded-full bg-sol-text-dim/50" />
                       Waiting for {runnerSilence}
@@ -2812,7 +2812,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                   ) : (
                     <span className="flex items-center gap-1.5">
                       <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
-                      Processing...
+                      {queuedToStart ? "Waiting to start" : "Processing..."}
                     </span>
                   )
                 ) : limitPhase.phase === "recovering" && !showStuckBanner ? (

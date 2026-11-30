@@ -8,7 +8,8 @@ import { verifyApiToken } from "./apiTokens";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuard";
 import { inheritedChildPrivacy, resolveCreationPrivacy } from "./privacy";
 import { admitSubagent, startSpawnedSession, type QueuedStart } from "./subagentFleet";
-import { checkoutInUseMessage, deviceDisplayName, fromConvexAgentType, isHostedAgentType, isReservedDevice, normalizeSubagentCaps, resolveAgentLaunch, toConvexAgentType, type AgentDefinitionSpec, type CloudWorkspaceMode, type SubagentCaps } from "@codecast/shared/contracts";
+import { startQueuePlace } from "./workQueue";
+import { checkoutInUseMessage, deviceDisplayName, fromConvexAgentType, isHostedAgentType, isReservedDevice, normalizeSubagentCaps, resolveAgentLaunch, toConvexAgentType, worktreeOfPath, type AgentDefinitionSpec, type CloudWorkspaceMode, type SubagentCaps } from "@codecast/shared/contracts";
 import { resolveDefinitionFor } from "./agentDefinitions";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, resolveCloudDevice } from "./cloudPlacement";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -184,6 +185,8 @@ export async function spawnSessionCore(
     // machine — the directory mappings are keyed by the laptop's checkouts.
     privacyPath?: string;
     targetDeviceId?: string | null;
+    // targetDeviceId is the person's saved default, not a choice: the work queue pins nothing.
+    targetIsDefault?: boolean;
     spawnerConversationId?: Id<"conversations">;
     subagentFields?: { parent_conversation_id: Id<"conversations">; is_subagent: true } | null;
     // `cast handoff --to` / handoff.start: the session this one continues. The
@@ -198,6 +201,9 @@ export async function spawnSessionCore(
     // A worker under a parent (`cast spawn --subagent`): the machine it counts
     // against and the limits from the spawner's config (subagentFleet.ts).
     fleet?: { device: string | null; caps: SubagentCaps };
+    // `cast spawn`: a brand-new session whose start may wait in the work
+    // queue (workQueue.ts). A handoff continues running work and never waits.
+    queueable?: boolean;
     // Merge this isolated worker's changes into its parent's checkout when it
     // finishes done.
     mergeBackOnDone?: boolean;
@@ -206,7 +212,7 @@ export async function spawnSessionCore(
     // asked is the role's seat, not a person who wants it, so it gets no owner row.
     roleStarted?: boolean;
   },
-): Promise<{ conversationId: Id<"conversations">; shortId: string; queued?: boolean }> {
+): Promise<{ conversationId: Id<"conversations">; shortId: string; queued?: boolean; startQueuePlace?: number | null }> {
   const now = Date.now();
   const sessionId = crypto.randomUUID();
   const agentType = opts.agentType || "claude_code";
@@ -306,18 +312,20 @@ export async function spawnSessionCore(
     ...(briefFrom !== userId ? { briefFromUserId: String(briefFrom) } : {}),
   };
   // A worker under a parent counts against the fleet's limits and may wait
-  // for a slot (subagentFleet.ts); every other spawn starts now.
+  // for a slot (subagentFleet.ts); every other spawn starts now. Either start
+  // may then wait in the work queue only when the caller says so.
+  const queueable = !!opts.queueable && !opts.handoffFrom;
   if (opts.fleet && opts.subagentFields) {
     const { queued } = await admitSubagent(ctx, conversationId, runnerUserId, {
       device: opts.targetDeviceId ?? opts.fleet.device,
       caps: opts.fleet.caps,
-      start,
+      start: { ...start, queueable },
     });
-    return { conversationId, shortId, queued };
+    return { conversationId, shortId, queued, startQueuePlace: await startQueuePlace(ctx, conversationId) };
   }
-  await startSpawnedSession(ctx, runnerUserId, conversationId, start);
+  await startSpawnedSession(ctx, runnerUserId, conversationId, start, { queueable, targetIsDefault: opts.targetIsDefault });
 
-  return { conversationId, shortId };
+  return { conversationId, shortId, startQueuePlace: await startQueuePlace(ctx, conversationId) };
 }
 
 
@@ -430,6 +438,10 @@ export const createSessionFromCli = mutation({
     spawn_device_id: v.optional(v.string()),
     // `--merge-back` / `--no-merge-back`; absent = the definition decides.
     merge_back: v.optional(v.boolean()),
+    // A workflow run's station (cli workflow/runner.ts): its hand starts at
+    // once, never in the work queue, since the run's watch kills a hand that
+    // reads quiet. Absent (an older CLI): the hand may queue.
+    workflow_station: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -446,6 +458,7 @@ export const createSessionFromCli = mutation({
     });
 
     let targetDeviceId: string | null = null;
+    let targetIsDefault = false;
     if (args.device) {
       const devices = await ctx.db
         .query("devices")
@@ -467,6 +480,9 @@ export const createSessionFromCli = mutation({
       // work now. A worker stays beside its spawner's checkout, and a
       // worktree or cloud start already names its machine.
       targetDeviceId = await defaultDeviceFor(ctx, userId, [args.git_root, args.project_path].filter((p): p is string => !!p));
+      // Any machine with room may take it, unless it starts in a worktree:
+      // that folder exists only where it was made, so the default stays a pin.
+      targetIsDefault = !!targetDeviceId && !worktreeOfPath(args.project_path) && !worktreeOfPath(args.git_root);
     }
 
     const parentFields = args.parent_session
@@ -506,7 +522,7 @@ export const createSessionFromCli = mutation({
       cloudPark = { deviceId: args.cloud_device_id, workspace: "shared", checkoutPath: args.cloud_checkout_path };
     }
 
-    const { conversationId, shortId, queued } = await spawnSessionCore(ctx, userId, {
+    const { conversationId, shortId, queued, startQueuePlace: startPlace } = await spawnSessionCore(ctx, userId, {
       agentType: asDef.agentType ?? args.agent_type,
       projectPath: args.project_path,
       gitRoot: args.git_root,
@@ -523,6 +539,7 @@ export const createSessionFromCli = mutation({
       cloudPark,
       privacyPath: args.privacy_path,
       targetDeviceId,
+      targetIsDefault,
       subagentFields,
       spawnerConversationId: spawner?._id,
       handoffFrom,
@@ -534,6 +551,7 @@ export const createSessionFromCli = mutation({
       fleet: subagentFields && args.subagent_caps !== undefined ? { device: args.spawn_device_id ?? null, caps: normalizeSubagentCaps(args.subagent_caps) } : undefined,
       mergeBackOnDone: !!subagentFields && !!asDef.isolated && (args.merge_back ?? asDef.mergeBack ?? false),
       roleStarted,
+      queueable: !args.workflow_station,
     });
     // A cloud spawn (`cast spawn --cloud`) under a team policy with cloud
     // hosts off: refused after the insert, which the throw rolls back, so the
@@ -557,6 +575,8 @@ export const createSessionFromCli = mutation({
         ? subagentFields.parent_conversation_id.toString().slice(0, 7)
         : undefined,
       queued: queued || undefined,
+      // Its place in the work queue (workQueue.ts) when its start waits for a machine with room.
+      start_queue_place: startPlace ?? undefined,
     };
   },
 });

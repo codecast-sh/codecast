@@ -1317,12 +1317,12 @@ async function spawnHand(
     ...(node.definition && !node.agent ? {} : { agent_type: agent }),
     ...(node.definition ? { definition: node.definition } : {}),
     ...(model ? { model } : {}),
-    // Every hand runs on the machine running the run: the branch, its worktree
-    // and the proof directory live here. An isolated hand placed elsewhere left
-    // verify checking nothing; a shared hand placed by its path alone landed on
-    // another host with the same checkout path and could not read the run's
-    // branch (review on union-line-3 for a run on union-line-1, 2026-10-23).
-    device: deviceId(),
+    // Every hand runs on the machine running the run: the branch, its worktree and the proof
+    // directory live here. An isolated hand placed elsewhere left verify checking nothing; a shared
+    // hand placed by its path alone landed on another host with the same checkout path and could not
+    // read the run's branch (review on union-line-3 for a run on union-line-1, 2026-10-23). It starts
+    // at once, never in the work queue (workflow_station): a queued hand reads quiet and HandWatch kills it.
+    device: deviceId(), workflow_station: true,
     ...(worktreeName ? { isolated: true, worktree_name: worktreeName } : {}),
     // The review station is the task's reviewer, not the running role's hand
     // (the-line.md L3): no spawner, so the server files it under no role, and

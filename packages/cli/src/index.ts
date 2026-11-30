@@ -125,7 +125,7 @@ import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchP
 import { buildAccountUsage, buildUsageReport, loadLocalUsageProfiles, renderAccountUsage, renderUsageReport } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
-import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps } from "@codecast/shared/contracts";
+import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, ordinal } from "@codecast/shared/contracts";
 /** Parallel agents for plan orchestrate and autopilot when no --max is given and no subagent cap is configured (0 = no limit is not a wave size). */
 const ORCHESTRATE_DEFAULT_MAX = 3;
 import type { CumulativeChange } from "@codecast/shared/diff";
@@ -7505,31 +7505,7 @@ program
     const scopeLabel = teamMode
       ? (options.member ? `team: ${options.member}` : options.global ? "all teams" : namedTeam?.kind === "team" ? `team: ${workspaceLabel(namedTeam)}` : "team")
       : labelProjectPath ? `you · ${labelProjectPath.split("/").pop()}` : "you";
-
-    // Reshape the team feed (feedForCLI) into the same {sessions, counts} shape
-    // the solo inbox returns, so one renderer/loop serves both scopes.
-    const feedToSessions = (feed: any) => {
-      const sessions = (feed.conversations || []).map((c: any) => ({
-        id: c.id, session_id: c.session_id, title: c.title, project_path: c.project_path,
-        updated_at: c.updated_at, message_count: c.message_count, agent_type: c.agent_type,
-        agent_status: c.agent_status, work_state: c.work_state || "idle", with_owner: c.with_owner ?? null, is_pinned: !!c.is_pinned,
-        bucket: c.bucket ?? null, below_fold: !!c.below_fold,
-        is_killed: !!c.is_killed, thread_state_status: c.thread_state_status ?? null,
-        is_live: !!c.is_live, is_unresponsive: false, awaiting_input: false,
-        idle_summary: null, last_user_message: null, active_plan: null, active_task: null,
-      }));
-      // The tally reads the server-stamped work_state (never classifies) and
-      // reports fold rows as their own figure, mirroring inboxForCLI's counts.
-      const counts: any = { working: 0, needs_input: 0, done: 0, dormant: 0, idle: 0, pinned: 0, live: 0, below_fold: 0, total: 0 };
-      for (const s of sessions) {
-        // A person's figures: a wait its agent owner answers counts as working.
-        const shown = s.with_owner ? "working" : s.work_state;
-        counts.total++; counts[shown] = (counts[shown] || 0) + 1;
-        if (s.is_pinned) counts.pinned++; if (s.is_live) counts.live++;
-        if (s.below_fold) counts.below_fold++;
-      }
-      return { sessions, counts, scope: feed.scope };
-    };
+    const { feedToSessions } = await import("./sessionsUntil.js");
 
     const fetchSnapshot = async () => {
       let result: any;
@@ -7621,7 +7597,7 @@ program
       setTimeout(async () => {
         const last = await fetchSnapshot().catch(() => null);
         const pending = (last?.sessions ?? []).filter((r: any) => watched.has(r.id) && !settled.has(r.id));
-        console.error(`Still waiting after ${options.timeout ?? "9m"}: ${pending.map((r: any) => `${r.short_id} (${String(r.work_state).replace("_", " ")})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
+        console.error(`Still waiting after ${options.timeout ?? "9m"}: ${pending.map((r: any) => `${r.short_id} (${r.start_queued ? "queued" : String(r.work_state).replace("_", " ")})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
         process.exit(2);
       }, timeoutMs);
       for (;;) {
@@ -7709,7 +7685,7 @@ program
     // row's with_owner). Its change is a transition too: an agent passing a
     // wait up to its people moves nothing in work_state, which stays the
     // session's own for the agents watching it.
-    let prevRows: Record<string, { state: string; pin: string | null; owner: string | null; title: string | null; session_id: string | null }> = {};
+    let prevRows: Record<string, { state: string; pin: string | null; owner: string | null; queued: boolean; title: string | null; session_id: string | null }> = {};
     let firstFrame = true;
     let seenAny = false;
     const emit = (ev: { event: string; id: string; session_id: string | null; title: string | null; from: string | null; to: string | null; is_pinned?: boolean; is_live?: boolean; label?: string | null; with_owner?: string | null }) => {
@@ -7731,7 +7707,7 @@ program
         // state it left from.
         if (s.is_killed) continue;
         const owner = s.with_owner ?? null;
-        cur[s.id] = { state: s.work_state, pin: s.thread_state_status ?? null, owner, title: s.title ?? null, session_id: s.session_id ?? null };
+        cur[s.id] = { state: s.work_state, pin: s.thread_state_status ?? null, owner, queued: !!s.start_queued, title: s.title ?? null, session_id: s.session_id ?? null };
         if (firstFrame) continue;
         const prev = prevRows[s.id];
         const isNew = prev === undefined;
@@ -12839,7 +12815,7 @@ program
       }
     }
 
-    const roster: { short_id: string; conversation_id: string; prompt: string; parent_short_id?: string; worktree?: string; workspace?: "isolated" | "shared"; branch?: string; ports?: Record<string, number>; seed?: Record<string, unknown>; queued?: boolean }[] = [];
+    const roster: { short_id: string; conversation_id: string; prompt: string; parent_short_id?: string; worktree?: string; workspace?: "isolated" | "shared"; branch?: string; ports?: Record<string, number>; seed?: Record<string, unknown>; queued?: boolean; start_queue_place?: number }[] = [];
     // A worker counts against this machine's fleet limits (cast config
     // subagents.per_session / per_machine); past them it waits in a queue.
     const fleetCaps = normalizeSubagentCaps(config.subagents);
@@ -13012,7 +12988,7 @@ program
         process.exit(1);
       }
       const result = await resp.json() as any;
-      roster.push({ short_id: result.short_id, conversation_id: result.conversation_id, prompt, parent_short_id: result.parent_short_id, worktree: worktree?.name, ...(cloud ? { workspace: "isolated" as const } : {}), branch: worktree?.branch, ports: worktree?.ports, seed: worktree?.seed, ...(result.queued ? { queued: true } : {}) });
+      roster.push({ short_id: result.short_id, conversation_id: result.conversation_id, prompt, parent_short_id: result.parent_short_id, worktree: worktree?.name, ...(cloud ? { workspace: "isolated" as const } : {}), branch: worktree?.branch, ports: worktree?.ports, seed: worktree?.seed, ...(result.queued ? { queued: true } : {}), ...(result.start_queue_place ? { start_queue_place: result.start_queue_place as number } : {}) });
     }
 
     let labelResult: { createdLabel: boolean; failures: number } | null = null;
@@ -13047,7 +13023,7 @@ program
       const wt = s.workspace === "shared"
         ? `  ${c.yellow}shared checkout ${s.branch}${c.reset}${portsNote}`
         : s.worktree ? `  ${c.yellow}${s.worktree}${c.reset}${portsNote}` : "";
-      const queued = s.queued ? `  ${c.yellow}queued${c.reset}` : "";
+      const queued = s.queued ? `  ${c.yellow}queued${c.reset}` : s.start_queue_place ? `  ${c.yellow}queued ${ordinal(s.start_queue_place)}: starts when a machine has room${c.reset}` : "";
       console.log(`  ${c.cyan}${s.short_id}${c.reset}${wt}${queued}  ${promptGist(s.prompt)}`);
     }
     const waiting = roster.filter((s) => s.queued).length;

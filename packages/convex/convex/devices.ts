@@ -42,6 +42,7 @@ import { stampPriorOwnerPage } from "./ownerAttribution";
 import { deviceManagementFor } from "./lib/teamPolicyGuard";
 import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
 import { sanitizeSshHost } from "./sshHost";
+import { joinIfQueueable, startQueuedOn, startQueuedOnMove, updateQueuedStart, type StartQueueOpts } from "./workQueue";
 
 export { sanitizeSshHost };
 
@@ -218,7 +219,7 @@ export async function enqueueStartSession(
     // upgrade below runs only when it equals the runner: a team agent box's
     // runner is its bot, and parking a teammate's box spawn would strand it.
     callerUserId?: Id<"users"> | null;
-  },
+  } & StartQueueOpts,
 ): Promise<Id<"daemon_commands"> | null> {
   const conv = await ctx.db.get(opts.conversationId);
   assertNotRegisterOnly(conv, "a registered session can't be started");
@@ -235,6 +236,7 @@ export async function enqueueStartSession(
   // A hosted conversation runs in this backend; no machine starts it.
   localAgentTypeOf(conv?.agent_type);
   localAgentTypeOf(opts.agentType);
+  if (conv?.start_queue_key !== undefined && !opts.fromStartQueue) return await updateQueuedStart(ctx, conv, opts);
   const projectPath = opts.projectPath ?? conv?.project_path ?? null;
   const gitRoot = opts.gitRoot ?? conv?.git_root ?? null;
 
@@ -263,6 +265,9 @@ export async function enqueueStartSession(
       return await parkOnCloudHost(ctx, userId, conv, cloudTarget.device_id, { projectPath, gitRoot });
     }
   }
+
+  const joined = await joinIfQueueable(ctx, userId, conv, { ...opts, projectPath, gitRoot });
+  if (joined !== undefined) return joined;
 
   const target = await resolveOwnerDevice(ctx, userId, {
     projectPath,
@@ -436,7 +441,8 @@ export const getConversationOwner = query({
     // running a session another machine already owns failed open on exactly the
     // sessions two accounts share.
     if ((await checkConversationAccess(ctx, userId, conv as any)) === "denied") return null;
-    return await resolveOwnerDeviceView(ctx, conv as any);
+    // start_queued: waiting in the work queue, so a foreground `cast resume` refuses it.
+    return { ...(await resolveOwnerDeviceView(ctx, conv as any)), start_queued: conv.start_queue_key !== undefined };
   },
 });
 
@@ -548,7 +554,10 @@ export async function performMoveSessionToDevice(
   }
 
   let commandId: string | undefined;
-  if (args.resume !== false) {
+  const queued = await startQueuedOnMove(ctx, conv, args.owner_device_id, args.resume, args.project_path);
+  if (queued) {
+    commandId = queued.commandId ?? undefined;
+  } else if (args.resume !== false) {
     commandId = await enqueueTargetedResume(ctx, userId, conv, args.owner_device_id, args.project_path);
     if (priorDeviceId !== args.owner_device_id) await queueMoveContinueIfMidTurn(ctx, args.conversation_id, userId);
   }
@@ -647,6 +656,9 @@ export const moveToRemote = mutation({
     }
     const destOnline = online.some((d: any) => d.device_id === dest.device_id);
     if (!destOnline && !dest.is_remote) throw new Error("That device is offline and cannot be woken remotely");
+    // A row still waiting in the work queue starts there now (startQueuedOn).
+    const queued = await startQueuedOn(ctx, conv._id, dest.device_id, { requestId: args.request_id });
+    if (queued) return { command_id: queued.commandId, source: null, dest: dest.device_id };
 
     const ownerOnline = (conv as any).owner_device_id && online.some((d: any) => d.device_id === (conv as any).owner_device_id);
     const source = ownerOnline ? (conv as any).owner_device_id : (online.find((d: any) => !d.is_remote)?.device_id ?? null);
@@ -704,6 +716,9 @@ export async function performReassignToDevice(
       request_id: args.request_id,
     });
   }
+
+  const queued = await startQueuedOn(ctx, args.conversation_id, args.device_id, { requestId: args.request_id });
+  if (queued) return { ok: true, command_id: queued.commandId, device_id: args.device_id, label: device.label };
 
   const prevOwner = (conv as any).owner_device_id as string | undefined;
 
@@ -971,8 +986,9 @@ export async function performReparentSessionToDevice(
   // Resolve the git remote NOW and embed it in the command, so the destination
   // daemon can clone without depending on the conversation's own (often
   // missing) git_remote_url — see resolveRemoteForReparent.
-  const remoteUrl = await resolveRemoteForReparent(ctx, conv, args.remote_url);
-  const commandId = await ctx.db.insert("daemon_commands", {
+  const queued = await startQueuedOn(ctx, conv._id, args.device_id, { requestId: args.request_id });
+  const remoteUrl = queued ? undefined : await resolveRemoteForReparent(ctx, conv, args.remote_url);
+  const commandId = queued ? queued.commandId : await ctx.db.insert("daemon_commands", {
     user_id: runnerId,
     command: "resume_session" as const,
     request_id: args.request_id,

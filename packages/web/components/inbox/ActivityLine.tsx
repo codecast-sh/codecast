@@ -138,9 +138,18 @@ function activityParts(activity: RowActivity, session: InboxSession, now: number
     });
   }
   // A trigger's countdown, a task wait the row cannot name, a park gone
-  // quiet, the person's own filing: the dormant wake's own words.
+  // quiet, the person's own filing: the dormant wake's own words. A queued
+  // start's place opens the queue, where it can be moved or started now.
   const wake = activity.wake!;
   const { what, when, warn } = dormantWakeLabel(wake, now);
+  if (wake.kind === "queued") {
+    return parts({
+      label: "What wakes this session",
+      body: <Link href="/resources#queue" data-queue-place={wake.place ?? ""} className="truncate underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current">{what}</Link>,
+      right: when as string,
+      title: "Waiting for a machine with room. Open the queue on Resources.",
+    });
+  }
   return parts({
     label: "What wakes this session",
     warn: !!warn,

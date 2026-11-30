@@ -1,0 +1,110 @@
+// A message sent to a session waiting in the work queue. The session has no
+// agent yet, so its bubble must not say the message is delivering, that the
+// agent has not confirmed it, or offer "Retry (kill & restart)": a restart
+// starts the session past the queue. It says the session waits to start, with
+// its place, from the moment it is sent and however long it waits. The same
+// bubble on a session that is not queued still offers Retry past the grace.
+// Run: bun test components/conversation/__tests__/queuedPendingBubble.mount.test.tsx
+import { replaceGlobals } from "../../../test-helpers/globals";
+import { afterAll, afterEach, expect, jest, mock, test } from "bun:test";
+import { JSDOM } from "jsdom";
+import { closeDomWindow } from "../../../test-helpers/domGlobals";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://app.test/inbox", pretendToBeVisual: true });
+const restoreGlobals = replaceGlobals({
+  window: dom.window,
+  document: dom.window.document,
+  navigator: dom.window.navigator,
+  HTMLElement: dom.window.HTMLElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  MutationObserver: dom.window.MutationObserver,
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+  IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+afterAll(() => {
+  closeDomWindow(dom);
+  restoreGlobals();
+});
+
+const convexReact = await import("convex/react");
+mock.module("convex/react", () => ({
+  ...convexReact,
+  useQuery: () => undefined,
+  useQueries: () => ({}),
+  useMutation: () => async () => undefined,
+  useAction: () => async () => undefined,
+  useConvex: () => ({ query: async () => null, mutation: async () => null, connectionState: () => ({ isWebSocketConnected: true }), subscribeToConnectionState: () => () => {} }),
+}));
+mock.module("next/link", () => ({
+  default: ({ href, children, ...props }: any) => <a href={href} {...props}>{children}</a>,
+}));
+
+const React = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { MemoryRouter } = await import("react-router");
+const act: <T>(cb: () => T) => T = (React as any).act;
+const { useInboxStore } = await import("../../../store/inboxStore");
+const { UserPrompt } = await import("../blocks/turnBlocks");
+
+const CONV = "queuedconv".padEnd(32, "0");
+
+function seed(queued: boolean) {
+  useInboxStore.setState({
+    sessions: { [CONV]: { _id: CONV, session_id: "s-q", agent_type: "claude_code", title: "Queued", message_count: 0, updated_at: Date.now(), ...(queued ? { start_queue_key: 7 } : {}) } },
+    conversations: {},
+    pending: {},
+    pendingMessages: {},
+    workQueuePlaces: queued ? { [CONV]: 1 } : null,
+  } as any);
+}
+
+function mount() {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  // Synchronous acts only: an awaited act hands its flush to setImmediate, which fake timers hold.
+  act(() => root.render(
+    <MemoryRouter><UserPrompt content="please review" timestamp={Date.now()} messageId="pm-1" conversationId={CONV as any} isPending /></MemoryRouter>,
+  ));
+  return {
+    host,
+    advance: (ms: number) => act(() => { jest.advanceTimersByTime(ms); }),
+    unmount: () => { act(() => root.unmount()); host.remove(); },
+  };
+}
+
+afterEach(() => jest.useRealTimers());
+
+test("a queued session's pending message says it waits to start, at once and after a minute, and never offers Retry", () => {
+  jest.useFakeTimers();
+  seed(true);
+  const { host, advance, unmount } = mount();
+  const check = () => {
+    const note = host.querySelector("[data-testid=pending-message-waiting-to-start]");
+    expect(note?.textContent).toContain("Waiting to start · Queued · 1st");
+    expect(note!.querySelector("a")!.getAttribute("href")).toBe("/resources#queue");
+    expect(host.querySelector("[data-testid=pending-message-retry]")).toBeNull();
+    expect(host.textContent).not.toContain("Retry");
+    expect(host.textContent).not.toContain("No confirmation from the agent");
+    expect(host.textContent).not.toContain("delivering your message");
+  };
+  check();
+  advance(60_000);
+  check();
+  unmount();
+});
+
+test("the same message on a session that is not queued still offers Retry past the grace", () => {
+  jest.useFakeTimers();
+  seed(false);
+  const { host, advance, unmount } = mount();
+  expect(host.querySelector("[data-testid=pending-message-waiting-to-start]")).toBeNull();
+  advance(60_000);
+  expect(host.querySelector("[data-testid=pending-message-retry]")?.textContent).toContain("Retry (kill & restart)");
+  unmount();
+});

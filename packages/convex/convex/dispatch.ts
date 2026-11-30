@@ -29,6 +29,7 @@ import { performSetDeviceDirectLinks } from "./peerLinks";
 import { performSetDeviceAppearance, type DeviceAppearanceChange } from "./deviceAppearance";
 import { performSetDeviceReservation } from "./deviceReservation";
 import { enqueueStartSession, performRemoveDevices, performSetDeviceShares, performSetDeviceSnippet, performRequestDeviceUpdate, performSetProviderKey } from "./devices";
+import { killUnlessQueued, START_UNQUEUED } from "./workQueue";
 import { performJoinTeamHost, performRemoveTeamHostMember, performRenameTeamHost, performUnregisterTeamHost } from "./teamHosts";
 import { performSetAccountDevices, performSetAccountShares } from "./accountPool";
 import { cancelBot, requestBot } from "./meetingBots";
@@ -1178,12 +1179,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       git_root: path,
     });
     const now = Date.now();
-    await ctx.db.insert("daemon_commands", {
-      user_id: userId,
-      command: "kill_session" as const,
-      args: JSON.stringify({ conversation_id: convId, cause: "web:switchProject" }),
-      created_at: now,
-    });
+    await killUnlessQueued(ctx, userId, conv, "web:switchProject", now);
     const daemonType = fromConvexAgentType(conv.agent_type);
     await enqueueStartSession(ctx, userId, {
       conversationId: convId as Id<"conversations">,
@@ -1194,7 +1190,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     });
   },
 
-  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; priority_step?: string; plan?: string }]) => {
+  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; priority_step?: string; plan?: string }]) => {
     // A hosted conversation (the simple lane's assistant) runs in this
     // backend: no device, no daemon command. Its start queues the first
     // message in the same transaction, idempotent on session_id like below.
@@ -1518,6 +1514,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       projectPath: resolvedProjectPath || resolvedGitRoot,
       gitRoot: resolvedGitRoot,
       createdAt: now,
+      queueable: !(opts as any)[START_UNQUEUED],
       // The human behind the create: lets the chokepoint upgrade a dropdown
       // pick of the runner's own cloud host to placement (mobile has no cloud
       // toggle; it sends target_device_id alone).
@@ -1528,11 +1525,11 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       // worktree" toggle silently did nothing until a later project switch.
       ...(opts.isolated ? { isolated: true } : {}),
       ...(opts.worktree_name ? { worktreeName: opts.worktree_name } : {}),
-      // The machine picked on the new-session page. Web creates are deferred to
-      // the first send, so the pick rides the create itself — there is no blank
-      // conversation to reconfigure beforehand (reconfigureSession serves the
-      // eager-create surfaces, e.g. mobile).
-      ...(opts.target_device_id ? { targetDeviceId: opts.target_device_id } : {}),
+      // The machine on the new-session page. Web creates are deferred to the first send, so it rides the create
+      // itself: there is no blank conversation to reconfigure beforehand (reconfigureSession serves the eager-create
+      // surfaces, e.g. mobile). target_picked false is the picker's untouched default, which the work queue does not
+      // pin to; an older tab sends none, a pin as before.
+      ...(opts.target_device_id ? { targetDeviceId: opts.target_device_id, ...(opts.target_picked === false ? { targetIsDefault: true } : {}) } : {}),
       ...(requestedModel ? { model: requestedModel } : {}),
       ...(effortOk ? { effort: opts.effort } : {}),
       ...(opts.stable_mode ? { stableMode: opts.stable_mode } : {}),
@@ -3765,6 +3762,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   retryMigrationBatch: async (ctx, _userId, [batch_id]: [string]) => {
     return ctx.runMutation!(api.sessionMigrations.retryFailed, { batch_id });
   },
+  // The work queue on /resources (workQueue.ts): a drag, and Start now.
+  moveQueuedStart: async (ctx, _userId, [id, before_id]: [string, string | null]) => ctx.runMutation!(api.workQueue.move, { id: id as Id<"conversations">, before_id: before_id as Id<"conversations"> | null }),
+  startQueuedNow: async (ctx, _userId, [id]: [string]) => ctx.runMutation!(api.workQueue.startNow, { id: id as Id<"conversations"> }),
   // A live flow's switch (liveFlows.ts). Dispatch runs only as the signed-in
   // person, so an agent's API token never reaches it.
   setLiveFlowOn: async (ctx, userId, [id, on]: [string, boolean]) => {
@@ -3843,8 +3843,8 @@ const SESSION_COMMANDS = {
   resumeSession: api.users.resumeSession,
 };
 
-/** Start a session the way the composer does (createSession), for server code
- *  with no client to dispatch from: a project trigger's first run when the
- *  project has no main session yet (projectSources.fireProjectTrigger). */
+/** Start a session the way the composer does (createSession), for server code with no client to dispatch from:
+ *  a project trigger's first run when the project has no main session yet (projectSources.fireProjectTrigger).
+ *  Triggers never wait in the work queue, so it starts at once. */
 export const startSessionAsComposer = (ctx: HandlerCtx, userId: Id<"users">, opts: Record<string, any>): Promise<Id<"conversations">> =>
-  SIDE_EFFECTS.createSession(ctx, userId, [opts]);
+  SIDE_EFFECTS.createSession(ctx, userId, [{ ...opts, [START_UNQUEUED]: true }]);

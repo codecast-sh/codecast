@@ -192,9 +192,9 @@ export function HealthStrip({ machine, freshness, now }: { machine: ResourceMach
             return <rect key={p.at} x={((p.at - t0) / span) * W} width={Math.max(0.3, ((next - p.at) / span) * W)} y={0} height={4} className={PRESSURE_FILL[p.pressure]} />;
           })}
         </svg>
-        <div className="mt-1 flex items-center justify-between gap-3 text-meta text-sol-text-dim">
-          <span>{hoverAt !== undefined ? fmtAgo(hoverAt, now) : "60 min ago"}</span>
-          <span className="truncate">
+        <div className="res-strip-foot mt-1 flex items-center justify-between gap-x-3 text-meta text-sol-text-dim">
+          <span className="shrink-0 whitespace-nowrap">{hoverAt !== undefined ? fmtAgo(hoverAt, now) : "60 min ago"}</span>
+          <span className="res-strip-note">
             {freshness === "stale" && <span className="text-sol-yellow">Last sample {fmtAgo(machine.receivedAt, now)}; values may be out of date · </span>}
             {freshness === "offline" && <span className="text-sol-text-muted">Offline · last sample {fmtAgo(machine.receivedAt, now)} · </span>}
             {level && <span className={GOVERNOR_LABEL[level].tone}>{GOVERNOR_LABEL[level].text} · </span>}
@@ -202,7 +202,7 @@ export function HealthStrip({ machine, freshness, now }: { machine: ResourceMach
               ? <span className={incident.level === "critical" ? "text-sol-red" : "text-sol-yellow"}>{incident.reason} since {fmtAgo(incident.since, now)}</span>
               : <span>memory pressure: {pts[pts.length - 1].pressure}</span>}
           </span>
-          <span>now</span>
+          <span className="shrink-0 whitespace-nowrap">now</span>
         </div>
       </div>
     </div>

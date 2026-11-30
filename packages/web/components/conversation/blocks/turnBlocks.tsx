@@ -28,8 +28,8 @@ import { TOOLBAR_BTN, TOOLBAR_BTN_BASE, TOOLBAR_SHELL } from "../toolbarStyles";
 import { isBackgroundBashToolCall } from "../../monitorRows";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { copyToClipboard } from "../../../lib/utils";
-import { usePendingMessageStatus } from "../../../hooks/useSyncPendingPermissions";
-import { extractAgentSetup, hasAgentSetupMarker, isHostedAgentType, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
+import { usePendingMessageStatus, queuedToStartIn } from "../../../hooks/useSyncPendingPermissions";
+import { extractAgentSetup, hasAgentSetupMarker, isHostedAgentType, queuedWords, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
 import { AgentToolSetupCard } from "./AgentToolSetupCard";
 import { SentFileBlock, type SentFileData } from "../../tools/SentFileBlock";
 import { useImageGallery, useGalleryMessageId } from "../../ImageGallery";
@@ -336,8 +336,12 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     }
   };
   const cloudPlacing = useInboxStore((s) => !!conversationId && s.sessions[conversationId]?.cloud_placement === "pending");
+  // Waiting in the work queue, in any window (its inbox row, or the opened conversation's).
+  const queuedToStart = useInboxStore((s) => !!conversationId && queuedToStartIn(s, conversationId));
+  const queuedPlace = useInboxStore((s) => (queuedToStart && conversationId ? s.workQueuePlaces?.[conversationId] ?? null : null));
   const bannerState = pendingBannerState(agentStatus, {
     cloudPlacing,
+    queuedToStart,
     retryEligible: retryVisible && pendingMessageCanRetry(content),
     restartInFlight: retrying,
     idleGraceElapsed,
@@ -745,6 +749,13 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           is asleep says so the moment the message is sent (PendingDeliveryNote). */}
       {isPending && !holdReason && !messageReachedSession && (
       <PendingDeliveryNote state={bannerState} restartInFlight={retrying} conversationId={conversationId} onCancel={handleCancelPending} cancelling={cancelState !== "idle"}>
+      {bannerState === "waiting_to_start" && (
+        <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-waiting-to-start">
+          <span className="w-1.5 h-1.5 rounded-full bg-sol-text-dim/70 flex-shrink-0" />
+          <span>Waiting to start · <Link href="/resources#queue" onClick={(e) => e.stopPropagation()} className="underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current">{queuedWords(queuedPlace)}</Link></span>
+          <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
+        </div>
+      )}
       {/* A hosted conversation says its wait once, in the composer's status line. */}
       {bannerState === "queued" && !hostedConversation && (
         <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-queued">

@@ -53,11 +53,17 @@ export interface QueuedStart {
   // started the spawning session's turn (actingPersonOf).
   briefFromUserId?: string;
   createdAt: number;
+  // A queued fleet row's start may wait in the work queue when its caller's
+  // would have (spawnSessionCore's `queueable`: a `cast spawn --subagent`
+  // worker). A Ship or a line-chat reply starts as soon as its slot frees.
+  queueable?: boolean;
 }
 
 /** Start a spawned row: the start_session command and its seeded first turn. */
-export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, conversationId: Id<"conversations">, start: QueuedStart): Promise<void> {
+export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, conversationId: Id<"conversations">, start: QueuedStart, opts: { queueable?: boolean; targetIsDefault?: boolean } = {}): Promise<void> {
   await enqueueStartSession(ctx, runnerUserId, {
+    queueable: opts.queueable,
+    targetIsDefault: opts.targetIsDefault,
     conversationId,
     agentType: start.agentType,
     projectPath: start.projectPath,
@@ -134,6 +140,9 @@ export const queueStatus = query({
 const WORKER_START_WINDOW_MS = 15 * 60_000;
 
 async function atRest(ctx: any, doc: any, now: number): Promise<boolean> {
+  // Still in the work queue (workQueue.ts): it has not started, so its start
+  // window has not begun either.
+  if (doc.start_queue_key !== undefined) return false;
   const session = await ctx.db
     .query("managed_sessions")
     .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", doc._id))
@@ -166,7 +175,7 @@ export async function drainFleet(ctx: any, userId: Id<"users">): Promise<string[
     await ctx.db.patch(doc._id, { subagent_slot: "running", subagent_slot_at: Date.now(), subagent_queued_start: undefined });
     // A row queued before this code knew how to start it has nothing to run;
     // it still takes the slot it was given, and its owner sees it idle.
-    if (start) await startSpawnedSession(ctx, doc.user_id, doc._id, start);
+    if (start) await startSpawnedSession(ctx, doc.user_id, doc._id, start, { queueable: !!start.queueable });
   }
   return started;
 }

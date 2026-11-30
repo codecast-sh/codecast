@@ -1170,7 +1170,9 @@ export async function performRunHere(ctx: any, userId: Id<"users">, args: { conv
     const heading = devices.find((d: any) => d.device_id === open.to_device_id);
     throw new Error(`already moving to ${heading?.label ?? "another machine"}; cancel that move first`);
   }
-  if (owner?.is_remote && conv.cloud_placement !== "pending" && target && !target.is_remote && conv.user_id.toString() === userId.toString()) {
+  // A row still waiting in the work queue never ran, so there is nothing to
+  // migrate: the reassign below starts it on the target (workQueue.startQueuedOn).
+  if (conv.start_queue_key === undefined && owner?.is_remote && conv.cloud_placement !== "pending" && target && !target.is_remote && conv.user_id.toString() === userId.toString()) {
     const batch = await performCreateBatch(ctx, userId, { conversation_ids: [conv._id.toString()], to_device_id: args.device_id, interrupt_on_timeout: false });
     if (batch.batch_id) return { ok: true as const, command_id: batch.command_ids[0], device_id: args.device_id, label: target.label ?? "", batch_id: batch.batch_id };
     throw new Error(batch.skipped[0]?.reason ?? "this session cannot be brought back right now");

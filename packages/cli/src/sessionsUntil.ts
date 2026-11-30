@@ -35,17 +35,19 @@ export function parseUntilStates(value: string | boolean | undefined): Set<strin
 /** -w --until may stop: it has seen at least one session, and every session it
  *  still holds rests in one of `states`. A session that left the set (killed,
  *  dismissed) has nothing more to report, so it does not hold the watch open. */
-export function untilReached(states: ReadonlySet<string>, current: Record<string, { state: string; pin?: string | null }>, seenAny: boolean): boolean {
+export function untilReached(states: ReadonlySet<string>, current: Record<string, { state: string; pin?: string | null; queued?: boolean }>, seenAny: boolean): boolean {
   if (!seenAny) return false;
-  return Object.values(current).every((r) => states.has(untilStateOf(r.state, r.pin, states)));
+  return Object.values(current).every((r) => states.has(untilStateOf(r.state, r.pin, states, r.queued)));
 }
 
 /**
  * The state a wait reads a session at. A session that pinned done files dormant while something it holds stays
  * parked (its own run, a blocked task: classifyWorkState's doneRest). It delivered: waiting for done must not wait
- * out that park, though a wait that asks for dormant still reads it as dormant.
+ * out that park, though a wait that asks for dormant still reads it as dormant. A session waiting in the work queue
+ * (the row's start_queued) has not started: no wait ends on it, whatever state it reads, until it starts.
  */
-export function untilStateOf(workState: string, pin: string | null | undefined, wanted: ReadonlySet<string>): string {
+export function untilStateOf(workState: string, pin: string | null | undefined, wanted: ReadonlySet<string>, queued = false): string {
+  if (queued) return "queued";
   return workState === "dormant" && pin === "done" && wanted.has("done") && !wanted.has("dormant") ? "done" : workState;
 }
 
@@ -65,7 +67,7 @@ export function settleRows(rows: any[], watched: Set<string>, settled: Set<strin
   const out: SettleEvent[] = [];
   for (const r of rows) {
     if (!watched.has(r.id) || settled.has(r.id)) continue;
-    const to = r.is_killed ? "killed" : untilStateOf(String(r.work_state), r.thread_state_status, wanted);
+    const to = r.is_killed ? "killed" : untilStateOf(String(r.work_state), r.thread_state_status, wanted, !!r.start_queued);
     if (to !== "killed" && !wanted.has(to)) continue;
     settled.add(r.id);
     out.push({
@@ -77,4 +79,29 @@ export function settleRows(rows: any[], watched: Set<string>, settled: Set<strin
     });
   }
   return out;
+}
+
+// Reshape the team feed (feedForCLI) into the same {sessions, counts} shape
+// the solo inbox returns, so one renderer/loop serves both scopes.
+export function feedToSessions(feed: any): { sessions: any[]; counts: any; scope: unknown } {
+  const sessions = (feed.conversations || []).map((c: any) => ({
+    id: c.id, session_id: c.session_id, title: c.title, project_path: c.project_path,
+    updated_at: c.updated_at, message_count: c.message_count, agent_type: c.agent_type,
+    agent_status: c.agent_status, work_state: c.work_state || "idle", with_owner: c.with_owner ?? null, is_pinned: !!c.is_pinned,
+    bucket: c.bucket ?? null, below_fold: !!c.below_fold,
+    is_killed: !!c.is_killed, thread_state_status: c.thread_state_status ?? null, start_queued: !!c.start_queued,
+    is_live: !!c.is_live, is_unresponsive: false, awaiting_input: false,
+    idle_summary: null, last_user_message: null, active_plan: null, active_task: null,
+  }));
+  // The tally reads the server-stamped work_state (never classifies) and
+  // reports fold rows as their own figure, mirroring inboxForCLI's counts.
+  const counts: any = { working: 0, needs_input: 0, done: 0, dormant: 0, idle: 0, pinned: 0, live: 0, below_fold: 0, total: 0 };
+  for (const s of sessions) {
+    // A person's figures: a wait its agent owner answers counts as working.
+    const shown = s.with_owner ? "working" : s.work_state;
+    counts.total++; counts[shown] = (counts[shown] || 0) + 1;
+    if (s.is_pinned) counts.pinned++; if (s.is_live) counts.live++;
+    if (s.below_fold) counts.below_fold++;
+  }
+  return { sessions, counts, scope: feed.scope };
 }

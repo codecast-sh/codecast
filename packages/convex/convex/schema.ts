@@ -50,6 +50,7 @@ import { issueSyncTables, taskExternalValidator, taskCommentExternalValidator } 
 import { agentTables } from "./agentSchema";
 import { expectationTables } from "./expectationsSchema";
 import { machineResourceTables } from "./machineResourcesSchema";
+import { deviceStartQueueFields, startQueueFields, subagentFleetFields } from "./startQueuesSchema";
 import { teamHostTables } from "./teamHostsSchema";
 import { accountPoolTables } from "./accountPoolSchema";
 import { managedDeviceTables, teamPolicyValidator } from "./managedDevicesSchema";
@@ -1418,18 +1419,8 @@ export default defineSchema({
       v.literal("merged"),
       v.literal("archived")
     )),
-    // The subagent fleet (subagentFleet.ts, shared/contracts/subagentFleet):
-    // a `cast spawn --subagent` row holds a slot ("running") or waits for one
-    // ("queued"); absent once the worker ends or for rows the fleet never
-    // counted. `subagent_slot_at` orders the queue, `subagent_slot_device` is
-    // the machine it counts against, `subagent_caps` the limits it was
-    // spawned under, and `subagent_queued_start` the start a queued row runs
-    // when a slot frees.
-    subagent_slot: v.optional(v.union(v.literal("running"), v.literal("queued"))),
-    subagent_slot_at: v.optional(v.number()),
-    subagent_slot_device: v.optional(v.string()),
-    subagent_caps: v.optional(v.object({ per_session: v.number(), per_machine: v.number() })),
-    subagent_queued_start: v.optional(v.any()),
+    ...subagentFleetFields,
+    ...startQueueFields,
     // Bring this isolated worker's changes into its parent's checkout when it
     // finishes done (agent definition merge_back, or cast spawn --merge-back).
     merge_back_on_done: v.optional(v.boolean()),
@@ -1776,6 +1767,8 @@ export default defineSchema({
     // Sparse and written only at a worker's start, queue and end: the fleet's
     // running and queued rows for one user (subagentFleet.ts).
     .index("by_user_subagent_slot", ["user_id", "subagent_slot", "subagent_slot_at"])
+    // Sparse: only rows waiting in the work queue, in drain order (workQueue.ts).
+    .index("by_user_start_queue", ["user_id", "start_queue_key"])
     .index("by_restored_from", ["restored_from_conversation_id"])
     // Sparse and written only by the priorities pass: the sessions one
     // priority holds (priorityPassRun.ts, priorities.ts). No updated_at key,
@@ -3603,6 +3596,7 @@ export default defineSchema({
     // other picker go through isReservedDevice): work reaches it only by name (a --device pick, a move, a
     // line slot) or because it already runs there. Absent means any work may land here.
     reserved_for: v.optional(v.string()),
+    ...deviceStartQueueFields,
     // Git-plane health per repo with live sessions on this device (gitPlane.ts),
     // heartbeat-reported: is origin a real rendezvous URL, does fetch succeed,
     // how far HEAD sits from upstream. Metadata only — never file content or

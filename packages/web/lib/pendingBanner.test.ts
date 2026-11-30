@@ -275,6 +275,15 @@ test("a message waiting on a cloud placement never offers kill and restart: ther
   expect(pendingBannerState(undefined, { ...late, cloudPlacing: true, restartInFlight: true })).toBe("stuck");
 });
 
+test("a message to a session waiting in the work queue waits to start, early or late, and no daemon is blamed", () => {
+  const early = { retryEligible: false, restartInFlight: false, idleGraceElapsed: false, bootGraceElapsed: false, messageReachedSession: false, queuedToStart: true };
+  const late = { ...early, retryEligible: true, idleGraceElapsed: true, bootGraceElapsed: true };
+  expect(pendingBannerState(undefined, early)).toBe("waiting_to_start");
+  expect(pendingBannerState(undefined, late)).toBe("waiting_to_start");
+  expect(pendingBannerState(undefined, { ...late, queuedToStart: false })).toBe("stuck");
+  expect(withDaemonHealth("waiting_to_start", { daemonDegraded: true, restartInFlight: false })).toBe("waiting_to_start");
+});
+
 test("an unconfirmed row is not in flight for the composer, so it never reads as lost or resumes the session", () => {
   expect(inFlightPending({ status: "failed", hold_reason: "unconfirmed" })).toBeNull();
   expect(inFlightPending({ status: "failed" })).toEqual({ status: "failed" });

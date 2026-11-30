@@ -11,7 +11,7 @@ import { machineMemoryProbe, parseVmStat, type MachineMemory, type Peak } from "
 import { CheckFailure, summarize } from "./checkOutcome.js";
 import { EXIT_BUSY } from "./infraExit.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
-import { BIG_BUILD_BYTES, capacityFor, checkProject, coldBuildCap, coldBuildsFit, COLD_BUILDS_ENV, eventsPath, lastLogLine, listQueue, listWatchers, machineCapacity, HEAD_PATIENCE_MS, makeRoom, readWatchState, RECENT_ASK_MS, statePath, watchDir, watcherIdentity, watchReducer, writeWatchState, type WatchState } from "./check.js";
+import { BIG_BUILD_BYTES, capacityFor, checkProject, coldBuildCap, coldBuildsFit, COLD_BUILDS_ENV, eventsPath, lastLogLine, listQueue, listWatchers, machineCapacity, HEAD_PATIENCE_MS, makeRoom, queueDir, RANKS_STALE_MS, ranksPath, readRanks, readWatchState, RECENT_ASK_MS, statePath, waitingJobs, writeRanks, watchDir, watcherIdentity, watchReducer, writeWatchState, type WatchState } from "./check.js";
 
 let isolation: IsolatedCodecastDir;
 const realIdentity = watcherIdentity.matches;
@@ -104,6 +104,110 @@ describe("the machine wide watcher cap", () => {
     await new Promise((r) => setTimeout(r, 200));
     expect(listQueue().map((t) => t.project)).toEqual(["first", "later"]);
     await Promise.all([later, again]);
+  });
+
+  describe("served by the asking session's rank", () => {
+    const ticket = (name: string, at: number, conversation?: string) =>
+      fs.writeFileSync(`${queueDir()}/${name}.json`, JSON.stringify({ pid: process.pid, root: "/tree", project: name, at, ...(conversation ? { conversation } : {}) }));
+    beforeEach(() => fs.mkdirSync(queueDir(), { recursive: true }));
+
+    test("ranked asks first, lower rank first, then by arrival; with no rank file, oldest first", () => {
+      ticket("old-unranked", 1, "convA");
+      ticket("rank2", 2, "convB");
+      ticket("rank1-late", 4, "convC");
+      ticket("rank1-early", 3, "convD");
+      ticket("no-session", 0);
+      expect(listQueue().map((t) => t.project)).toEqual(["no-session", "old-unranked", "rank2", "rank1-early", "rank1-late"]);
+      writeRanks({ convB: 2, convC: 1, convD: 1 });
+      expect(listQueue().map((t) => t.project)).toEqual(["rank1-early", "rank1-late", "rank2", "no-session", "old-unranked"]);
+      expect(waitingJobs()).toEqual([
+        { kind: "typecheck", project: "rank1-early", conversationId: "convD", at: 3 },
+        { kind: "typecheck", project: "rank1-late", conversationId: "convC", at: 4 },
+        { kind: "typecheck", project: "rank2", conversationId: "convB", at: 2 },
+        { kind: "typecheck", project: "no-session", at: 0 },
+        { kind: "typecheck", project: "old-unranked", conversationId: "convA", at: 1 },
+      ]);
+      // No ranks from the server (the feature off, an older server): the file goes, and the order with it.
+      writeRanks(undefined);
+      expect(fs.existsSync(ranksPath())).toBe(false);
+      expect(listQueue().map((t) => t.project)).toEqual(["no-session", "old-unranked", "rank2", "rank1-early", "rank1-late"]);
+    });
+
+    test("an unreadable or stale rank file falls back to oldest first", () => {
+      ticket("first", 1, "convA");
+      ticket("second", 2, "convB");
+      fs.writeFileSync(ranksPath(), "{not json");
+      expect(readRanks()).toBeNull();
+      expect(listQueue().map((t) => t.project)).toEqual(["first", "second"]);
+      writeRanks({ convB: 1 }, Date.now() - RANKS_STALE_MS - 1);
+      expect(readRanks()).toBeNull();
+      expect(listQueue().map((t) => t.project)).toEqual(["first", "second"]);
+      writeRanks({ convB: 1 });
+      expect(listQueue().map((t) => t.project)).toEqual(["second", "first"]);
+    });
+
+    test("the freed slot goes to the top-ranked waiter, not the one that asked first", async () => {
+      const busyDir = watchDir("/tree", "busy");
+      writeWatchState(busyDir, { pid: process.pid, project: "busy", tsconfig: "x", root: "/tree", startedAt: 1, inProgress: true, askedAt: Date.now() });
+      const started: string[] = [];
+      const start = (root: string, project: { name: string; tsconfig: string }) => {
+        started.push(project.name);
+        writeWatchState(watchDir(root, project.name), { pid: process.pid, project: project.name, tsconfig: project.tsconfig, root, startedAt: Date.now(), inProgress: true, askedAt: Date.now() });
+      };
+      const notes: string[] = [];
+      const opts = { maxWatchers: 1, start, budgetMs: 20_000, queueWaitMs: 20_000 };
+      writeRanks({ convHigh: 1, convLow: 3 });
+      const unranked = checkProject({ name: "unranked", tsconfig: "x" }, "/tree", { ...opts, conversation: "convNone", note: (l) => notes.push(`unranked: ${l}`) }).catch((e) => e);
+      await pollUntil(() => listQueue().length === 1, "the first ask joining the queue");
+      const low = checkProject({ name: "low", tsconfig: "x" }, "/tree", { ...opts, conversation: "convLow" }).catch((e) => e);
+      await pollUntil(() => listQueue().length === 2, "the second ask joining the queue");
+      const high = checkProject({ name: "high", tsconfig: "x" }, "/tree", { ...opts, conversation: "convHigh" }).catch((e) => e);
+      await pollUntil(() => listQueue().length === 3, "the third ask joining the queue");
+      expect(listQueue().map((t) => t.project)).toEqual(["high", "low", "unranked"]);
+      // The first to ask is told it has fallen behind the two ranked asks.
+      await pollUntil(() => notes.some((l) => l.startsWith("unranked: queued: 2 asks ahead")), "the unranked ask told it is third");
+      // The busy watcher's pass ends and it stops: one slot, and the asks race for it.
+      fs.rmSync(busyDir, { recursive: true, force: true });
+      await pollUntil(() => started.length === 1, "one ask taking the slot");
+      // Long enough for any other ask to poll and (wrongly) take it too.
+      await new Promise((r) => setTimeout(r, 2_500));
+      expect(started).toEqual(["high"]);
+      // Its watcher done and stopped, the next rank is served before the earlier unranked ask.
+      fs.rmSync(watchDir("/tree", "high"), { recursive: true, force: true });
+      await pollUntil(() => started.length === 2, "the next ask taking the slot");
+      await new Promise((r) => setTimeout(r, 2_500));
+      expect(started).toEqual(["high", "low"]);
+      fs.rmSync(watchDir("/tree", "low"), { recursive: true, force: true });
+      await pollUntil(() => started.length === 3, "the last ask taking the slot");
+      expect(started).toEqual(["high", "low", "unranked"]);
+      await Promise.all([unranked, low, high]);
+    }, 60_000);
+
+    test("a rank file that flips mid-wait never grants the slot twice", async () => {
+      writeWatchState(watchDir("/tree", "busy"), { pid: process.pid, project: "busy", tsconfig: "x", root: "/tree", startedAt: 1, inProgress: true, askedAt: Date.now() });
+      const started: string[] = [];
+      const start = (root: string, project: { name: string; tsconfig: string }) => {
+        started.push(project.name);
+        writeWatchState(watchDir(root, project.name), { pid: process.pid, project: project.name, tsconfig: project.tsconfig, root, startedAt: Date.now(), inProgress: true, askedAt: Date.now() });
+      };
+      const opts = { maxWatchers: 1, start, budgetMs: 8_000, queueWaitMs: 8_000 };
+      const a = checkProject({ name: "a", tsconfig: "x" }, "/tree", { ...opts, conversation: "convA" }).catch((e) => e);
+      const b = checkProject({ name: "b", tsconfig: "x" }, "/tree", { ...opts, conversation: "convB" }).catch((e) => e);
+      await pollUntil(() => listQueue().length === 2, "both asks joining the queue");
+      // Each read may see a different first in line.
+      let flip = false;
+      const flipper = setInterval(() => { flip = !flip; writeRanks(flip ? { convA: 1, convB: 2 } : { convA: 2, convB: 1 }); }, 7);
+      try {
+        fs.rmSync(watchDir("/tree", "busy"), { recursive: true, force: true });
+        await pollUntil(() => started.length === 1, "one ask taking the slot");
+        await new Promise((r) => setTimeout(r, 3_000));
+        expect(started).toHaveLength(1);
+      } finally {
+        clearInterval(flipper);
+      }
+      const results = await Promise.all([a, b]);
+      expect(results.filter((r) => r instanceof Error && r.message.includes("still queued"))).toHaveLength(1);
+    }, 30_000);
   });
 
   test("a running pass nobody waits on gives up its slot; one somebody waits on does not", () => {

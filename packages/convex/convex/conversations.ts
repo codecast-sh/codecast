@@ -10,6 +10,7 @@ import { mutation, query, internalMutation, internalQuery, type QueryCtx, type M
 import { v } from "convex/values";
 import { enqueueStartSession, resolveOwnerDevice } from "./devices";
 import { fleetRowFields, outcomeOfDeclaration, subagentEnded } from "./subagentFleet";
+import { leaveStartQueue, startQueuedForResume } from "./workQueue";
 import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
 import { cloudSeedArg, cloudStartFromArg, effectiveStartFrom, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
 import { cloudPlacementFor,
@@ -2701,6 +2702,8 @@ export const getConversationWithMeta = query({
       // turned off on another device would otherwise stay "on" in an open tab.
       share_token: (conversationLight as any).share_token ?? null,
       guest_suggestions: (conversationLight as any).guest_suggestions ?? null,
+      // Unset once it leaves the work queue: the composer's heal reads it.
+      start_queue_key: (conversationLight as any).start_queue_key ?? null,
       // The same for the header's git line: a field can be unset (a cloud
       // agent's branch its provider no longer names, a local stamp cleared).
       git_branch: (conversationLight as any).git_branch ?? null,
@@ -7483,6 +7486,8 @@ export const feedForCLI = query({
       is_pinned?: boolean;
       // The pinned state's declared status: `--until done` reads a done pin parked dormant as done (sessionsUntil).
       thread_state_status?: string | null;
+      // Waiting in the work queue: `--until` keeps waiting on it (sessionsUntil).
+      start_queued?: boolean;
       user?: { name: string | null; email: string | null };
       // Second-party owner (the member responsible for steering), when set.
       owner?: { name: string | null; email: string | null };
@@ -7653,6 +7658,7 @@ export const feedForCLI = query({
         ...(await classifier.rowFields(conv)),
         is_pinned: !!conv.inbox_pinned_at,
         thread_state_status: conv.thread_state_status ?? null,
+        start_queued: conv.start_queue_key != null,
         user: !isOwnConv && owner ? { name: owner.name || null, email: owner.email || null } : undefined,
         ...(sessionOwner ? { owner: sessionOwner } : {}),
         ...(sessionOwnerId === authUserId.toString() ? { owned_by_me: true } : {}),
@@ -8983,6 +8989,9 @@ async function enrichInboxSessionRow(
     // reading pull_requests per card.
     pr_status: conv.pr_status ?? null,
     ...fleetRowFields(conv),
+    // Set while it waits in the work queue (workQueue.ts): its messages are
+    // held, so no client may read the wait as a stuck send and resume it.
+    start_queue_key: conv.start_queue_key ?? null,
     // Harness /loop state (see loopState.ts) — an armed self-wakeup makes this
     // session a standing machine intent, so the trigger set can row it like an
     // armed trigger. Stopped loops are a server-side tombstone only.
@@ -9215,6 +9224,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     worktree_name: child.worktree_name,
     worktree_branch: child.worktree_branch,
     ...fleetRowFields(child),
+    start_queue_key: child.start_queue_key ?? null,
     workflow_run_id: null,
     is_workflow_sub: child.is_workflow_sub || false,
     is_workflow_primary: false,
@@ -14036,7 +14046,10 @@ export async function enqueueKillAndResume(
   // requestId: the client's id for this restart (store restartSession).
   // It lands on the resume row, the one whose outcome IS the restart's, so the
   // row the click painted settles from it. A replayed request queues nothing.
-  opts: { forceReconstitute?: boolean; switchAgent?: boolean; model?: string; effort?: string; requestId?: string; cause?: string } = {},
+  // start: fields a row still waiting in the work queue starts with instead of
+  // its stored ones (a folder move's new folder). Only for that row: a
+  // restart of a running session ignores it.
+  opts: { forceReconstitute?: boolean; switchAgent?: boolean; model?: string; effort?: string; requestId?: string; cause?: string; start?: Record<string, unknown> } = {},
 ) {
   if (conv.register_only) throw new Error("codecast does not resume a registered session");
   if (opts.cause) noteWriteCause(ctx, opts.cause);
@@ -14046,6 +14059,14 @@ export async function enqueueKillAndResume(
   if (opts.requestId !== undefined && await findSessionCommandByRequest(ctx, userId, opts.requestId)) {
     return { deduplicated: true };
   }
+  // Still waiting in the work queue: there is nothing to kill or resume, and a
+  // resume would bring it up beside the drain's later start. It starts now,
+  // with whatever agent, model or effort this restart carries.
+  const queued = await startQueuedForResume(ctx, conv._id, {
+    requestId: opts.requestId,
+    start: { agentType, ...(opts.model !== undefined ? { model: opts.model } : {}), ...(opts.effort !== undefined ? { effort: opts.effort } : {}), ...opts.start },
+  });
+  if (queued) return { deduplicated: false };
   const resumeArgs = {
     session_id: conv.session_id,
     conversation_id: conv._id,
@@ -14209,6 +14230,8 @@ export async function killConversation(ctx: any, userId: Id<"users">, args: { co
     // so an already-hidden child whose worker came back gets torn down again
     // rather than skipped — the group comes down as one unit.
     await cascadeHideToNestedChildren(ctx, conv, { inbox_dismissed_at: Date.now() }, { forceKill: true, cause: opts?.cause ?? "killSession" });
+    // A killed session waiting in the work queue never starts.
+    await leaveStartQueue(ctx, conv);
     if (!conv.persistent) await subagentEnded(ctx, conv, "killed");
   }
   return { existed: !!conv, canceled_schedules: canceledSchedules, canceled_messages: canceledMessages };
@@ -14332,12 +14355,16 @@ export const switchSessionProject = mutation({
 
     const now = Date.now();
 
-    await ctx.db.insert("daemon_commands", {
-      user_id: conv.user_id,
-      command: "kill_session",
-      args: JSON.stringify({ conversation_id: args.conversation_id, cause: "switch_project" }),
-      created_at: now,
-    });
+    // A row still waiting in the work queue has no runtime to kill; an
+    // untargeted kill left pending could land after its start.
+    if (conv.start_queue_key === undefined) {
+      await ctx.db.insert("daemon_commands", {
+        user_id: conv.user_id,
+        command: "kill_session",
+        args: JSON.stringify({ conversation_id: args.conversation_id, cause: "switch_project" }),
+        created_at: now,
+      });
+    }
 
     await ctx.db.patch(args.conversation_id, {
       project_path: args.project_path,

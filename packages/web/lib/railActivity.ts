@@ -30,6 +30,8 @@ export type RailActivityState = ShipState & {
   agentTasks?: Record<string, any>;
   foreignTriggers?: Record<string, any>;
   pullRequests?: Record<string, { repository?: string; number?: number; state?: string }>;
+  /** Each queued session's place in the work queue (1 = next). */
+  workQueuePlaces?: Record<string, number> | null;
 };
 
 type Run = ShipRunFacts & {
@@ -128,6 +130,7 @@ export function rowActivity<T extends DormantTriggerRow = DormantTriggerRow>(sta
     runName: live && !liveShips ? live.workflow_name?.trim() || null : null,
     ownPr,
     prEnded: (pr) => prEndedIn(state, pr),
+    queuePlace: state.workQueuePlaces?.[row._id] ?? null,
     now,
   });
 }
@@ -226,6 +229,7 @@ export function activitySig(a: SessionActivity): string {
     : wake.kind === "snoozed" ? `snoozed:${wake.at}`
     : wake.kind === "unconfirmed" ? `unconfirmed:${wake.since}`
     : wake.kind === "background" ? `background:${wake.count}:${wake.what}`
+    : wake.kind === "queued" ? `queued:${wake.place ?? ""}`
     : wake.kind;
   const on = a.flavor === "waiting" && a.on ? `${a.on.kind}:${a.on.ref}:${a.on.label ?? ""}:${a.since ?? ""}` : "";
   return `z|${a.flavor}|${a.hibernated ? 1 : 0}|${on}|${wakeKey}`;

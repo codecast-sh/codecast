@@ -281,6 +281,30 @@ test("each Sleeping flavor says what wakes it", async () => {
   await unmount();
 });
 
+// A session waiting in the work queue has no process: the queue's drain starts
+// it when a machine has room. Sleeping is compact, which hides the card's own
+// second line and reason, so its under-line says its place, linked to the
+// queue, never the claim's "nothing scheduled · back to you in…" warning.
+test("a session waiting in the work queue sleeps saying its place, linked to the queue", async () => {
+  const QUEUED = id("queuedstart");
+  seed({ rows: [parked(QUEUED, "Queued worker", { start_queue_key: 7, message_count: 0, agent_status: null })] });
+  useInboxStore.setState({ workQueuePlaces: { [QUEUED]: 1 } } as any);
+  const { host, unmount } = await mountInbox();
+  expect(sectionIds(host, "dormant")).toContain(QUEUED);
+  const line = lineOf(host, QUEUED)!;
+  expect(line.getAttribute("data-activity-line")).toBe("queued");
+  expect(line.textContent).toContain("Queued · 1st");
+  expect(line.textContent).toContain("when a machine has room");
+  const link = line.querySelector("a[data-queue-place]")!;
+  expect(link.getAttribute("href")).toBe("/resources#queue");
+  expect(link.textContent).toBe("Queued · 1st");
+  const card = line.closest(".relative.border-b")!;
+  expect(card.textContent).not.toContain("nothing scheduled");
+  expect(card.textContent).not.toContain("back to you");
+  expect(line.innerHTML).not.toContain("text-sol-yellow");
+  await unmount();
+});
+
 test("the under-line's arrow sits in the card's mark column and its words in the text column", async () => {
   const { host, unmount } = await mountInbox();
   const row = lineOf(host, STALLED)!.firstElementChild as HTMLElement;

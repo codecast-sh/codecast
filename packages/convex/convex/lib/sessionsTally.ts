@@ -2,12 +2,13 @@
 // inbox rows, and the rail split each dormant row's under-line reads.
 import type { Doc } from "../_generated/dataModel";
 import { classifyRetirement, type WorkState } from "../inboxFilters";
-import { agentOwnerOfRow, isSessionActivityFresh, personWorkState, trustedStatusAt, underOwnersModel, type InboxBucket, type SessionActivity } from "@codecast/shared/contracts";
+import { agentOwnerOfRow, isSessionActivityFresh, personWorkState, queuedWords, trustedStatusAt, underOwnersModel, type InboxBucket, type SessionActivity } from "@codecast/shared/contracts";
 import { childrenRunningOf, sessionActivity as railActivityOf } from "@codecast/shared/contracts/sessionActivity";
 import { canAnswer, LIVE_RUN_STATUSES, runShipsChange, selectSessionRun, shipOfLiveRun, type GateDecision, type ShipRunFacts } from "@codecast/shared/contracts/shipRun";
 import { sessionActivityWords } from "@codecast/shared/contracts/sessionActivityWords";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { runWorkflowOf } from "./runGraph";
+import { startQueuePlaces } from "../workQueue";
 
 /** What a row is doing, as `cast sessions` shows it under the row: the rail's
  *  section for a dormant row (shared sessionActivity), or a working row's live
@@ -41,8 +42,15 @@ export async function dormantRailActivities(ctx: { db: any }, sessions: any[], n
     const parent = s.parent_conversation_id ?? s.spawned_by_conversation_id;
     if (parent) childrenOf.set(String(parent), [...(childrenOf.get(String(parent)) ?? []), s]);
   }
+  const places = new Map<string, Promise<Map<string, number>>>();
   for (const s of dormant) {
     const id = String(s._id);
+    // Waiting in the work queue: its place is all there is to say, as on its inbox card.
+    if (s.start_queue_key != null) {
+      if (!places.has(String(s.user_id))) places.set(String(s.user_id), startQueuePlaces(ctx as any, s.user_id));
+      out.set(id, { state: "sleeping", flavor: "queued", words: queuedWords((await places.get(String(s.user_id))!).get(id) ?? null) });
+      continue;
+    }
     const triggers = (s.armed_trigger_kind ?? "none") !== "none"
       ? (await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", s._id)).order("desc").take(RAIL_TRIGGER_READ))
         .filter((t: any) => LIVE_TRIGGER_STATUSES.has(t.status)).map((task: any) => ({ task }))
@@ -147,6 +155,8 @@ export function tallyInboxRows(
     is_live: boolean;
     is_unresponsive: boolean;
     awaiting_input: boolean;
+    // Waiting in the work queue (start_queue_key): it reads dormant, but `--until` keeps waiting until it starts.
+    start_queued: boolean;
     // The park kind when the newest turn is an unresolved login / limit /
     // connection banner ("limit", "auth", ...), else null: needs_input that
     // is plumbing, not a question. The workflow runner waits out the kinds
@@ -265,6 +275,7 @@ export function tallyInboxRows(
       is_live,
       is_unresponsive: !!s.is_unresponsive,
       awaiting_input: !!s.awaiting_input,
+      start_queued: s.start_queue_key != null,
       blocked_on: s.pending_api_error ? (s.pending_api_error_kind ?? "error") : null,
       session_error: s.session_error || null,
       idle_summary: s.idle_summary || null,
