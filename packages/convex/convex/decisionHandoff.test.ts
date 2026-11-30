@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { askCore, listForUserCore } from "./sessionDecisions";
-import { ESCALATE_NOTE_REQUIRED, escalateCore, passCore, unassignCore } from "./decisionHandoff";
+import { ESCALATE_NOTE_REQUIRED, escalateCore, handoffPartyCore, passCore, unassignCore } from "./decisionHandoff";
 
 // Pass and escalate with a note (decisionHandoff.ts): the note is stored and
 // reaches the new owner, escalation goes to the owner's manager else the
@@ -179,5 +179,25 @@ describe("unassign", () => {
     expect(row.escalated).toBeUndefined();
     // Back to whom it was first asked of, not to the teammate who escalated it.
     expect(row.asked_user_ids).toEqual([HOST]);
+  });
+});
+
+describe("handoff party", () => {
+  test("the card's team's people, without bots, and whom Escalate reaches", async () => {
+    const { ctx, tables } = seed();
+    await ask(ctx);
+    const row = tables.session_decisions[0];
+    expect(String(row.team_id)).toBe(TEAM);
+    const party = await handoffPartyCore(ctx, HOST, String(row._id));
+    expect(party?.team_id).toBe(TEAM);
+    expect(party?.people.map((p) => p._id).sort()).toEqual([ADMIN, HOST, MATE, MGR].sort());
+    expect(party?.escalate_to).toEqual([MGR]);
+  });
+
+  test("someone outside the card's team reads nothing", async () => {
+    const { ctx, tables } = seed();
+    await ask(ctx);
+    tables.users.push({ _id: "users_out", name: "Outsider" });
+    expect(await handoffPartyCore(ctx, "users_out" as any, String(tables.session_decisions[0]._id))).toBeNull();
   });
 });

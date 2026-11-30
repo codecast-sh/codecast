@@ -20,8 +20,13 @@
 // The cores return a refusal; the CLI prints it, and dispatch (the web's
 // passDecision / escalateDecision / unassignDecision) throws it, so the
 // client takes its paint back and says why.
-import { mutation } from "./functions";
+//
+// Party: whom the web's pass picker offers for a card from a workspace other
+// than the one the viewer has open. A card can be triaged from any workspace,
+// and only its own team's people can take it (passCore refuses the rest).
+import { mutation, query } from "./functions";
 import { v } from "convex/values";
+import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { isTeamMember } from "./privacy";
 import { isHostedAgentType } from "@codecast/shared/contracts";
@@ -235,6 +240,39 @@ export async function unassignCore(ctx: Ctx, userId: Id<"users">, decisionId: st
   if (fresh) await rerouteRow(ctx, conversation, fresh, now);
   return { unassigned: true };
 }
+
+export type HandoffPerson = { _id: string; name: string | null; email: string | null; image: string | null; github_avatar_url: string | null; github_username: string | null };
+export type HandoffParty = { _id: string; team_id: string | null; people: HandoffPerson[]; escalate_to: string[] };
+
+// The card's team (session_decisions.team_id), its people and whom Escalate
+// would reach now. Read off the row and the team, never the asking
+// conversation: that moves at streaming rate and would re-run this for every
+// open picker. The roster is the caller's own team's, so membership is the gate.
+export async function handoffPartyCore(ctx: Ctx, userId: Id<"users">, decisionId: string): Promise<HandoffParty | null> {
+  const row: DecisionRow | null = await findDecision(ctx, decisionId);
+  if (!row || row.status !== "pending") return null;
+  const teamId = row.team_id;
+  if (!teamId) return { _id: String(row._id), team_id: null, people: [], escalate_to: [] };
+  if (!(await isTeamMember(ctx, userId, teamId))) return null;
+  const memberships: any[] = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect();
+  const people: HandoffPerson[] = [];
+  for (const m of memberships) {
+    const u = await ctx.db.get(m.user_id);
+    if (!u || u.is_bot) continue;
+    people.push({ _id: String(u._id), name: u.name ?? null, email: u.email ?? null, image: u.image ?? null, github_avatar_url: u.github_avatar_url ?? null, github_username: u.github_username ?? null });
+  }
+  const owner = (row.holder?.kind === "user" ? row.holder.id : userId) as Id<"users">;
+  const escalate_to = (await escalationTargets(ctx, teamId, owner, userId)).map(String);
+  return { _id: String(row._id), team_id: String(teamId), people, escalate_to };
+}
+
+export const handoffParty = query({
+  args: { decision_id: v.string() },
+  handler: async (ctx, args): Promise<HandoffParty | null> => {
+    const userId = await getAuthUserId(ctx);
+    return userId ? handoffPartyCore(ctx, userId, args.decision_id) : null;
+  },
+});
 
 // ── CLI: `cast decide pass <sd-N> --to <person> --note` and `cast decide escalate <sd-N> --note` ──
 
