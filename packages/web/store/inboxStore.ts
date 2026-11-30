@@ -5740,6 +5740,7 @@ import { hiddenBucketTree } from "./hiddenBucketTree";
 export { inboxNestParentOf, isSpawnedWorker } from "./inboxNesting";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { isForeignCard, teamMembersOf } from "../lib/activeTeam";
+import { escalationRole } from "../lib/decisions/escalationRole";
 import type { TeamShareMode } from "../lib/teamFeedRows";
 
 // Thin InboxSession synthesized from a `favorites` list entry (listFavorites) for
@@ -11569,12 +11570,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const owner = row.holder?.kind === "user" ? row.holder.id : me;
     const party = isForeignCard(this, decisionId) ? this.decisionHandoffParties[decisionId] ?? { escalate_to: [], escalate_role: null } : null;
     const tree = party ? null : windowOrgTree({ orgTree: this.orgTree, orgScope: this.orgScope, clientState: this.clientState, currentUser: this.currentUser });
-    // A person whose one manager is a role escalates to that role (convex escalateCore); another workspace's card reads its team's from the server (useHandoffParty).
-    const managers = tree?.people.find((p) => String(p.user_id) === owner)?.managers ?? [];
-    const sole = party ? party.escalate_role?._id ?? null : managers.length === 1 && managers[0].kind === "role" ? managers[0].role_id : null;
-    // Already the role's (it handed it up), it goes on to the people above it; a role with no standing session to hear it also falls through.
-    const heldByRole = row.holder?.kind === "role" && row.holder.id === sole;
-    if (sole && !heldByRole && (party || tree?.roles.some((r) => r._id === sole && r.status === "active" && !!r.standing))) {
+    // The owner's role manager first, when one can hear it (lib/decisions/escalationRole); another workspace's card reads its team's from the server (useHandoffParty).
+    const sole = party ? party.escalate_role?._id ?? null : escalationRole(owner, tree, row.holder_key)?._id ?? null;
+    if (sole) {
       passDecisionDraft(this, decisionId, { kind: "role", id: sole }, said);
       return;
     }

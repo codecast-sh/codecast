@@ -224,6 +224,14 @@ describe("handoff party", () => {
     expect(await passCore(ctx, HOST, String(row._id), { kind: "user", id: "users_far" })).toEqual({ passed: true });
   });
 
+  test("a member of the card's team who cannot read its session reads nothing", async () => {
+    const { ctx, tables } = seed();
+    await ask(ctx);
+    tables.conversations[0].is_private = true;
+    expect(await handoffPartyCore(ctx, MATE, String(tables.session_decisions[0]._id))).toBeNull();
+    expect(await handoffPartyCore(ctx, HOST, String(tables.session_decisions[0]._id))).not.toBeNull();
+  });
+
   test("someone outside the card's team reads nothing", async () => {
     const { ctx, tables } = seed();
     await ask(ctx);
