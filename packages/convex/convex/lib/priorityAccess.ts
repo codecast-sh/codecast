@@ -41,6 +41,16 @@ export const ACCESS_SESSIONS_WIDE = 50;
  * hidden (failing closed), and every other verdict is as without it.
  */
 export const ACCESS_WIDEN_BUDGET = 800;
+/**
+ * The most milestone refs (sessions, tasks, pull requests) one call judges for
+ * teammates' priorities (Reader.stepsFor), each costing a read or two.
+ * Teammates' milestones each naming many sessions took a list past Convex's
+ * read cap (19k calls on a Union-shaped list); once it is spent a ref counts
+ * as not shown (failing closed), so a milestone known only from sessions is
+ * hidden. listFor judges in rank order, so every teammate's top priorities
+ * keep theirs.
+ */
+export const REF_JUDGE_BUDGET = 400;
 /** The windows a judgment reads in turn, `first` before them (each goes on from the last: Reader.sessionsOf). */
 const accessWindows = (first: number): number[] => {
   const out = [first];
@@ -162,9 +172,13 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">): Promise<Reader> 
 
   // A step ref shown to a teammate: a session listed to them, a task they can read, a pull request or commit in a repository of the team's.
   const shown = new Map<string, Promise<boolean>>();
+  const repositories = new Map<string, Promise<boolean>>();
+  let refsLeft = REF_JUDGE_BUDGET;
   const refShown = (ref: PriorityRef, teamId: string | null, owner: string) => {
     const key = `${ref.kind}:${ref.id}:${owner}`;
     if (!shown.has(key)) {
+      if (refsLeft <= 0) return Promise.resolve(false);
+      refsLeft--;
       shown.set(key, (async () => {
         if (ref.kind === "session") {
           // The priority owner's own conversation; the ref was stored unshared then (storedSessionId), so oldest first.
@@ -177,10 +191,17 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">): Promise<Reader> 
         }
         const repository = ref.id.split(ref.kind === "pr" ? "#" : "@")[0];
         if (!teamId || !repository) return false;
-        for (const table of ["pull_requests", "commits"]) {
-          if (await ctx.db.query(table).withIndex("by_team_repository", (q: any) => q.eq("team_id", teamId).eq("repository", repository)).first()) return true;
+        // One answer per repository: a milestone's pull requests and commits mostly share one.
+        const repoKey = `${teamId}|${repository}`;
+        if (!repositories.has(repoKey)) {
+          repositories.set(repoKey, (async () => {
+            for (const table of ["pull_requests", "commits"]) {
+              if (await ctx.db.query(table).withIndex("by_team_repository", (q: any) => q.eq("team_id", teamId).eq("repository", repository)).first()) return true;
+            }
+            return false;
+          })());
         }
-        return false;
+        return await repositories.get(repoKey)!;
       })());
     }
     return shown.get(key)!;

@@ -503,11 +503,14 @@ export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?:
   const byRank = (a: Priority, b: Priority) => at(a) - at(b) || a.workspace.localeCompare(b.workspace) || String(a.user_id).localeCompare(String(b.user_id));
   const linkedOf = (own: boolean, most: number) => rows.filter((p) => isOwner(viewer, p) === own && p.status === "active").sort(byRank).slice(0, most).map((p) => String(p._id));
   const fullLinks = new Set([...linkedOf(true, OWN_LINKED), ...linkedOf(false, TEAMMATE_LINKED)]);
+  // Steps judged in rank order (every #1, then each #2), so the ref budget (REF_JUDGE_BUDGET) runs out on the lowest-ranked teammates' priorities.
+  const stepsOf = new Map<string, PriorityStep[]>();
+  for (const p of [...rows].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || byRank(a, b))) stepsOf.set(String(p._id), await r.stepsFor(p));
   const out: PriorityRow[] = [];
   const reads = linkReads(ctx, r);
   const now = Date.now();
   for (const p of rows) {
-    const steps = await r.stepsFor(p);
+    const steps = stepsOf.get(String(p._id))!;
     // Links on every active priority, a teammate's too: the rows whose milestones show a state. Full `links` for OWN_LINKED of the viewer's own and TEAMMATE_LINKED teammates' (the read cap); the rest `mapped_links`, so a client never takes them for full ones.
     const full = fullLinks.has(String(p._id));
     const linked = p.status === "active" ? await linksFor(r, reads, p, steps, now, full) : null;
