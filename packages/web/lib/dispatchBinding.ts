@@ -258,6 +258,12 @@ export function applyDispatchFailure(action: string, error: unknown, args?: unkn
       useInboxStore.getState().rollbackRelease(args[0]);
       offerRollbackToHost(action, "pendingMessageStatus", "inflight", before);
     }
+    // A refused cancel likewise: the row it took out goes back in the line.
+    if (action === "cancelPendingMessage" && Array.isArray(args) && typeof args[0] === "string" && args[1] && typeof args[1] === "object") {
+      const before = useInboxStore.getState().pendingMessageStatus;
+      useInboxStore.getState().rollbackCancel(args[0], args[1] as { messageId?: string; clientId?: string });
+      offerRollbackToHost(action, "pendingMessageStatus", "inflight", before);
+    }
     // A refused daemon command has no echo coming: its painted row ends failed.
     if (SESSION_COMMAND_ACTIONS.has(action) && Array.isArray(args) && typeof args[0] === "string") {
       recordSessionCommandDispatchError(args[0], error);

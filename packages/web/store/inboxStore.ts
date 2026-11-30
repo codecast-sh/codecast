@@ -28,7 +28,7 @@ import { carryNodeSessions } from "../lib/workflowRun";
 import { runFilesOf } from "../lib/calls/callVideo";
 import { nextMembershipVisibility, type TeamVisibilityLevel, type VisibilityChangeMode } from "@codecast/convex/convex/teamVisibility";
 import { queuedMessagesFromPending } from "./pendingMessageJournal";
-import { carryReleasedQueueRows, mergeQueueRows, rehold, reorderQueueRows } from "../lib/sharedQueue";
+import { cancelQueueRow, carryReleasedQueueRows, mergeQueueRows, rehold, reorderQueueRows, uncancelQueueRow } from "../lib/sharedQueue";
 import { parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import { isSessionDismissed, isSessionKilled, isSessionStashed } from "../lib/sessionRetirement";
 export { isSessionDismissed, isSessionKilled, isSessionStashed } from "../lib/sessionRetirement";
@@ -6985,6 +6985,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // force: "Send anyway" on a message held for a dialog (delivery_force).
   retryPendingMessage: (convId: string, ref: { messageId?: string; clientId?: string; force?: boolean }) => Promise<string>;
   cancelPendingMessage: (convId: string, ref: { messageId?: string; clientId?: string }) => Promise<string>;
+  /** A refused cancelPendingMessage: the queue row back in its place (lib/dispatchBinding). */
+  rollbackCancel: (convId: string, ref: { messageId?: string; clientId?: string }) => void;
   /** `typed`: the words the person typed, passed only by the composer's own submit (server composerChannel). */
   queueMessage: (convId: string, content: string, clientId: string, typed?: string) => void;
   releaseQueued: (convId: string) => void;
@@ -8878,10 +8880,11 @@ const STORE_SYNC_OPTS: Record<string, SyncOpts> = {
   // Run feeds overlay with different session budgets: a bare node keeps the
   // session another feed attached (lib/workflowRun carryNodeSessions).
   workflowRuns: { ...REGISTRY_SYNC_OPTS.workflowRuns, normalize: (rows: any, state: any) => carryNodeSessions(rows, state?.workflowRuns) },
-  // "Send now" lets the queued rows go on the draft; a push computed before
-  // the release reached the server, still saying held, keeps them let go
-  // (lib/sharedQueue carryReleasedQueueRows). A refusal puts them back
-  // (rollbackRelease).
+  // "Send now" lets the queued rows go on the draft, and "Take it out of the
+  // queue" ends one; a push computed before the press reached the server,
+  // still giving the old status, keeps them that way (lib/sharedQueue
+  // carryReleasedQueueRows). A refusal puts them back (rollbackRelease,
+  // rollbackCancel).
   pendingMessageStatus: { ...REGISTRY_SYNC_OPTS.pendingMessageStatus, normalize: (rows: any, state: any) => carryReleasedQueueRows(rows, state?.pendingMessageStatus) },
 };
 
@@ -12798,13 +12801,25 @@ const inboxStoreConfig = (set: any, get: any) => ({
       }
     }
     const status = (this as any).pendingMessageStatus?.[convId];
+    if (!status) return;
+    // The shared queue draws inflight: the row leaves it on the press and
+    // comes back if the server refuses (rollbackCancel).
+    cancelQueueRow(status.inflight, ref);
     if (
-      status &&
-      ((ref.messageId && status.message_id === ref.messageId) ||
-        (ref.clientId && status.client_id === ref.clientId))
+      (ref.messageId && status.message_id === ref.messageId) ||
+      (ref.clientId && status.client_id === ref.clientId)
     ) {
-      delete (this as any).pendingMessageStatus[convId];
+      // The primary row goes; the queue stays, as the server sends it when
+      // nothing of the viewer's is in flight, holding the cancelled row so a
+      // stale push cannot bring it back and a refusal can.
+      if (!status.inflight?.length) delete (this as any).pendingMessageStatus[convId];
+      else (this as any).pendingMessageStatus[convId] = { _id: status._id ?? convId, conversation_id: status.conversation_id ?? convId, inflight: status.inflight, delivered: status.delivered };
     }
+  }),
+
+  // A refused cancel: the queue row it took out goes back in its place.
+  rollbackCancel: sync(function (this: Draft, convId: string, ref: { messageId?: string; clientId?: string }) {
+    uncancelQueueRow((this as any).pendingMessageStatus?.[convId]?.inflight, ref);
   }),
 
   // A shared session's queue (pendingMessageStatus.inflight, every sender's

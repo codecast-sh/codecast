@@ -20,6 +20,8 @@ export type QueueRow = {
   from_user_id?: string;
   from_name?: string;
   from_image?: string;
+  /** Set on the draft while a cancel is on its way: the status the row had before the press. */
+  cancelled_from?: string;
 };
 
 const asQueueRow = (r: QueueRow) => ({ ...r, _id: r.message_id });
@@ -70,13 +72,14 @@ export function heldQueueRowsOf(status: { inflight?: QueueRow[] } | null | undef
 }
 
 /**
- * A push of status rows with each queued row this store already let go
- * ("Send now") kept let go. The server moves a queued row from held to
- * pending once and never back (only an insert writes "held"), so a push that
- * still says held for a row the store holds as released was computed before
- * the release reached the server: the row stays out of the line rather than
- * jumping back into it until the server answers. A push saying anything else
- * for the row is newer, and wins.
+ * A push of status rows with each row this store already let go ("Send now")
+ * or took out ("Take it out of the queue") kept that way. The server moves a
+ * queued row from held to pending once and never back (only an insert writes
+ * "held"), and a cancel only ends a row, so a push that still gives a row the
+ * status it had before the press was computed before the press reached the
+ * server: the row stays out of the line rather than jumping back into it
+ * until the server answers. A push saying anything else for the row (or
+ * dropping it) is newer, and wins.
  */
 export function carryReleasedQueueRows<T extends { _id?: string; inflight?: QueueRow[] }>(
   incoming: T[],
@@ -86,17 +89,45 @@ export function carryReleasedQueueRows<T extends { _id?: string; inflight?: Queu
   return incoming.map((row) => {
     const held = row?._id ? current[row._id]?.inflight : undefined;
     if (!held?.length || !row.inflight?.length) return row;
-    const released = new Map(held.filter((r) => r.queued && r.status !== "held").map((r) => [r.message_id, r.status]));
-    if (released.size === 0) return row;
+    const local = new Map(held.filter((r) => r.cancelled_from !== undefined || (r.queued && r.status !== "held")).map((r) => [r.message_id, r]));
+    if (local.size === 0) return row;
     let changed = false;
     const inflight = row.inflight.map((r) => {
-      const status = isHeldForTurnEnd(r) ? released.get(r.message_id) : undefined;
-      if (status === undefined) return r;
+      const mine = local.get(r.message_id);
+      if (!mine) return r;
+      if (mine.cancelled_from !== undefined) {
+        if (r.status !== mine.cancelled_from) return r;
+        changed = true;
+        return { ...r, status: "cancelled", cancelled_from: mine.cancelled_from };
+      }
+      if (!isHeldForTurnEnd(r)) return r;
       changed = true;
-      return { ...r, status };
+      return { ...r, status: mine.status };
     });
     return changed ? { ...row, inflight } : row;
   });
+}
+
+type RowRef = { messageId?: string; clientId?: string };
+const matches = (r: QueueRow, ref: RowRef) =>
+  (!!ref.messageId && r.message_id === ref.messageId) || (!!ref.clientId && r.client_id === ref.clientId);
+
+/** "Take it out of the queue" on the draft: the row leaves the line in place, remembering where it stood. */
+export function cancelQueueRow(rows: QueueRow[] | undefined, ref: RowRef): void {
+  for (const r of rows ?? []) {
+    if (!matches(r, ref) || r.status === "cancelled" || r.status === "delivered") continue;
+    r.cancelled_from = r.status;
+    r.status = "cancelled";
+  }
+}
+
+/** A refused cancel: the row it took out back in its place, with the status it had. */
+export function uncancelQueueRow(rows: QueueRow[] | undefined, ref: RowRef): void {
+  for (const r of rows ?? []) {
+    if (!matches(r, ref) || r.cancelled_from === undefined) continue;
+    r.status = r.cancelled_from;
+    delete r.cancelled_from;
+  }
 }
 
 /** A refused "Send now": the rows it let go back in the line, until the server says otherwise. */
