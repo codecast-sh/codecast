@@ -68,6 +68,10 @@ import { isPerson } from "@codecast/shared/team/memberKind";
 import { lazyNamed } from "../lib/lazyNamed";
 
 const NO_MEMBERS: any[] = [];
+// What the chat picker lists from a room: whether it is in, its scope and its
+// name. Unread ticks and updated_at stay out, so they never rebuild the list.
+const chatRoomListSig = makeCollectionSig((c: ChatChannelRow) => `${c.archived_at ? 1 : 0}|${c.team_id ?? ""}|${c.kind ?? ""}|${c.name}|${c.dm_key ?? ""}`);
+const NO_ROOMS: Record<string, ChatChannelRow> = {};
 import { compactDuration, teammateWhereabouts, type TeammateWhereabouts } from "./presence/memberPresence";
 import { MemberFace } from "./presence/MemberFace";
 import { useMissingSessionRow } from "../hooks/useMissingSessionRow";
@@ -94,7 +98,8 @@ import { openForwardToChat } from "../lib/forwardToChat";
 import { settleComposerAttachments } from "../lib/draftImages";
 import { previewQuery, withFavorites } from "../lib/paletteQuery";
 import { paletteSessionPool } from "../lib/paletteRecents";
-import { selectChatRail, type ChatAttachment } from "../store/chatSlice";
+import { selectChatRail, type ChatAttachment, type ChatChannelRow } from "../store/chatSlice";
+import { makeCollectionSig } from "../store/wakeSig";
 import { chatFrecency } from "../store/chatFrecency";
 import { ComposerAttachButton } from "./chat/ComposerAttachButton";
 import "./chat/chat.css";
@@ -1930,9 +1935,10 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     root.querySelector("input")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
   }, [searchRows.length, hostedFirst]);
 
-  // Chat rooms by name — a SNAPSHOT read (getState), not a subscription: the
-  // channel map churns with every unread tick and the palette must not
-  // re-render on team chatter while open (see the snapshot-memo rule above).
+  // Chat rooms by name — read from a getState() snapshot, rebuilt only on a
+  // signature of the room list and the roster: the channel map churns with
+  // every unread tick and the palette must not re-render on team chatter
+  // while open (see the snapshot-memo rule above).
   // Scope and naming are the shared rules (selectChatRail, channelDisplayName),
   // never restated here: the store caches rooms across workspaces, and an
   // inlined predicate is how another team's rooms leak into this one's palette.
@@ -1940,8 +1946,11 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   const pickingChannels = picking && pickAllows("channel");
   const wantsChat = open && chatOn && (pickingChannels || !!rankQuery.trim());
   // The rooms (and, picking a channel, the teammates without a DM yet) are
-  // listed once per open, when first asked for: ranking rooms by how often
-  // they are used reads every cached chat message, too much to redo per key.
+  // listed when first asked for and again only when a room or teammate comes,
+  // goes or is renamed (a workspace switch's data landing while the picker is
+  // open): ranking rooms by how often they are used reads every cached chat
+  // message, too much to redo per key or per unread tick.
+  const chatRoomsSig = useInboxStore((s: any) => (wantsChat ? chatRoomListSig(s.chatChannels ?? NO_ROOMS) : ""));
   const chatCandidates = useMemo(() => {
     if (!wantsChat) return [] as ChatRow[];
     const state = useInboxStore.getState() as any;
@@ -1971,7 +1980,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       }
     }
     return rows;
-  }, [wantsChat, activeTeamId, pickingChannels]);
+  }, [wantsChat, activeTeamId, pickingChannels, chatRoomsSig, teamMembers]);
   const chatChannelRows = useMemo(() => {
     const q = rankQuery.trim().toLowerCase();
     const ranked: Array<ChatRow & { s: number }> = [];
