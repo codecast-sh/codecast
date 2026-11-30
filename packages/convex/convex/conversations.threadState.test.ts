@@ -194,15 +194,16 @@ describe("setThreadState", () => {
   });
 });
 
-// A Done pin on a session whose plan still has a step it could start is a
-// stall filed as finished (jx76z6r on pl-1143): refused, naming the step.
-describe("setThreadState refuses Done while the bound plan has a ready step", () => {
+// A Done pin from the session driving a plan that still has a step it could
+// start is a stall filed as finished (jx76z6r on pl-1143): refused, naming the step.
+describe("setThreadState refuses Done while the plan it drives has a ready step", () => {
   const mine = { user_id: RUNNER, workspace: `user:${RUNNER}` };
   const step = (shortId: string, over: Record<string, unknown> = {}) => ({
     _id: `task_${shortId}`, short_id: shortId, title: `Step ${shortId}`, status: "open", priority: "medium",
     source: "agent", plan_id: "plan_1", created_at: 1, updated_at: 1, ...mine, ...over,
   });
-  const plan = (status: string, task_ids = ["task_ct-1", "task_ct-2"]) => ({ _id: "plan_1", short_id: "pl-1", title: "Plan", status, task_ids, ...mine });
+  const plan = (status: string, task_ids = ["task_ct-1", "task_ct-2"], over: Record<string, unknown> = {}) =>
+    ({ _id: "plan_1", short_id: "pl-1", title: "Plan", status, task_ids, current_session_id: CONV, ...mine, ...over });
 
   async function declare(opts: { plan?: Record<string, unknown>; tasks?: unknown[]; conv?: Record<string, unknown>; status?: string }) {
     const tables = tablesWith({ active_plan_id: "plan_1", workspace: `user:${RUNNER}`, ...opts.conv });
@@ -223,6 +224,8 @@ describe("setThreadState refuses Done while the bound plan has a ready step", ()
     expect(err.data).toMatchObject({ code: "CONFLICT" });
     expect(err.data.message).toContain(`pl-1 still has ct-2 ready ("Step ct-2")`);
     expect(err.data.message).toContain("cast task start ct-2");
+    expect(err.data.message).toContain("cast plan unbind pl-1");
+    expect(err.data.message).not.toContain("pause");
     expect(row().thread_state).toBeUndefined();
   });
 
@@ -231,9 +234,21 @@ describe("setThreadState refuses Done while the bound plan has a ready step", ()
     expect((await run.catch((e: any) => e)).data?.code).toBe("CONFLICT");
   });
 
-  test("a plan reached through the bound task counts too", async () => {
+  test("a session bound to the plan that doesn't drive it is done when its own work is", async () => {
+    // Starting one step or filing a task under a plan sets active_plan_id too (tasks.ts).
+    const { run, row } = await declare({ plan: plan("active", undefined, { current_session_id: "conversations_driver" }) });
+    expect((await run).status).toBe("done");
+    expect(row().thread_state).toBe("Study 1 shipped");
+  });
+
+  test("a session holding only one step's task is done when that step is", async () => {
     const { run } = await declare({ plan: plan("active"), conv: { active_plan_id: undefined, active_task_id: "task_ct-1" } });
-    expect((await run.catch((e: any) => e)).data?.code).toBe("CONFLICT");
+    expect((await run).status).toBe("done");
+  });
+
+  test("a plan nobody drives holds no one to it", async () => {
+    const { run } = await declare({ plan: plan("active", undefined, { current_session_id: undefined }) });
+    expect((await run).status).toBe("done");
   });
 
   test("a paused, finished or abandoned plan lets Done through", async () => {
