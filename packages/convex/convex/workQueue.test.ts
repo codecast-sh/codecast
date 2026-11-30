@@ -1,0 +1,298 @@
+// The work queue end to end (workQueue.ts): a brand-new session's start waits
+// for a machine with room when the work_queue feature is on, drains in rank
+// order onto the machine with the most free memory, holds its messages while
+// it waits, and changes nothing with the feature off.
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { allModules } from "./testModules.testkit";
+import { api } from "./_generated/api";
+import { hashToken } from "./apiTokens";
+import { enqueueStartSession } from "./devices";
+import { drainStartQueue } from "./workQueue";
+import { canDaemonSeePendingMessage, enqueuePendingMessage } from "./pendingMessages";
+import { drainFleet } from "./subagentFleet";
+import { applyHideTransition } from "./cleanup";
+import { QUEUE_START_SPACING_MS } from "@codecast/shared/contracts";
+import type { Id } from "./_generated/dataModel";
+
+setDefaultTimeout(60_000);
+
+const GB = 1024 ** 3;
+const TOKEN = "work-queue-token";
+
+type MachineSpec = { id: string; roots?: string[]; total?: number; free?: number; pressure?: "normal" | "elevated"; online?: boolean; reported?: boolean };
+
+const snapshot = (device: string, at: number, m: MachineSpec) => ({
+  version: 1 as const, deviceId: device, platform: "darwin", collectionDurationMs: 4, limitations: [], processes: [], groups: [], omittedProcessCount: 0,
+  sample: { at, memoryTotal: m.total ?? 64 * GB, memoryAvailable: m.free ?? 32 * GB, memoryAvailableIsEstimate: true, load1: 1, logicalCpus: 8, pressure: m.pressure ?? "normal" },
+});
+
+async function world(opts: { flag?: boolean; machines?: MachineSpec[] } = {}) {
+  const t = convexTest(schema, allModules);
+  const now = Date.now();
+  const machines = opts.machines ?? [{ id: "mac" }];
+  const ids = await t.run(async (ctx) => {
+    const user = await ctx.db.insert("users", { name: "Ada" } as any);
+    const team = await ctx.db.insert("teams", { name: "Union", created_at: now, features: { work_queue: opts.flag !== false, priorities: true } } as any);
+    await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "member", joined_at: 1 } as any);
+    await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(TOKEN), name: "test", created_at: now, last_used_at: now } as any);
+    for (const m of machines) {
+      await ctx.db.insert("devices", { user_id: user, device_id: m.id, label: m.id, platform: "darwin", last_seen: m.online === false ? now - 3_600_000 : now, local_project_roots: m.roots ?? ["/repo"] } as any);
+      if (m.reported !== false) await ctx.db.insert("machine_resources", { user_id: user, device_id: m.id, received_at: now, snapshot: snapshot(m.id, now - 5_000, m), history: [] } as any);
+    }
+    return { user, team };
+  });
+  const user = ids.user as Id<"users">;
+  const conv = (title: string, extra: Record<string, unknown> = {}) => t.run((ctx) => ctx.db.insert("conversations", {
+    user_id: user, agent_type: "claude_code", session_id: `s-${title}`, short_id: title.slice(0, 7), title, project_path: "/repo", git_root: "/repo",
+    started_at: now, updated_at: now, message_count: 0, status: "active", ...extra,
+  } as any)) as Promise<Id<"conversations">>;
+  const start = (id: Id<"conversations">, extra: Record<string, unknown> = {}) =>
+    t.run((ctx) => enqueueStartSession(ctx, user, { conversationId: id, agentType: "claude", projectPath: "/repo", gitRoot: "/repo", queueable: true, ...extra } as any));
+  const starts = () => t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect())
+    .filter((c: any) => c.command === "start_session")
+    .map((c: any) => ({ conversation: JSON.parse(c.args).conversation_id as string, device: c.target_device_id as string | undefined })));
+  const row = (id: Id<"conversations">) => t.run((ctx) => ctx.db.get(id)) as Promise<any>;
+  const setMachine = (device: string, m: Partial<MachineSpec> & { at?: number }) => t.run(async (ctx) => {
+    const r = await ctx.db.query("machine_resources").withIndex("by_user_device", (q) => q.eq("user_id", user).eq("device_id", device)).unique();
+    await ctx.db.patch(r!._id, { snapshot: snapshot(device, m.at ?? Date.now() - 5_000, { id: device, ...m }) as any });
+  });
+  const drain = (at = Date.now()) => t.run(async (ctx) => { await drainStartQueue(ctx, user, at); });
+  const priority = (short_id: string, ai_rank: number) => t.run((ctx) => ctx.db.insert("priorities", {
+    user_id: user, workspace: `team:${ids.team}`, short_id, title: short_id, summary: "", status: "active", ai_rank,
+    steps: [], first_seen_at: now, last_active_at: now, pass_at: now,
+  } as any));
+  const asUser = t.withIdentity({ subject: `${user}|session` });
+  return { t, user, team: ids.team, now, conv, start, starts, row, setMachine, drain, priority, asUser };
+}
+
+describe("flag off", () => {
+  test("a queueable start on a full machine starts at once and writes no queue field", async () => {
+    const w = await world({ flag: false, machines: [{ id: "mac", free: 2 * GB }] });
+    const id = await w.conv("first");
+    expect(await w.start(id)).not.toBeNull();
+    expect(await w.starts()).toEqual([{ conversation: id, device: "mac" }]);
+    const r = await w.row(id);
+    expect(r.start_queue_key).toBeUndefined();
+    expect(r.start_queue).toBeUndefined();
+  });
+  test("rows left in the queue when the flag goes off start on the next drain instead of waiting forever", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const id = await w.conv("left");
+    expect(await w.start(id)).toBeNull();
+    await w.t.run(async (ctx) => ctx.db.patch(w.team as any, { features: { work_queue: false } } as any));
+    await w.drain();
+    expect((await w.starts()).map((s) => s.conversation)).toEqual([id]);
+    expect((await w.row(id)).start_queue_key).toBeUndefined();
+  });
+});
+
+describe("joining the queue", () => {
+  test("a machine with room takes the start at once, and its next start waits two minutes", async () => {
+    const w = await world();
+    const a = await w.conv("a");
+    const b = await w.conv("b");
+    expect(await w.start(a)).not.toBeNull();
+    expect(await w.start(b)).toBeNull();
+    expect(await w.starts()).toEqual([{ conversation: a, device: "mac" }]);
+    const queued = await w.row(b);
+    expect(queued.start_queue).toMatchObject({ rank: null, device: null });
+    expect(queued.start_queue.start).toMatchObject({ agentType: "claude", projectPath: "/repo" });
+    // Within the spacing nothing more starts; past it, a fresh report lets the next one go.
+    await w.drain(Date.now() + 60_000);
+    expect(await w.starts()).toHaveLength(1);
+    const later = Date.now() + QUEUE_START_SPACING_MS + 1_000;
+    await w.setMachine("mac", { at: later - 5_000 });
+    await w.drain(later);
+    expect(await w.starts()).toEqual([{ conversation: a, device: "mac" }, { conversation: b, device: "mac" }]);
+    expect((await w.row(b)).start_queue_key).toBeUndefined();
+  });
+
+  test("too small, never stuck: a machine under 20 GB in all starts it at once", async () => {
+    const w = await world({ machines: [{ id: "mac", total: 16 * GB, free: GB }] });
+    const a = await w.conv("a");
+    const b = await w.conv("b");
+    await w.start(a);
+    await w.start(b);
+    expect((await w.starts()).map((s) => s.conversation)).toEqual([a, b]);
+  });
+
+  test("a start that is not queueable (a restart, a move) never waits", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const a = await w.conv("a");
+    expect(await w.start(a, { queueable: false })).not.toBeNull();
+    expect((await w.row(a)).start_queue_key).toBeUndefined();
+  });
+});
+
+describe("the drain", () => {
+  test("orders by rank, then arrival, with no-priority rows last, and starts the top on the freest machine", async () => {
+    const w = await world({ machines: [{ id: "small", free: 2 * GB }, { id: "big", free: 2 * GB }] });
+    const p1 = await w.priority("pri-1", 1);
+    const p2 = await w.priority("pri-2", 2);
+    const none = await w.conv("none");
+    const second = await w.conv("second", { priority_id: p2 });
+    const firstLate = await w.conv("firstlate", { priority_id: p1 });
+    for (const id of [none, second, firstLate]) expect(await w.start(id)).toBeNull();
+    const firstEarlier = await w.conv("firstearlier", { priority_id: p1 });
+    expect(await w.start(firstEarlier)).toBeNull();
+    const list = await w.asUser.query(api.workQueue.list, {});
+    expect(list.rows.map((r: any) => r.title)).toEqual(["firstlate", "firstearlier", "second", "none"]);
+    expect(list.rows.map((r: any) => r.rank)).toEqual([1, 1, 2, null]);
+    expect(list.rows[0].priority).toEqual({ id: "pri-1", title: "pri-1" });
+    expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [firstLate]: 1, [firstEarlier]: 2, [second]: 3, [none]: 4 });
+    expect(list.machines.map((m: any) => [m.device_id, m.room.state])).toEqual([["small", "full"], ["big", "full"]]);
+
+    await w.setMachine("small", { free: 20 * GB });
+    await w.setMachine("big", { free: 40 * GB });
+    await w.drain();
+    // Top of the queue onto the freest machine, the next onto the other; each machine is then spaced.
+    expect(await w.starts()).toEqual([{ conversation: firstLate, device: "big" }, { conversation: firstEarlier, device: "small" }]);
+    expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [second]: 1, [none]: 2 });
+  });
+
+  test("a subagent with no priority of its own takes its parent's rank", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    await w.priority("pri-1", 1);
+    const p2 = await w.priority("pri-2", 2);
+    const parent = await w.conv("parent", { priority_id: p2 });
+    const worker = await w.conv("worker", { parent_conversation_id: parent, is_subagent: true });
+    await w.start(worker);
+    expect((await w.row(worker)).start_queue.rank).toBe(2);
+  });
+
+  test("a pinned row goes only to its machine, and a row nobody has room for is skipped while the rest drain", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }, { id: "mini", free: 2 * GB }] });
+    const pinned = await w.conv("pinned");
+    const free = await w.conv("free");
+    await w.start(pinned, { targetDeviceId: "mini" });
+    await w.start(free);
+    expect((await w.row(pinned)).start_queue.device).toBe("mini");
+    await w.setMachine("mac", { free: 40 * GB });
+    await w.drain();
+    expect(await w.starts()).toEqual([{ conversation: free, device: "mac" }]);
+    await w.setMachine("mini", { free: 20 * GB });
+    await w.drain();
+    expect((await w.starts())[1]).toEqual({ conversation: pinned, device: "mini" });
+  });
+
+  test("only a machine holding the checkout takes a row with a path", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }, { id: "linux", roots: ["/home/x"], free: 50 * GB }] });
+    const id = await w.conv("a");
+    expect(await w.start(id)).toBeNull();
+    await w.setMachine("mac", { free: 20 * GB });
+    await w.drain();
+    expect(await w.starts()).toEqual([{ conversation: id, device: "mac" }]);
+  });
+
+  test("a resource report runs the drain", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const id = await w.conv("a");
+    await w.start(id);
+    // The seeded report is fresh, so let the next one past the once-a-minute throttle.
+    await w.t.run(async (ctx) => {
+      const r = await ctx.db.query("machine_resources").first();
+      await ctx.db.patch(r!._id, { received_at: Date.now() - 120_000, snapshot: snapshot("mac", Date.now() - 120_000, { id: "mac", free: 2 * GB }) as any });
+    });
+    await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: snapshot("mac", Date.now(), { id: "mac", free: 30 * GB }) });
+    expect(await w.starts()).toEqual([{ conversation: id, device: "mac" }]);
+  });
+});
+
+describe("held messages", () => {
+  test("a queued session's pending message is not deliverable until the drain starts it", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const id = await w.conv("a");
+    // Callers enqueue the first message before the start (task spawns) or after it (spawns): both stay held.
+    await w.t.run(async (ctx) => enqueuePendingMessage(ctx, await ctx.db.get(id), w.user, { content: "before" }));
+    await w.start(id);
+    await w.t.run(async (ctx) => enqueuePendingMessage(ctx, await ctx.db.get(id), w.user, { content: "after" }));
+    const deliverable = () => w.t.run(async (ctx) => {
+      const conv = await ctx.db.get(id);
+      const msgs = await ctx.db.query("pending_messages").collect();
+      return msgs.filter((m: any) => canDaemonSeePendingMessage(m, conv as any, w.user, "mac")).map((m: any) => m.content);
+    });
+    expect(await deliverable()).toEqual([]);
+    await w.setMachine("mac", { free: 30 * GB });
+    await w.drain();
+    expect(await deliverable()).toEqual(["before", "after"]);
+  });
+});
+
+describe("leaving the queue", () => {
+  test("a killed queued row never starts", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const id = await w.conv("a");
+    await w.start(id);
+    await w.asUser.mutation(api.conversations.killSession, { conversation_id: id } as any);
+    expect((await w.row(id)).start_queue_key).toBeUndefined();
+    await w.setMachine("mac", { free: 30 * GB });
+    await w.drain();
+    expect(await w.starts()).toEqual([]);
+  });
+
+  test("a closed queued row never starts", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const id = await w.conv("a", { message_count: 3 });
+    await w.start(id);
+    await w.t.run(async (ctx) => applyHideTransition(ctx as any, (await ctx.db.get(id)) as any, { inbox_dismissed_at: Date.now() }, { close: true, forceKill: true }));
+    expect((await w.row(id)).start_queue_key).toBeUndefined();
+    await w.setMachine("mac", { free: 30 * GB });
+    await w.drain();
+    expect(await w.starts()).toEqual([]);
+  });
+
+  test("a worker waiting in the queue keeps its fleet slot past the start window", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const parent = await w.conv("parent");
+    const old = Date.now() - 20 * 60_000;
+    const slot = { parent_conversation_id: parent, is_subagent: true, subagent_slot: "running", subagent_slot_at: old, subagent_caps: { per_session: 0, per_machine: 0 } };
+    const waiting = await w.conv("waiting", { ...slot, start_queue_key: 1e13, start_queue: { at: old, rank: null, device: null, start: {} } });
+    const gone = await w.conv("gone", slot);
+    await w.t.run((ctx) => drainFleet(ctx, w.user));
+    expect((await w.row(waiting)).subagent_slot).toBe("running");
+    expect((await w.row(gone)).subagent_slot).toBeUndefined();
+  });
+});
+
+describe("move and Start now", () => {
+  test("a drag moves a row and the drain follows the new order", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const [a, b, c] = [await w.conv("a"), await w.conv("b"), await w.conv("c")];
+    for (const id of [a, b, c]) await w.start(id);
+    await w.asUser.mutation(api.workQueue.move, { id: c, before_id: a });
+    expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [c]: 1, [a]: 2, [b]: 3 });
+    await w.asUser.mutation(api.workQueue.move, { id: c, before_id: null });
+    expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [a]: 1, [b]: 2, [c]: 3 });
+    await w.asUser.mutation(api.workQueue.move, { id: b, before_id: a });
+    await w.setMachine("mac", { free: 30 * GB });
+    await w.drain();
+    expect((await w.starts()).map((s) => s.conversation)).toEqual([b]);
+  });
+
+  test("Start now starts a row on a full machine, and only the runner may", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }, { id: "mini", free: 6 * GB }] });
+    const id = await w.conv("a");
+    await w.start(id);
+    const other = await w.t.run((ctx) => ctx.db.insert("users", { name: "Bea" } as any));
+    await expect(w.t.withIdentity({ subject: `${other}|session` }).mutation(api.workQueue.startNow, { id })).rejects.toThrow("Not found");
+    expect(await w.asUser.mutation(api.workQueue.startNow, { id })).toEqual({ device: "mini" });
+    expect(await w.starts()).toEqual([{ conversation: id, device: "mini" }]);
+    expect((await w.row(id)).start_queue_key).toBeUndefined();
+    await expect(w.asUser.mutation(api.workQueue.startNow, { id })).rejects.toThrow("not waiting");
+  });
+});
+
+describe("cast spawn", () => {
+  test("a spawn that queued answers with its place", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const res = await w.t.mutation(api.spawn.createSessionFromCli, { api_token: TOKEN, prompt: "do the thing", agent_type: "claude_code", project_path: "/repo", git_root: "/repo" });
+    expect(res.start_queue_place).toBe(1);
+    const second = await w.t.mutation(api.spawn.createSessionFromCli, { api_token: TOKEN, prompt: "and this", agent_type: "claude_code", project_path: "/repo", git_root: "/repo" });
+    expect(second.start_queue_place).toBe(2);
+    expect(await w.starts()).toEqual([]);
+    const list = await w.t.query(api.workQueue.list, { api_token: TOKEN });
+    expect(list.rows.map((r: any) => r.place)).toEqual([1, 2]);
+  });
+});

@@ -248,6 +248,7 @@ type DeliverableConversation = ConversationSafetyState & {
   execution_protocol_state?: string;
   register_only?: boolean;
   ended_at?: number;
+  start_queue_key?: number;
 };
 
 export function canDaemonSeePendingMessage(
@@ -293,6 +294,10 @@ function canDeliverPendingMessage(
   // destination does not own it yet. Nobody delivers; the message waits as
   // pending and rides the resume on the destination once the fence clears.
   if ((conversation as any).migration) return false;
+  // A session waiting in the work queue (workQueue.ts) has not started, and a
+  // delivery would bring it up past the queue. Its messages wait as pending
+  // and deliver once the drain starts it.
+  if (conversation.start_queue_key !== undefined) return false;
   // A hosted conversation (agent_type "codecast") is run by this backend's
   // turn engine, which consumes its pending rows itself (assistant/entry.ts).
   // No daemon delivers into it, resumes it or launches it.

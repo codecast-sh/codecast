@@ -10,7 +10,7 @@
 // the snippet fan-out can never disagree about which features exist or which
 // snippet belongs to which. PURE isomorphic data — no Node or DOM APIs.
 
-export type TeamFeatureKey = "chat" | "calls" | "org" | "changes" | "agent_faces" | "agent_realtime" | "ship" | "line" | "member_spend" | "team_sessions" | "reply_streaming" | "priorities" | "session_owners" | "close_advice" | "priority_classifier" | "voice_speakers" | "composer_suggestions" | "retire_on_live" | "run_incidents";
+export type TeamFeatureKey = "chat" | "calls" | "org" | "changes" | "agent_faces" | "agent_realtime" | "ship" | "line" | "member_spend" | "team_sessions" | "reply_streaming" | "priorities" | "session_owners" | "close_advice" | "priority_classifier" | "voice_speakers" | "composer_suggestions" | "retire_on_live" | "run_incidents" | "work_queue";
 
 export interface TeamFeatureDescriptor {
   key: TeamFeatureKey;
@@ -206,6 +206,15 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
     short: "Runs stopped by one cause share an incident",
     inDevelopment: true,
     snippets: [],
+  },
+  {
+    key: "work_queue",
+    name: "Work queue",
+    desc: "A new session starts only when one of your machines has memory to spare; otherwise it waits its turn, ordered by its priority. In development.",
+    short: "New sessions wait for a machine with room",
+    inDevelopment: true,
+    snippets: [],
+    personal: true,
   },
 ];
 

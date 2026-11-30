@@ -42,6 +42,8 @@ import { stampPriorOwnerPage } from "./ownerAttribution";
 import { deviceManagementFor } from "./lib/teamPolicyGuard";
 import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
 import { sanitizeSshHost } from "./sshHost";
+import { workspaceHasFeature } from "./lib/teamFeatureGuard";
+import { joinStartQueue } from "./workQueue";
 
 export { sanitizeSshHost };
 
@@ -218,6 +220,12 @@ export async function enqueueStartSession(
     // upgrade below runs only when it equals the runner: a team agent box's
     // runner is its bot, and parking a teammate's box spawn would strand it.
     callerUserId?: Id<"users"> | null;
+    // A brand-new session's first start (dispatch.createSession, `cast spawn`
+    // through startSpawnedSession, tasks.spawnSessionForTask): with the
+    // work_queue feature on it waits in the work queue until a machine has
+    // room (workQueue.ts). Restarts, moves, handoffs and the queue's own
+    // starts never pass it.
+    queueable?: boolean;
   },
 ): Promise<Id<"daemon_commands"> | null> {
   const conv = await ctx.db.get(opts.conversationId);
@@ -262,6 +270,10 @@ export async function enqueueStartSession(
     if (cloudTarget && conv) {
       return await parkOnCloudHost(ctx, userId, conv, cloudTarget.device_id, { projectPath, gitRoot });
     }
+  }
+
+  if (opts.queueable && conv && await workspaceHasFeature(ctx, { user_id: userId }, "work_queue")) {
+    return await joinStartQueue(ctx, userId, conv, { ...opts, projectPath, gitRoot });
   }
 
   const target = await resolveOwnerDevice(ctx, userId, {

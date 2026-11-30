@@ -1,0 +1,294 @@
+// The work queue (shared/contracts/workQueue.ts holds the pure rules). With
+// the `work_queue` feature on, a brand-new session (a composer create, a
+// `cast spawn`, a task spawn: the callers that pass `queueable` to
+// devices.enqueueStartSession) starts only when one of its runner's machines
+// has room for it, else it waits here, ordered by its priority's rank, then by
+// arrival. Rows are conversations with `start_queue_key` set:
+//
+//   join   enqueueStartSession files the row and drains, which starts it at
+//          once when a machine has room
+//   drain  top of the queue first, each row on the machine with room that
+//          has the most free memory; a row with none is skipped. Runs when a
+//          session queues and when a machine's resource report is accepted
+//   leave  a start clears the row; a kill or close clears it and it never
+//          starts
+//
+// While a row waits, its pending messages are held (pendingMessages
+// canDeliverPendingMessage), since a delivery would bring the session up.
+import { v } from "convex/values";
+import { getAuthUserId } from "@convex-dev/auth/server";
+import { mutation, query } from "./functions";
+import type { Doc, Id } from "./_generated/dataModel";
+import { enqueueStartSession } from "./devices";
+import { DEVICE_ONLINE_MS } from "./deviceRouting";
+import { listResourceSnapshots } from "./machineResources";
+import { getAuthenticatedUserId } from "./pendingMessages";
+import { workspaceHasFeature } from "./lib/teamFeatureGuard";
+import { activeGroup, positionsOf } from "./lib/priorityGroup";
+import {
+  deviceDisplayName,
+  isClosedSession,
+  movedKey,
+  placeStart,
+  queueKey,
+  roomOf,
+  startNowDevice,
+  type QueueDevice,
+  type QueueSample,
+  type QueueStart,
+  type Room,
+} from "@codecast/shared/contracts";
+
+type Ctx = { db: any };
+type StartOpts = Parameters<typeof enqueueStartSession>[2];
+type Machine = { device: QueueDevice; sample: QueueSample | null; row: Doc<"devices">; report: Doc<"machine_resources">["snapshot"] | null };
+
+/** The most queued rows one drain or list reads. */
+const QUEUE_READ = 200;
+
+function queuedRows(ctx: Ctx, userId: Id<"users">): Promise<Doc<"conversations">[]> {
+  return ctx.db
+    .query("conversations")
+    .withIndex("by_user_start_queue", (q: any) => q.eq("user_id", userId).gte("start_queue_key", 0))
+    .take(QUEUE_READ);
+}
+
+/** The user's machines as the room rule reads them, each with its latest resource sample. */
+async function machinesOf(ctx: Ctx, userId: Id<"users">, now: number): Promise<Machine[]> {
+  const devices: Doc<"devices">[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  const reports = new Map((await listResourceSnapshots(ctx as any, userId)).map((r) => [r.device_id, r.snapshot]));
+  return devices.map((d) => ({
+    row: d,
+    report: reports.get(d.device_id) ?? null,
+    sample: reports.get(d.device_id)?.sample ?? null,
+    device: {
+      device_id: d.device_id,
+      online: now - d.last_seen < DEVICE_ONLINE_MS,
+      is_remote: d.is_remote,
+      reserved_for: d.reserved_for,
+      local_project_roots: d.local_project_roots,
+      queue_started_at: d.queue_started_at,
+    },
+  }));
+}
+
+/**
+ * A session's rank: its priority's position among its owner's active
+ * priorities in its workspace. A worker with no priority of its own takes its
+ * parent's. Null when it has none (or the priority is not active).
+ */
+export async function startRank(ctx: Ctx, conv: Doc<"conversations">): Promise<number | null> {
+  let priorityId = conv.priority_id;
+  if (!priorityId && conv.parent_conversation_id) priorityId = (await ctx.db.get(conv.parent_conversation_id))?.priority_id;
+  if (!priorityId) return null;
+  const p: Doc<"priorities"> | null = await ctx.db.get(priorityId);
+  if (!p || p.status !== "active") return null;
+  return positionsOf(await activeGroup(ctx, p.user_id, p.workspace)).get(String(p._id)) ?? null;
+}
+
+function queueStartOf(conv: Doc<"conversations">): QueueStart {
+  const start = conv.start_queue?.start ?? {};
+  const paths = [start.gitRoot ?? conv.git_root, start.projectPath ?? conv.project_path].filter((p): p is string => !!p);
+  return { paths, pinned: conv.start_queue?.device ?? null };
+}
+
+/** A killed, closed or completed session never starts from the queue. */
+function leftForGood(conv: Doc<"conversations">): boolean {
+  return !!conv.inbox_killed_at || conv.status === "completed" || isClosedSession(conv);
+}
+
+/** Take a row out of the queue (a start, a kill, a close). */
+export async function leaveStartQueue(ctx: Ctx, conv: { _id: Id<"conversations">; start_queue_key?: number } | null | undefined): Promise<void> {
+  if (conv?.start_queue_key === undefined) return;
+  await ctx.db.patch(conv._id, { start_queue_key: undefined, start_queue: undefined });
+}
+
+/**
+ * Start one queued row on `device` (null: its normal route, or its pin).
+ * The machine is stamped, so its next queued start waits
+ * QUEUE_START_SPACING_MS. A start that refuses (the row's runtime moved to
+ * another protocol, say) leaves the queue with the refusal as its error, so
+ * one bad row never wedges the drain.
+ */
+async function startQueued(ctx: Ctx, conv: Doc<"conversations">, device: string | null, machines: Machine[], now: number): Promise<Id<"daemon_commands"> | null> {
+  const start = conv.start_queue!.start as StartOpts;
+  await leaveStartQueue(ctx, conv);
+  let commandId: Id<"daemon_commands"> | null = null;
+  try {
+    commandId = await enqueueStartSession(ctx, conv.user_id, {
+      ...start,
+      conversationId: conv._id,
+      createdAt: now,
+      targetDeviceId: device ?? start.targetDeviceId ?? null,
+    });
+  } catch (err) {
+    await ctx.db.patch(conv._id, { session_error: err instanceof Error ? err.message : String(err), updated_at: now });
+    return null;
+  }
+  const m = device ? machines.find((x) => x.device.device_id === device) : undefined;
+  if (m) {
+    await ctx.db.patch(m.row._id, { queue_started_at: now });
+    m.device.queue_started_at = now;
+  }
+  return commandId;
+}
+
+/**
+ * Start every queued row a machine has room for, top of the queue first.
+ * With the feature off, every row still waiting starts on its normal route,
+ * so turning the feature off never strands one. Returns each started row's
+ * start_session command.
+ */
+export async function drainStartQueue(ctx: Ctx, userId: Id<"users">, now = Date.now()): Promise<Map<string, Id<"daemon_commands"> | null>> {
+  const started = new Map<string, Id<"daemon_commands"> | null>();
+  const rows = await queuedRows(ctx, userId);
+  if (rows.length === 0) return started;
+  const on = await workspaceHasFeature(ctx, { user_id: userId }, "work_queue");
+  const machines = await machinesOf(ctx, userId, now);
+  for (const conv of rows) {
+    if (leftForGood(conv)) { await leaveStartQueue(ctx, conv); continue; }
+    const placement = on ? placeStart(queueStartOf(conv), machines, now) : { start: true as const, device: null };
+    if (!placement.start) continue;
+    started.set(String(conv._id), await startQueued(ctx, conv, placement.device, machines, now));
+  }
+  return started;
+}
+
+/**
+ * Called by enqueueStartSession for a queueable start with the feature on:
+ * file the row under its frozen rank, then drain, which starts it at once
+ * when a machine has room (or no machine is big enough to hold it back).
+ * Returns its start_session command, or null while it waits.
+ */
+export async function joinStartQueue(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations">, opts: StartOpts): Promise<Id<"daemon_commands"> | null> {
+  const now = Date.now();
+  const rank = await startRank(ctx, conv);
+  const { queueable: _q, createdAt: _c, conversationId: _id, ...rest } = opts;
+  // Stored as plain data: undefined fields dropped, ids as strings.
+  const start = JSON.parse(JSON.stringify(rest));
+  await ctx.db.patch(conv._id, {
+    start_queue_key: queueKey(rank, now),
+    start_queue: { at: now, rank, device: opts.targetDeviceId ?? null, start },
+  });
+  const started = await drainStartQueue(ctx, userId, now);
+  return started.get(String(conv._id)) ?? null;
+}
+
+/** Each queued row's place (1 = next), by conversation id. */
+function placesOf(rows: Doc<"conversations">[]): Map<string, number> {
+  const out = new Map<string, number>();
+  rows.filter((r) => !leftForGood(r)).forEach((r, i) => out.set(String(r._id), i + 1));
+  return out;
+}
+
+/** A conversation's place in its runner's queue, or null when it is not queued. */
+export async function startQueuePlace(ctx: Ctx, conversationId: Id<"conversations">): Promise<number | null> {
+  const conv: Doc<"conversations"> | null = await ctx.db.get(conversationId);
+  if (!conv || conv.start_queue_key === undefined) return null;
+  return placesOf(await queuedRows(ctx, conv.user_id)).get(String(conversationId)) ?? null;
+}
+
+async function ownQueuedRow(ctx: Ctx, userId: Id<"users">, id: Id<"conversations">): Promise<Doc<"conversations">> {
+  const conv: Doc<"conversations"> | null = await ctx.db.get(id);
+  if (!conv || conv.user_id !== userId) throw new Error("Not found");
+  if (conv.start_queue_key === undefined) throw new Error("This session is not waiting to start");
+  return conv;
+}
+
+/** Move a queued row to just before `before_id`, or to the end when null. The drain reads the new order. */
+export const move = mutation({
+  args: { id: v.id("conversations"), before_id: v.union(v.id("conversations"), v.null()), api_token: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    await ownQueuedRow(ctx, userId, args.id);
+    const others = (await queuedRows(ctx, userId)).filter((r) => r._id !== args.id);
+    const at = args.before_id === null ? others.length : others.findIndex((r) => r._id === args.before_id);
+    if (at < 0) throw new Error("That row is no longer waiting");
+    const key = movedKey(others[at - 1]?.start_queue_key ?? null, others[at]?.start_queue_key ?? null);
+    await ctx.db.patch(args.id, { start_queue_key: key });
+    return null;
+  },
+});
+
+/** Start a queued row now, room or not: on its pinned machine, else the one that can run it with the most free memory, else its normal route. Nothing running is stopped. */
+export const startNow = mutation({
+  args: { id: v.id("conversations"), api_token: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    const conv = await ownQueuedRow(ctx, userId, args.id);
+    const now = Date.now();
+    const machines = await machinesOf(ctx, userId, now);
+    const device = startNowDevice(queueStartOf(conv), machines);
+    await startQueued(ctx, conv, device, machines, now);
+    return { device };
+  },
+});
+
+export type QueueRow = {
+  id: string;
+  short_id: string | null;
+  title: string | null;
+  place: number;
+  rank: number | null;
+  priority: { id: string; title: string | null } | null;
+  project_path: string | null;
+  author_user_id: string | null;
+  pinned: { device_id: string; name: string } | null;
+  queued_at: number;
+};
+export type QueueMachine = { device_id: string; name: string; working: number; room: Room };
+
+/**
+ * The caller's start queue in drain order, with every machine's working
+ * count (distinct sessions with an agent process in its latest report) and
+ * room state.
+ */
+export const list = query({
+  args: { api_token: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<{ rows: QueueRow[]; machines: QueueMachine[] }> => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) return { rows: [], machines: [] };
+    const now = Date.now();
+    const machines = await machinesOf(ctx, userId, now);
+    const names = new Map(machines.map((m) => [m.device.device_id, deviceDisplayName(m.row)]));
+    const rows = (await queuedRows(ctx, userId)).filter((r) => !leftForGood(r));
+    const out: QueueRow[] = [];
+    for (const [i, r] of rows.entries()) {
+      const p: Doc<"priorities"> | null = r.priority_id ? await ctx.db.get(r.priority_id) : null;
+      const pin = r.start_queue?.device ?? null;
+      out.push({
+        id: String(r._id),
+        short_id: r.short_id ?? null,
+        title: r.title ?? null,
+        place: i + 1,
+        rank: r.start_queue?.rank ?? null,
+        priority: p ? { id: p.short_id, title: p.title ?? null } : null,
+        project_path: r.project_path ?? r.git_root ?? null,
+        author_user_id: r.author_user_id ? String(r.author_user_id) : null,
+        pinned: pin ? { device_id: pin, name: names.get(pin) ?? pin } : null,
+        queued_at: r.start_queue?.at ?? r._creationTime,
+      });
+    }
+    return {
+      rows: out,
+      machines: machines.map((m) => ({
+        device_id: m.device.device_id,
+        name: names.get(m.device.device_id)!,
+        working: new Set((m.report?.processes ?? []).filter((p) => p.kind === "agent" && p.sessionId).map((p) => p.sessionId)).size,
+        room: roomOf(m.device, m.sample, now),
+      })),
+    };
+  },
+});
+
+/** The caller's queued sessions' places (1 = next), by conversation id: what an inbox card shows as "Queued · Nth". */
+export const places = query({
+  args: {},
+  handler: async (ctx): Promise<Record<string, number>> => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return {};
+    return Object.fromEntries(placesOf(await queuedRows(ctx, userId)));
+  },
+});

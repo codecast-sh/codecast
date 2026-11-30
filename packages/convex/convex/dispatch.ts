@@ -1518,6 +1518,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       projectPath: resolvedProjectPath || resolvedGitRoot,
       gitRoot: resolvedGitRoot,
       createdAt: now,
+      // A brand-new session: it may wait in the work queue (workQueue.ts).
+      queueable: true,
       // The human behind the create: lets the chokepoint upgrade a dropdown
       // pick of the runner's own cloud host to placement (mobile has no cloud
       // toggle; it sends target_device_id alone).
