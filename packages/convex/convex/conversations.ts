@@ -10,6 +10,7 @@ import { mutation, query, internalMutation, internalQuery, type QueryCtx, type M
 import { v } from "convex/values";
 import { enqueueStartSession, resolveOwnerDevice } from "./devices";
 import { fleetRowFields, outcomeOfDeclaration, subagentEnded } from "./subagentFleet";
+import { leaveStartQueue } from "./workQueue";
 import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
 import { cloudSeedArg, cloudStartFromArg, effectiveStartFrom, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
 import { cloudPlacementFor,
@@ -14205,6 +14206,8 @@ export async function killConversation(ctx: any, userId: Id<"users">, args: { co
     // so an already-hidden child whose worker came back gets torn down again
     // rather than skipped — the group comes down as one unit.
     await cascadeHideToNestedChildren(ctx, conv, { inbox_dismissed_at: Date.now() }, { forceKill: true, cause: opts?.cause ?? "killSession" });
+    // A killed session waiting in the work queue never starts.
+    await leaveStartQueue(ctx, conv);
     if (!conv.persistent) await subagentEnded(ctx, conv, "killed");
   }
   return { existed: !!conv, canceled_schedules: canceledSchedules, canceled_messages: canceledMessages };

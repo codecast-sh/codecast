@@ -4110,6 +4110,8 @@ export async function spawnSessionForTask(
     targetDeviceId: opts.target_device_id,
     definition: asDef.definition,
     callerUserId: opts.caller_user_id,
+    // A brand-new session: it may wait in the work queue (workQueue.ts).
+    queueable: true,
   });
 
   // S7: tell the provider issue that a session took it, exactly once per
