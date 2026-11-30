@@ -548,6 +548,10 @@ const CODECAST_PLATFORM_CONFIG: PlatformConfig = {
   // server deduplicates: the engine's args-parity re-send reads both.
   patchOnlyActions: PATCH_ONLY_ACTIONS,
   dedupedCreateActions: DEDUPED_CREATE_ACTIONS,
+  // A user write of the value the server already holds, on a row with no write
+  // pending, is not forced: forcing it also forced a redo's re-invoke over a
+  // newer write (soak seed 300080). Writes behind a pending one still force.
+  forceSameValueWrites: false,
   acceptReplicatedField,
   storageWatchdogHint:
     'check for IndexedDB errors or a Dexie "blocked" warning above; a slow write alone does not identify the cause',
