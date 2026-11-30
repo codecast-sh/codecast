@@ -31,6 +31,12 @@ test("finds a folder by name anywhere a few levels under home, exact repos first
   expect(found[0].repo).toBe(true);
 });
 
+test("a name that starts with the text outranks a repository that merely contains it", async () => {
+  fs.mkdirSync(path.join(home, "code/esi-jb-placeholder"), { recursive: true });
+  fs.mkdirSync(path.join(home, "code/sit-design/.git"), { recursive: true });
+  expect((await findDirs("esi", home)).map((d) => d.name)).toEqual(["esi-jb-placeholder", "sit-design"]);
+});
+
 test("skips Library, dot folders and folders deeper than four levels", async () => {
   const names = (await findDirs("legislative", home)).map((d) => d.name);
   expect(names).not.toContain("legislative-cache");

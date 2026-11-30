@@ -70,8 +70,10 @@ async function hasGit(dir: string): Promise<boolean> {
 }
 
 /** Folders under `home` whose name contains `query`, best first: an exact
- *  name, then repositories, then names that start with it, then the shallower
- *  path. A query holding a slash is a path, which the listing route answers. */
+ *  name, then names that start with it (the folder being typed toward), then
+ *  repositories, then the shallower path, the order the picker's listing of
+ *  one folder uses. A query holding a slash is a path, which the listing route
+ *  answers. */
 export async function findDirs(query: string, home: string): Promise<FoundDir[]> {
   const q = query.trim().toLowerCase();
   if (!q || q.includes("/")) return [];
@@ -79,7 +81,7 @@ export async function findDirs(query: string, home: string): Promise<FoundDir[]>
   const found = await Promise.all(hits.map(async (p) => ({ name: path.basename(p), path: p, repo: await hasGit(p) })));
   const rank = (d: FoundDir) => {
     const n = d.name.toLowerCase();
-    return [Number(n !== q), Number(!d.repo), Number(!n.startsWith(q)), d.path.split("/").length];
+    return [Number(n !== q), Number(!n.startsWith(q)), Number(!d.repo), d.path.split("/").length];
   };
   return found
     .sort((a, b) => {
