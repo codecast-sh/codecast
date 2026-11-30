@@ -8935,7 +8935,7 @@ async function executeRemoteCommand(
         // A Restart of a Claude SDK conversation resumes in its own host or fails. The tmux repair,
         // reconstitution and blank-pane paths below would put it in two backends at once, or bind
         // the conversation to a session no process runs. Forks and agent switches go on below.
-        if (conversationId && claudeSdkBackend?.owns(conversationId) && !parsed.fork && !parsed.switch_agent && !parsed.parent_session_id
+        if (conversationId && claudeSdkBackend && await claudeSdkBackend.ownsIn(conversationId, parsed.project_path, parsed.force_reconstitute === true) && !parsed.fork && !parsed.switch_agent && !parsed.parent_session_id
           && (!parsed.agent_type || fromConvexAgentType(parsed.agent_type) === "claude")) {
           try {
             const client = await claudeSdkBackend.ensure(conversationId, { userInitiated: true });
@@ -13263,8 +13263,8 @@ async function processSessionFilePass(
     log(`Synced ${messages.length} messages for session ${sessionId} [SYNC-TIMING] pass_started=${new Date(passStartedAt).toISOString()} pass=${Date.now() - passStartedAt}ms`);
     syncStats.messagesSynced += messages.length;
     syncStats.sessionsActive.add(sessionId);
-    // A subagent has no process of its own to register (isSubagentTranscriptPath).
-    if (!subagentTranscript) tryRegisterSessionProcess(sessionId, "claude");
+    // A subagent has no process of its own to register (isSubagentTranscriptPath), and works in its parent's folder (folder drift).
+    if (!subagentTranscript) { tryRegisterSessionProcess(sessionId, "claude"); if (conversationId) syncService.noteFolderDrift(sessionId, conversationId, projectPath, messages, log); }
 
     const askTc = messages.flatMap(m => m.toolCalls || []).find((tc: any) => tc.name === "AskUserQuestion");
     if (askTc && !pendingInteractivePrompts.has(sessionId)) {
@@ -14111,7 +14111,7 @@ async function processCodexSessionPass(
     log(`Synced ${messages.length} Codex messages for session ${sessionId}`);
     syncStats.messagesSynced += messages.length;
     syncStats.sessionsActive.add(sessionId);
-    tryRegisterSessionProcess(sessionId, "codex");
+    tryRegisterSessionProcess(sessionId, "codex"); if (conversationId && !nativeParentSessionId) syncService.noteFolderDrift(sessionId, conversationId, metadata.cwd ?? knownCwd, messages, log); // a native subagent works in its parent's folder
 
     if (conversationId) {
       await linkPendingNativeChildren(sessionId, conversationId, syncService, conversationCache);

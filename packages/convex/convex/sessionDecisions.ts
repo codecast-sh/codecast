@@ -39,6 +39,7 @@ import { settleDecisionWaiting } from "./lib/decisionRing";
 import { answerLabel, normalizeVerdict, verdictOfRow, type Verdict } from "./lib/decisionVerdict";
 import { noticeAreaOwner, routeByArea } from "./decisionRouting";
 import { settleAreasCard } from "./decisionAreas";
+import { settleFolderMoveCard } from "./lib/folderMove";
 export { syncDecisionInbox };
 import { artifactUrl } from "./lib/artifactRules";
 import { humanStarterUser, listSessionOwnerIds, listSessionPartyIds, sessionOwnerRow } from "./sessionOwners";
@@ -737,12 +738,25 @@ export async function hostedAnswerRefusal(ctx: Ctx, row: { conversation_id?: Id<
   return HOSTED_ANSWER_REFUSED;
 }
 
+export const FOLDER_MOVE_ANSWER_REFUSED = "Only the session's owner answers a folder move card, on the web or the phone";
+
+// A folder move's card (lib/folderMove.ts) moves who can see the session, so
+// only its owner's own click, signed in on the web or the phone, answers or
+// dismisses it: never a teammate, a role under a grant, a stack default, a
+// session answering for them, or the moved session's own `cast decide answer`.
+async function folderMoveCardRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy): Promise<string | null> {
+  const conversation: any = row.conversation_id ? await ctx.db.get(row.conversation_id) : null;
+  if (!conversation?.folder_move || String(conversation.folder_move.card_id) !== String(row._id)) return null;
+  if (by.kind === "user" && by.signed_in && String(by.user_id ?? "") === String(conversation.user_id) && !by.via) return null;
+  return FOLDER_MOVE_ANSWER_REFUSED;
+}
+
 // Every refusal a resolve path checks before it writes: a hosted
 // conversation's question is its owner's, and a Vault Ask first decision is a
 // signed-in person's, whose Approve takes Touch ID (secretApprovalRefusal,
 // which reads the verdict for that). Returns why, or null.
 export async function answerRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, verdict?: Pick<Verdict, "status" | "answer_index">): Promise<string | null> {
-  return (await hostedAnswerRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await commandRunRefusal(ctx, row as any, by, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict));
+  return (await hostedAnswerRefusal(ctx, row, by)) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await commandRunRefusal(ctx, row as any, by, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict));
 }
 
 // The one place a decision is resolved, for every path (web resolve, CLI
@@ -869,6 +883,8 @@ async function settleResolution(ctx: Ctx, row: DecisionRow, verdict: Verdict, by
   await settlePriorityCard(ctx, row, verdict, by, now);
   // The admins' "Who decides for which areas?" card applies its answer (decisionAreas.ts).
   await settleAreasCard(ctx, row, verdict, by, now);
+  // A folder move's card moves the session, or back, when its owner answers (lib/folderMove.ts).
+  await settleFolderMoveCard(ctx, row, verdict, by);
   // A Vault Ask first read's decision grants or denies that session (vault.md).
   await settleSecretApproval(ctx, row, verdict, by, now);
   // A person's Ship on a run's card approves its change; a Revise or Drop revokes the run's approvals (changeApprovals.ts).
