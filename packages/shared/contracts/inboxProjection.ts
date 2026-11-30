@@ -149,7 +149,8 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // session it works for, until the wait reaches its people) files as
 // working, "With <owner>". A row without owners_model places exactly as v29.
 // v31: a pinned block holds through hibernation (declaredBlockHolds).
-export const INBOX_PROJECTION_VERSION = 31 as const;
+// v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
+export const INBOX_PROJECTION_VERSION = 32 as const;
 
 export type InboxProjection = {
   v: typeof INBOX_PROJECTION_VERSION;
@@ -203,7 +204,7 @@ export interface WorkStateInput {
   armedOnceTriggerHome?: boolean;
   /** A park the server sees is live (rowParkedWakeLive): a routine run this session started (a ship flow waiting on CI), an open blocker on the task it holds, or a wait. Like armedOnceTriggerHome it only demotes a `done` rest to dormant: the run's end wakes the session, so nothing waits on the person yet. Computed by rowWakeInputs. */
   parkedWakeLive?: boolean;
-  /** The settle classifier's verdict for THIS settle (settle_verdict, current per isSettleVerdictCurrent), when no declaration exists. Only "done" carries weight. */
+  /** The settle classifier's verdict for THIS settle (settle_verdict, current per isSettleVerdictCurrent), when no declaration exists. "done" files the rest as done; "machine_wait" parks it dormant only behind a verifiedWake, since prose cannot supply a wake (idleSummary.SETTLE_VERDICTS); anything else is needs_input. */
   settleVerdict?: string | null;
   /** conversations.thread_state_status — the agent's declaration ON THE ROW, for rows with no daemon status at all (see the fallback in classifyWorkState). */
   declaredStatus?: string | null;
@@ -344,9 +345,8 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
     if (input.childProducing) return "working";
     if (declaredDormant || input.armedTriggerHome || input.armedLoopHome) return "dormant";
     if (declaredDone) return doneRest();
-    // The classifier only ever files DONE: dormancy needs a wake the system
-    // can verify, and prose cannot supply one (see idleSummary.SETTLE_VERDICTS).
     if ((verdictStatus === "idle" || !verdictStatus) && input.settleVerdict === "done") return doneRest();
+    if ((verdictStatus === "idle" || !verdictStatus) && input.settleVerdict === "machine_wait" && input.verifiedWake) return "dormant";
     return "needs_input";
   };
 

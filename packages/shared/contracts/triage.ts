@@ -201,7 +201,9 @@ function needsInputReason(f: TriageFacts, unread: boolean, now: number): TriageR
   }
   if (f.sessionError) return "error";
   if (f.agentStatus === "stopped" || f.unresponsive) return "stopped";
-  if (f.declaredStatus === "dormant") return "stale_wait";
+  // A wait claimed in prose (a dormant pin, or the classifier's machine_wait)
+  // with no wake the system can see.
+  if (f.declaredStatus === "dormant" || f.settleVerdict === "machine_wait") return "stale_wait";
   if (f.settleVerdict === "needs_input") return "asked";
   return unread ? "turn_ended" : "idle";
 }

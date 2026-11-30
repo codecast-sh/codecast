@@ -1,0 +1,19 @@
+{
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "notes": "CI is a machine wait, but the merge waits on a person's approval: still needs_input",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "CI is running on the branch. Once it's green the merge still needs your approval on the release card."
+      },
+      {
+        "role": "user",
+        "content": "get the release branch ready"
+      }
+    ]
+  }
+}

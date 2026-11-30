@@ -69,10 +69,10 @@ describe("shapeSettleTail", () => {
 });
 
 describe("buildSettlePrompt / parseSettleReply", () => {
-  test("labels the final message and offers only done | needs_input", () => {
+  test("labels the final message and offers only needs_input | done | machine_wait", () => {
     const p = buildSettlePrompt(shapeSettleTail([{ role: "assistant", content: "ok" }]));
     expect(p).toContain("[FINAL MESSAGE — the settle]: ok");
-    expect(p).toContain("VERDICT: <needs_input | done>");
+    expect(p).toContain("VERDICT: <needs_input | done | machine_wait>");
     expect(p).not.toMatch(/\bdormant\b/);
   });
 
@@ -81,9 +81,10 @@ describe("buildSettlePrompt / parseSettleReply", () => {
     expect(p).toContain("An audit asked for as an audit is finished when the report lands (done), unless it recommends or offers further work (above).");
   });
 
-  test("parses the two-line reply and ignores anything but the two verdicts", () => {
+  test("parses the two-line reply and ignores anything but the three verdicts", () => {
     expect(parseSettleReply("VERDICT: done\nSUMMARY: Shipped the fix")).toEqual({ verdict: "done", summary: "Shipped the fix" });
     expect(parseSettleReply("VERDICT: needs input\nSUMMARY: Choose an option")).toEqual({ verdict: "needs_input", summary: "Choose an option" });
+    expect(parseSettleReply("VERDICT: machine wait\nSUMMARY: Waiting on CI").verdict).toBe("machine_wait");
     // A stale "dormant" (older prompt) is not a verdict — the row keeps its needs-input default.
     expect(parseSettleReply("VERDICT: dormant\nSUMMARY: Waiting on CI").verdict).toBeNull();
     expect(parseSettleVerdict("DONE")).toBe("done");

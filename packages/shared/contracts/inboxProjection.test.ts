@@ -232,6 +232,27 @@ describe("classifyWorkState — a live server-seen park under a done rest", () =
   });
 });
 
+// jx7ebay: a worker's report opened a turn after the dormant pin, and the
+// agent answered "the check I scheduled will report" with a once trigger
+// armed. The classifier's machine_wait parks it only behind a verified wake.
+describe("classifyWorkState — a machine wait the classifier read", () => {
+  const jx7ebay = { agentStatus: "idle", isIdle: true, declaredStatus: "dormant", pinPredatesTurn: true, settleVerdict: "machine_wait" } as const;
+
+  test("with a wake the system sees, it files dormant", () => {
+    expect(classifyWorkState(input({ ...jx7ebay, verifiedWake: true, armedOnceTriggerHome: true }))).toBe("dormant");
+    expect(classifyWorkState(input({ ...jx7ebay, verifiedWake: true, parkedWakeLive: true }))).toBe("dormant");
+  });
+
+  test("with nothing armed, the claimed wait stays needs_input", () => {
+    expect(classifyWorkState(input({ ...jx7ebay, verifiedWake: false }))).toBe("needs_input");
+    expect(classifyWorkState(input({ agentStatus: "idle", isIdle: true, settleVerdict: "machine_wait" }))).toBe("needs_input");
+  });
+
+  test("it never outranks the agent's own declaration", () => {
+    expect(classifyWorkState(input({ agentStatus: "idle", isIdle: true, declaredStatus: "blocked", settleVerdict: "machine_wait", verifiedWake: true }))).toBe("needs_input");
+  });
+});
+
 describe("placeInboxRow — bucket precedence", () => {
   test("dismissed outranks everything, stashed next", () => {
     expect(placeInboxRow(input({ dismissed: true, stashed: true, asking: true, pinned: true })).bucket).toBe("dismissed");
@@ -786,9 +807,9 @@ describe("field ownership constants", () => {
     for (const f of INBOX_PROJECTION_FIELDS) expect(INBOX_FACT_FIELDS).not.toContain(f);
   });
 
-  test("the caps are the single source and the version is 31", () => {
+  test("the caps are the single source and the version is 32", () => {
     expect(INBOX_WINDOW_CAPS).toEqual({ recent: 200, pinned: 100, dismissed: 200, stashed: 200, snoozed: 200, owned: 200, adopted: 100, nested: 25, escalated: 200 });
-    expect(INBOX_PROJECTION_VERSION).toBe(31);
+    expect(INBOX_PROJECTION_VERSION).toBe(32);
   });
 });
 
