@@ -420,14 +420,24 @@ test("Drop… asks first, then the milestone leaves the row and rides dropPriori
   }
 }, 60_000);
 
-test("each ⋯ sits right after its title, shown on hover, and always on a phone or a touch screen", async () => {
+test("each ⋯ ends its title's row, shown on hover, and always on a phone or a touch screen; on a mouse it floats over the title's end", async () => {
+  const MOUSE = "[@media(hover:hover)_and_(pointer:fine)]:";
   for (const layout of ["wide", "phone"] as const) {
     const page = await mount(<Live layout={layout} />);
     try {
       const head = block("pri-2").querySelector("[data-priority-head]")!;
-      expect(priorityMenu("pri-2").closest("span.group\\/head")!.firstElementChild!.hasAttribute("data-priority-title")).toBe(true);
-      const title = line("pri-2", "s1").querySelector("[data-milestone-title]")!;
-      expect(title.nextElementSibling!.querySelector('[data-milestone-menu="s1"]')).not.toBeNull();
+      // The title's own span takes the cell; the ⋯ follows it, floated on a mouse, with the title's end fading under it on hover.
+      const headTitle = head.querySelector("[data-head-title]")!;
+      expect(headTitle.firstElementChild!.hasAttribute("data-priority-title")).toBe(true);
+      expect(headTitle.nextElementSibling!.querySelector('[data-priority-menu="pri-2"]')).not.toBeNull();
+      expect(headTitle.className).toContain(`${MOUSE}group-hover/head:[mask-image:`);
+      expect(headTitle.nextElementSibling!.className).toContain(`${MOUSE}absolute`);
+      // A milestone's ⋯ sits with its chevron at the line's end: floated on a mouse while the line is closed, and the title fades under them.
+      const tail = line("pri-2", "s1").querySelector("[data-line-tail]")!;
+      expect(tail.querySelector('[data-milestone-menu="s1"]')).not.toBeNull();
+      expect(tail.querySelector("[data-line-chevron]")).not.toBeNull();
+      expect(tail.className).toContain(`${MOUSE}absolute`);
+      expect(line("pri-2", "s1").querySelector("[data-milestone-title]")!.parentElement!.parentElement!.className).toContain(`${MOUSE}group-hover/line:[mask-image:`);
       for (const b of [priorityMenu("pri-2"), line("pri-2", "s1").querySelector('[data-milestone-menu="s1"]')!]) {
         expect(b.className).toContain("opacity-0");
         expect(b.className).toContain("[@media(hover:none)]:opacity-100");

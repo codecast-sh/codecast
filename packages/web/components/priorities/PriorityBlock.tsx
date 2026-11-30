@@ -52,6 +52,18 @@ const C_RANK = "text-center text-ui tabular-nums text-sol-text-dim";
 const COARSE_WRAP = "[@media(pointer:coarse)]:line-clamp-2 [@media(pointer:coarse)]:whitespace-normal";
 const LABEL = "text-mark font-semibold uppercase tracking-wide tabular-nums text-sol-text-dim";
 
+/*
+ * A title runs to its row's edge. On a mouse the controls that show only on hover (a ⋯, a milestone's chevron) float
+ * over the title's end rather than holding room beside it, and while they show the end fades out under them: a mask,
+ * so it reads on any background. A touch screen shows its ⋯ always, so there they keep their own room.
+ */
+const HEAD_MENU_FLOAT = "[@media(hover:hover)_and_(pointer:fine)]:absolute [@media(hover:hover)_and_(pointer:fine)]:right-0 [@media(hover:hover)_and_(pointer:fine)]:top-1/2 [@media(hover:hover)_and_(pointer:fine)]:-translate-y-1/2";
+const HEAD_FADE = "[@media(hover:hover)_and_(pointer:fine)]:group-hover/head:[mask-image:linear-gradient(to_left,transparent_1.75rem,black_3rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-priority-menu][data-state=open]]/head:[mask-image:linear-gradient(to_left,transparent_1.75rem,black_3rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-priority-menu]:focus-visible]/head:[mask-image:linear-gradient(to_left,transparent_1.75rem,black_3rem)]";
+const LINE_TAIL_FLOAT = "[@media(hover:hover)_and_(pointer:fine)]:absolute [@media(hover:hover)_and_(pointer:fine)]:inset-y-0 [@media(hover:hover)_and_(pointer:fine)]:right-1.5";
+/** Fades the title under the line's tail: the ⋯ and chevron (42px) on the owner's line, the chevron alone on a teammate's. */
+const LINE_FADE = "[@media(hover:hover)_and_(pointer:fine)]:group-hover/line:[mask-image:linear-gradient(to_left,transparent_2.75rem,black_4.5rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-milestone-menu][data-state=open]]/line:[mask-image:linear-gradient(to_left,transparent_2.75rem,black_4.5rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-milestone-menu]:focus-visible]/line:[mask-image:linear-gradient(to_left,transparent_2.75rem,black_4.5rem)]";
+const LINE_FADE_CHEVRON = "[@media(hover:hover)_and_(pointer:fine)]:group-hover/line:[mask-image:linear-gradient(to_left,transparent_1.25rem,black_2.5rem)]";
+
 /**
  * Memoized: every prop is stable while its row has nothing new to draw
  * (PrioritiesView keeps each row's model, the days, the lookups and the drag
@@ -114,27 +126,33 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       {drag?.over && <span aria-hidden data-drop-at={drag.over} className={cn("pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded-full bg-sol-blue", drag.over === "before" ? "top-0" : "bottom-0")} />}
       {/* A full row's 12px top (4 of the row's own, 8 here); its 8px bottom is the row's 4 and the wrap's 4. */}
       <div aria-hidden data-row-spacer hidden={compact || undefined} className="h-2" />
+      {/* Where the list is too narrow for any day (rowDayHide), the strip's column and its gap go too, and the title takes the room. */}
       <div data-priority-head data-kb-focus={headFocus} className={cn("grid items-center gap-x-2", headFocus && KB_FOCUS, face
-        ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)_auto]")
-        : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)_auto]"))}>
+        ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)_auto] [@container(max-width:16rem)]:grid-cols-[16px_24px_minmax(0,1fr)]")
+        : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)_auto] [@container(max-width:16rem)]:grid-cols-[16px_minmax(0,1fr)]"))}>
         <Rank row={row} drag={drag} />
         {face && <span data-priority-face className="flex justify-center"><OwnerFace row={row} /></span>}
-        <span className="group/head flex min-w-0 items-center gap-1">
-          {renaming ? (
-            <PriorityTitleInput row={row} onDone={() => setRenaming(false)} className={wide ? "font-semibold sm:text-body" : "font-semibold"} />
-          ) : (
-            <PriorityTitleLink
-              row={row}
-              onRename={() => setRenaming(true)}
-              // Under a coarse pointer 13px above and below an 18px line make it a 44px target, and never less. Compact keeps every title to one line.
-              className={cn("min-w-0 font-semibold text-sol-text decoration-sol-text-dim/50 hover:underline [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-[13px]", wide ? cn("truncate text-body", !compact && COARSE_WRAP) : cn(compact ? "truncate" : "line-clamp-2", "text-ui"), past && "text-sol-text-muted")}
-            />
-          )}
-          {!renaming && <PriorityMenu row={row} reveal="group-hover/head:opacity-100" onRename={() => setRenaming(true)} />}
-          {past && <span data-past className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
-          {pending && <PendingMark />}
+        <span className="group/head relative flex min-w-0 items-center gap-1">
+          {/* The title runs to the cell's edge: on a mouse the ⋯ floats over its end on hover, and the end fades under it. */}
+          <span data-head-title className={cn("flex min-w-0 flex-1 items-center gap-1", !renaming && HEAD_FADE)}>
+            {renaming ? (
+              <PriorityTitleInput row={row} onDone={() => setRenaming(false)} className={wide ? "font-semibold sm:text-body" : "font-semibold"} />
+            ) : (
+              <PriorityTitleLink
+                row={row}
+                onRename={() => setRenaming(true)}
+                // Under a coarse pointer 13px above and below an 18px line make it a 44px target, and never less. Compact keeps every title to one line.
+                className={cn("min-w-0 font-semibold text-sol-text decoration-sol-text-dim/50 hover:underline [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-[13px]", wide ? cn("truncate text-body", !compact && COARSE_WRAP) : cn(compact ? "truncate" : "line-clamp-2", "text-ui"), past && "text-sol-text-muted")}
+              />
+            )}
+            {past && <span data-past className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
+            {pending && <PendingMark />}
+          </span>
+          {!renaming && <PriorityMenu row={row} reveal="group-hover/head:opacity-100" onRename={() => setRenaming(true)} className={HEAD_MENU_FLOAT} />}
         </span>
-        <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} />
+        <span className="flex [@container(max-width:16rem)]:hidden">
+          <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} />
+        </span>
       </div>
       {drawn && (
         <div data-milestones-wrap hidden={compact || undefined} className={wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1"}>
@@ -372,7 +390,7 @@ export function MilestoneRow({ model, m, layout, defaultOpen = false, page = fal
           toggle();
         }}
         className={cn(
-          "group/line -mx-1.5 flex cursor-pointer items-center gap-2 rounded-control px-1.5 hover:bg-sol-bg-alt/60",
+          "group/line relative -mx-1.5 flex cursor-pointer items-center gap-2 rounded-control px-1.5 hover:bg-sol-bg-alt/60",
           // A narrow list keeps the desktop's line height on a mouse; only a finger gets 44px.
           "min-h-8 [@media(pointer:coarse)]:min-h-11",
           !wide && "py-0.5",
@@ -382,7 +400,8 @@ export function MilestoneRow({ model, m, layout, defaultOpen = false, page = fal
       >
         <MilestoneStateMark row={row} m={m} />
         {/* A phone keeps the title's width: its marks go on a line of their own under it. */}
-        <span className={cn("flex min-w-0 flex-1", wide ? "items-center gap-2" : "flex-col items-start")}>
+        {/* The title runs to the line's edge: on a mouse the ⋯ and chevron float over its end on hover, and the end fades under them. Open, they hold their room. */}
+        <span className={cn("flex min-w-0 flex-1", wide ? "items-center gap-2" : "flex-col items-start", !open && !renaming && (row.mine ? LINE_FADE : LINE_FADE_CHEVRON))}>
           <span className={cn("flex min-w-0 items-center gap-1", renaming && "w-full")}>
             {renaming ? (
               <MilestoneTitleInput title={step.title} onDone={(next) => { setRenaming(false); if (next) writes.renameStep(row.short_id, step.key, next); }} />
@@ -403,7 +422,6 @@ export function MilestoneRow({ model, m, layout, defaultOpen = false, page = fal
                 {step.title}
               </span>
             )}
-            {row.mine && !renaming && <MilestoneMenu row={row} step={step} onRename={() => setRenaming(true)} reveal="group-hover/line:opacity-100" />}
           </span>
           {(m.looksDone || m.correctionPending || (page && m.tier === "polish")) && (
             <span data-milestone-marks className="flex shrink-0 items-center gap-2">
@@ -413,7 +431,10 @@ export function MilestoneRow({ model, m, layout, defaultOpen = false, page = fal
             </span>
           )}
         </span>
-        <ChevronRight aria-hidden data-line-chevron className={cn("size-3.5 shrink-0 text-sol-text-dim opacity-0 transition group-hover/line:opacity-100", open && "rotate-90 opacity-100")} />
+        <span data-line-tail className={cn("flex shrink-0 items-center gap-1", !open && LINE_TAIL_FLOAT)}>
+          {row.mine && !renaming && <MilestoneMenu row={row} step={step} onRename={() => setRenaming(true)} reveal="group-hover/line:opacity-100" />}
+          <ChevronRight aria-hidden data-line-chevron className={cn("size-3.5 shrink-0 text-sol-text-dim opacity-0 transition group-hover/line:opacity-100", open && "rotate-90 opacity-100")} />
+        </span>
       </div>
       {open && <Connected model={model} m={m} flat={page} />}
     </li>
