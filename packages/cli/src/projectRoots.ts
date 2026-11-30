@@ -6,6 +6,9 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { worktreeOfPath } from "@codecast/shared/contracts";
+import { claudeProjectsDirs } from "./claudeConfigDirs.js";
+import { readTranscriptCwdAsync } from "./workers/transcriptObservation.js";
 
 /** Conventional parents of a project directory. Both cases of "projects" are
  *  listed because macOS is case-insensitive but Linux is not. A cloud host
@@ -96,8 +99,64 @@ export async function enumerateLocalRootsAsync(home: string, started: string[] =
   for (const name of AGENT_HOME_DIRS) {
     try { const real = await fs.promises.realpath(path.join(home, name)); if ((await fs.promises.stat(real)).isDirectory()) combined.add(real); } catch (error) { if (!missing(error)) throw error; }
   }
-  for (const p of started) {
+  for (const p of [...started, ...await recentSessionFolders(home)]) {
     try { if ((await fs.promises.stat(p)).isDirectory()) combined.add(p); } catch (error) { if (!missing(error)) throw error; }
   }
   return [...combined].slice(0, MAX_PROJECT_ROOTS);
+}
+
+/** How long a folder a session ran in stays one of this machine's projects: the
+ *  window the server's recent-folder list reads (performGetRecentProjectPaths). */
+export const SESSION_FOLDER_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_SESSION_FOLDERS = 100;
+const sessionFolderCache = new Map<string, { mtimeMs: number; folder: string | null }>();
+
+/**
+ * The folders this machine's Claude Code sessions started in within the window,
+ * worktrees folded to their checkout. Code kept outside the conventional parents
+ * (a repo under ~/Desktop) was otherwise no project at all: the server dropped it
+ * from recent folders, carry-over and a saved default, and every new session
+ * opened in ~/.claude (2026-11-28). Claude names each project folder for its cwd,
+ * so one transcript head per folder it created a session in lately gives the cwd.
+ */
+export async function recentSessionFolders(home: string, now = Date.now()): Promise<string[]> {
+  const found = new Set<string>();
+  for (const projectsDir of claudeProjectsDirs(home)) {
+    let slugs: fs.Dirent[];
+    try { slugs = await fs.promises.readdir(projectsDir, { withFileTypes: true }); } catch { continue; }
+    for (const slug of slugs) {
+      if (found.size >= MAX_SESSION_FOLDERS) return [...found];
+      if (!slug.isDirectory()) continue;
+      const dir = path.join(projectsDir, slug.name);
+      try {
+        const { mtimeMs } = await fs.promises.stat(dir);
+        if (now - mtimeMs > SESSION_FOLDER_WINDOW_MS) continue;
+        // The roots refresh every 30s: read a folder's transcript again only when it changed.
+        let known = sessionFolderCache.get(dir);
+        if (known?.mtimeMs !== mtimeMs) {
+          const transcript = (await fs.promises.readdir(dir)).find((name) => name.endsWith(".jsonl"));
+          const cwd = transcript ? await readTranscriptCwdAsync(path.join(dir, transcript)) : null;
+          known = { mtimeMs, folder: cwd ? sessionFolderProject(cwd, home) : null };
+          sessionFolderCache.set(dir, known);
+        }
+        if (known.folder) found.add(known.folder);
+      } catch {}
+    }
+  }
+  return [...found];
+}
+
+/** The project a session's cwd names, or null for a place that is no project:
+ *  the home or above it (as a root it would admit the whole home), a hidden
+ *  folder in it (~/.ssh; the agent dirs are listed on their own), ~/Library,
+ *  and temp dirs. */
+export function sessionFolderProject(cwd: string, home: string): string | null {
+  if (!path.isAbsolute(cwd)) return null;
+  // A worktree can sit inside another (.claude/worktrees/x/.codecast/worktrees/y).
+  let folder = cwd.replace(/\/+$/, "");
+  for (let wt = worktreeOfPath(folder); wt; wt = worktreeOfPath(folder)) folder = wt.root.replace(/\/+$/, "");
+  if (!folder || folder === home || home.startsWith(folder + "/")) return null;
+  if (!folder.startsWith(home + "/")) return /^\/(tmp|var|private)(\/|$)/.test(folder) ? null : folder;
+  const inHome = folder.slice(home.length + 1).split("/")[0];
+  return inHome.startsWith(".") || inHome === "Library" ? null : folder;
 }
