@@ -1,4 +1,5 @@
 import { resourceOffloadStubs, cancelResourceBatch, requeueMigrationBatch } from "./resourceOffloadActions";
+import { movedQueueOrder, queueOrder, renumberQueue } from "../lib/workQueue";
 import { planSyncChange } from "@codecast/shared/team/syncPlan";
 import { approvesCommandRun } from "@codecast/shared/contracts/commandRun";
 import { GOAL_IDLE_LIMIT_MS, GOAL_MAX_ROUNDS, GOAL_MAX_STALLS, GOAL_RESUME_RESET, goalCanPause, goalCanResume, sessionGoalOf } from "@codecast/shared/contracts/sessionGoal";
@@ -6994,6 +6995,10 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   sendEscape: (convId: string) => Promise<any>;
   stopAndSend: (convId: string, content: string, clientId: string) => Promise<any>;
   startResourceOffload: (args: ResourceOffloadIntent) => Promise<any>;
+  /** Move a queued session to just before `beforeId` (null: the end); dispatch moveQueuedStart. */
+  moveQueuedStart: (id: string, beforeId: string | null) => void;
+  /** Start a queued session now, room or not; resolves to the machine it went to (dispatch startQueuedNow). */
+  startQueuedNow: (id: string) => Promise<{ device: string | null; error?: string }>;
   requestMoveRehearsals: (args: { request_id: string; source_device_id: string; selections: Array<{ conversation_id: string; session_id: string; destination_id: string }> }) => Promise<any>;
   cancelResourceOffload: (batchId: string) => Promise<any>;
   retryMigrationBatch: (batchId: string) => Promise<any>;
@@ -7397,6 +7402,10 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   sessionThreads: { links: any[]; nodes: any[] } | null;
   // The hosted assistant's wallet (wallet.mine); null until it first syncs.
   wallet: import("@codecast/convex/convex/lib/wallet").WalletSummary | null;
+  /** Each queued session's place in the work queue (1 = next), by conversation id (workQueue.places); null until it first syncs. */
+  workQueuePlaces: Record<string, number> | null;
+  /** The work queue as /resources draws it (workQueue.list); null until the page first syncs it. */
+  workQueue: { rows: import("@codecast/convex/convex/workQueue").QueueRow[]; machines: import("@codecast/convex/convex/workQueue").QueueMachine[] } | null;
   /** The viewer's voice samples (voiceprints.myVoiceprint): counts only. */
   myVoiceprint: MyVoiceprint | null;
   // Aggregate fleet CPU/memory samples over the last 2h.
@@ -11144,6 +11153,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
   sessionThreads: null,
   wallet: null,
+  workQueuePlaces: null,
+  workQueue: null,
   myVoiceprint: null,
   sessionMetricsAggregate: null,
   migrationCandidates: null,
@@ -12890,6 +12901,19 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const at = Date.now();
     const stubs = args.selections.map((s, i) => ({ _id: `${args.request_id}:${i}`, request_id: args.request_id, session_id: s.session_id, destination_id: s.destination_id, status: "pending" as const, result: null, error: null, created_at: at }));
     this.moveRehearsals = [...(this.moveRehearsals ?? []), ...stubs];
+  }),
+  // The work queue's places renumbered in their new order, on the draft: the
+  // server renumbers the same way, so its push echoes each locked place.
+  moveQueuedStart: action(function (this: Draft, id: string, beforeId: string | null) {
+    if (!this.workQueuePlaces?.[id]) return;
+    renumberQueue(this.workQueuePlaces, movedQueueOrder(this.workQueuePlaces, id, beforeId));
+  }),
+  startQueuedNow: asyncAction(function (this: Draft, id: string) {
+    const places = this.workQueuePlaces;
+    if (!places?.[id]) return;
+    const order = queueOrder(places).filter((k) => k !== id);
+    delete places[id];
+    renumberQueue(places, order);
   }),
   cancelResourceOffload: asyncAction(function (this: Draft, batchId: string) {
     const requested_at = Date.now();
