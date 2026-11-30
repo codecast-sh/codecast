@@ -1810,13 +1810,6 @@ function SessionListPanelImpl({
     useInboxStore.getState().setTriggerStripRequest({ convId: session._id, taskId: null, expand: false, nonce: Date.now() });
   }, [onSessionSelect]);
 
-  // A Decisions card opens the answer view on a plain click; ⌘/shift-click
-  // still selects, as on every other card.
-  const handleQuestionSelect = useCallback((session: InboxSession, e?: React.MouseEvent) => {
-    if (e && selectionGesture(e)) handleSelect(session, e);
-    else router.push(`/decisions?s=${session._id}`);
-  }, [handleSelect, router]);
-
   // The multi-selection (lib/inboxSelection): ids that still have a row here.
   const selectedIdsRaw = useInboxSelection((sel) => sel.ids);
   const selectedSet = useMemo(() => new Set(selectedIdsRaw), [selectedIdsRaw]);
@@ -3652,7 +3645,7 @@ function SessionListPanelImpl({
           onToggle={() => s.toggleCollapsedSection("questions")}
           activeSessionId={activeSessionId}
           extraSessions={statusQuestions}
-          onSelectSession={handleQuestionSelect}
+          onSelectSession={handleSelect}
           matches={chipMatchesId}
           priorityPlaceOf={priorityPlaceOf ?? undefined}
           sortByRank={!!sortPlaceOf}

@@ -296,7 +296,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
       };
     },
 
-    transferToLocal: async (facts: Facts) => {
+    transferToLocal: async (facts: Facts, opts: { leaveFiles?: boolean } = {}) => {
       if (!facts.owner_device_id) throw new Error("the session has no owner device to pull from");
       const { host } = await prepareHost(facts.owner_device_id);
       // A path outside the host's home is not where the session runs there (a
@@ -353,7 +353,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
       const recordedMove = readMoves()[facts.session_id];
       const move: MoveResult = { sessionId: facts.session_id, localCwd: dest.localCwd, remoteCwd, remoteRoot, remoteProjectDir, pushedHead: recordedMove?.pushedHead ?? recordedMove?.verification?.remoteHead ?? undefined, ...(recordedMove?.brought ? { brought: recordedMove.brought } : {}) };
       const { checkoutAloneProbe } = await import("../cloud/prepare.js");
-      const pulled = await pullSession(facts.session_id, host, move, { hostFolderInRepo: probedHost ? !!remoteRoot : undefined, aloneInCheckout: checkoutAloneProbe(client, api, token, facts.owner_device_id, facts.conversation_id) });
+      const pulled = await pullSession(facts.session_id, host, move, { leaveFiles: opts.leaveFiles, hostFolderInRepo: probedHost ? !!remoteRoot : undefined, aloneInCheckout: checkoutAloneProbe(client, api, token, facts.owner_device_id, facts.conversation_id) });
       if (!pulled.ff) throw new Error(`CONFLICT: ${pulled.reason}`);
       let verification = FOLDER_COPY_VERIFICATION;
       let gitRoot: string | undefined;

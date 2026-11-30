@@ -1,0 +1,229 @@
+# Personal integrations: mail, iMessage, and codecast's own number
+
+Status: proposal, 2026-11-27. Nothing here is built yet except where marked.
+
+## The job
+
+A person runs dozens of agents. Today those agents reach the person's mail and
+texts only through two CLIs on one laptop (`whisk`, `imsg`). That has three
+consequences:
+
+- A session on a cloud host can't see either one.
+- Waiting on a reply means a local poll loop.
+- Nothing in codecast knows the data exists.
+
+The person, in turn, reaches their agents only through the app. Codecast has
+no way to text them when an agent is blocked, and no way for them to text back.
+
+Three integrations close this:
+
+1. **Codecast's own number** (Linq iMessage line). The person texts codecast,
+   and codecast texts the person. The number is a front door to their agents
+   and a channel for asks that need them.
+2. **The person's mail** (through Whisk). Every session can read and draft it,
+   on any machine. New mail is an event that wakes work.
+3. **The person's own iMessage** (through their Mac). This works the same way
+   as mail, relayed by the daemon that already runs there.
+
+Calendar, contacts and voice follow once these are in place (phase 4).
+
+## What exists today
+
+| Piece | Where | State |
+|---|---|---|
+| Whisk app-token connect, sealed token, mail + calendar tools for the hosted assistant | `convex/whisk.ts`, `convex/lib/whisk.ts`, `platform/packages/assistant` | Built. Behind `WHISK_CONNECT_OPEN`. Only the hosted assistant uses it |
+| Whisk Gmail engine: Pub/Sub push, sealed Google tokens, `gmail.modify` | `~/src/mail` | Production. Google verification is shared across Whisk and codecast (`lib/apps.ts:10`) |
+| `whisk subscribe` | `~/src/platform/packages/cli-kit/src/subscribe.ts` | A local `cast trigger` with a precheck that polls every 5 min. Only runs on one machine |
+| Linq adapter: chats, typing, tapbacks, media, contact card, groups, link-free opener, stranger handling, pairing codes | Averil `packages/server/src/gateway/adapters/linq.ts`, `gateway/inbound.ts`, `gateway/pairing.ts` | Production on Postgres/Hono. Not portable as code. The logic and quirks carry over |
+| Linq HMAC verification and missed-webhook reconciler | Union `outreach/backend/src/middleware/webhookAuth.ts`, `jobs/reconcileLinqEvents.ts` | Production |
+| iMessage core: chat.db reader, AppleScript send, tapbacks, scopes, unix-socket service | `~/src/imsg` (MIT, ours) | Production inside Averil.app |
+| Mac relay: poll chat.db every 1 s, POST rows, SSE stream for sends | Averil `tools/imsg/src/bridge.ts` | Production. Relays the whole archive. Sends as the person with no approval by default |
+| Signed macOS helper holding TCC grants | `packages/cli/src/computer/helperApp.ts` (`sh.codecast.computer`) | Built (Accessibility, Screen Recording) |
+| Approval for consequential actions | `session_decisions` / `askCore`, `components/consequential` | Built |
+| Inbound message channels | Slack only (`lib/slackHttp.ts`) | No SMS, iMessage or email channel |
+
+## Design
+
+### 1. Codecast's number
+
+**One line to start, on codecast's own Linq partner account.** Numbers are
+assigned by a Linq rep and can't be bought through the API (`/v3/phone_numbers`
+lists and updates; there is no purchase endpoint). Linq load-balances across
+lines when the `from` field is left out. So when volume needs a second line,
+we add it to the pool and nothing else changes.
+
+**The number belongs to the person, never to strangers.** Linq forbids cold
+outreach and flags a line that opens around 50 new conversations a day. Codecast
+never texts a number first. Every chat starts with the person texting in, after
+they pair the number in the app.
+
+**Pairing.** In Settings > Phone, the person enters their number and texts the
+6-digit code the screen shows to codecast's number. That proves the person
+controls the phone and opens the chat inbound-first, which is the Linq rule.
+The pairing is a new row on the `users` side:
+`phone_links {user_id, handle (E.164), linq_chat_id, verified_at, opted_out_at}`.
+
+A text from a number with no pairing gets one fixed reply with a sign-in link,
+and wakes nothing (Averil's `strangers.ts` behaviour).
+
+**What a text does.**
+
+- *Inbound.* The text becomes a user message in the person's **personal
+  anchor**, which is the standing session that answers for them.
+  - The anchor routes it through its general tools: it answers, sends to a
+    session (`cast send`), starts work, or answers an open decision.
+  - We don't build a text-specific router. The anchor already has the context
+    and tools. Per the prompt rules, it only needs to be told that the message
+    came by text and that replies go back by text.
+  - Replying to a codecast text is threaded with `reply_to`. If the text being
+    replied to was a decision card, the anchor gets the decision id with the
+    message.
+- *Outbound.* A new delivery rail beside push in `notifications.ts` and
+  `pushRouter.ts`, for the kinds the person turns on. The default is
+  **decisions and blockers only**: a `cast decide` card, a session going
+  `blocked`, and a deploy that failed. The rail obeys the same rule as push: it
+  holds while the desktop is active.
+  - A decision text carries the question and the numbered options. Replying
+    "2" answers it.
+  - Anything longer than one screen becomes a link to a native screen.
+  - Links never go in the first message of a chat (Linq error 1005, the
+    Averil opener fix).
+- *Compliance.* STOP/START/HELP are handled before the anchor sees anything.
+  Opt-out is recorded on `phone_links`. A reply ratio and a daily cap per line
+  are tracked against Linq's guidance (7k a day per line; slow down on
+  `NEEDS_ATTENTION`, pause on `DELIVERY_LIMITED`, both read from
+  `phone_number.status_updated`).
+
+**Plumbing (Convex).**
+
+- `POST /linq/webhook` in `http.ts`. It verifies HMAC-SHA256 over
+  `{timestamp}.{body}` from `X-Webhook-Signature` and `X-Webhook-Timestamp`,
+  and rejects anything older than 5 minutes. This follows the Union middleware.
+  Averil's secret-in-URL scheme isn't used.
+  - Events are deduped on the Linq message id into a `channel_messages` table.
+- `channels/linq.ts` holds the adapter: send, typing, reactions, contact card,
+  attachments. It's ported from Averil as logic, not code.
+- A reconciler cron runs every 10 min. It pages `listChats` and `listMessages`
+  since a cursor and replays anything the webhook missed (Union's
+  `reconcileLinqEvents`).
+- Secrets: `LINQ_API_KEY`, `LINQ_WEBHOOK_SECRET` on prod Convex. The line's
+  number is a config row, not an env var, so a second line needs no deploy.
+
+**Group chats** (phase 4). The person adds codecast to a group with teammates.
+Codecast answers there only when addressed, the way Averil does
+(`linq.ts:535`). It's left out of v1.
+
+### 2. The person's mail, first class
+
+Whisk stays the engine. It holds the Google verification, the sealed Google
+tokens and the Pub/Sub sync. Codecast never touches a Google token.
+
+- **Open the connect.** Flip `WHISK_CONNECT_OPEN` once the Google project's
+  user cap allows it. Settings > Integrations > Mail already exists
+  (`useLaneMail.ts`).
+- **Every session gets mail, server-side.** Today only the hosted assistant
+  uses the Whisk token.
+  - `cast mail …`: a thin verb set (`ls`, `search`, `read`, `draft`, `send`,
+    `reply`, `archive`) served by `/cli/mail/*` routes. The routes call Whisk
+    with the person's sealed app token.
+  - The result: a session on a cloud host, or on someone else's machine the
+    person owns, works the same as one on the laptop.
+  - The `whisk` CLI keeps working. `cast mail` is the path that needs no local
+    login.
+- **Mail is an event.** Whisk already gets Gmail push.
+  - Add one outbound webhook from Whisk to codecast, `POST /whisk/events`,
+    signed with the app secret. It fires for new incoming mail on connected
+    accounts.
+  - Codecast turns that into `cast trigger --on mail` (filters: `from:`,
+    `thread:`, `lane:`). `whisk subscribe` then becomes a server trigger with
+    no precheck poll.
+  - The local precheck path stays as a fallback for older clients.
+- **Sending is the person's.** `cast mail send` and `reply` go through the
+  consequential confirm flow unless the person asked for that send in the same
+  thread.
+  - The agent states which message it's acting on. The decision card shows
+    the recipients and the body.
+  - Drafts need no confirm.
+  - This replaces today's prose rule ("make sure they asked").
+
+### 3. The person's own iMessage
+
+- **The daemon is the relay.** It replaces Averil.app and the `imsg` binary
+  borrowed from inside it.
+  - `~/src/imsg` is ours (MIT) and already exports `./messages`, `./service`
+    and `./permissions`. It becomes a vendored `@platform/imsg` package.
+  - The Full Disk Access and Automation grants go on the existing signed helper
+    `sh.codecast.computer`. It already holds Accessibility and Screen Recording.
+    The helper runs `imsg serve` as its child, which inherits the grants, on
+    `~/.imsg/service.sock`. This is the same trick Averil uses.
+  - Setup is one more row on https://codecast.sh/setup/computer.
+  - *To verify first:* that a launchd-started helper keeps FDA across helper
+    updates (the code signature must stay stable).
+- **Relay less than Averil does.** Nothing is mirrored to the server by
+  default. Reads are live calls from a session to the daemon on the person's
+  Mac:
+  - The session runs `cast imsg read <who>`.
+  - The call is routed to the Mac, the same way `cast computer` remote calls
+    are routed (`remoteGrant.ts`).
+  - The result comes back.
+- **Events without a mirror.** The daemon watches chat.db (1 s watermark, as
+  `bridge.ts` does). It posts only an event envelope (chat id, sender handle,
+  timestamp, no body) to `cast trigger --on imessage`, filtered by `from:` or
+  `chat:`. The woken session reads the body live.
+- **Sending** goes through the same confirm as mail. Codecast's own Linq chat
+  with the person is excluded from the relay, so the two never echo.
+
+### 4. Privacy: who can see a session that read your texts
+
+This is the hard part. A tool result is part of the transcript, and transcripts
+are visible to the team by default. Memory records a personal anchor running in
+a team-shared repo whose decisions and transcript reached colleagues. Reading a
+person's texts or mail inside a team-visible session would publish them.
+
+The proposed rule:
+
+- Personal tools (`cast mail`, `cast imsg`, inbound texts) run only in a
+  session that is private to the person who owns the data.
+- A team-visible session that calls one is told to fork a private session for
+  that step. The general fork path does this; no new mechanism is needed.
+- Ownership is checked against the data owner, not the caller. An agent that
+  works for Samvit can never read Ashot's mail.
+
+The rule applies per session through `patchConversationVisibility`, so linked
+work items get the right workspace key.
+
+The alternative, redacting tool output in team views, is listed in the
+decision card. It's weaker: summaries and later replies leak what the raw
+output said.
+
+### 5. Phones
+
+The phone app gets native screens, per the UI rules. It never opens a web
+page:
+
+- Settings > Phone (pair, unpair, which kinds text you).
+- Mail and Messages rows in Integrations.
+- A text-answered decision shows as answered in the decision queue.
+
+## Phases
+
+```
+P0  phone_links + channel_messages tables, privacy rule for personal tools
+P1  Linq line: webhook + HMAC, pairing, inbound to anchor, decision/blocker texts, STOP, reconciler
+P2  Mail: cast mail verbs server-side, Whisk -> codecast event webhook, --on mail triggers, send confirm
+P3  iMessage: @platform/imsg, helper FDA grant, daemon live reads, --on imessage events, send confirm
+P4  Calendar events as triggers, contacts lookup, Linq group chats, Linq voice (call codecast's number -> a call with your anchor)
+```
+
+P1 and P2 are independent and can run in parallel. P3 depends on the helper
+grant check. P0 lands first, because every later phase obeys the privacy rule.
+
+## Outside dependencies
+
+- **A Linq line for codecast.** This needs a person to contact Linq, set up a
+  partner account (or add a line to an existing one), and agree pricing. The
+  Codecast workspace has no Linq key today. The only one in the vault is
+  Union's (`sec-272`).
+- **Google user cap** for opening Whisk connect to the public (CASA). Already
+  tracked in `codecast-for-everyone.md`.
+- **A Whisk change** (the event webhook) in `~/src/mail`.
