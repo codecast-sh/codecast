@@ -93,7 +93,7 @@ import { addSessionTeamOwnerRow, isSessionOwner, setSessionOwnerRows } from "./s
 import { canUseTeamSessions } from "./lib/teamFeatureGuard";
 import { TEAM_SESSION_STAYS_SHARED, VIEWER_TRIAGE_FIELDS, isTeamOwnedConversation, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
 import { hideConversationForViewer, unhideConversationForViewer } from "./inboxHides";
-import { patchCommentWithRevision } from "./commentViewWrites";
+import { advanceCommentsAccessRevision, patchCommentWithRevision } from "./commentViewWrites";
 import { getComment } from "./commentStore";
 import type { CommentId } from "./lib/conversationCommentRows";
 import { canAccessConversation, canAccessProject, canAccessTask, requireTeamMembership } from "./lib/access";
@@ -1798,14 +1798,16 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (teamId === null) {
       await refuseHidingTeamSession(ctx as any, conv._id, { is_private: true });
       await patchConversationVisibility(ctx, conv, PRIVATE_LOCK);
-      return;
+    } else {
+      const team = ctx.db.normalizeId("teams", teamId);
+      if (!team || !(await isTeamMember(ctx as any, userId, team))) throw new Error("Not a member of this team");
+      if (conv.team_id && conv.team_id !== team && (await isTeamOwnedConversation(ctx as any, conv._id, conv))) {
+        throw new Error(TEAM_SESSION_STAYS_SHARED);
+      }
+      await patchConversationVisibility(ctx, conv, buildMoveToTeamUpdate(conv, team));
     }
-    const team = ctx.db.normalizeId("teams", teamId);
-    if (!team || !(await isTeamMember(ctx as any, userId, team))) throw new Error("Not a member of this team");
-    if (conv.team_id && conv.team_id !== team && (await isTeamOwnedConversation(ctx as any, conv._id, conv))) {
-      throw new Error(TEAM_SESSION_STAYS_SHARED);
-    }
-    await patchConversationVisibility(ctx, conv, buildMoveToTeamUpdate(conv, team));
+    // Who can read it changed: a viewer who regains access re-reads its comments (SRV-02).
+    await advanceCommentsAccessRevision(ctx as any, conv);
   },
 
   // "Anyone with the link" on (a client-minted token) or off (null). share_token

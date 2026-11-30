@@ -2,8 +2,8 @@ import { describe, expect, it } from "bun:test";
 import { sessionWorkspaceOf, workspaceChoices } from "../sessionWorkspace";
 
 const ME = "me";
-const LIB = "team-lib";
-const UNION = "team-union";
+const LIB = "l".repeat(32);
+const UNION = "u".repeat(32);
 const teams = [{ _id: UNION, name: "Union" }, { _id: LIB, name: "Society Library" }];
 
 describe("sessionWorkspaceOf", () => {
@@ -27,6 +27,12 @@ describe("workspaceChoices", () => {
 
   it("reads teams kept as a record too", () => {
     expect(workspaceChoices({ user_id: ME, is_private: true }, { [LIB]: teams[1] }, ME)?.map((c) => c.name)).toEqual(["Personal", "Society Library"]);
+  });
+
+  it("offers nothing on a team-owned session, and no team still being created", () => {
+    expect(workspaceChoices({ user_id: ME, is_private: false, team_id: LIB, team_session: true }, teams, ME)).toBeNull();
+    expect(workspaceChoices({ user_id: ME, is_private: true }, [...teams, { _id: "stub-abc123", name: "New team" }], ME)?.map((c) => c.name))
+      .toEqual(["Personal", "Society Library", "Union"]);
   });
 
   it("offers nothing on a session the viewer does not own", () => {
