@@ -19,6 +19,8 @@
 
 
 /** Categories in the order the docs Guides section shows them. */
+import { PREVIEW_UNPUBLISHED, formatContentDate, isLive, type Publishing } from "../../content/meta";
+
 export const GUIDE_CATEGORIES = [
   "Agent features",
   "Recall",
@@ -32,7 +34,7 @@ export const GUIDE_CATEGORIES = [
 
 export type GuideCategory = (typeof GUIDE_CATEGORIES)[number];
 
-export interface Guide {
+export type Guide = Publishing & {
   slug: string;
   title: string;
   /** One-line standfirst shown on cards and under the title. */
@@ -42,10 +44,10 @@ export interface Guide {
   published: string;
   /** The feature this guide documents, as Agent features names it, when it is one people switch on there. */
   feature?: string;
-}
+};
 
-/** Ordered as they appear in the docs Guides section. */
-export const GUIDES: Guide[] = [
+/** Every guide, drafts and future ones included, ordered as they appear in the docs Guides section. */
+export const ALL_GUIDES: Guide[] = [
   {
     slug: "agent-snippets",
     published: "2026-08-07",
@@ -298,15 +300,16 @@ export const GUIDES: Guide[] = [
   },
 ];
 
+/** The guides readers see. */
+export const GUIDES: Guide[] = ALL_GUIDES.filter((g) => isLive(g, g.published));
+
+/** A guide by slug: live guides, or any guide on a dev server. */
 export function getGuide(slug: string): Guide | undefined {
-  return GUIDES.find((g) => g.slug === slug);
+  return (PREVIEW_UNPUBLISHED ? ALL_GUIDES : GUIDES).find((g) => g.slug === slug);
 }
 
 /** "August 7, 2026" for an ISO date, read as a calendar day (no timezone shift). */
-export function formatGuideDate(iso: string): string {
-  const [y, m, d] = iso.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
-}
+export const formatGuideDate = formatContentDate;
 
 export function guideHref(slug: string): string {
   return `/documentation/${slug}`;

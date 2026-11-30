@@ -43,6 +43,7 @@ import { useInboxStore, isConvexId, retryPendingSend, type ForkChild } from "../
 import { useMessageBookmark } from "../../../hooks/useMessageBookmark";
 import { useCommentTools } from "../../../hooks/useCommentTools";
 import { BranchSelector } from "../../BranchSelector";
+import type { MainLine } from "../../../lib/cleanThread";
 import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, ChevronRight, ChevronUp, Split, Copy as CopyIcon, Link2, Bookmark as BookmarkIcon, Forward, MessageCircle, SquareDashedMousePointer, X, History } from "lucide-react";
 import { sendableText } from "../../../lib/sendableText";
 import { useTeamFeature } from "../../../lib/teamFeatures";
@@ -203,7 +204,7 @@ function CancelPendingButton({ onClick, disabled, quiet = false }: { onClick: ()
 }
 
 
-function UserPromptImpl({ content, timestamp, messageId, conversationId, collapsed, userName, avatarUrl, onOpenComments, isHighlighted, shareSelectionMode, isSelectedForShare, onToggleShareSelection, onStartShareSelection, onForkFromMessage, forkChildren, messageUuid, images, onBranchSwitch, activeBranchId, loadingBranchId, isPending, isQueued, agentStatus, mainDivergentPreview, decision, bubble, screenRecording }: { content: string; decision?: DecisionAnswerMessage; /** A screen recording sent with these words: its player under them. */ screenRecording?: ParsedScreenRecording; /** Clean mode's chat bubble: right-aligned, no name row. */ bubble?: boolean; timestamp: number; messageId: string; conversationId?: Id<"conversations">; collapsed?: boolean; userName?: string; avatarUrl?: string | null; onOpenComments?: (messageId: string) => void; isHighlighted?: boolean; shareSelectionMode?: boolean; isSelectedForShare?: boolean; onToggleShareSelection?: (messageId: string) => void; onStartShareSelection?: (messageId: string) => void; onForkFromMessage?: (messageUuid: string) => void; forkChildren?: ForkChild[]; messageUuid?: string; images?: ImageData[]; onBranchSwitch?: (messageUuid: string, convId: string | null) => void; activeBranchId?: string | null; loadingBranchId?: string | null; isPending?: boolean; isQueued?: boolean; agentStatus?: LiveAgentStatus; mainDivergentPreview?: string }) {
+function UserPromptImpl({ content, timestamp, messageId, conversationId, collapsed, userName, avatarUrl, onOpenComments, isHighlighted, shareSelectionMode, isSelectedForShare, onToggleShareSelection, onStartShareSelection, onForkFromMessage, forkChildren, messageUuid, images, onBranchSwitch, activeBranchId, loadingBranchId, isPending, isQueued, agentStatus, mainLine, decision, bubble, screenRecording }: { content: string; decision?: DecisionAnswerMessage; /** A screen recording sent with these words: its player under them. */ screenRecording?: ParsedScreenRecording; /** Clean mode's chat bubble: right-aligned, no name row. */ bubble?: boolean; timestamp: number; messageId: string; conversationId?: Id<"conversations">; collapsed?: boolean; userName?: string; avatarUrl?: string | null; onOpenComments?: (messageId: string) => void; isHighlighted?: boolean; shareSelectionMode?: boolean; isSelectedForShare?: boolean; onToggleShareSelection?: (messageId: string) => void; onStartShareSelection?: (messageId: string) => void; onForkFromMessage?: (messageUuid: string) => void; forkChildren?: ForkChild[]; messageUuid?: string; images?: ImageData[]; onBranchSwitch?: (messageUuid: string, convId: string | null) => void; activeBranchId?: string | null; loadingBranchId?: string | null; isPending?: boolean; isQueued?: boolean; agentStatus?: LiveAgentStatus; mainLine?: MainLine }) {
   const relativeTime = useRelativeTime();
   // A hosted conversation has no machine or process: its pending notes speak
   // of the assistant picking the message up, not of delivery to an agent.
@@ -714,7 +715,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           activeBranchId={activeBranchId ?? null}
           onSwitchBranch={(convId) => onBranchSwitch(messageUuid, convId)}
           loadingBranchId={loadingBranchId}
-          mainDivergentPreview={mainDivergentPreview}
+          mainLine={mainLine}
           onFork={onForkFromMessage ? () => onForkFromMessage(messageUuid) : undefined}
         />
       )}
@@ -1091,7 +1092,7 @@ function AssistantBlockImpl({
   onBranchSwitch,
   activeBranchId,
   loadingBranchId,
-  mainDivergentPreview,
+  mainLine,
   model,
   onSendInlineMessage,
   isConversationActive,
@@ -1140,7 +1141,7 @@ function AssistantBlockImpl({
   onBranchSwitch?: (messageUuid: string, convId: string | null) => void;
   activeBranchId?: string | null;
   loadingBranchId?: string | null;
-  mainDivergentPreview?: string;
+  mainLine?: MainLine;
   model?: string;
   onSendInlineMessage?: (content: string) => void;
   isConversationActive?: boolean;
@@ -1601,7 +1602,7 @@ function AssistantBlockImpl({
           activeBranchId={activeBranchId ?? null}
           onSwitchBranch={(convId) => onBranchSwitch(messageUuid, convId)}
           loadingBranchId={loadingBranchId}
-          mainDivergentPreview={mainDivergentPreview}
+          mainLine={mainLine}
           onFork={onForkFromMessage ? () => onForkFromMessage(messageUuid) : undefined}
         />
       )}

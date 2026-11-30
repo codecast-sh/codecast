@@ -2,7 +2,7 @@
  * `cast check` with checker = "bun": the config key, bun's output read as
  * tsc's, the exit contract, and asks sharing a run (checkBun.ts).
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
@@ -11,6 +11,10 @@ import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/cod
 import { CheckFailure, summarize } from "./checkOutcome.js";
 import { bunRunCap, bunRunFits, readCheckConfig, readChecker, readWatchState, removeOwnState, watchDir, watcherIdentity, writeWatchState } from "./check.js";
 import { bunBinary, bunCheckUnavailable, bunResultPath, checkWithBun, parseBunCheck, readBunResult, runBunCheck, treeSignature, versionAtLeast } from "./checkBun.js";
+import { loadScaledMs } from "./test-helpers/machineLoad.js";
+
+// bun's fixed 5s per test, stretched for the machine's load.
+setDefaultTimeout(loadScaledMs(5_000));
 
 let isolation: IsolatedCodecastDir;
 const realIdentity = watcherIdentity.matches;
@@ -161,6 +165,13 @@ describe("checker = \"bun\"", () => {
     expect(err).toBeInstanceOf(CheckFailure);
     expect(err.kind).toBe("died");
     expect(summarize([{ project: "api", failure: err }]).exit).toBe(70);
+  });
+
+  test("a run reads what its checker printed after it exited", async () => {
+    fs.writeFileSync(path.join(tree, "tsconfig.json"), "{}");
+    const bin = fakeBun(`(sleep 0.3; echo 'error: Unknown flag "--threads"') &\nexit 1`);
+    await runBunCheck(tree, "web", "tsconfig.json", bin, "run-late");
+    expect(readBunResult(watchDir(tree, "web"), "run-late")!.failure).toContain('Unknown flag "--threads"');
   });
 
   test("an ask starts a run and answers from its result", async () => {
