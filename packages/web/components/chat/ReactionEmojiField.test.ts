@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { firstEmoji } from "./ChatMessage";
+import { firstEmoji } from "./ReactionEmojiField";
 
 describe("firstEmoji", () => {
   test("takes the emoji the OS picker typed", () => {
