@@ -2,36 +2,28 @@
 // typed into which priority (historyFor). No Convex functions here.
 
 import { parseWorkspaceKey } from "./lib/accessKeys";
-import { featureCheck, readerFor } from "./lib/priorityAccess";
+import { REF_JUDGE_BUDGET, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { getOwnerMembership } from "./privacy";
 import { TEAM_VISIBILITY_RANK, effectiveMembershipVisibility } from "./teamVisibility";
 import type { PriorityHistory, PriorityHistoryLane, PriorityLooseSession } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
-import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SENDS_CAP, LOOSE_SESSIONS, MAX_HISTORY_DAYS, type Priority, STATUS_ORDER, owners, visiblePriorities } from "./priorityRead";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SENDS_CAP, LOOSE_SESSIONS, MAX_HISTORY_DAYS, type Priority, STATUS_ORDER, type LinkReads, linkReads, owners, stepReach, visiblePriorities } from "./priorityRead";
 
 /**
- * The sessions the viewer's own priorities reach without holding them: a
- * milestone names the session, or names a task it worked (the links a row
- * draws, priorityRead linksFor). A session two priorities reach maps to null:
- * it stays unassigned, so a message never counts in two lanes.
+ * The sessions one person's priorities reach without holding them, the way a
+ * row draws its links (priorityRead stepReach): a milestone names the session
+ * or a task it worked, or the session is its plan's current one. A session two
+ * of the priorities reach maps to null: it stays where it was, so a message
+ * never counts in two lanes.
  */
-async function reachedSessions(ctx: Ctx, own: Priority[]): Promise<Map<string, Priority | null>> {
+async function reachedSessions(r: Reader, reads: LinkReads, priorities: Priority[]): Promise<Map<string, Priority | null>> {
   const reached = new Map<string, Priority | null>();
-  const reach = (cid: string, p: Priority) => reached.set(cid, reached.has(cid) && String(reached.get(cid)?._id) !== String(p._id) ? null : p);
-  for (const p of own) {
-    for (const s of p.steps) {
-      if (s.dropped) continue;
-      for (const ref of s.refs) {
-        if (ref.kind === "session") {
-          const conv = await findConversationByAnyRefWhere(ctx, ref.id, (c) => String(c.user_id) === String(p.user_id), (c) => c._creationTime);
-          if (conv) reach(String(conv._id), p);
-        } else if (ref.kind === "task") {
-          const task: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
-          for (const cid of task?.conversation_ids ?? []) reach(String(cid), p);
-        }
-      }
-    }
+  for (const p of priorities) {
+    await stepReach(reads, p, await r.stepsFor(p), async (_key, c) => {
+      if (!c) return;
+      const cid = String(c._id);
+      reached.set(cid, reached.has(cid) && String(reached.get(cid)?._id) !== String(p._id) ? null : p);
+    });
   }
   return reached;
 }
@@ -39,9 +31,11 @@ async function reachedSessions(ctx: Ctx, own: Priority[]): Promise<Map<string, P
 /**
  * Typed messages per local day: one lane per priority the viewer can read and
  * one ("unassigned") for the viewer's sessions no priority holds. A lane counts
- * its owner's typing: the viewer's own for their priorities, in the sessions
- * each holds and the ones only it reaches (reachedSessions); a teammate's for
- * theirs, each message only in a session listed to that team
+ * its owner's typing, in the sessions each priority holds and the ones only it
+ * reaches (reachedSessions, judged over the owner's priorities the viewer can
+ * read in every workspace, so a workspace's read agrees with the all-workspace
+ * one): the viewer's own for their priorities; a teammate's for theirs, each
+ * message only in a session listed to that team
  * (lib/prioritySessionVisibility) and only if the teammate shared at least
  * their activity with the team when they typed it. Option picks on a decision
  * card are not typing. `sessions` splits the same counts by session, for
@@ -61,12 +55,16 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
   const dayKeys = Array.from({ length: days }, (_, i) => new Date(firstLocal + i * DAY).toISOString().slice(0, 10));
   const dayOf = (ts: number) => Math.floor((ts - shift - firstLocal) / DAY);
 
-  const r = await readerFor(ctx, viewer);
+  // Teammates' refs are judged within the list's budget (REF_JUDGE_BUDGET); a priority it cut says `truncated`.
+  const r = await readerFor(ctx, viewer, { refBudget: REF_JUDGE_BUDGET });
   const featureOn = featureCheck(ctx);
   const { rows: visible } = await visiblePriorities(ctx, r, args.workspace, undefined, false);
   const own = new Map(visible.filter((p) => String(p.user_id) === String(viewer)).map((p) => [String(p._id), p]));
   const byOwner = new Map<string, Priority[]>();
   for (const p of visible) if (String(p.user_id) !== String(viewer)) byOwner.set(String(p.user_id), [...(byOwner.get(String(p.user_id)) ?? []), p]);
+  const everywhere = args.workspace ? (await visiblePriorities(ctx, r, undefined, undefined, false)).rows : visible;
+  const reads = linkReads(ctx, r);
+  const reachOf = (owner: string) => reachedSessions(r, reads, everywhere.filter((p) => String(p.user_id) === owner));
 
   const convs = new Map<string, Promise<Doc<"conversations"> | null>>();
   const shown = new Map<string, Promise<boolean>>();
@@ -119,16 +117,18 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
   const loose = new Map<string, PriorityLooseSession>();
   const unassignedBy: Record<string, number[]> = {};
   const mine = await typedBy(viewer, { sends: HISTORY_SENDS_CAP / half, convs: HISTORY_CONVERSATION_CAP / half });
-  const reached = await reachedSessions(ctx, [...own.values()]);
+  const reached = await reachOf(String(viewer));
   for (const { send, day, conv } of mine.typed) {
     if (conv.priority_id) {
       const p = own.get(String(conv.priority_id));
       if (p) await countInto(p, null, conv, day);
       continue;
     }
+    // Reached by a priority in another workspace, it is that priority's typing, not this workspace's unassigned.
     const via = reached.get(String(conv._id));
     if (via) {
-      await countInto(via, null, conv, day);
+      const p = own.get(String(via._id));
+      if (p) await countInto(p, null, conv, day);
       continue;
     }
     const key = await r.vis.workspaceOf(conv);
@@ -155,8 +155,10 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
     const byId = new Map(owned.map((p) => [String(p._id), p]));
     const memberships = new Map<string, Promise<any>>();
     const typed = await typedBy(owned[0].user_id, share);
+    const reached = await reachOf(ownerId);
     for (const { send, day, conv } of typed.typed) {
-      const p = conv.priority_id ? byId.get(String(conv.priority_id)) : undefined;
+      const via = conv.priority_id ? undefined : reached.get(String(conv._id));
+      const p = conv.priority_id ? byId.get(String(conv.priority_id)) : via ? byId.get(String(via._id)) : undefined;
       const ws = p && parseWorkspaceKey(p.workspace);
       if (!p || ws?.type !== "team" || !(await r.vis.listedTo(conv, ws.teamId))) continue;
       if (!memberships.has(ws.teamId)) memberships.set(ws.teamId, getOwnerMembership(ctx, p.user_id, ws.teamId));
@@ -164,6 +166,7 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
       if (TEAM_VISIBILITY_RANK[level] >= TEAM_VISIBILITY_RANK.activity) await countInto(p, owner, conv, day);
     }
     if (typed.truncated) for (const p of owned) laneFor(p.short_id, p, owner).truncated = true;
+    for (const p of owned) if (r.stepsCut(p)) laneFor(p.short_id, p, owner).truncated = true;
   }
 
   const ordered = [...lanes.entries()].sort(([ka, a], [kb, b]) => {

@@ -329,7 +329,7 @@ describe("reads", () => {
   });
 
   test("history: a session no priority holds counts on the one priority whose milestones reach it, through a task or by name", async () => {
-    const { t, as, ada, acme, ws, p2, p3, c1, c2 } = await world();
+    const { t, as, ada, bea, acme, ws, p2, p3, c1, c2 } = await world();
     const lanesOf = async () => Object.fromEntries((await as(ada).query(pri.history, { days: 15, workspace: ws })).lanes.map((l: any) => [l.key, l.total]));
     const refs = (p: Id<"priorities">, r: Array<{ kind: string; id: string }>) => t.run((ctx) => ctx.db.patch(p, { steps: [{ key: "s1", title: "Step s1", tier: "critical", tier_set_by: "pass", refs: r, done: false }] } as any));
     await t.run(async (ctx) => {
@@ -341,6 +341,9 @@ describe("reads", () => {
     // jx7two2 worked ct-1, a task of pri-2's milestone: its typing leaves unassigned for pri-2.
     await refs(p2, [{ kind: "task", id: "ct-1" }]);
     expect(await lanesOf()).toEqual({ "pri-1": 2, "pri-2": 1 });
+    // A teammate reading pri-2 counts it the same.
+    const beasLanes = Object.fromEntries((await as(bea).query(pri.history, { days: 15 })).lanes.map((l: any) => [l.key, l.total]));
+    expect(beasLanes).toEqual({ "pri-1": 2, "pri-2": 1 });
     // A milestone naming the session reaches it the same way.
     await refs(p2, [{ kind: "session", id: "jx7two2" }]);
     expect(await lanesOf()).toEqual({ "pri-1": 2, "pri-2": 1 });
@@ -351,6 +354,31 @@ describe("reads", () => {
     await refs(p3, [{ kind: "task", id: "ct-2" }]);
     expect((await lanesOf())["pri-1"]).toBe(2);
     expect((await lanesOf())["pri-3"]).toBeUndefined();
+  });
+
+  test("history: a priority in another workspace reaching the session counts in a workspace's read as in the all-workspace one", async () => {
+    const { t, as, ada, ws, p2, personal } = await world();
+    for (const p of [p2, personal]) await t.run((ctx) => ctx.db.patch(p, { steps: [{ key: "s1", title: "Step s1", tier: "critical", tier_set_by: "pass", refs: [{ kind: "session", id: "jx7two2" }], done: false }] } as any));
+    const totals = async (args: Record<string, unknown>) => Object.fromEntries((await as(ada).query(pri.history, { days: 15, ...args })).lanes.map((l: any) => [l.key, l.total]));
+    // pri-2 (Acme) and pri-5 (personal) both reach jx7two2: it stays unassigned, read from Acme or from everywhere.
+    expect(await totals({})).toEqual({ "pri-1": 2, unassigned: 1 });
+    expect(await totals({ workspace: ws })).toEqual({ "pri-1": 2, unassigned: 1 });
+  });
+
+  test("history: a session is reached as its milestone plan's current one", async () => {
+    const { t, as, ada, bea, acme, ws, p2, c2 } = await world();
+    await t.run(async (ctx) => {
+      const plan = await ctx.db.insert("plans", { user_id: ada, team_id: acme, workspace: ws, short_id: "pl-1", title: "Plan", goal: "g", status: "active", current_session_id: c2, created_at: NOW, updated_at: NOW } as any);
+      for (const short_id of ["ct-9", "ct-10", "ct-11"]) {
+        await ctx.db.insert("tasks", { user_id: ada, team_id: acme, workspace: ws, short_id, title: short_id, status: "open", ...(short_id === "ct-9" ? { plan_id: plan } : {}), created_at: NOW, updated_at: NOW } as any);
+      }
+      // The plan holds one milestone's tasks of three: that milestone's own plan, not the priority's.
+      const step = (key: string, id: string) => ({ key, title: `Step ${key}`, tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id }], done: false });
+      await ctx.db.patch(p2, { steps: [step("s1", "ct-9"), step("s2", "ct-10"), step("s3", "ct-11")] } as any);
+    });
+    for (const u of [ada, bea]) {
+      expect(Object.fromEntries((await as(u).query(pri.history, { days: 15 })).lanes.map((l: any) => [l.key, l.total]))).toEqual({ "pri-1": 2, "pri-2": 1 });
+    }
   });
 
   const membershipOf = (t: any, user: Id<"users">, team: Id<"teams">) =>
