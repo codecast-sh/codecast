@@ -159,7 +159,7 @@ describe("moveToFolder: narrowing moves now and offers it back", () => {
     expect(card.question).toBe('Moved "Fix the sit timer" to your personal workspace');
     expect(card.options.map((o: any) => o.label)).toEqual(["Keep it there", "Move it back to Union"]);
     expect(card.options[0].description).toBe(`continues in ${SIT_REPO}; Union no longer sees it`);
-    expect(card.options[1].description).toBe(`resumes in ${UNION_REPO}; Union sees all of it again`);
+    expect(card.options[1].description).toBe(`resumes in ${UNION_REPO}; Union sees this session again (its workers stay personal)`);
     expect(card.blocking).toBe(false);
     expect(card.default_option).toBe(0);
     expect(r.folder_move).toMatchObject({ kind: "narrow", from_dir: UNION_REPO, to_dir: SIT_REPO });
@@ -196,17 +196,37 @@ describe("moveToFolder: narrowing moves now and offers it back", () => {
     }
   });
 
-  test("workers the owner runs take the new visibility; they are not restarted", async () => {
+  test("narrowing takes every shared descendant personal, a worker's own subagent included; none restarts", async () => {
     const w = await world();
     const parent = await w.conv();
     const worker = await w.conv({ spawned_by_conversation_id: parent });
     const subagent = await w.conv({ is_subagent: true, parent_conversation_id: parent });
+    const workersSubagent = await w.conv({ is_subagent: true, parent_conversation_id: worker });
+    const anas = await w.conv({ spawned_by_conversation_id: parent, user_id: w.ids.ana });
     await w.move("jx00001", SIT_REPO);
-    await w.runScheduled("folderMove:applyVisibilityToChildren");
-    for (const id of [worker, subagent]) {
+    await w.runScheduled("folderMove:hideChildren");
+    for (const id of [worker, subagent, workersSubagent]) {
       expect(visOf(await w.row(id))).toEqual({ team_id: undefined, is_private: "true", auto_shared: undefined, team_visibility: undefined });
       expect(await w.commands(id)).toHaveLength(0);
     }
+    // Another person's session under it is theirs to share or not.
+    expect((await w.row(anas)).is_private).toBe(false);
+  });
+
+  test("a worker that was personal stays personal through a narrowing and a move back", async () => {
+    const w = await world();
+    const parent = await w.conv();
+    const shared = await w.conv({ spawned_by_conversation_id: parent });
+    const personal = await w.conv({ spawned_by_conversation_id: parent, team_id: undefined, is_private: true, auto_shared: undefined });
+    const personalBefore = visOf(await w.row(personal));
+    const res = await w.move("jx00001", SIT_REPO);
+    await w.runScheduled("folderMove:hideChildren");
+    await w.answer(res.card.id, 1);
+    await w.runScheduled("folderMove:hideChildren");
+    expect((await w.row(parent)).is_private).toBe(false);
+    expect(visOf(await w.row(personal))).toEqual(personalBefore);
+    // Moving the parent back shares the parent only: its workers stay personal.
+    expect((await w.row(shared)).is_private).toBe(true);
   });
 });
 
@@ -235,18 +255,42 @@ describe("moveToFolder: widening waits on the owner's card", () => {
     expect((await w.commands(id)).map((c) => c.command)).toEqual(["kill_session", "resume_session"]);
   });
 
-  test("team to team is a widening, and a teammate's answer does nothing", async () => {
+  test("team to team is a widening; a teammate can't answer it and the owner still can", async () => {
     const w = await world();
     const id = await w.conv();
     const res = await w.move("jx00001", LAB_REPO);
     expect(res).toMatchObject({ moved: false, direction: "widen", workspace: "the Lab workspace" });
+    const card = await w.row(res.card.id);
+    expect(card.options[0].description).toBe(`continues in ${LAB_REPO}; Lab sees the whole session and Union no longer does`);
     const before = await w.row(id);
     const out = await w.answer(res.card.id, 0, ANA);
-    expect(out.error).toBeUndefined();
-    const r = await w.row(id);
+    expect(out.error).toMatch(/Only the session's owner/);
+    await expect(w.dismiss(res.card.id, w.ids.ana)).rejects.toThrow(/Only the session's owner/);
+    let r = await w.row(id);
     expect(r.project_path).toBe(UNION_REPO);
     expect(visOf(r)).toEqual(visOf(before));
     expect(await w.commands(id)).toHaveLength(0);
+    expect((await w.row(res.card.id)).status).toBe("pending");
+
+    expect((await w.answer(res.card.id, 0)).error).toBeUndefined();
+    r = await w.row(id);
+    expect(r.project_path).toBe(LAB_REPO);
+    expect(String(r.team_id)).toBe(String(w.ids.lab));
+  });
+
+  test("a widening never shares a child, a locked-private one included", async () => {
+    const w = await world();
+    const parent = await w.conv({ project_path: SIT_REPO, git_root: SIT_REPO, team_id: undefined, is_private: true, auto_shared: undefined });
+    const locked = await w.conv({ spawned_by_conversation_id: parent, team_id: w.ids.union, is_private: true, auto_shared: undefined, team_visibility: "private" });
+    const plain = await w.conv({ is_subagent: true, parent_conversation_id: parent, team_id: undefined, is_private: true, auto_shared: undefined });
+    const lockedBefore = visOf(await w.row(locked));
+    const plainBefore = visOf(await w.row(plain));
+    const res = await w.move("jx00001", UNION_REPO);
+    await w.answer(res.card.id, 0);
+    await w.runScheduled("folderMove:hideChildren");
+    expect((await w.row(parent)).is_private).toBe(false);
+    expect(visOf(await w.row(locked))).toEqual(lockedBefore);
+    expect(visOf(await w.row(plain))).toEqual(plainBefore);
   });
 
   test('"Keep it here" moves nothing and clears the pending move', async () => {
