@@ -15,9 +15,12 @@ export const SORTS: readonly PrioritySort[] = ["rank", "recent", "needs_you", "c
 export const DEFAULT_SORT: PrioritySort = "rank";
 export const SORT_LABEL: Record<PrioritySort, string> = { rank: "Rank", recent: "Recent activity", needs_you: "Needs you first", critical: "Most open critical", newest: "Newest" };
 
-export type MilestoneFacet = "needs_you" | "working" | "dormant" | "idle" | "start";
-export const MILESTONE_FACETS: readonly MilestoneFacet[] = ["needs_you", "working", "dormant", "idle", "start"];
-export const MILESTONE_LABEL: Record<MilestoneFacet, string> = { needs_you: "Needs you", working: "Working", dormant: "Sleeping", idle: "Idle", start: "Nobody on it" };
+/** Every state an open milestone can show (a past priority's "none" has nothing to pick), so a new state is a compile error here, never a milestone no filter finds. */
+export type MilestoneFacet = Exclude<MilestoneStateKind, "done" | "none">;
+export const MILESTONE_FACETS: readonly MilestoneFacet[] = ["needs_you", "error", "working", "shipping", "finished", "dormant", "idle", "start"];
+export const MILESTONE_LABEL: Record<MilestoneFacet, string> = {
+  needs_you: "Needs you", error: "Error", working: "Working", shipping: "Shipping", finished: "Done", dormant: "Sleeping", idle: "Idle", start: "Nobody on it",
+};
 
 export type StatusFacet = "active" | "done" | "set_aside" | "quiet";
 export const STATUS_FACETS: readonly StatusFacet[] = ["active", "done", "set_aside", "quiet"];

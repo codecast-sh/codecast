@@ -9,8 +9,7 @@
 // filters and sort (web lib/priorityFilters) as the pref keeps them and the
 // Filter and Sort sheets offer them.
 import type { PriorityPlanRef, PriorityRow, PriorityStep } from '@codecast/shared/contracts/priorities';
-import type { MilestoneStateKind } from '@codecast/shared/contracts/priorityDerive';
-import { MILESTONE_STATE_WORD, ago, sessionRows, type MilestoneModel, type PriorityModel, type SessionLine } from '@codecast/web/lib/priorityList';
+import { MILESTONE_MARK, MILESTONE_STATE_WORD, ago, sessionRows, type MilestoneModel, type PriorityModel, type SessionLine } from '@codecast/web/lib/priorityList';
 import { milestoneStart, rankProvenance, type PriorityWrites } from '@codecast/web/lib/priorities';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls, type Sections } from '@codecast/web/lib/prioritySections';
 import {
@@ -36,14 +35,12 @@ export type MilestoneMark =
   /** Nobody on it and nothing to start (a teammate's, a past priority's): an empty box. */
   | { kind: 'none' };
 
-const QUIET_STATUS: Record<Exclude<MilestoneStateKind, 'needs_you' | 'start' | 'none'>, SessionStatus> = { working: 'working', dormant: 'dormant', idle: 'idle', done: 'done' };
-
 export function milestoneMark(m: Pick<MilestoneModel, 'state'>): MilestoneMark {
   const { kind, session } = m.state;
   if (kind === 'needs_you') return session ? { kind: 'needs_you', session, label: `Needs you: ${sessionLabel(session)}` } : { kind: 'none' };
   if (kind === 'start') return { kind: 'start', label: 'New session on this milestone' };
   if (kind === 'none') return { kind: 'none' };
-  return { kind: 'quiet', status: QUIET_STATUS[kind], label: MILESTONE_STATE_WORD[kind] };
+  return { kind: 'quiet', status: MILESTONE_MARK[kind], label: MILESTONE_STATE_WORD[kind] };
 }
 
 type TaskRow = { _id?: string; short_id?: string; title?: string; status?: string };

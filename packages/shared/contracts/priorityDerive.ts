@@ -86,8 +86,18 @@ export function orderSessions<S extends ActionSession>(list: readonly S[]): S[] 
   return [...list].sort((a, b) => tier(a) - tier(b) || STATE_RANK[a.state] - STATE_RANK[b.state] || b.last_active_at - a.last_active_at);
 }
 
+/**
+ * A live session as a milestone reads it: the inbox's own state for it (web
+ * lib/priorityList kindOfSession), `finished` being the inbox's Done (its
+ * results wait to be read), so it never collides with a milestone that is done.
+ */
+export type LiveKind = "needs_you" | "error" | "working" | "shipping" | "finished" | "dormant" | "idle";
+
+/** The inbox rail's order (web lib/sessionStatus STATUS_BANDS): needs you and errors, working, shipping, done, sleeping, idle. */
+const LIVE_RANK: Record<LiveKind, number> = { needs_you: 0, error: 1, working: 2, shipping: 3, finished: 4, dormant: 5, idle: 6 };
+
 /** What a milestone's state mark says, in the session language: done, or its live sessions' best state, or, with none live, a new session to start (an active priority) or nothing to show. */
-export type MilestoneStateKind = "done" | "needs_you" | "working" | "dormant" | "idle" | "start" | "none";
+export type MilestoneStateKind = "done" | LiveKind | "start" | "none";
 /** `session`: the one the state is about; for needs_you, the session to answer. */
 export type MilestoneState<S extends ActionSession = ActionSession> = { kind: MilestoneStateKind; session?: S };
 
@@ -103,19 +113,22 @@ export function orderByState<S extends ActionSession>(list: readonly S[]): S[] {
 
 /**
  * A milestone's one state (the same function for the list, the card, the
- * page and the phone), from its sessions' final verdicts: the best of its
- * live sessions, needs you > working > dormant > idle, the session to answer
- * being the most recent ask. Needs you outranks done: a done milestone reads
- * Done unless one of its sessions asks. With no live session, `canStart` (an
- * active priority, anyone's) makes it a new session to start, else nothing. A
- * teammate's session that needs input makes the milestone needs_you, as the
- * viewer's own does.
+ * page and the phone), from its live sessions as the inbox draws them
+ * (`kindOf`): the best in the rail's order (LIVE_RANK), then the most recent,
+ * so a milestone whose session ships reads Shipping. Needs you outranks done:
+ * a done milestone reads Done unless one of its sessions asks. With no live
+ * session, `canStart` (an active priority, anyone's) makes it a new session
+ * to start, else nothing. A teammate's session that needs input makes the
+ * milestone needs_you, as the viewer's own does.
  */
-export function milestoneStateOf<S extends ActionSession>(m: { done: boolean; sessions: readonly S[] }, { canStart }: { canStart: boolean }): MilestoneState<S> {
-  const best = orderByState(m.sessions.filter((s) => !isClosedSession(s)))[0];
-  if (m.done) return best?.state === "needs_you" ? { kind: "needs_you", session: best } : { kind: "done" };
+export function milestoneStateOf<S extends ActionSession>(m: { done: boolean; sessions: readonly S[] }, { canStart, kindOf }: { canStart: boolean; kindOf: (s: S) => LiveKind }): MilestoneState<S> {
+  const best = m.sessions
+    .filter((s) => !isClosedSession(s))
+    .map((s) => ({ s, kind: kindOf(s) }))
+    .sort((a, b) => LIVE_RANK[a.kind] - LIVE_RANK[b.kind] || b.s.last_active_at - a.s.last_active_at)[0];
+  if (m.done) return best?.kind === "needs_you" ? { kind: "needs_you", session: best.s } : { kind: "done" };
   if (!best) return { kind: canStart ? "start" : "none" };
-  return { kind: best.state as MilestoneStateKind, session: best };
+  return { kind: best.kind, session: best.s };
 }
 
 /** A workflow step's session title ("Review · ct-98544 …", "Ship · pl-12"). */

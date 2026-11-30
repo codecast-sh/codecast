@@ -65,6 +65,13 @@ describe("matching", () => {
     expect(ids(filterRows(ROWS, f({ milestones: ["idle", "dormant"] }), [], kindsOf))).toEqual(["a2", "u1"]);
   });
 
+  test("milestone state: a shipping, done or erroring milestone has its own filter and count, as the inbox names it", () => {
+    const live: KindsOf = (r) => new Map(Object.entries(({ a1: { shipping: 1 }, a2: { finished: 1 }, u1: { error: 1 } } as Record<string, Partial<Record<MilestoneStateKind, number>>>)[r.short_id] ?? {}) as [MilestoneStateKind, number][]);
+    expect(ids(filterRows(ROWS, f({ milestones: ["shipping"] }), [], live))).toEqual(["a1"]);
+    expect(ids(filterRows(ROWS, f({ milestones: ["finished", "error"] }), [], live))).toEqual(["a2", "u1"]);
+    expect(facetCounts(ROWS, f(), [], live).milestones).toMatchObject({ shipping: 1, finished: 1, error: 1, idle: 0 });
+  });
+
   test("critical: an open critical milestone, read off the steps (done and dropped ones don't count)", () => {
     expect(openCritical(ROWS[1])).toBe(0);
     expect(openCritical(ROWS[5])).toBe(1);
@@ -101,7 +108,7 @@ describe("faceted counts", () => {
     expect(c.people).toEqual({ [ME]: 3, zoe: 1 });
     expect(c.workspaces).toEqual({ "team:codecast": 3, "team:union": 1 });
     expect(c.statuses).toEqual({ active: 4, done: 1, set_aside: 1, quiet: 0 });
-    expect(c.milestones).toEqual({ needs_you: 2, working: 1, dormant: 1, idle: 1, start: 1 });
+    expect(c.milestones).toEqual({ needs_you: 2, error: 0, working: 1, shipping: 0, finished: 0, dormant: 1, idle: 1, start: 1 });
     expect([c.critical, c.plan, c.listed, c.total]).toEqual([3, 1, 4, 4]);
   });
 
@@ -111,7 +118,7 @@ describe("faceted counts", () => {
     expect(c.people).toEqual({ [ME]: 2, zoe: 1 });
     expect(c.workspaces).toEqual({ "team:codecast": 1, "team:union": 0 });
     expect(c.critical).toBe(1);
-    expect(c.milestones).toEqual({ needs_you: 1, working: 0, dormant: 0, idle: 0, start: 1 });
+    expect(c.milestones).toEqual({ needs_you: 1, error: 0, working: 0, shipping: 0, finished: 0, dormant: 0, idle: 0, start: 1 });
     expect([c.listed, c.total]).toEqual([1, 4]);
   });
 

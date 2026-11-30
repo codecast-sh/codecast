@@ -132,7 +132,7 @@ export type FocusAction =
   | { unfold: string }
   | { start: string };
 
-const LIVE_KINDS = new Set(["needs_you", "working", "dormant", "idle"]);
+const LIVE_KINDS = new Set(["needs_you", "error", "working", "shipping", "finished", "dormant", "idle"]);
 
 /** The href of the live session a milestone's state is about, or null. */
 function resumeHref(m: MilestoneModel): string | null {
