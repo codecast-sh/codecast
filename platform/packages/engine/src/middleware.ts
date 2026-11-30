@@ -801,6 +801,12 @@ export function releaseActionFieldLocks(
     // more was delivered or refused there (F22: refused, the server had
     // deleted the row). Brought back, nothing could retire it.
     let unknownPrior = false;
+    // A displaced host mirror of a follower's write is not re-planted: the
+    // follower may have settled that lock meanwhile, and nothing would then
+    // retire the mirror, which would hide the server's value until the page
+    // goes (RC31 soak 881). The cell takes what the server said; a live
+    // follower's own write mirrors again when it next tees or lands.
+    if (priorLock && priorLock.type === "field" && priorLock.mirror) priorLock = undefined;
     if (priorLock && settledPrior?.(priorLock)) {
       // Its value, which the row goes back to, may never have reached the
       // server: with nothing seen since, the next push decides it (F42).
