@@ -150,9 +150,22 @@ describe("changeVerdicts", () => {
     expect(older.card).toBe("This change edits CI: merge it?\nAn approval of its CI edit was recorded in an older format, so it is asked again.");
   });
 
-  // Polish round 3 M6: ct-102479 approved at 9678927, Merge rebased onto a main that had edited .codecast/deploy.toml,
-  // and the card came back with nothing on it to say why. A card that comes back names the CI files that changed since
-  // the approved head and shows how, between the two heads.
+  // ct-102479: approved at 9678927, Merge rebased it onto a main that had edited .codecast/deploy.toml, and the person
+  // was asked again for main's lines. Main's edits that the run's own recorded rebases bring in ask nobody.
+  test("a CI edit a person let merge is not asked again on a head the run's recorded rebases made from it", () => {
+    const rebasedIn = { ...GREEN, head_sha: "c", ci_changed: true, ci_edit: "e2" };
+    const record = { run_id: "run-9", ci_edit: "e1", head_sha: "a" };
+    const run = (proof: object) => changeVerdicts(dir({ "pr.json": { ...PR, head_sha: "c" }, "ci.json": rebasedIn, "ci-approved.json": record }), pin({ verdict: "ship", head_sha: "c" }), null, proof as any, { runId: "run-9" });
+    const chain = [{ from: "a", to: "b" }, { from: "b", to: "c" }];
+    expect(run({ review: null, rebases: chain, ci_shipped: true })).toMatchObject({ next: "merge", why: "CI is green on the pushed head, the reviewer said ship, and a person let this edit to CI merge before main's edits were rebased in" });
+    // A head the chain does not reach is someone's push, not main's edits; and the person's answer must still stand.
+    expect(run({ review: null, rebases: [{ from: "a", to: "b" }], ci_shipped: true }).next).toBe("decide");
+    expect(run({ review: null, rebases: chain, ci_shipped: false }).next).toBe("decide");
+    expect(run({ review: null, ci_shipped: true }).next).toBe("decide");
+  });
+
+  // Polish round 3 M6: a card that comes back (the change's own CI files changed since the approval) names the CI
+  // files that changed since the approved head and shows how, between the two heads.
   test("a second CI-edit card names the CI files that changed since the approval, with their diff between the heads", () => {
     const edited = { ...GREEN, ci_changed: true, ci_edit: "e2", ci_edit_files: { ".codecast/deploy.toml": "d2", ".github/workflows/cut.yml": "w1" } };
     const approval = { run_id: "run-9", ci_edit: "e1", ci_edit_files: { ".codecast/deploy.toml": "d1", ".github/workflows/cut.yml": "w1" }, head_sha: "9678927801f81f72" };

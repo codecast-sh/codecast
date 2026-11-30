@@ -83,7 +83,8 @@ digraph change {
   ci_card [label="Why a person", shape=parallelogram, timeout=120,
     script="cast task comment \"$task_id\" \"This change edits CI, so CI can't vouch for it: a person decides whether it ships.\" -t review >/dev/null; printf '%s\\n' \"$verdicts.json.card\" \"**The reviewer's question:** $review_question\""]
   // A question typed at the approval card goes to the reviewer, who has read the change. A person asked once is not
-  // asked again in the run while the change's CI files stay as they approved them (Verdicts, Merge's ci-approved.json).
+  // asked again in the run while the change's own CI edit stays as they approved it, main's edits rebased in aside
+  // (Verdicts, Merge's ci-approved.json).
   decide [flow="decide", answerer="review", asks_if="it edits CI", question="$ci_card.output"]
   // Named for the runner (runner.ts, the run's end): a stop past here tells the session its change is on main.
   landed [label="Merged", shape=parallelogram, timeout=60, fold=true, script="echo \"$merge.json.sha\""]

@@ -12,16 +12,18 @@
 // requires. Only green CI on the pushed head and an accepted `ship` merge;
 // what only the machine can fix runs again once in the round; the rest goes
 // back to the session, never on to Merge. A change that edits CI goes to a
-// person, unless a person already let this same edit merge in this attempt.
+// person, unless a person already let this edit merge in this attempt.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { MergeProof } from "./prStation.js";
+import { chainBetween } from "./rebaseRecord.js";
 
 /**
  * The edit to CI a person let merge, kept across rounds ({run_id, ci_edit, ci_edit_files, head_sha}: the run, ci.json's
  * digests and the head CI judged; the PR station's ROUND_FILES leave it): Merge writes it once the server cleared a
- * merge of a CI edit on a person's Ship, and Verdicts asks no person again for that same edit while the server still
- * holds that answer for the run's attempt. Only this run's record counts: a later run on the same task shares the
+ * merge of a CI edit on a person's Ship, and Verdicts asks no person again for that edit while the server still holds
+ * that answer for the run's attempt: the same CI files, or a head the run's own rebases made from the approved one,
+ * whose CI files differ only by main's edits. Only this run's record counts: a later run on the same task shares the
  * run directory.
  */
 export const CI_APPROVAL_FILE = "ci-approved.json";
@@ -202,14 +204,19 @@ export function changeVerdicts(dir: string, reviewPin: string | undefined, origi
     return done({ ...said, next: "wait_main", why });
   }
   // CI cannot vouch for a change to CI itself: green, and the reviewer says ship, a person decides, once for each edit
-  // to CI in the attempt. Merge records the edit a person let merge (CI_APPROVAL_FILE); a later round whose edit to CI
-  // is the same, while the server still holds that person's answer, needs no second one, and a card that does come
-  // back says what changed (ciCard).
+  // to CI in the attempt. Merge records the edit a person let merge (CI_APPROVAL_FILE); while the server still holds
+  // that person's answer, a later round needs no second one when its CI files are the same, or when the server's
+  // record of the run's rebases leads from the approved head to this one: then only main's edits came in, which Merge
+  // proves link by link before it merges. A card that does come back says what changed (ciCard).
   if (passing && ci!.ci_changed === true && review?.verdict === "ship") {
     const record = readJson(path.join(dir, CI_APPROVAL_FILE));
     const approved = record && opts.runId && record.run_id === opts.runId ? record : null;
-    if (typeof ci!.ci_edit === "string" && approved?.ci_edit === ci!.ci_edit && proof?.ci_shipped === true) {
-      return done({ ...said, next: "merge", why: "CI is green on the pushed head, the reviewer said ship, and a person already let this same edit to CI merge" });
+    const same = typeof ci!.ci_edit === "string" && approved?.ci_edit === ci!.ci_edit;
+    const rebased = typeof approved?.head_sha === "string" && typeof ci!.head_sha === "string" && !!chainBetween(proof?.rebases ?? [], approved.head_sha, ci!.head_sha);
+    if ((same || rebased) && proof?.ci_shipped === true) {
+      return done({ ...said, next: "merge", why: same
+        ? "CI is green on the pushed head, the reviewer said ship, and a person already let this same edit to CI merge"
+        : "CI is green on the pushed head, the reviewer said ship, and a person let this edit to CI merge before main's edits were rebased in" });
     }
     return done({ ...said, next: "decide", why: "This change edits CI, so CI can't vouch for it", card: ciCard(ci!, approved, !approved && !!record && record.run_id === undefined, opts.ciDiff) });
   }
