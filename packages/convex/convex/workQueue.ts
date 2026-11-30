@@ -24,7 +24,10 @@ import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { listResourceSnapshots } from "./machineResources";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
-import { startRank } from "./lib/startQueueRank";
+import { rankPriorityId, startRank } from "./lib/startQueueRank";
+import { positionOf, rankMemo, type RankMemo } from "./lib/priorityGroup";
+import { canAccessConversation } from "./lib/access";
+import { readerFor, type Reader } from "./lib/priorityAccess";
 import {
   deviceDisplayName,
   isClosedSession,
@@ -331,7 +334,16 @@ export type QueueRow = {
   /** The machine the next drain starts it on, as things stand: null while it waits. */
   starts_on: { device_id: string; name: string } | null;
 };
-export type QueueMachine = { device_id: string; name: string; working: number; room: Room };
+/** A typecheck ask waiting on a machine for a watcher slot (the machine's report, cli checkCapacity listQueue). */
+export type QueueJob = {
+  kind: "typecheck";
+  project: string;
+  at: number;
+  /** The session that asked, when there is one the viewer may read. */
+  session: { id: string; short_id: string | null; title: string | null; priority: { id: string; title: string | null; rank: number | null; workspace: string } | null } | null;
+};
+/** `jobs`: the asks waiting there, in the order the machine serves them (only with the feature on). */
+export type QueueMachine = { device_id: string; name: string; working: number; room: Room; jobs: QueueJob[] };
 
 /**
  * The caller's start queue in drain order, with every machine's working
@@ -346,12 +358,18 @@ export const list = query({
     const now = Date.now();
     const machines = await machinesOf(ctx, userId, now);
     const names = new Map(machines.map((m) => [m.device.device_id, deviceDisplayName(m.row)]));
-    const shown = machines.map((m) => ({
-      device_id: m.device.device_id,
-      name: names.get(m.device.device_id)!,
-      working: new Set((m.report?.processes ?? []).filter((p) => p.kind === "agent" && p.sessionId).map((p) => p.sessionId)).size,
-      room: roomOf(m.device, m.sample, now),
-    }));
+    const on = await workspaceHasFeature(ctx, { user_id: userId }, "work_queue");
+    const jobsOf = waitingJobsReader(ctx, userId);
+    const shown: QueueMachine[] = [];
+    for (const m of machines) {
+      shown.push({
+        device_id: m.device.device_id,
+        name: names.get(m.device.device_id)!,
+        working: new Set((m.report?.processes ?? []).filter((p) => p.kind === "agent" && p.sessionId).map((p) => p.sessionId)).size,
+        room: roomOf(m.device, m.sample, now),
+        jobs: on ? await jobsOf(m.report?.waitingJobs ?? []) : [],
+      });
+    }
     const rows = (await queuedRows(ctx, userId)).filter((r) => !leftForGood(r));
     const startsOn = await drainPreview(ctx, userId, rows, machines, now);
     const liveRanks = new Map<string, number | null>();
@@ -380,6 +398,44 @@ export const list = query({
     return { rows: out, machines: shown };
   },
 });
+
+/**
+ * A machine's waiting asks as the viewer may see them: the asking session's
+ * title and priority chip only when the viewer may read that session (a
+ * teammate's session on a shared host may be private), and the chip only when
+ * they may read the priority, numbered as they see it (lib/priorityGroup
+ * positionOf). Ids the daemon reported that name no conversation read as no
+ * session.
+ */
+function waitingJobsReader(ctx: Ctx, viewer: Id<"users">) {
+  const memo: RankMemo = rankMemo();
+  // Built only when a teammate's priority is judged: the viewer's own need no judging.
+  let reader: Promise<Reader> | null = null;
+  const ranks = { viewer, canRead: async (p: Doc<"priorities">, narrow?: boolean) => (await (reader ??= readerFor(ctx as any, viewer))).canRead(p, narrow) };
+  const sessions = new Map<string, Promise<QueueJob["session"]>>();
+  const sessionOf = async (raw: string): Promise<QueueJob["session"]> => {
+    const id = (ctx.db as any).normalizeId("conversations", raw) as Id<"conversations"> | null;
+    const conv: Doc<"conversations"> | null = id ? await ctx.db.get(id) : null;
+    if (!conv || !(await canAccessConversation(ctx as any, viewer, conv as any))) return null;
+    const priorityId = await rankPriorityId(ctx, conv);
+    const p: Doc<"priorities"> | null = priorityId ? await ctx.db.get(priorityId) : null;
+    const shown = p?.status === "active" && (String(p.user_id) === String(viewer) || (await ranks.canRead(p)));
+    const priority = shown ? { id: p.short_id, title: p.title ?? null, rank: await positionOf(ctx, ranks, p, memo), workspace: p.workspace } : null;
+    return { id: String(conv._id), short_id: conv.short_id ?? null, title: conv.title ?? null, priority };
+  };
+  return async (jobs: NonNullable<Doc<"machine_resources">["snapshot"]["waitingJobs"]>): Promise<QueueJob[]> => {
+    const out: QueueJob[] = [];
+    for (const j of jobs) {
+      let session: QueueJob["session"] = null;
+      if (j.conversationId) {
+        if (!sessions.has(j.conversationId)) sessions.set(j.conversationId, sessionOf(j.conversationId));
+        session = await sessions.get(j.conversationId)!;
+      }
+      out.push({ kind: j.kind, project: j.project, at: j.at, session });
+    }
+    return out;
+  };
+}
 
 /**
  * Where the drain would start each row if it ran now (drainStartQueue, read
