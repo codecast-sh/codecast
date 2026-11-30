@@ -48,11 +48,12 @@ describe("repos kept in ~/git", () => {
   });
 });
 
-// Jamie kept her repo under ~/Desktop, reported no project, and every new
-// session opened in ~/.claude (2026-11-28).
-describe("folders sessions ran in", () => {
-  async function scan(home: string, sessions: Array<{ cwd: string; daysAgo?: number }>) {
-    const { enumerateLocalRootsAsync } = await import("./projectRoots");
+// A machine whose code sat outside the conventional parents (a repo under
+// ~/Desktop) reported no project, so new sessions opened in ~/.claude.
+describe("recentSessionFolders", () => {
+  const all = () => true;
+  async function scan(home: string, sessions: Array<{ cwd: string; daysAgo?: number }>, inScope: (f: string) => boolean = all) {
+    const { recentSessionFolders } = await import("./projectRoots");
     sessions.forEach(({ cwd, daysAgo = 0 }, i) => {
       const dir = path.join(home, ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-") + i);
       fs.mkdirSync(dir, { recursive: true });
@@ -60,33 +61,33 @@ describe("folders sessions ran in", () => {
       const at = new Date(Date.now() - daysAgo * 86_400_000);
       fs.utimesSync(dir, at, at);
     });
-    return enumerateLocalRootsAsync(home);
+    return recentSessionFolders(home, inScope);
   }
 
   test("a repo outside the usual parents counts, its worktrees folded to it", async () => {
     const home = tmpHome();
-    const repo = path.join(home, "Desktop", "Desktop Nov 12", "legislative-red-team");
+    const repo = path.join(home, "Desktop", "notes", "my-repo");
     const wave = path.join(repo, ".claude", "worktrees", "wave-1");
     const nested = path.join(wave, ".codecast", "worktrees", "change-1");
     fs.mkdirSync(nested, { recursive: true });
-    const roots = await scan(home, [{ cwd: wave }, { cwd: nested }]);
-    expect(roots).toContain(repo);
-    expect(roots.filter((r) => r.startsWith(repo))).toEqual([repo]);
+    expect(await scan(home, [{ cwd: wave }, { cwd: nested }])).toEqual([repo]);
   });
 
-  test("skips stale, missing and non-project folders", async () => {
+  test("skips stale and non-project folders", async () => {
     const home = tmpHome();
-    const stale = path.join(home, "Desktop", "old");
-    const secrets = path.join(home, ".ssh");
-    const appData = path.join(home, "Library", "Application Support", "Claude", "scratch");
-    for (const d of [stale, secrets, appData]) fs.mkdirSync(d, { recursive: true });
     const roots = await scan(home, [
-      { cwd: stale, daysAgo: 40 },
-      { cwd: path.join(home, "Desktop", "deleted") },
+      { cwd: path.join(home, "Desktop", "old"), daysAgo: 40 },
       { cwd: home },
-      { cwd: secrets },
-      { cwd: appData },
+      { cwd: path.join(home, ".ssh") },
+      { cwd: path.join(home, "Library", "Application Support", "scratch") },
     ]);
-    expect(roots).toEqual([fs.realpathSync(path.join(home, ".claude"))]);
+    expect(roots).toEqual([]);
+  });
+
+  test("names only folders the sync scope admits", async () => {
+    const home = tmpHome();
+    const shared = path.join(home, "Desktop", "shared");
+    const privateRepo = path.join(home, "Desktop", "private");
+    expect(await scan(home, [{ cwd: shared }, { cwd: privateRepo }], (f) => f !== privateRepo)).toEqual([shared]);
   });
 });

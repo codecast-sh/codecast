@@ -99,7 +99,7 @@ export async function enumerateLocalRootsAsync(home: string, started: string[] =
   for (const name of AGENT_HOME_DIRS) {
     try { const real = await fs.promises.realpath(path.join(home, name)); if ((await fs.promises.stat(real)).isDirectory()) combined.add(real); } catch (error) { if (!missing(error)) throw error; }
   }
-  for (const p of [...started, ...await recentSessionFolders(home)]) {
+  for (const p of started) {
     try { if ((await fs.promises.stat(p)).isDirectory()) combined.add(p); } catch (error) { if (!missing(error)) throw error; }
   }
   return [...combined].slice(0, MAX_PROJECT_ROOTS);
@@ -118,8 +118,10 @@ const sessionFolderCache = new Map<string, { mtimeMs: number; folder: string | n
  * from recent folders, carry-over and a saved default, and every new session
  * opened in ~/.claude (2026-11-28). Claude names each project folder for its cwd,
  * so one transcript head per folder it created a session in lately gives the cwd.
+ * Only folders `inScope` admits are reported: the roots reach the server and
+ * anyone sharing the device, so a folder whose sessions never sync stays unnamed.
  */
-export async function recentSessionFolders(home: string, now = Date.now()): Promise<string[]> {
+export async function recentSessionFolders(home: string, inScope: (folder: string) => boolean, now = Date.now()): Promise<string[]> {
   const found = new Set<string>();
   for (const projectsDir of claudeProjectsDirs(home)) {
     let slugs: fs.Dirent[];
@@ -139,7 +141,7 @@ export async function recentSessionFolders(home: string, now = Date.now()): Prom
           known = { mtimeMs, folder: cwd ? sessionFolderProject(cwd, home) : null };
           sessionFolderCache.set(dir, known);
         }
-        if (known.folder) found.add(known.folder);
+        if (known.folder && inScope(known.folder)) found.add(known.folder);
       } catch {}
     }
   }
