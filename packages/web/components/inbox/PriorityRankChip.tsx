@@ -23,9 +23,10 @@ import { rankTitle, workspaceMarkOf, type PriorityRankLabel } from "../../store/
  * it opens, so a list of chips fetches nothing. `neutral`: grey, on a row that
  * asks nothing of the eye (Shipping, Sleeping); `workspaceMark` false leaves
  * the workspace's icon off (a Shipping row, whose own mark is a rocket a team
- * icon can be too), and its label still names the workspace.
+ * icon can be too), and its label still names the workspace. `sessionId`:
+ * the session the card is for, which the page opens at and highlights.
  */
-export function PriorityRankChip({ rank, neutral = false, workspaceMark = true }: { rank: NonNullable<PriorityRankLabel>; neutral?: boolean; workspaceMark?: boolean }) {
+export function PriorityRankChip({ rank, sessionId, neutral = false, workspaceMark = true }: { rank: NonNullable<PriorityRankLabel>; sessionId?: string; neutral?: boolean; workspaceMark?: boolean }) {
   const teams = useInboxStore((s) => (rank.workspace ? s.teams : null));
   const viewerId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
   const mark = rank.workspace ? workspaceMarkOf(rank.workspace, teams, viewerId) : null;
@@ -33,7 +34,7 @@ export function PriorityRankChip({ rank, neutral = false, workspaceMark = true }
   const [sheet, setSheet] = useState(false);
   const chip = (
     <Link
-      href={priorityHref(rank.shortId)}
+      href={priorityHref(rank.shortId, sessionId)}
       data-priority-chip={rank.shortId}
       aria-label={rankTitle(rank, mark)}
       onClick={(e) => {

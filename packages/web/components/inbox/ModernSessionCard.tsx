@@ -222,7 +222,7 @@ export function ModernSessionCardView({
   // neutral reference; a Shipping row drops its workspace's mark, which can be
   // a rocket that would read as the section's own.
   const quietRank = status === "shipping" || status === "dormant";
-  const rankChip = priorityRank ? <PriorityRankChip key="priority" rank={priorityRank} neutral={quietRank} workspaceMark={status !== "shipping"} /> : null;
+  const rankChip = priorityRank ? <PriorityRankChip key="priority" rank={priorityRank} sessionId={session._id} neutral={quietRank} workspaceMark={status !== "shipping"} /> : null;
   if (rankChip) chips.push(rankChip);
   if (!nested) {
     chips.push(

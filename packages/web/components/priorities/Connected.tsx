@@ -45,11 +45,13 @@ function useSessionLabel(s: Pick<SessionLine, "title">): string {
   return `${m[1]}: ${named || m[3] || "work"}`;
 }
 
-export function Connected({ model, m, flat }: {
+export function Connected({ model, m, flat, focusSession }: {
   model: PriorityModel;
   m: MilestoneModel;
   /** The priority's own page: closed sessions listed after the live ones, not folded. */
   flat?: boolean;
+  /** The session a link opened the page at (`?session=`): its row is highlighted. */
+  focusSession?: string | null;
 }) {
   // Its own clock for the rows' "ago": only an open milestone reads the time, so the rows above it never take a tick.
   const now = useCoarseNow(30_000);
@@ -75,7 +77,7 @@ export function Connected({ model, m, flat }: {
   return (
     <ul data-connected className="mb-2 ml-3 border-l border-sol-border/60 py-1 pl-4" onClick={stop}>
       <Group kind="sessions" label="Sessions" n={nSessions}>
-        {(flat ? [...live, ...closed] : live).map((r) => <SessionItem key={r.s.conversation_id} {...r} now={now} menu={menu(r.s)} />)}
+        {(flat ? [...live, ...closed] : live).map((r) => <SessionItem key={r.s.conversation_id} {...r} now={now} menu={menu(r.s)} focused={!!focusSession && r.s.conversation_id === focusSession} />)}
         {!flat && closed.length > 0 && (
           <li>
             <button type="button" data-closed-sessions aria-expanded={closedOpen} onClick={() => setClosedOpen((o) => !o)} className={cn(ROW, "text-meta text-sol-text-dim hover:text-sol-text")}>
@@ -122,7 +124,7 @@ function Group({ kind, label, n, children }: { kind: string; label: string; n: n
   );
 }
 
-function Item({ icon, title, meta, href, menu, ...data }: { icon: ReactNode; title: ReactNode; meta?: ReactNode; href?: string; menu?: ReactNode } & Record<`data-${string}`, string>) {
+function Item({ icon, title, meta, href, menu, focused, ...data }: { icon: ReactNode; title: ReactNode; meta?: ReactNode; href?: string; menu?: ReactNode; focused?: boolean } & Record<`data-${string}`, string>) {
   const body = (
     <>
       <span className="flex size-4 shrink-0 items-center justify-center">{icon}</span>
@@ -131,14 +133,15 @@ function Item({ icon, title, meta, href, menu, ...data }: { icon: ReactNode; tit
     </>
   );
   return (
-    <li {...data} className={cn(ROW, "group/session")}>
+    // A row a link named wears the Deploys page's linked-row yellow (deploys.css `[data-focus]`).
+    <li {...data} data-focus={focused ? "" : undefined} className={cn(ROW, "group/session", focused && "-mx-1.5 scroll-mt-16 rounded-control bg-sol-yellow/15 px-1.5 ring-1 ring-inset ring-sol-yellow/60")}>
       {href ? <Link href={href} className={cn(ROW_LINK, "decoration-sol-text-dim/50 hover:underline")}>{body}</Link> : body}
       {menu}
     </li>
   );
 }
 
-function SessionItem({ s, mark, shipped, now, menu }: { s: SessionLine; mark: SessionStatus; shipped: boolean; now: number; menu?: ReactNode }) {
+function SessionItem({ s, mark, shipped, now, menu, focused }: { s: SessionLine; mark: SessionStatus; shipped: boolean; now: number; menu?: ReactNode; focused?: boolean }) {
   const label = useSessionLabel(s);
   const asks = mark === "needs_you";
   // Every row draws its inbox's mark; a workflow run says what it is with a small glyph beside its word.
@@ -148,6 +151,7 @@ function SessionItem({ s, mark, shipped, now, menu }: { s: SessionLine; mark: Se
       data-state={s.state}
       data-row-mark={mark}
       data-shipped={shipped || undefined}
+      focused={focused}
       href={s.href}
       icon={<SessionStatusMark status={mark} size={12} labeled />}
       title={label}

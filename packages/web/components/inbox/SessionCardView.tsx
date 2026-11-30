@@ -648,7 +648,7 @@ export function SessionCardView({
           </button>
         )}
         <div data-sv-meta className="flex items-center gap-1.5 mt-1">
-          {priorityRank && <PriorityRankChip rank={priorityRank} />}
+          {priorityRank && <PriorityRankChip rank={priorityRank} sessionId={session._id} />}
           {author && <CardAuthor author={author} prefs={chrome.prefs} />}
           {viewers.length > 0 && <ViewerFaces members={viewers} size={14} max={3} />}
           <SessionProjectChip
