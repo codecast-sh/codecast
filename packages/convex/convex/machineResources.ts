@@ -3,9 +3,12 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { mutation, query } from "./functions";
 import { verifyApiToken } from "./apiTokens";
 import { resourceSnapshot } from "./machineResourcesSchema";
-import { RESOURCE_HISTORY_LIMIT, RESOURCE_PROCESS_LIMIT, deviceDisplayName, fmtBytes, fmtCpu, isUnattendedConversation, sustainedResourcePressure, type MachineResourceSnapshot, type ResourceIncident, type ResourcePoint } from "@codecast/shared/contracts";
+import { RESOURCE_HISTORY_LIMIT, RESOURCE_PROCESS_LIMIT, WAITING_JOBS_LIMIT, deviceDisplayName, fmtBytes, fmtCpu, isUnattendedConversation, sustainedResourcePressure, type MachineResourceSnapshot, type ResourceIncident, type ResourcePoint } from "@codecast/shared/contracts";
 import { emitNotification } from "./notificationRouter";
 import { drainStartQueue } from "./workQueue";
+import { priorityRank, rankPriorityId } from "./lib/startQueueRank";
+import { groupMemo } from "./lib/priorityGroup";
+import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import type { Doc } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
@@ -25,6 +28,8 @@ export function validateResourceSnapshot(snapshot: MachineResourceSnapshot, now:
   if (snapshot.processes.length > RESOURCE_PROCESS_LIMIT || snapshot.groups.length > 6 || snapshot.limitations.length > 12) throw new Error("Resource snapshot exceeds its bounds");
   if (Math.abs(snapshot.sample.at - now) > 300_000) throw new Error("Resource snapshot clock is stale or skewed");
   if (snapshot.deviceId.length > 128 || snapshot.platform.length > 32 || snapshot.limitations.some(s => s.length > 240)) throw new Error("Resource snapshot text exceeds its bounds");
+  const jobs = snapshot.waitingJobs ?? [];
+  if (jobs.length > WAITING_JOBS_LIMIT || jobs.some(j => j.project.length > 120 || (j.conversationId?.length ?? 0) > 64)) throw new Error("Resource waiting jobs exceed their bounds");
   if (snapshot.processes.some(p => p.name.length > 120 || (p.sessionId?.length ?? 0) > 128 || (p.sharedSessionIds?.length ?? 0) > 32 || p.sharedSessionIds?.some(s => s.length > 128) || (p.localData?.root.length ?? 0) > 240)) throw new Error("Resource process exceeds its bounds");
   const invalid = invalidMeasurement(snapshot, "snapshot");
   if (invalid) throw new Error(`Invalid resource measurement: ${invalid} (device ${snapshot.deviceId}, ${snapshot.platform})`);
@@ -79,11 +84,35 @@ export async function storeResourceSnapshot(ctx: MutationCtx, userId: Id<"users"
   const incident = device.is_remote ? null : sustainedResourcePressure(history, now);
   const alert = overloadAlertDue(incident, existing?.overload_alert, now);
   const stamp = alert ? { overload_alert: { since: alert.since, level: alert.level, at: now } } : {};
-  const session_attendance = await sessionAttendance(ctx, snapshot, existing?.session_attendance ?? [], now);
+  const session_attendance = await sessionAttendance(ctx, userId, snapshot, existing?.session_attendance ?? [], now);
   if (existing) await ctx.db.patch(existing._id, { ...data, ...stamp, session_attendance });
   else await ctx.db.insert("machine_resources", { ...data, ...stamp, session_attendance });
   if (alert) await notifyOverload(ctx, userId, device, snapshot, alert, now);
-  return { accepted: true, background_sessions, unattended_sessions: await unattendedSessions(ctx, session_attendance, now) };
+  return { accepted: true, background_sessions, unattended_sessions: await unattendedSessions(ctx, session_attendance, now), ...(await sessionRanks(ctx, userId, session_attendance)) };
+}
+
+/**
+ * With the work_queue feature on, `ranks`: each of the owner's sessions live
+ * on this machine with a rank (its priority's position, lib/startQueueRank),
+ * by conversation id. The daemon serves its typecheck asks in that order (cli
+ * checkCapacity ranks.json). Feature off, nothing, and the daemon goes back to
+ * oldest first. A work queue bug must never cost a machine its report.
+ */
+async function sessionRanks(ctx: MutationCtx, userId: Id<"users">, attendance: SessionAttendance[]): Promise<{ ranks?: Record<string, number> }> {
+  try {
+    if (!(await workspaceHasFeature(ctx, { user_id: userId }, "work_queue"))) return {};
+    const readGroup = groupMemo();
+    const ranks: Record<string, number> = {};
+    for (const a of attendance) {
+      if (!a.conversation_id || !a.priority_id) continue;
+      const rank = await priorityRank(ctx, a.priority_id, readGroup);
+      if (rank !== null) ranks[String(a.conversation_id)] = rank;
+    }
+    return { ranks };
+  } catch (err) {
+    console.error("work queue ranks failed in a resource report", err);
+    return {};
+  }
 }
 
 /** A person who wrote to a session this recently is watching it, whatever its flags say. */
@@ -110,7 +139,7 @@ type SessionAttendance = NonNullable<Doc<"machine_resources">["session_attendanc
  * report's way: on a busy Mac the report lost every retry to addMessages and
  * the snapshot was dropped (~60 per 6h, 2026-11-23).
  */
-async function sessionAttendance(ctx: MutationCtx, snapshot: MachineResourceSnapshot, known: SessionAttendance[], now: number): Promise<SessionAttendance[]> {
+async function sessionAttendance(ctx: MutationCtx, userId: Id<"users">, snapshot: MachineResourceSnapshot, known: SessionAttendance[], now: number): Promise<SessionAttendance[]> {
   const cached = new Map(known.map(a => [a.session_id, a]));
   const ids = new Set<string>();
   for (const p of snapshot.processes) if (p.sessionId) ids.add(p.sessionId);
@@ -120,7 +149,9 @@ async function sessionAttendance(ctx: MutationCtx, snapshot: MachineResourceSnap
     if (hit && now - hit.at < ATTENDANCE_REREAD_MS) { out.push(hit); continue; }
     const managed = await ctx.db.query("managed_sessions").withIndex("by_session_id", q => q.eq("session_id", session_id)).first();
     const conv = managed?.conversation_id ? await ctx.db.get(managed.conversation_id) : null;
-    out.push({ session_id, ...(conv ? { conversation_id: conv._id } : {}), unattended: isUnattendedConversation(conv), at: now });
+    // Its rank's priority is read here too, on the same clock, and only for the owner's own sessions.
+    const priority_id = conv && conv.user_id === userId ? await rankPriorityId(ctx, conv) : undefined;
+    out.push({ session_id, ...(conv ? { conversation_id: conv._id } : {}), ...(priority_id ? { priority_id } : {}), unattended: isUnattendedConversation(conv), at: now });
   }
   return out;
 }

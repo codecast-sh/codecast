@@ -8,10 +8,15 @@
 //   all machines   "Waiting to start" and the queue: drag a row to reorder,
 //                  hover it for Start now
 //   one machine    one line saying how many wait, and a way to all machines
+//
+// Below either, "Waiting on <machine>": the typecheck asks each machine holds
+// for a watcher slot, in the order it serves them (the asking session's rank,
+// then arrival; cli checkCapacity listQueue).
 import React from "react";
-import { GripVertical, Play } from "lucide-react";
+import Link from "next/link";
+import { GripVertical, Hammer, Play } from "lucide-react";
 import { ordinal, type Room } from "@codecast/shared/contracts";
-import type { QueueMachine } from "@codecast/convex/convex/workQueue";
+import type { QueueJob, QueueMachine } from "@codecast/convex/convex/workQueue";
 import { cn } from "../../lib/utils";
 import type { WorkQueueRow, WorkQueueView } from "./types";
 import { PriorityRankChip } from "../inbox/PriorityRankChip";
@@ -61,8 +66,8 @@ function StartingOn({ name }: { name: string | null | undefined }) {
 
 const waited = (at: number, now: number) => fmtAgo(at, now).replace(" ago", "");
 
-/** The queue section; with `machineName` set, the one-machine summary instead. */
-export function WorkQueueSection({ view, now, machineName, onAll }: { view: WorkQueueView; now: number; machineName?: string; onAll: () => void }) {
+/** The queue section; with `machineName` set, the one-machine summary instead, and only that machine's (`machineId`) waiting asks. */
+export function WorkQueueSection({ view, now, machineName, machineId, onAll }: { view: WorkQueueView; now: number; machineName?: string; machineId?: string; onAll: () => void }) {
   const ref = React.useRef<HTMLElement>(null);
   // A card's "Queued · Nth" links here: bring the queue into view once it draws.
   React.useEffect(() => {
@@ -71,6 +76,7 @@ export function WorkQueueSection({ view, now, machineName, onAll }: { view: Work
   const waiting = view.rows.length;
 
   if (machineName !== undefined) {
+    const here = machineId ? view.machines.get(machineId) : undefined;
     return (
       <section ref={ref} id="queue" className="border-b border-sol-border/30" aria-label="Queue">
         {waiting > 0 && (
@@ -80,6 +86,7 @@ export function WorkQueueSection({ view, now, machineName, onAll }: { view: Work
             <span className="ml-auto shrink-0 whitespace-nowrap text-sol-cyan">All machines →</span>
           </button>
         )}
+        <WaitingJobs machines={here ? [here] : []} now={now} />
       </section>
     );
   }
@@ -95,7 +102,52 @@ export function WorkQueueSection({ view, now, machineName, onAll }: { view: Work
       ) : (
         <QueueList view={view} now={now} />
       )}
+      <WaitingJobs machines={[...view.machines.values()]} now={now} />
     </section>
+  );
+}
+
+/** "Waiting on <machine>" for each machine holding typecheck asks, in the order it serves them; nothing when none does. */
+export function WaitingJobs({ machines, now }: { machines: QueueMachine[]; now: number }) {
+  const holding = machines.filter((m) => m.jobs.length > 0);
+  if (holding.length === 0) return null;
+  return (
+    <>
+      {holding.map((m) => (
+        <div key={m.device_id} data-waiting-on={m.device_id} className="border-t border-sol-border/15">
+          <div className="flex flex-wrap items-baseline gap-x-2 px-4 pb-1 pt-2.5">
+            <h2 className="whitespace-nowrap text-[12px] font-semibold text-sol-text">Waiting on {m.name}</h2>
+            <span className="text-meta tabular-nums text-sol-text-muted">{m.jobs.length}</span>
+            <span className="whitespace-nowrap text-meta text-sol-text-dim">served in priority order</span>
+          </div>
+          <ol className="pb-1.5">
+            {m.jobs.map((j, i) => <JobRow key={`${j.project}-${j.at}-${i}`} job={j} place={i + 1} now={now} />)}
+          </ol>
+        </div>
+      ))}
+    </>
+  );
+}
+
+function JobRow({ job, place, now }: { job: QueueJob; place: number; now: number }) {
+  const s = job.session;
+  return (
+    <li data-waiting-job={job.project} className="grid grid-cols-[1rem_1.75rem_minmax(0,1fr)_auto] items-center gap-x-2 px-3 py-1.5">
+      <Hammer className="size-3 text-sol-text-dim" aria-hidden />
+      <span className="text-meta tabular-nums text-sol-text-muted">{ordinal(place)}</span>
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+        <span className="shrink-0 whitespace-nowrap text-[12px] text-sol-text">Typecheck · {job.project}</span>
+        {s && (
+          <Link href={`/conversation/${s.id}`} className="min-w-0 max-w-full truncate text-meta text-sol-text-muted hover:text-sol-text hover:underline">
+            for {s.title || "Untitled session"}
+          </Link>
+        )}
+        {s?.priority && s.priority.rank !== null
+          ? <PriorityRankChip rank={{ rank: s.priority.rank, workspace: s.priority.workspace, shortId: s.priority.id, title: s.priority.title ?? "" }} />
+          : <span className="whitespace-nowrap text-meta text-sol-text-dim">no priority</span>}
+      </span>
+      <span className="whitespace-nowrap text-meta tabular-nums text-sol-text-muted">waiting {waited(job.at, now)}</span>
+    </li>
   );
 }
 
