@@ -8,23 +8,23 @@ import { TEAM_VISIBILITY_RANK, effectiveMembershipVisibility } from "./teamVisib
 import type { PriorityHistory, PriorityHistoryLane, PriorityLooseSession } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { QUARTER_MS, sessionSendDayStart } from "./lib/sessionSendDaily";
-import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SESSION_DAYS_CAP, LOOSE_SESSIONS, MAX_HISTORY_DAYS, type Priority, HISTORY_REACH_READS, OWN_LINKED, STATUS_ORDER, TEAMMATE_LINKED, type LinkReads, linkReads, owners, stepReach, visiblePriorities } from "./priorityRead";
+import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SESSION_DAYS_CAP, LOOSE_SESSIONS, MAX_HISTORY_DAYS, type Priority, HISTORY_REACH_READS, OWN_PRIORITIES_READ, STATUS_ORDER, TEAMMATE_LINKED, type LinkReads, linkReads, owners, stepReach, visiblePriorities } from "./priorityRead";
 
 /**
  * The sessions each person's active priorities reach without holding them,
  * the way a row draws its links (priorityRead stepReach): a milestone names
  * the session or a task it worked, or the session is its plan's current one.
- * Bounded as a list bounds full links: the newest OWN_LINKED of the viewer's
- * own and TEAMMATE_LINKED of teammates', newest first until the links have
- * made HISTORY_REACH_READS reads (each task, plan and named session read
- * once); past that a session counts only where it is held. A session two of
+ * Every one of the viewer's own and the newest TEAMMATE_LINKED of teammates',
+ * newest first until the links have made HISTORY_REACH_READS reads (each
+ * task, plan and named session read once); past that a session counts only
+ * where it is held. A session two of
  * one person's priorities reach maps to null: it stays where it was, so a
  * message never counts in two lanes.
  */
 async function reachedSessions(r: Reader, reads: LinkReads, priorities: Priority[]): Promise<Map<string, Map<string, Priority | null>>> {
   const active = priorities.filter((p) => p.status === "active").sort((a, b) => b.last_active_at - a.last_active_at);
   const isMine = (p: Priority) => String(p.user_id) === String(r.viewer);
-  const reaching = [...active.filter(isMine).slice(0, OWN_LINKED), ...active.filter((p) => !isMine(p)).slice(0, TEAMMATE_LINKED)];
+  const reaching = [...active.filter(isMine), ...active.filter((p) => !isMine(p)).slice(0, TEAMMATE_LINKED)];
   // The reads the links make, counted once per thing read, as linkReads reads each once.
   const asked = new Set<string>();
   const once = <A extends unknown[], T>(kind: string, fn: (...a: A) => Promise<T>) => (...a: A) => {
@@ -98,7 +98,7 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
   // all-workspace read does, so a session two of them reach counts the same in both (one indexed read a workspace).
   const ownActive = (key: string): Promise<Priority[]> => ctx.db.query("priorities")
     .withIndex("by_user_workspace_status_active", (q: any) => q.eq("user_id", viewer).eq("workspace", key).eq("status", "active"))
-    .order("desc").take(OWN_LINKED);
+    .order("desc").take(OWN_PRIORITIES_READ);
   const reachFrom = !args.workspace ? visible : [
     ...(await Promise.all([...r.held].map(async (key) => ((await featureOn(key)) ? ownActive(key) : [])))).flat(),
     ...visible.filter((p) => String(p.user_id) !== String(viewer)),
