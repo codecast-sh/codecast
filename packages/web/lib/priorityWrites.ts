@@ -20,7 +20,7 @@ import { getUndoHistory, pushUndo, showUndoToast, type UndoOutcome } from "@plat
 import { useInboxStore } from "../store/inboxStore";
 import { isRefusedDispatchError } from "../store/mutativeMiddleware";
 import { quoted } from "../store/undo/labels";
-import { paintedRow, priorDoneOf, writeOrRestore, type PriorityWrites } from "./priorities";
+import { paintedRow, priorDoneOf, storedMove, writeOrRestore, type PriorityWrites } from "./priorities";
 
 const KEYS = ["priorities", "priorityDetails"] as const;
 type Rows = Record<string, unknown>;
@@ -93,7 +93,8 @@ export function priorityWrites(onError: (message: string) => void): PriorityWrit
   const markDone = (id: string) => run(() => st().markPriorityDone(id));
   const undoDone: PriorityWrites["undoDone"] = (id, prior) => run(() => st().undoPriorityDone(id, prior));
   return {
-    move: (id, to) => run(() => st().movePriority(id, to)),
+    // `to` is a displayed rank (open priorities only): the server places by the stored order, completed ones in it.
+    move: (id, to) => run(() => st().movePriority(id, storedMove(Object.values(st().priorities ?? {}), id, to))),
     setStepTier: (id, key, tier) => run(() => st().setPriorityStepTier(id, key, tier)),
     setAside: (id) => run(() => st().setPriorityAside(id)),
     restore: (id) => run(() => st().restorePriority(id)),
