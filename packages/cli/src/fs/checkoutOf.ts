@@ -27,10 +27,24 @@ export async function gitInfoOf(folder: string): Promise<{ repo: boolean; checko
   let stat: fs.Stats;
   try { stat = await fs.promises.stat(dotGit); } catch { return { repo: false }; }
   if (!stat.isFile()) return { repo: stat.isDirectory() };
-  let pointer: string | undefined;
-  try { pointer = (await fs.promises.readFile(dotGit, "utf8")).match(/^gitdir:\s*(.+)$/m)?.[1]?.trim(); } catch {}
-  const common = pointer && path.resolve(folder, pointer).match(/^(.*)\/\.git\/worktrees\/[^/]+$/)?.[1];
-  return common ? { repo: true, checkout: common } : { repo: true };
+  let text = "";
+  try { text = await fs.promises.readFile(dotGit, "utf8"); } catch {}
+  const common = worktreeCheckoutOf(folder, text);
+  // A pointer left behind by a checkout that moved names a folder that is
+  // gone: no row should stand for it.
+  if (!common || !fs.existsSync(path.join(common, ".git"))) return { repo: true };
+  return { repo: true, checkout: common };
+}
+
+/** The checkout a linked worktree's `.git` file (its text) points back to,
+ *  or null for any other `.git` file (a submodule, a separate git dir). A
+ *  relative pointer (worktree.useRelativePaths) resolves against the folder.
+ *  The sync scope and the pickers both read it here, so they never disagree
+ *  about which checkout covers a worktree. */
+function worktreeCheckoutOf(folder: string, dotGitText: string): string | null {
+  const pointer = dotGitText.match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
+  if (!pointer) return null;
+  return path.resolve(folder, pointer).match(/^(.*)\/\.git\/worktrees\/[^/]+$/)?.[1] ?? null;
 }
 
 export function checkoutRootOf(folder: string): CheckoutRoot {
@@ -45,9 +59,9 @@ export function checkoutRootOf(folder: string): CheckoutRoot {
     // the walk keeps going up to the checkout git itself would name.
     if (stat?.isDirectory() && fs.existsSync(path.join(dotGit, "HEAD"))) { found = { root: dir, gitDir: dotGit }; break; }
     if (stat?.isFile()) {
-      let pointer: string | undefined;
-      try { pointer = fs.readFileSync(dotGit, "utf8").match(/^gitdir:\s*(.+)$/m)?.[1]?.trim(); } catch {}
-      const common = pointer?.match(/^(.*)\/\.git\/worktrees\/[^/]+$/)?.[1];
+      let text = "";
+      try { text = fs.readFileSync(dotGit, "utf8"); } catch {}
+      const common = worktreeCheckoutOf(dir, text);
       if (common) { found = { root: common, gitDir: path.join(common, ".git") }; break; }
     }
   }

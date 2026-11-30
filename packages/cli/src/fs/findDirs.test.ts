@@ -113,7 +113,9 @@ test("a linked worktree is a repository and names the checkout it was made from"
 });
 
 test("a plain folder inside a repository stays a folder: only its own .git counts", async () => {
+  // A real repository at home (HEAD present), so a walk up would find it.
   fs.mkdirSync(path.join(home, ".git"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".git/HEAD"), "ref: refs/heads/main\n");
   fs.mkdirSync(path.join(home, "Sites/plainfolder"), { recursive: true });
   const [hit] = await findDirs("plainfolder", home);
   expect(hit).toMatchObject({ repo: false });
