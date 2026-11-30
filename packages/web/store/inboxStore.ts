@@ -13143,9 +13143,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // what we create with. `isolatedWorktreeMode` is the live toggle (global, same
   // value ProjectSwitcher reads), folded in here so "isolated worktree" applies at
   // create — the daemon's start_session makes the git worktree up front. Mirrors
-  // ensureSessionCreated's read-fresh logic, but without its pathless guard (the
-  // compose popup intentionally allows a project-less stub → the daemon starts in
-  // $HOME). Tracking + rekey are done by beginOptimisticSession's fire() (or by
+  // ensureSessionCreated's read-fresh logic; its pathless guard isn't repeated here
+  // because the composer holds Send on a stub with no folder (hooks/useSendHold),
+  // so no create reaches this without one. Tracking + rekey: beginOptimisticSession's fire() (or by
   // ensureSessionCreated), so this only creates.
   //
   // A hosted agent (the Codecast assistant) runs in codecast's backend, so its

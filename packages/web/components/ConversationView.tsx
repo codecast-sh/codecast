@@ -204,7 +204,8 @@ import { SessionNotifyIndicator, SessionNotifySubmenu } from "./SessionNotifyMen
 import { useEffortKeys } from "../hooks/useEffortKeys";
 import { DENSITY_BY_CONVERSATION, DENSITY_OPTIONS, FEED_DENSITY_CYCLE, defaultDensity } from "../lib/conversationDensity";
 import { followRestoredConversation } from "../lib/followRestoredConversation";
-import { NewSessionFoot, NewSessionView, NonOwnerMessageInput } from "./conversation/sessionControls";
+import { NewSessionFoot, NewSessionView, NonOwnerMessageInput, ProjectSwitcher } from "./conversation/sessionControls";
+import { stubNeedsFolder } from "../lib/stubNeedsFolder";
 import { useRoleRecipient } from "./ComposeRolePicker";
 import { focusComposer } from "../lib/composerControl";
 import type { Commit, CondensedReceipt, ConversationDensity, ConversationViewHandle, ConversationViewProps, ImageData, Message, MessageFeedDensity, PullRequest, ReceiptEntry, TaskRecord, TimelineItem, ToolCallChangeSelection, ToolResult, UserMessageKind } from "./conversation/types";
@@ -397,6 +398,10 @@ const ConversationViewInner = (
   const [showThinking, setShowThinking] = useState(false);
   const convex = useConvex();
   const convexConvId = conversation?._id && isConvexId(conversation._id) ? conversation._id as Id<"conversations"> : undefined;
+  // A session never created for want of a folder that already shows a message (stranded
+  // before Send was held for one): its timeline hides the new-session pickers, so they
+  // render under it, and the held send or the failed bubble's retry goes through once picked.
+  const strandedNeedsFolder = useInboxStore((st) => !!conversation?._id && stubNeedsFolder(conversation._id, st.sessions[conversation._id] ?? st.conversations[conversation._id]));
   // Defer non-critical Convex queries one macrotask past a conversation switch so the
   // message list paints before the cascade fires.
   const deferredQueriesEnabled = useDeferUntilSettled(conversation?._id);
@@ -5523,6 +5528,11 @@ const ConversationViewInner = (
               </div>
             );
           })()}
+          {conversation && isOwner && strandedNeedsFolder && (
+            <div className="conv-col mx-auto px-2 sm:px-3 md:px-4 pt-3 pb-8">
+              <ProjectSwitcher conversation={conversation} headline />
+            </div>
+          )}
           </>
         )}
 
