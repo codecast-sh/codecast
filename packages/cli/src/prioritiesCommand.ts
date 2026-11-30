@@ -175,6 +175,7 @@ export function registerPrioritiesCommand(program: Command, deps: PublishDeps): 
       for (const line of formatPriorityLines(rows)) console.log(line);
       if (res.own_truncated) console.log("Your priorities past the most recently active ones are not listed.");
       if (res.teammates_truncated) console.log("Teammates' priorities past the most recently active ones are not listed.");
+      if (res.milestones_truncated) console.log("Some lower-ranked teammates' milestones are left out of their counts; `cast priorities show <id>` has them all.");
     });
 
   pri

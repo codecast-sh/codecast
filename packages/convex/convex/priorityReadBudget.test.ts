@@ -180,7 +180,7 @@ test("with all, teammates' priorities are capped across every workspace together
   console.log(`priority list with all: ${calls} db calls, ${docs} documents for ${list.priorities.length} rows`);
   expect(docs).toBeLessThan(DOCS_BUDGET);
   const teammates = list.priorities.filter((r: any) => !r.mine);
-  expect(list.teammates_truncated).toBe(true);
+  expect(list.milestones_truncated).toBe(true);
   expect(teammates).toHaveLength(TEAMMATE_ALL_CAP);
   expect(calls).toBeLessThan(3_000);
 });
@@ -205,7 +205,7 @@ test("many team workspaces share one teammate budget, each keeping its share, so
   expect(calls).toBeLessThan(3_000);
   expect(docs).toBeLessThan(DOCS_CAP);
   const teammates = list.priorities.filter((r: any) => !r.mine);
-  expect(list.teammates_truncated).toBe(true);
+  expect(list.milestones_truncated).toBe(true);
   expect(teammates).toHaveLength(TEAMMATE_TOTAL_CAP);
   const perWorkspace = new Map<string, number>();
   for (const r of teammates) perWorkspace.set(r.workspace, (perWorkspace.get(r.workspace) ?? 0) + 1);
@@ -715,7 +715,7 @@ test("teammates whose milestones each name many sessions spend one ref budget: t
   expect(list.priorities.filter((r: any) => r.rank > 1 && r.steps.length > 0)).toHaveLength(0);
   // Past the budget a milestone known only from sessions is hidden, never shown unjudged, and the list says it was cut.
   for (const r of list.priorities) for (const s of r.steps) expect(s.refs.length).toBeGreaterThan(0);
-  expect(list.teammates_truncated).toBe(true);
+  expect(list.milestones_truncated).toBe(true);
   // One priority's page judges every ref: a #2 the list cut shows all its milestones there.
   const second = list.priorities.find((r: any) => r.rank === 2);
   const page: any = await t.run((ctx: any) => showFor(ctx, bea, second.short_id));

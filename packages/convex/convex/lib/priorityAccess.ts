@@ -47,7 +47,7 @@ export const ACCESS_WIDEN_BUDGET = 800;
  * Teammates' milestones each naming many sessions took a list past Convex's
  * read cap (19k calls on a Union-shaped list); once it is spent a ref counts
  * as not shown (failing closed), so a milestone known only from sessions is
- * hidden, and the list says it was cut (teammates_truncated). listFor judges
+ * hidden, and the list says it was cut (milestones_truncated). listFor judges
  * in rank order (every #1, then each #2), so the budget runs out on the
  * lowest-ranked. Only a list sets it: one priority's page, its header and a
  * Start judge every ref.
