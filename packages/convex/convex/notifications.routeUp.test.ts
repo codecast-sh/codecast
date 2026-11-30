@@ -248,6 +248,20 @@ describe("the route up", () => {
     expect(told(tables, "standing_sub").length).toBe(2);
   });
 
+  test("a machine wait with nothing to wake it tells the role like a question; one behind an armed /loop tells nobody", async () => {
+    const { ctx, tables } = blockedHand();
+    Object.assign(tables.conversations[0], { thread_state_status: undefined, thread_state: undefined, thread_state_at: undefined });
+    await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+    tables.conversations[0].loop_state = { status: "armed", wakeup_at: Date.now() + 30 * 60_000 };
+    await performSetIdleSummary(ctx as any, { conversation_id: "conv1", settle_verdict: "machine_wait" });
+    expect(told(tables, "standing_sub")).toEqual([]);
+    tables.conversations[0].loop_state = undefined;
+    await performSetIdleSummary(ctx as any, { conversation_id: "conv1", settle_verdict: "machine_wait" });
+    expect(told(tables, "standing_sub").map((f) => f?.waiting)).toEqual([
+      expect.objectContaining({ short_id: "jx7hand", why: "waiting" }),
+    ]);
+  });
+
   test("a plain turn under a role that cannot hear goes to the person at settle", async () => {
     const { ctx, tables } = blockedHand();
     Object.assign(tables.conversations[0], { thread_state_status: undefined, thread_state: undefined, thread_state_at: undefined });

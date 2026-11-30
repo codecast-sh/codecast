@@ -3,6 +3,7 @@ import { resurfaceViewerClosesOnSettle } from "./lib/viewerTriage";
 import { internalMutation, internalAction, internalQuery } from "./functions";
 import { routeUpWaitingSession } from "./agentTasks";
 import { agentOwnerFor, escalateWait, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
+import { deriveConversationVerdict } from "./notifications";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { isLowSignalPrompt } from "./titleGeneration";
@@ -107,6 +108,11 @@ export const setIdleSummary = internalMutation({
   handler: (ctx, args) => performSetIdleSummary(ctx, args),
 });
 
+async function placedNeedsInput(ctx: any, conv: any): Promise<boolean> {
+  const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
+  return (await deriveConversationVerdict(ctx, conv, session, Date.now())).state === "needs_input";
+}
+
 export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; idle_summary?: string; settle_verdict?: SettleVerdict }): Promise<void> {
   {
     const patch: Record<string, unknown> = {};
@@ -121,8 +127,10 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
     // A session under a role that ended a turn asking something in prose tells
     // its role now that the verdict says so (org-staffing.md S28); stalls and
     // declared blocks were routed at settle time (notifications).
-    if (args.settle_verdict === "needs_input") {
-      const conv = await ctx.db.get(args.conversation_id);
+    // A machine_wait with no wake the system sees files needs_input
+    // (classifyWorkState), so its role and its people hear it the same way.
+    const conv = args.settle_verdict === "needs_input" || args.settle_verdict === "machine_wait" ? await ctx.db.get(args.conversation_id) : null;
+    if (conv && (args.settle_verdict === "needs_input" || (await placedNeedsInput(ctx, conv)))) {
       // The turn asked the person something: a closed session a machine woke
       // comes back, a role's, anchor's or standing trigger's home included
       // (settleHideFields; an ordinary one came back at the settle).
@@ -259,12 +267,13 @@ SUMMARY: <one sentence>
 
 How to decide — read the FINAL MESSAGE first and let it decide; earlier messages are context only (a wait or a plan mentioned earlier is superseded by whatever the final message says):
 - needs_input: the final message asks the human anything, offers options or a recommendation to choose from, defers a decision to a person or a meeting ("standup decides", "your call", "let me know"), hands the human an item to do — even as a plain statement, no question mark ("Yours: verify the domain", "what ships it: you commit and push", "on your side: sign in") — reports being blocked (missing access, credentials, a failing step it cannot resolve), or says it is waiting on a person (a wait only on a machine is machine_wait, below), or names more work the human could ask for, even optional, as a question, an offer or an aside ("I could also file X", "tell me if you want either", suggested follow-ups, an offer to take something on). Any request, open question, offer or assigned item directed at the human = needs_input, however small, wherever it sits in the message.
-- done: the final message reports FINISHED work — the change built and verified, the question answered, the deliverable produced — and nothing remains for anyone: no ask, no options to pick, no item handed to the human, no unresolved blocker. A closing "next steps" list the AGENT will do itself, or a courtesy that names no new work ("shout if you want changes", an offer to adjust what was delivered), is still done; a real question, an offer of named work or an item for the human is not. The deliverable can be as small as the request: when the human asked only for a reply, giving it is the finished work.- A plan is not a delivery: a final message that lays out an approach, proposal, design, diagnosis or estimate for work NOT yet executed ("here's how I'd fix it", a spec awaiting implementation, a proposed migration) is the start of the work, not its end — proceeding is the human's call, so needs_input even when it asks nothing.
+- done: the final message reports FINISHED work — the change built and verified, the question answered, the deliverable produced — and nothing remains for anyone: no ask, no options to pick, no item handed to the human, no unresolved blocker. A closing "next steps" list the AGENT will do itself, or a courtesy that names no new work ("shout if you want changes", an offer to adjust what was delivered), is still done; a real question, an offer of named work or an item for the human is not. The deliverable can be as small as the request: when the human asked only for a reply, giving it is the finished work.
+- machine_wait: the work asked for is not finished yet, and all that is left is a machine the agent started or scheduled (CI, a ship, deploy or workflow run, a worker, a check it armed); the message hands the human nothing. Delivered work with the agent's own follow-ups after it is done.
+- A plan is not a delivery: a final message that lays out an approach, proposal, design, diagnosis or estimate for work NOT yet executed ("here's how I'd fix it", a spec awaiting implementation, a proposed migration) is the start of the work, not its end — proceeding is the human's call, so needs_input even when it asks nothing.
 - A final message that stops mid-plan — it announces what it is about to do ("Now the native build:", "Let me check the logs") and a Note says the agent then halted mid-work — is NOT a delivery: the agent stopped with work unfinished, so needs_input (a human has to look).
 Findings are not asks: an audit or report that lists problems it found, gaps or risks is a delivery (done) — the human reads it. It becomes needs_input only when the message hands the human a decision or an item, or recommends, suggests or offers further work ("three calls for you: whether to…", "confirm X before I continue", "which do you want").
 The test is whether the thing ASKED FOR is finished. An audit asked for as an audit is finished when the report lands (done), unless it recommends or offers further work (above). A fix, feature or change is finished only when it is built — a root cause found, a plan written, an approach proposed on the way to it leaves the work ahead (needs_input).
 A machine message after the final message that acknowledges or harvests it (a teammate shutdown_request, "report received") means the delivery landed: done.
-machine_wait: the work asked for is not finished yet, and all that is left is a machine the agent started or scheduled (CI, a ship, deploy or workflow run, a worker, a check it armed); the message hands the human nothing. Delivered work with the agent's own follow-ups after it is done.
 When in doubt choose needs_input: misfiling a blocked agent as done stalls its work silently, while misfiling a finished one as needs_input only costs the human a glance.
 
 SUMMARY rules — for needs_input write the imperative action the human should take, starting with a verb ("Confirm the exact UI change needed", "Choose between the two proposed approaches"); for machine_wait say what it waits on, starting with "Waiting on" ("Waiting on the scheduled check to confirm both deploys"); for done summarize what was last completed, starting with a verb ("Deployed auth fix and verified tests pass"). Never use "please", "the user", or "you". Be specific. One sentence. No quotes or JSON.
