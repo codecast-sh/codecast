@@ -341,10 +341,10 @@ export function ModernSessionCardView({
             nameClassName={unread ? "font-semibold" : "font-medium"}
             titleClassName={`${unread ? "font-semibold" : isSetAside ? "font-normal" : "font-medium"} ${isSetAside ? "text-sol-text-muted" : "text-sol-text"} ${isSlashCommand ? "font-mono" : ""}`}
           />
-          <span className="flex shrink-0 items-center gap-1.5">
+          <span className="flex min-w-0 items-center gap-1.5">
             {line.reason && <span data-mc-compact-reason className={`hidden max-w-[9rem] truncate text-meta ${meta.text}`}>{line.reason}</span>}
             {/* The Priorities view's rank, on the one line a compact card keeps (its third line, where the chip sits otherwise, is hidden there). */}
-            {rankChip && <span data-mc-compact-rank className="hidden">{rankChip}</span>}
+            {rankChip && <span data-mc-compact-rank className="hidden min-w-0">{rankChip}</span>}
             <BrowserPaneOfferGlyph offer={session.browser_pane_offer} />
             {isFavorite && (
               <button type="button" data-mc-fav aria-label="Unfavorite" onClick={(e) => { e.stopPropagation(); onToggleFavorite?.(session._id); }} className="flex items-center text-sol-yellow hover:opacity-70">
@@ -360,7 +360,7 @@ export function ModernSessionCardView({
             )}
             {session.is_pinned && <span data-mc-pin className="flex items-center text-sol-magenta"><Mark id="inbox.pinned"><ModernPinGlyph filled className="w-3 h-3" /></Mark></span>}
             <CoOwnerFaces owners={coOwners} />
-            {time && <span data-mc-time title={details} className="whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{time}</span>}
+            {time && <span data-mc-time title={details} className="shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{time}</span>}
           </span>
         </div>
         <div data-mc-line2 className={`mt-0.5 flex min-w-0 items-start gap-2 ${hasThumb ? "pr-11" : ""}`}>

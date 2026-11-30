@@ -257,10 +257,13 @@ describe("the Modern session card", () => {
     expect(html.slice(html.indexOf("data-mc-line3"))).toContain('data-priority-rank="3"');
     // Hidden on a full card, shown where the compact rule hides the third line: under .inbox-compact, which
     // both the Dormant section and the inbox_compact shell class put on the list.
-    expect(html.slice(compactRank - 10, compactRank + 60)).toContain('class="hidden"');
+    // min-w-0: shown, it truncates instead of holding the long priority title's full width.
+    expect(html.slice(compactRank - 10, compactRank + 60)).toContain('class="hidden min-w-0"');
     const css = await Bun.file(new URL("./modernSessionCard.css", import.meta.url)).text();
     const show = css.slice(css.indexOf("[data-mc-compact-reason],"), css.indexOf("display: inline-flex", css.indexOf("[data-mc-compact-reason],")));
     expect(show).toContain(".modern-style .inbox-compact [data-sv-rail] [data-mc] [data-mc-compact-rank]");
+    // The session's title keeps its share of the line; the rank gives way first.
+    expect(css).toMatch(/\[data-mc\] \[data-mc-line1\] > \[data-sv-title\] \{\s*min-width: min\(50%, 9rem\);/);
     // A card with no priority has no chip.
     expect(render({ _id: "c-plain-rank" })).not.toContain("data-mc-compact-rank");
   });
