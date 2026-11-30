@@ -2682,11 +2682,14 @@ export const markRouteSent = internalMutation({
     context_at: v.optional(v.number()),
     // An ask lane chunk went out at this time: the agent was named.
     addressed_at: v.optional(v.number()),
+    // Scribe's end of call went out (callChat.foldScribe).
+    scribe_end: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const t = await ctx.db.get(args.transcript_id);
     if (!t) return;
     if (args.addressed_at && args.kind === "session") await markFeedAddressed(ctx, args.target, t._id, args.addressed_at);
+    if (args.scribe_end) await markScribeEnd(ctx, t._id, args.target);
     await ctx.db.patch(t._id, {
       routes: t.routes.map((r) =>
         r.kind === args.kind && r.target === args.target
@@ -2703,6 +2706,17 @@ export const markRouteSent = internalMutation({
     });
   },
 });
+
+async function markScribeEnd(ctx: any, transcriptId: Id<"transcripts">, target: string): Promise<void> {
+  const id = ctx.db.normalizeId("conversations", target);
+  if (!id) return;
+  const link = await ctx.db
+    .query("call_session_links")
+    .withIndex("by_transcript", (q: any) => q.eq("transcript_id", transcriptId))
+    .filter((q: any) => q.eq(q.field("conversation_id"), id))
+    .first();
+  if (link) await ctx.db.patch(link._id, { scribe_end_at: Date.now() });
+}
 
 /** Someone asked this agent for something, so its voice says the reply to
  *  this turn (callChat.mirrorAgentTurn). The feed of this call only. */
@@ -2837,6 +2851,7 @@ export const deliverRoutes = internalAction({
       let fullBrief: boolean | undefined;
       let contextLane = false;
       let askLane = false;
+      let endQueued = false;
       try {
         if (route.kind === "session") {
           const target = pacing[route.target] ?? null;
@@ -2880,13 +2895,16 @@ export const deliverRoutes = internalAction({
                 client_id: deliveryClientId(transcript._id, route.target, maxSeq),
               })
             : { fresh: false };
+          // Only a stop that queued the end owes Scribe its fold: a retry
+          // whose end was already queued must not re-open one already paid.
+          endQueued = scribeEnd && sent.fresh;
           if (scribeEnd && !sent.fresh) {
-            await ctx.runMutation(internal.transcripts.deliverToSession, {
+            endQueued = (await ctx.runMutation(internal.transcripts.deliverToSession, {
               as_user: asUser,
               to: route.target,
               body: scribeChunkHeader({ ...headerOpts, ended: true }),
               client_id: `${deliveryClientId(transcript._id, route.target, maxSeq)}:end`,
-            });
+            })).fresh;
           }
         } else if (route.kind === "doc") {
           await ctx.runMutation(internal.transcripts.deliverToDoc, {
@@ -2919,6 +2937,7 @@ export const deliverRoutes = internalAction({
           full_brief: fullBrief,
           ...(contextLane ? { context_at: now } : {}),
           ...(askLane ? { addressed_at: now } : {}),
+          ...(endQueued ? { scribe_end: true } : {}),
         });
         if (contextLane) contextSent = true;
       } catch (err) {
