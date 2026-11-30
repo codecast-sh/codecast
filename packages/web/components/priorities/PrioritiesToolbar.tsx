@@ -9,7 +9,7 @@
 // Sort or Group by off its default is filled, with a dot while it is an icon.
 // The filters ride the address (hooks/usePriorities usePriorityFiltersState);
 // Group by and Compact ride clientState.ui.priorities_view.
-import { memo, useCallback, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { ArrowUpDown, Check, ChevronDown, EyeOff, Filter, Layers, Rows3, Search, SquarePen, User, X } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { workspaceMarkOf } from "../../store/priorityOrder";
@@ -29,6 +29,7 @@ import {
   DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
 import { modernButton } from "../ui/modernLook";
+import { ContextMenu, CtxItem, useContextMenu } from "../ui/context-menu";
 
 /** A workspace's mark: the person icon for the viewer's own, else its team's icon in its colour. */
 export function WorkspaceMark({ workspace, className }: { workspace: string; className?: string }) {
@@ -63,9 +64,14 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const phone = layout === "phone";
   const { filters, hidden, set } = filtering;
   const toggleHidden = (key: string) => set({ hidden: hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key] });
+  const others = (key: string) => controls.workspaces.map((w) => w.key).filter((k) => k !== key);
+  /** Whether `key` is the one workspace shown, so its "only" control reads as Show all. */
+  const isSolo = (key: string) => !hidden.includes(key) && others(key).every((k) => hidden.includes(k));
+  const showOnly = (key: string) => set({ hidden: isSolo(key) ? [] : others(key) });
+  const chipMenu = useContextMenu<string>();
   const narrowed = hasFilters({ ...filters, q: filtering.text }) || controls.workspaces.some((w) => off.includes(w.key));
   const pills = filterPills(filters, people);
-  const chips = controls.showChips && controls.workspaces.map((w) => <WorkspaceChip key={w.key} name={w.name} workspace={w.key} on={!hidden.includes(w.key)} onToggle={() => toggleHidden(w.key)} />);
+  const chips = controls.showChips && controls.workspaces.map((w) => <WorkspaceChip key={w.key} name={w.name} workspace={w.key} on={!hidden.includes(w.key)} onToggle={() => toggleHidden(w.key)} onMenu={(e) => chipMenu.open(e, w.key)} />);
   const pillEls = pills.map((p) => <FilterPillButton key={p.key} pill={p} onRemove={() => set(p.remove)} />);
   const clear = narrowed && (
     <button type="button" data-clear-filters onClick={() => set(CLEAR_ALL_FILTERS)} className={cn("shrink-0 whitespace-nowrap rounded px-1.5 text-meta font-medium text-sol-text-muted hover:bg-sol-text/[0.06] hover:text-sol-text", phone ? "h-11" : cn("h-7", TOUCH_AREA))}>
@@ -109,11 +115,24 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
             {clear}
           </div>
         ))}
+      {chips && (
+        <ContextMenu state={chipMenu}>
+          {(key) => {
+            const name = controls.workspaces.find((w) => w.key === key)?.name ?? key;
+            return (
+              <CtxItem data-workspace-only={key} leading={<WorkspaceMark workspace={key} className="size-3.5 shrink-0" />} onSelect={() => showOnly(key)}>
+                {isSolo(key) ? "Show all workspaces" : `Show only ${name}`}
+              </CtxItem>
+            );
+          }}
+        </ContextMenu>
+      )}
     </div>
   );
 }
 
-function WorkspaceChip({ workspace, name, on, onToggle }: { workspace: string; name: string; on: boolean; onToggle: () => void }) {
+/** A press toggles the chip's own workspace; its context menu (right-click, long-press) shows only that one, or all again when it already is. */
+function WorkspaceChip({ workspace, name, on, onToggle, onMenu }: { workspace: string; name: string; on: boolean; onToggle: () => void; onMenu: (e: MouseEvent) => void }) {
   return (
     <button
       type="button"
@@ -121,6 +140,7 @@ function WorkspaceChip({ workspace, name, on, onToggle }: { workspace: string; n
       aria-pressed={on}
       title={on ? `Hide ${name}` : `Show ${name}`}
       onClick={onToggle}
+      onContextMenu={onMenu}
       // Turned off, it narrows the page, so it reads as off without colour: a dashed edge, no fill, an eye struck out, its name struck through and an × (pressing it shows the workspace).
       className={cn(
         "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-meta font-medium transition-colors",
