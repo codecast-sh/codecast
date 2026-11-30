@@ -769,3 +769,26 @@ export function escapeTagAttr(s: string): string {
 export function unescapeTagAttr(s: string): string {
   return s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
+
+// --- A session whose work sits in another workspace's folder (convex folderMove.ts) ---
+
+/** A path as one shell word: bare when it is safe, else single-quoted. */
+function shellWord(s: string): string {
+  return /^[\w@%+=:,./~-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/** The one notice telling a session's agent that its tool calls concentrate in
+ *  a repo another workspace owns, and the command that moves it there. */
+export function formatFolderDriftNotice(o: { dir: string; from: string; to: string }): string {
+  const command = `cast migrate move --dir ${shellWord(o.dir)}`;
+  return formatSessionMessage("unknown", [
+    `Most of this session's tool calls are in ${o.dir}, which belongs to ${o.to}, but this session sits in ${o.from}.`,
+    `If the work belongs there, run \`${command}\` as the last step of a turn: it moves this session's folder and who can see it, then restarts you there with your history.`,
+    `Ignore this if you're only reading that repo.`,
+  ].join(" "), { name: "codecast", intent: "inform" });
+}
+
+/** What a moved session's agent reads first in its new folder. */
+export function formatFolderMovedNotice(o: { dir: string; workspace: string }): string {
+  return formatSessionMessage("unknown", `This session moved to ${o.dir} (${o.workspace}). Pick up where you left off.`, { name: "codecast" });
+}
