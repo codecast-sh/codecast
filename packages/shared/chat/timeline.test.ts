@@ -336,7 +336,12 @@ describe("chatToastTier", () => {
     });
 
     it("but not a reply on a thread you are not part of", () => {
-      expect(chatToastTier({ ...base, threadRootId: "m1" })).toBe("quiet");
+      expect(chatToastTier({ ...base, threadRootId: "m1" })).toBe("silent");
+    });
+
+    it("unless that reply was also sent to the channel", () => {
+      expect(chatToastTier({ ...base, threadRootId: "m1", broadcast: true })).toBe("quiet");
+      expect(chatToastTier({ ...base, threadRootId: "m1", broadcast: true, notifyLevel: "mentions" })).toBe("silent");
     });
 
     it("every line of a direct message", () => {
@@ -372,8 +377,8 @@ describe("chatToastTier", () => {
       expect(chatToastTier({ ...base, activeChannelId: "c1", windowFocused: false })).toBe("quiet");
     });
 
-    it("toasts a thread reply while the thread panel is closed", () => {
-      expect(chatToastTier({ ...base, activeChannelId: "c1", threadRootId: "m1" })).toBe("quiet");
+    it("toasts a reply in your thread while the thread panel is closed", () => {
+      expect(chatToastTier({ ...base, activeChannelId: "c1", threadRootId: "m1", viewerInThread: true })).toBe("loud");
     });
 
     it("stays silent about the thread the viewer has open", () => {

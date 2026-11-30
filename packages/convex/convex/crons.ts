@@ -107,6 +107,14 @@ crons.interval(
   {}
 );
 
+// Codecast's CI pool: wake a host when CI work waits, stop idle hosts after CI_POOL_IDLE_MINUTES, default 5 (ciPool.ts; off until CI_POOL_ENABLED).
+crons.interval(
+  "ci pool power",
+  { seconds: 60 },
+  internal.ciPool.tick,
+  {}
+);
+
 crons.interval(
   "reconcile cloud wake requests",
   { seconds: 60 },

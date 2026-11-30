@@ -73,4 +73,21 @@ describe("the new-session Personal | Team and visibility picks", () => {
     expect(opts.private).toBeUndefined();
     expect(opts.team).toBeUndefined();
   });
+
+  // Team is offered only where the folder's team has Team sessions on, so a
+  // pick made in one folder must not start a Team session in another team.
+  it("a folder change drops a Team pick and keeps a share level", async () => {
+    seedStub();
+    useInboxStore.getState().setStubTeam(STUB, "team");
+    useInboxStore.getState().updateSessionProject(STUB, "/tmp/other");
+    expect((await createOpts()).team).toBeUndefined();
+
+    useInboxStore.getState().setStubVisibility(STUB, "private");
+    useInboxStore.getState().updateSessionProject(STUB, "/tmp/third");
+    expect((await createOpts()).private).toBe(true);
+
+    useInboxStore.getState().setStubTeam(STUB, "team");
+    useInboxStore.getState().updateSessionProject(STUB, "/tmp/third");
+    expect((await createOpts()).team).toBe(true);
+  });
 });
