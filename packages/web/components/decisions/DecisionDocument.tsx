@@ -1,7 +1,7 @@
 "use client";
 
 import { gateDoc } from "@codecast/shared/contracts/changeCard";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, Check, MessageSquare, MessagesSquare } from "lucide-react";
 import { useInboxStore, type SessionDecisionItem, type DecisionDetailItem } from "../../store/inboxStore";
@@ -72,6 +72,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   const guide = useTaskEvidenceByShortId(a.cardTask)?.change_guide ?? null;
   const discussion = useDecisionThread(decision._id);
   const [discussOpen, setDiscussOpen] = useState(false);
+  const answerRef = useRef<HTMLElement>(null);
 
   // The thread that asked opens from its own button ("Talk to the session"),
   // the page's lead action: the session is selected in the inbox at once.
@@ -90,6 +91,12 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   // that frame the question stay with it and the comments sit near the top.
   const hasWords = !!(gateDoc(detail.doc?.content ?? "") || decision.context_md);
   const body = hasWords && !restated ? <DecisionBody decision={decision} detail={detail} report={false} /> : null;
+
+  const waitsOnMe = pending && waitsOnViewer(decision, meId);
+  const waitTone = waitsOnMe ? (decision.blocking ? "text-sol-yellow" : "text-sol-blue") : "text-sol-text-dim";
+  const jumpToAnswer = waitsOnMe && answerInOptions && !verdictBar && !outcome && !priorityCard
+    ? () => answerRef.current?.scrollIntoView({ block: "start", behavior: "smooth" })
+    : undefined;
 
   return (
     <div className={`h-full overflow-y-auto decision-doc${pager ? " decision-doc-nav" : ""}`} data-main-scroll>
@@ -116,9 +123,15 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
             {/* A settled priority card says its own answer ("Accepted none"), so the header names no status word. */}
             {!outcome && !banner && !(priorityCard && !pending) && (
               // Words in the wait's tone, not a box: the headline under it is the thing to read.
-              <span className={pending && waitsOnViewer(decision, meId) ? (decision.blocking ? "text-sol-yellow" : "text-sol-blue") : "text-sol-text-dim"}>
-                {decisionWaitLabel(decision, meId)}
-              </span>
+              // When it waits on the reader and the rows below take the answer,
+              // the words are the way there: they scroll the answer rows into view.
+              jumpToAnswer ? (
+                <button type="button" onClick={jumpToAnswer} className={`${waitTone} hover:underline underline-offset-2 cursor-pointer`} data-decision-wait-jump>
+                  {decisionWaitLabel(decision, meId)}
+                </button>
+              ) : (
+                <span className={waitTone}>{decisionWaitLabel(decision, meId)}</span>
+              )
             )}
             <span>{!outcome && !banner && !(priorityCard && !pending) && "· "}asked {formatTimeAgo(decision.created_at, now)}</span>
             {decision.resolved_at && !outcome && !banner && <span>· resolved {formatTimeAgo(decision.resolved_at, now)}</span>}
@@ -217,7 +230,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
 
         {/* ── Options ── */}
         {/* A settled card's options collapse into its outcome line. */}
-        {!verdictBar && !outcome && !priorityCard && <section className="mt-8">
+        {!verdictBar && !outcome && !priorityCard && <section className="mt-8 scroll-mt-4" ref={answerRef} data-decision-answer>
           <h2 className="decision-kicker">{!pending && a.changeable ? "Change your answer" : decision.card ? "Your call" : "Options"}{decision.kind && decision.kind !== "single" ? ` · ${decision.kind === "multi" ? "pick several" : decision.kind === "rank" ? "rank them" : "a form"}` : ""}</h2>
           {/* Option pages (L6) compare side by side above the list; a card's
               number answers on a single kind, where one option is the answer. */}
