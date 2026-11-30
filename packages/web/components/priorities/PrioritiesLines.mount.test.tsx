@@ -133,13 +133,15 @@ test("on a phone, Looks done? and correction pending sit on a line under the tit
   }
 }, 60_000);
 
-test("a session's row draws the mark the sidebar draws for it, its Done check and word, while the milestone reads it as idle", async () => {
+test("a session's row draws the mark the sidebar draws for it, its Done check and word, and so does the milestone", async () => {
   useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [fixtureId("donemark")]: { _id: fixtureId("donemark"), title: "Finished", message_count: 4, status: "completed", updated_at: NOW - 10 * 60_000, last_turn_at: NOW - 11 * 60_000, user_id: VIEWER_ID, thread_state_status: "done", thread_state_at: NOW - 10 * 60_000 } } }));
   const r = row(14, "Done marks", 1, [step("s1", "Has a finished session", "critical")], { links: [links("s1", [sess("donemark", "Finished", "idle", 1)])] });
   const page = await mount(view({ rows: [r] }));
   try {
     const b = block(page.container, "pri-14");
-    expect(b.querySelector('[data-milestone="s1"]')!.getAttribute("data-state")).toBe("idle");
+    const line = b.querySelector('[data-milestone="s1"]')!;
+    expect(line.getAttribute("data-state")).toBe("finished");
+    expect(line.querySelector('[data-state="finished"] [data-status-mark="done"]')).not.toBeNull();
     const c = await openLine(b, "s1");
     const item = c.querySelector(`[data-session-row="${fixtureId("donemark")}"]`)!;
     expect([item.getAttribute("data-state"), item.getAttribute("data-row-mark")]).toEqual(["idle", "done"]);
