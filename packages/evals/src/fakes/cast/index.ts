@@ -57,7 +57,7 @@ export function openFake(o: { worldPath: string; seed?: WorldSeed; tree: Tree })
     });
 }
 
-/** Whether a call would read stdin: a `-` argument or option value, or a board verb that reads its items from it (the guard's reads_stdin). */
+/** Whether a call would read stdin: a `-` argument or option value, or a board verb whose spec reads stdin (as the real CLI decides). */
 export const wantsStdin = (argv: string[]): boolean =>
   argv.includes('-') ||
-  (argv[0] === 'board' && (['place', 'matrix', 'timeline', 'themes'].includes(argv[1] ?? '') || (argv[1] === 'apply' && !argv.includes('-f') && !argv.includes('--file'))));
+  (argv[0] === 'board' && (!!BOARD_VERBS[argv[1] ?? '']?.stdin || (argv[1] === 'apply' && !argv.includes('-f') && !argv.includes('--file'))));
