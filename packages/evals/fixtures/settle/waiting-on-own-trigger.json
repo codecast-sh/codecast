@@ -1,0 +1,27 @@
+{
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "notes": "final message waits on a check the agent armed itself (a machine wake), asks the human nothing",
+  "label": {
+    "verdict": "done"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Nothing new from that worker: it already handed both changes to their ship runs, and those runs make any review fixes themselves. The check I scheduled for an hour from now runs the cleanup once both are live and reports the new count."
+      },
+      {
+        "role": "user",
+        "content": "<scheduled-task title=\"Worker jx7ab12 ended its turn\">\n<worker-report id=\"jx7ab12\" title=\"Cleanup pass\" why=\"ended\">Both changes handed off for review and shipping</worker-report>\n</scheduled-task>"
+      },
+      {
+        "role": "assistant",
+        "content": "The first fix is merged and live. The other two ship runs are still going; a check fires in 90 minutes to run the backfill and report back."
+      },
+      {
+        "role": "user",
+        "content": "ship all three fixes"
+      }
+    ]
+  }
+}
