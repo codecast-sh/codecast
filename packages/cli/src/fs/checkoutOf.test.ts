@@ -33,9 +33,10 @@ test("a relative pointer (worktree.useRelativePaths) resolves the same way in bo
   expect(checkoutRootOf(wt)?.root).toBe(path.join(root, "app"));
 });
 
-test("a pointer left by a checkout that moved names no checkout", async () => {
+test("a pointer left by a checkout that moved names the old path in both, so its rules keep covering it", async () => {
   const wt = worktree("app-stale", path.join(root, "gone/.git/worktrees/app-stale"));
-  expect(await gitInfoOf(wt)).toEqual({ repo: true });
+  expect(await gitInfoOf(wt)).toEqual({ repo: true, checkout: path.join(root, "gone") });
+  expect(checkoutRootOf(wt)?.root).toBe(path.join(root, "gone"));
 });
 
 test("a submodule's .git file is a repository with no checkout", async () => {

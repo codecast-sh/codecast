@@ -30,15 +30,15 @@ export async function gitInfoOf(folder: string): Promise<{ repo: boolean; checko
   let text = "";
   try { text = await fs.promises.readFile(dotGit, "utf8"); } catch {}
   const common = worktreeCheckoutOf(folder, text);
-  // A pointer left behind by a checkout that moved names a folder that is
-  // gone: no row should stand for it.
-  if (!common || !fs.existsSync(path.join(common, ".git"))) return { repo: true };
-  return { repo: true, checkout: common };
+  return common ? { repo: true, checkout: common } : { repo: true };
 }
 
 /** The checkout a linked worktree's `.git` file (its text) points back to,
  *  or null for any other `.git` file (a submodule, a separate git dir). A
  *  relative pointer (worktree.useRelativePaths) resolves against the folder.
+ *  A pointer left by a checkout that moved still names the old path, as it
+ *  always has for the sync scope: a "Never share" on that path keeps
+ *  covering the worktree rather than letting it upload.
  *  The sync scope and the pickers both read it here, so they never disagree
  *  about which checkout covers a worktree. */
 function worktreeCheckoutOf(folder: string, dotGitText: string): string | null {
