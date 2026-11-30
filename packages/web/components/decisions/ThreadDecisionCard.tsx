@@ -47,6 +47,6 @@ export function ThreadDecisionCard({ conversationId, asks, fallback, stepper, ta
   if (!shown) return null;
   return (
     <SessionDecisionCard key={shown.key} item={shown} stepper={stepper} asks={steppable.some((a) => a.key === shown.key) ? steppable : undefined} onPick={pick}
-      startSize={picked?.key === shown.key ? picked.size : undefined} allRows={allRows} onAllRows={showAllRows} targetNonce={targetNonce} scrollToMessage={scrollToMessage} />
+      startSize={picked?.key === shown.key ? picked.size : undefined} dockedIn={conversationId} allRows={allRows} onAllRows={showAllRows} targetNonce={targetNonce} scrollToMessage={scrollToMessage} />
   );
 }

@@ -210,15 +210,36 @@ export const DecisionStepperContext = createContext<DecisionStepper | null>(null
 // they are answered: the first is the one its card shows, the rest follow as
 // each is answered. Signature-gated: rows change only on ask/answer. A
 // priority card sitting in the session is not one of its asks (THE RULE on
-// isPriorityCard): it lives in its person's queue.
-export const sessionAsk = (d: { conversation_id?: string; priority_card?: unknown }, conversationId: string) => d.conversation_id === conversationId && !isPriorityCard(d);
+// isPriorityCard): it lives in its person's queue. `docks` is the
+// conversation, or which askers it docks (askersDockedIn).
+export const sessionAsk = (d: { conversation_id?: string; priority_card?: unknown }, docks: string | ((asker: string) => boolean)) =>
+  (typeof docks === "string" ? d.conversation_id === docks : !!d.conversation_id && docks(String(d.conversation_id))) && !isPriorityCard(d);
+
+/**
+ * The sessions whose asks a session docks: its own, a worker it started
+ * (`cast spawn --subagent`: its parent_conversation_id), and a station of a
+ * flow run it started (`cast flow run`: the run's spawner; the station nests
+ * under the run's log, so only the run's node names it). The agent that
+ * started them tells the person "answer the two cards" in its own pinned
+ * state, so its session is where the person looks for them (ct-103946).
+ */
+export function askersDockedIn(conversationId: string, sessions: Record<string, any>, runs: Record<string, any> | undefined): (asker: string) => boolean {
+  const stations = new Set<string>();
+  for (const run of Object.values(runs ?? {}) as any[]) {
+    if (String(run?.spawner_conversation_id ?? "") !== conversationId) continue;
+    for (const n of run.node_statuses ?? []) if (n?.session?._id) stations.add(String(n.session._id));
+  }
+  return (asker) => asker === conversationId || stations.has(asker) || String(sessions[asker]?.parent_conversation_id ?? "") === conversationId;
+}
+
 export function usePendingDecisionItems(conversationId: string | null | undefined): QueueItem[] {
   const s = useTrackedStore([
     (st: any) => {
       if (!conversationId) return "";
+      const docks = askersDockedIn(conversationId, st.sessions, st.workflowRuns);
       let sig = "";
       for (const d of Object.values(st.sessionDecisions) as any[]) {
-        if (sessionAsk(d, conversationId) && d.status === "pending") sig += `${d._id}:${d.created_at}:${d.updated_at ?? 0}|`;
+        if (d.status === "pending" && sessionAsk(d, docks)) sig += `${d._id}:${d.created_at}:${d.updated_at ?? 0}|`;
       }
       return sig;
     },
@@ -229,14 +250,15 @@ export function usePendingDecisionItems(conversationId: string | null | undefine
   ]);
   return useMemo(() => {
     if (!conversationId) return [];
+    const docks = askersDockedIn(conversationId, s.sessions, (s as any).workflowRuns);
     const mine: Record<string, any> = {};
     for (const d of Object.values(s.sessionDecisions) as any[]) {
-      if (sessionAsk(d, conversationId)) mine[d._id] = d;
+      if (sessionAsk(d, docks)) mine[d._id] = d;
     }
     // A blocking ask parks the session, so it outranks an advisory one that
     // happened to be posted earlier; otherwise oldest first, as in the queue.
     return decisionQueueItems(mine, s.sessions).sort(
       (a, b) => Number(b.blocking) - Number(a.blocking) || a.createdAt - b.createdAt
     );
-  }, [conversationId, s.sessionDecisions, s.sessions]);
+  }, [conversationId, s.sessionDecisions, s.sessions, (s as any).workflowRuns]);
 }

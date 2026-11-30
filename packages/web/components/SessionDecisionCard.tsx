@@ -106,8 +106,10 @@ const CONTINUE_MS = 5_000;
 const JUMP_FRESH_MS = 10_000;
 const jumpedHere = (targetNonce: number | undefined) => targetNonce !== undefined && Date.now() - targetNonce < JUMP_FRESH_MS;
 
-export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, allRows, onAllRows, targetNonce, scrollToMessage }: {
+export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, allRows, onAllRows, targetNonce, scrollToMessage, dockedIn }: {
   item: QueueItem;
+  /** The thread the card is docked in, when that is not the asking session's own: a session docks the asks of the sessions it started (askersDockedIn). */
+  dockedIn?: string;
   stepper: DecisionStepper | null;
   /** The thread's open asks in order, this one among them. */
   asks?: readonly QueueItem[];
@@ -311,7 +313,9 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const grow = useCallback(() => setSize("full"), []);
   // The pinned state's `You` line names this ask ("answer the card…"); it opens
   // the sheet through here, so the line is a way in, not a dead end.
-  useWatchEffect(() => registerDecisionOpener(item.conversationId, grow), [item.conversationId, grow]);
+  // Registered for the thread it is docked in, which is the one that pins the ask.
+  const openerFor = dockedIn ?? item.conversationId;
+  useWatchEffect(() => registerDecisionOpener(openerFor, grow), [openerFor, grow]);
   // The person's own words (answerFreeText says what they do on each kind of card).
   // "Discuss with …" on a gate's card opens the same box, since there the words always go to the session.
   const ownWords = !isInfraDialog && !richControls && !isPermissionCard;

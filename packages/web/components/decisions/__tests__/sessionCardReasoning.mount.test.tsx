@@ -272,6 +272,23 @@ test("in the Modern style a thread's other asks are rows on the docked card: pre
   await act(() => root.unmount());
 });
 
+// ct-103946: a session docks the asks of a session it started (a flow run's Fix station). The parent's pinned state
+// says "You: answer the two cards", so the card must register its opener for the parent, the thread it is docked in.
+test("a card docked in the session that started its asker opens from that session's pinned You line", async () => {
+  const { useDecisionOpener } = await import("../../../lib/decisionOpenRegistry");
+  let parentOpen: (() => void) | null = null;
+  function Probe() { parentOpen = useDecisionOpener("parent"); return null; }
+  const pane = document.createElement("div");
+  document.body.appendChild(pane);
+  const root = createRoot(pane);
+  await act(() => root.render(<MemoryRouter>{modern(<><Probe /><Thread conversationId="parent" asks={[{ ...ask(1), conversationId: "child" }]} /></>)}</MemoryRouter>));
+  expect(parentOpen).not.toBeNull();
+  await act(() => parentOpen!());
+  expect(pane.querySelector("[data-session-decision]")!.classList.contains("decision-fold")).toBe(false);
+  expect(pane.querySelectorAll("[data-option]").length).toBe(2);
+  await act(() => root.unmount());
+});
+
 test("what is typed as an answer is still there after stepping to another ask and back", async () => {
   const pane = document.createElement("div");
   document.body.appendChild(pane);
