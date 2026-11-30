@@ -207,6 +207,8 @@ export type ProjectPathOption = {
   /** Found on the machine's disk (not in recents). `repo` = has a .git inside. */
   disk?: boolean;
   repo?: boolean;
+  /** Found by name somewhere under home, not in the folder the text browses. */
+  found?: boolean;
 };
 
 // The option list a project-path picker offers for a query: matching recents,
@@ -228,8 +230,13 @@ export function buildProjectPathOptions(opts: {
   /** The daemon's listing of the directory splitDirQuery(query) names, when it has answered. */
   listing?: DiskListing | null;
   diskLimit?: number;
+  /** The daemon's folders-by-name answer (fsBrowse useDirSearch): its query is the
+   *  text it answered, which trails the typed text while a search is in flight;
+   *  null when no search runs (a cloud host). Another machine's daemon can't
+   *  be asked, which answers as nothing found. */
+  found?: { query: string; dirs: DiskDir[] } | null;
 }): ProjectPathOption[] {
-  const { query, recentPaths, home, base, currentPath, defaultLimit = 8, listing, diskLimit = 12 } = opts;
+  const { query, recentPaths, home, base, currentPath, defaultLimit = 8, listing, diskLimit = 12, found } = opts;
   if (!query.trim()) return recentPaths.slice(0, defaultLimit).map((path) => ({ path }));
   const explicit = isExplicitPath(query);
   const custom = resolveCustomPath(query, home, base);
@@ -263,17 +270,37 @@ export function buildProjectPathOptions(opts: {
     : [];
   for (const d of disk) shown.add(d.path);
 
+  // A bare name also reaches folders anywhere under home, so a project that is
+  // neither recent nor beside the current folder is one keystroke away. While
+  // the answer for this text is on its way, the previous answer narrowed to it
+  // stands in (typing more only removes matches), and no "create" is offered:
+  // the folder may well exist, and the row would flicker on every keystroke.
+  // Once answered, only a folder of exactly this name elsewhere withholds
+  // "create": a name that merely appears inside other folders' names is still
+  // a new folder the person may mean.
+  const q = query.trim().toLowerCase();
+  const prev = found?.query.toLowerCase() ?? "";
+  const searching = !explicit && !!found && prev !== q;
+  const elsewhere: ProjectPathOption[] =
+    !explicit && found && prev && q.startsWith(prev)
+      ? found.dirs
+          .filter((d) => !shown.has(d.path) && matchesProjectQuery(d.path, q))
+          .map((d) => ({ path: d.path, disk: true, repo: d.repo, found: true }))
+      : [];
+  for (const d of elsewhere) shown.add(d.path);
+  const existsElsewhere = !searching && !!found?.dirs.some((d) => d.name.toLowerCase() === q);
+
   const offerCustom =
     !!custom &&
     custom !== currentPath &&
     !shown.has(custom) &&
-    (explicit || (matches.length === 0 && disk.length === 0));
-  if (!offerCustom) return [...matches, ...disk];
+    (explicit || (!searching && !existsElsewhere && matches.length === 0 && disk.length === 0));
+  if (!offerCustom) return [...matches, ...disk, ...elsewhere];
   // Absent from a directory we listed (or under a directory that doesn't
   // exist) → the folder isn't there; picking it creates it.
   const absent =
     listed && !!split!.prefix && (!listing!.exists || !listing!.dirs.some((d) => d.path === custom));
-  return [...matches, ...disk, { path: custom!, custom: true, ...(absent ? { create: true } : {}) }];
+  return [...matches, ...disk, ...elsewhere, { path: custom!, custom: true, ...(absent ? { create: true } : {}) }];
 }
 
 /**
