@@ -1,6 +1,9 @@
 {
-  "platforms": ["apple"],
+  "platforms": ["apple", "android"],
   "apple": {
     "modules": ["CodecastShareInboxModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.codecastshareinbox.CodecastShareInboxModule"]
   }
 }

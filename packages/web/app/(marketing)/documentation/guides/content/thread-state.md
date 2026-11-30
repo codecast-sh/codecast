@@ -46,10 +46,10 @@ Nothing forces an agent to keep the note current, so codecast never pretends it 
 
 ```figure
 FreshnessFigure
-Fresh, aging, then hidden, by messages or by hours, whichever comes first.
+Fresh, aging, then hidden by messages; hours only age it.
 ```
 
-For its first 60 messages the note is fresh. After that its age turns yellow and the header counts the messages since. At 200 messages it is hidden everywhere, because a line the thread has run far past is worse than no line. Time counts too, more gently: a session parked overnight on a long test run hasn't changed, so the clock only ages a note after 12 hours and hides it after 48. Each rewrite starts both counts again.
+For its first 60 messages the note is fresh. After that its age turns yellow and the header counts the messages since. At 200 messages it is hidden everywhere, because a line the thread has run far past is worse than no line. Time counts too, more gently: after 12 hours the note's age turns yellow, but the clock never hides it. A quiet thread hasn't changed, so a finished session's note still says where it ended days later. Each rewrite starts both counts again.
 
 ## When something is off
 

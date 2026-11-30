@@ -2032,25 +2032,32 @@ div.ch-reaction-tip {
   bottom: calc(100% + 4px);
 }
 
-.ch-emoji-picker {
+.ch-emoji-field {
   display: flex;
-  gap: 1px;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
 }
 
-.ch-emoji-picker-item {
-  display: grid;
-  place-items: center;
-  width: 26px;
+.ch-emoji-field-input {
+  width: 120px;
   height: 24px;
-  border-radius: 5px;
+  padding: 0 4px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--sol-text);
   font-size: 14px;
-  line-height: 1;
-  transition: background 100ms ease, transform 100ms ease;
 }
 
-.ch-emoji-picker-item:hover {
-  background: color-mix(in srgb, var(--sol-blue) 16%, transparent);
-  transform: translateY(-1px);
+.ch-emoji-field-input::placeholder {
+  color: var(--sol-text-dim);
+  font-size: 12px;
+}
+
+.ch-emoji-field-keys {
+  display: flex;
+  gap: 2px;
 }
 
 .ch-menu {

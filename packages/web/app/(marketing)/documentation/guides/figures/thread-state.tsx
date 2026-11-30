@@ -12,9 +12,9 @@ import { Box, Hatch, Label, Sheet, type Ink } from "../figureParts";
 // ─── Freshness: how far the thread has run past the line ───────────────────
 
 const MSG = { aging: 60, stale: 200, nudge: 20, end: 240 };
-const HRS = { aging: 12, stale: 48, end: 56 };
+const HRS = { aging: 12, end: 56 };
 
-/** Messages since the write, and hours since it: whichever crosses first decides. */
+/** Messages since the write age and then hide the line; hours since it only age it. */
 export function FreshnessFigure() {
   const X0 = 150;
   const W = 560;
@@ -43,7 +43,7 @@ export function FreshnessFigure() {
   ];
   return (
     <Stage minWidth={660}>
-      <Sheet w={760} h={282} label="A pinned state is fresh until 60 messages or 12 hours, aging until 200 messages or 48 hours, then hidden">
+      <Sheet w={760} h={282} label="A pinned state is fresh until 60 messages or 12 hours, then aging; at 200 messages it is hidden">
         {(arrow) => (
           <>
             <Hatch id="ts-hatch" ink="red" opacity={0.35} />
@@ -54,14 +54,14 @@ export function FreshnessFigure() {
               </g>
             ))}
             {lane(66, "messages", "since the write", [mx(0), mx(MSG.aging), mx(MSG.stale)], [0, 20, 60, 200].map((m) => ({ x: mx(m), text: `${m}` })))}
-            {lane(146, "hours", "since the write", [hx(0), hx(HRS.aging), hx(HRS.stale)], [0, 12, 48].map((h) => ({ x: hx(h), text: `${h}h` })))}
+            {lane(146, "hours", "since the write", [hx(0), hx(HRS.aging), X0 + W], [0, 12].map((h) => ({ x: hx(h), text: `${h}h` })))}
 
             <circle cx={mx(MSG.nudge)} cy={77} r={4} fill={SOL.violet} className="bj-pop" style={t(0.2 + SWEEP * (mx(MSG.nudge) - X0) / W)} />
             <Label x={mx(MSG.nudge) - 8} y={112} anchor="end" lines={["by 20 the agent is", "reminded to rewrite it"]} ink="violet" size={9.5} className="bj-fade" style={t(0.3 + SWEEP * (mx(MSG.nudge) - X0) / W)} />
 
             <line x1={X0} x2={X0} y1={60} y2={174} stroke={SOL.base02} strokeWidth={1.2} className="bj-sweep" style={t(0.2, SWEEP, { "--to": `${W}px` })} />
 
-            <Label x={X0} y={210} lines={["Whichever crosses first decides. The clock is the weaker signal: a session parked overnight", "on a CI run has not moved, so time only ages a line the thread has left alone for half a day."]} ink="base01" size={10.5} className="bj-fade" style={t(SWEEP + 0.3)} />
+            <Label x={X0} y={210} lines={["The clock is the weaker signal: a quiet thread has not moved, so time only ages a line", "the thread has left alone for half a day, and never hides it."]} ink="base01" size={10.5} className="bj-fade" style={t(SWEEP + 0.3)} />
             <path d={`M${X0 + W - 20} 250Q${X0 + W / 2} 276 ${X0 + 6} 252`} pathLength={1} fill="none" stroke={SOL.green} strokeWidth={1.4} markerEnd={arrow("green")} className="bj-draw" style={t(SWEEP + 0.6, 0.7)} />
             <Label x={X0 + W / 2} y={246} anchor="middle" lines={["the agent rewrites it: both counters start again"]} ink="green" size={10.5} className="bj-fade" style={t(SWEEP + 1.0)} />
           </>
