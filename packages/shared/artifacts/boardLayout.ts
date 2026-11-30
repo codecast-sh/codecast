@@ -675,13 +675,17 @@ export function cruxMapOps(map: CruxMap, opts: CruxMapOpts): { ops: ArtifactOp[]
   };
   const arrow = (from: string, fromSlot: string, to: string, toSlot: string) => put(`arrow:${fromSlot}>${toSlot}`, { kind: "connector", from, to, arrow: "end", curve: "elbow" });
   let nFaces = 0;
+  let faceBottom = -Infinity;
   // Faces sit on the host's bottom edge (a person's kept sticky: its real edge), wrapping to a second row when the edge is full.
   const stamp = (host: string, s: { x: number; y: number; w: number; h: number }, who: readonly string[]) => {
     const b = placed.get(host) ?? s;
     const perRow = Math.max(1, Math.floor((b.w - 8) / MAP.faceStep));
     who.forEach((w, i) => {
       nFaces++;
-      put(`face:${host}:${w}`, { kind: "stamp", who: w, size: MAP.face, x: b.x + 8 + MAP.faceStep * (i % perRow), y: b.y + b.h - MAP.face / 2 + Math.floor(i / perRow) * MAP.faceStep });
+      const y = b.y + b.h - MAP.face / 2 + Math.floor(i / perRow) * MAP.faceStep;
+      put(`face:${host}:${w}`, { kind: "stamp", who: w, size: MAP.face, x: b.x + 8 + MAP.faceStep * (i % perRow), y });
+      // The face and its name pill under it.
+      faceBottom = Math.max(faceBottom, y + MAP.face + 16);
     });
   };
   const stickyH = (text: string, w: number) => stickyFitHeight(text, w, 160, 0);
@@ -706,7 +710,8 @@ export function cruxMapOps(map: CruxMap, opts: CruxMapOpts): { ops: ArtifactOp[]
     let sx = x + (cols[i] - spans[i]) / 2;
     c.sides.forEach((s, j) => {
       const ss = `side:${i}:${j}`, w = faceWidth(s.who.length);
-      const k = put(ss, { kind: "sticky", color: "blue", text: s.text, x: sx, y: sideY, w, h: sideH });
+      // `under` names the crux this side hangs from, so a redraw matches sides within their own crux.
+      const k = put(ss, { kind: "sticky", color: "blue", text: s.text, under: crux, x: sx, y: sideY, w, h: sideH });
       arrow(crux, cs, k, ss);
       stamp(ss, { x: sx, y: sideY, w, h: sideH }, s.who);
       sx += w + MAP.gap;
@@ -715,8 +720,9 @@ export function cruxMapOps(map: CruxMap, opts: CruxMapOpts): { ops: ArtifactOp[]
   });
 
   // Agreed on the left, ways to settle it on the right, each under its own label.
-  const lowY = sideY + sideH + MAP.face / 2 + MAP.row;
-  let right = ox + width, bottom = sideY + sideH + MAP.face / 2;
+  const sidesBottom = Math.max(sideY + sideH + MAP.face / 2, faceBottom);
+  const lowY = sidesBottom + MAP.row;
+  let right = ox + width, bottom = sidesBottom;
   let lx = ox;
   type Item = { slot: string; kind: string; fields: Record<string, Json>; w: number; h: number; who?: string[] };
   const block = (label: string, items: Item[]) => {

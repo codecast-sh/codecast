@@ -187,25 +187,49 @@ function intoFrame(view: ArtifactView, ops: ArtifactOp[], keys: readonly string[
 }
 
 /**
- * Which old piece of a map each new slot takes: first the piece drawn with the
- * same words, then the piece in the same place if nothing claimed it. A piece
- * inside the frame wins over a stray copy. A matched piece a person edited is
- * held (not drawn again); the rest give their keys to the redraw.
+ * Which old piece of a map each new slot takes. A line claims the piece that
+ * says the same words (the words it was drawn with, or a person's words when
+ * they rewrote it), preferring the piece in the same slot; then, failing that,
+ * the unclaimed piece in its slot. Cruxes match first, and a side only matches
+ * among the sides of the crux its own crux matched, so "Yes" under two cruxes
+ * never trades places. A piece inside the frame wins over a stray copy. A
+ * matched piece a person edited is held (not drawn again); the rest give their
+ * keys to the redraw.
  */
 function matchMapSlots(drawn: readonly ArtifactElement[], slots: readonly { slot: string; text: string }[], frame: Box) {
-  const content = drawn.filter((e) => typeof e.slot === "string" && !/^(face|arrow|label):/.test(String(e.slot)))
+  const content = drawn.filter((e) => typeof e.slot === "string" && /^(root|crux|side|agreed|settle):/.test(`${e.slot}:`))
     .sort((a, b) => Number(contains(frame, elementBox(b))) - Number(contains(frame, elementBox(a))));
+  const kind = (slot: string) => slot.split(":")[0];
+  const says = (e: ArtifactElement, text: string) => e.drawn === text || (isPersonElement(e) && e.text === text);
   const taken = new Set<string>();
   const pick = new Map<string, ArtifactElement>();
-  for (const s of slots) {
-    const e = content.find((c) => !taken.has(c.key) && c.drawn === s.text && String(c.slot).split(":")[0] === s.slot.split(":")[0]);
+  const claim = (s: { slot: string; text: string }, pool: readonly ArtifactElement[]) => {
+    const free = pool.filter((c) => !taken.has(c.key) && kind(String(c.slot)) === kind(s.slot));
+    const same = free.filter((c) => says(c, s.text));
+    const e = same.find((c) => c.slot === s.slot) ?? same[0] ?? free.find((c) => c.slot === s.slot);
     if (e) { pick.set(s.slot, e); taken.add(e.key); }
-  }
-  for (const s of slots) {
-    if (pick.has(s.slot)) continue;
-    const e = content.find((c) => !taken.has(c.key) && c.slot === s.slot);
-    if (e) { pick.set(s.slot, e); taken.add(e.key); }
-  }
+  };
+  const ofKind = (k: string) => slots.filter((s) => kind(s.slot) === k);
+  // Words first across a whole kind, then places, so a line never takes the piece another line says.
+  const byWordsThenPlace = (group: readonly { slot: string; text: string }[], pool: (s: { slot: string }) => readonly ArtifactElement[]) => {
+    for (const s of group) {
+      const free = pool(s).filter((c) => !taken.has(c.key) && kind(String(c.slot)) === kind(s.slot) && says(c, s.text));
+      const e = free.find((c) => c.slot === s.slot) ?? free[0];
+      if (e) { pick.set(s.slot, e); taken.add(e.key); }
+    }
+    for (const s of group) if (!pick.has(s.slot)) claim(s, pool(s));
+  };
+  byWordsThenPlace(ofKind("root"), () => content);
+  byWordsThenPlace(ofKind("crux"), () => content);
+  // A side's crux is the old crux its new crux matched: its sides are the ones drawn under that crux.
+  const sidesOf = (s: { slot: string }) => {
+    const crux = pick.get(`crux:${s.slot.split(":")[1]}`)?.key;
+    return content.filter((c) => kind(String(c.slot)) === "side" && crux !== undefined && c.under === crux);
+  };
+  byWordsThenPlace(ofKind("side"), sidesOf);
+  byWordsThenPlace(ofKind("agreed"), () => content);
+  byWordsThenPlace(ofKind("settle"), () => content);
+
   const keys = new Map<string, string>();
   const held = new Map<string, { key: string; box: Box }>();
   const missing: { key: string; theirs: string; yours: string }[] = [];
@@ -217,7 +241,7 @@ function matchMapSlots(drawn: readonly ArtifactElement[], slots: readonly { slot
       if (e.text !== s.text) missing.push({ key: e.key, theirs: String(e.text ?? e.ref ?? ""), yours: s.text });
     } else keys.set(s.slot, e.key);
   }
-  // Faces, arrows and labels keep their keys by slot: nothing a person points at moves to another place.
+  // Faces, arrows and labels are the agent's own marks: they keep keys by slot, and a person never points at them.
   for (const e of drawn) if (typeof e.slot === "string" && /^(face|arrow|label):/.test(e.slot) && !isPersonElement(e)) keys.set(e.slot, e.key);
   return { keys, held, missing };
 }
