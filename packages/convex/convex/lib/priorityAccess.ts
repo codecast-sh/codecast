@@ -86,7 +86,7 @@ export type Reader = {
   viewer: Id<"users">;
   held: Set<string>;
   vis: SessionVisibility;
-  /** The newest `n` sessions mapped to a priority (by_priority), each read once per call: a wider read goes on from the last. */
+  /** The newest `n` sessions mapped to a priority (by_priority), each read once per call: a wider read goes on from the last. Anyone but its owner reads past the owner's filed from another workspace. */
   sessionsOf: (p: Priority, n: number) => Promise<Doc<"conversations">[]>;
   /**
    * Whether a session is listed to the viewer (its title, its chip, a count):
@@ -127,9 +127,14 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
       const before = had ? await had.rows : [];
       if (had && before.length < had.n) return before;
       const last = before.at(-1);
-      const more: Doc<"conversations">[] = await ctx.db.query("conversations")
+      const query = ctx.db.query("conversations")
         .withIndex("by_priority", (q: any) => (last ? q.eq("priority_id", p._id).lt("_creationTime", last._creationTime) : q.eq("priority_id", p._id)))
-        .order("desc").take(n - before.length);
+        .order("desc");
+      // Anyone but the owner reads past the owner's sessions filed here from another workspace (placedAcrossWorkspaces):
+      // never listed to the priority's team, they would crowd the newest out of its access and count, and no pass lets
+      // them go. Filtered in the scan, so `take` still returns as many as it is asked for.
+      const more: Doc<"conversations">[] = await (String(p.user_id) === String(viewer) ? query : query.filter((q: any) => q.neq(q.field("priority_across"), true)))
+        .take(n - before.length);
       return [...before, ...more];
     })();
     reads.set(key, { n, rows });

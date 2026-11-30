@@ -7,6 +7,7 @@ import { hashToken } from "./apiTokens";
 import { TEAMMATE_PRIORITIES_CAP } from "./priorityRead";
 import { linkFromStart } from "./lib/priorityLinks";
 import { readerFor } from "./lib/priorityAccess";
+import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { sessionPriorityReader } from "./lib/sessionPriority";
 import type { Id } from "./_generated/dataModel";
 import { DAY, NOW, pri, rowsOf, step, world } from "./prioritiesWorld.testkit";
@@ -63,6 +64,36 @@ describe("a teammate's reads", () => {
     });
     expect((await rowsOf(as(bea), {})).map((r: any) => r.short_id)).not.toContain("pri-1");
     expect(await as(bea).query(pri.pinLine, { conversation_id: c1 })).toMatchObject({ short_id: "pri-1" });
+  });
+
+  test("the owner's private sessions filed onto it from another workspace crowd out neither a teammate's access nor their count", async () => {
+    const { t, as, ada, bea, acme, p1 } = await world();
+    const before = (await rowsOf(as(bea), {})).find((r: any) => r.short_id === "pri-1");
+    expect(before).toBeDefined();
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 4; i++) {
+        await ctx.db.insert("conversations", {
+          user_id: ada, team_id: acme, agent_type: "claude_code", session_id: `x${i}`, short_id: `jx7xws${i}`, title: "filed across",
+          started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, team_visibility: "private", status: "active",
+          priority_id: p1, priority_set_by: "person", priority_across: true,
+        } as any);
+      }
+    });
+    const after = (await rowsOf(as(bea), {})).find((r: any) => r.short_id === "pri-1");
+    expect(after).toBeDefined();
+    expect([after.session_count, after.session_count_more]).toEqual([before.session_count, before.session_count_more]);
+    // The owner still has them.
+    expect((await as(ada).query(pri.show, { short_id: "pri-1" })).sessions.map((s: any) => s.short_id)).toEqual(expect.arrayContaining(["jx7xws0", "jx7xws3"]));
+    // Shared with the team, one is in the priority's workspace: no filing across any more, and the teammate counts it.
+    const shared = await t.run(async (ctx) => {
+      const c = (await ctx.db.query("conversations").withIndex("by_short_id", (q) => q.eq("short_id", "jx7xws0")).first())!;
+      await patchConversationVisibility(ctx as any, c, { is_private: false, team_visibility: "full" });
+      return ctx.db.get(c._id);
+    });
+    expect(shared?.priority_across).toBeUndefined();
+    await t.run(async (ctx) => ctx.db.patch(p1, { needs_rewrite: false }));
+    const counted = (await rowsOf(as(bea), {})).find((r: any) => r.short_id === "pri-1");
+    expect(counted.session_count).toBe(before.session_count + 1);
   });
 
   test("a list judges at most TEAMMATE_PRIORITIES_CAP teammates' priorities, the most recently active, and says so", async () => {

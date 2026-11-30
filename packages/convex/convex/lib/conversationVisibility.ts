@@ -15,7 +15,7 @@ import { internal } from "../_generated/api";
 import { advanceCommentsAccessRevision } from "../commentViewWrites";
 import type { Scheduler } from "convex/server";
 import { Id } from "../_generated/dataModel";
-import { flagPriorityRewrite } from "./prioritySessionCount";
+import { flagPriorityRewrite, settleAcross } from "./prioritySessionCount";
 import { roleDropForVisibility } from "./sessionTell";
 import { recomputeWorkspaceForConversation } from "./access";
 import { recordAuthorityEvent } from "./authorityEvents";
@@ -73,6 +73,7 @@ export async function patchConversationVisibility(
   else await write();
   if (drop) await drop.tell();
   await flagPriorityRewrite(ctx, conversation as { priority_id?: Id<"priorities"> });
+  await settleAcross(ctx, conversation._id);
   const after = { ...conversation, ...updates };
   const VIS = ["is_private", "team_visibility", "team_id", "auto_shared"] as const;
   const pick = (row: Record<string, any>) => Object.fromEntries(VIS.filter((k) => k in updates).map((k) => [k, row[k]]));
