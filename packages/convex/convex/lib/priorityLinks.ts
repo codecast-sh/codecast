@@ -37,7 +37,9 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { PriorityRef } from "@codecast/shared/contracts/priorities";
 import { isRunLog } from "@codecast/shared/contracts";
 import { attributePlans, type PlanFacts } from "@codecast/shared/contracts/priorityDerive";
-import { stepDone } from "./priorityPassSteps";
+import { lastPriorityKey } from "@codecast/shared/contracts/priorities";
+import { criticalDoneAt, pathStatus, stepDone } from "./priorityPassSteps";
+import { activeGroup } from "./priorityGroup";
 import { sessionVisibility } from "./prioritySessionVisibility";
 import { moveSessionCount } from "./prioritySessionCount";
 import { isWorker, passActivity, pinsAskForPass, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
@@ -214,7 +216,24 @@ export async function recomputeStepDone(ctx: Ctx, priorityId: Id<"priorities">, 
   const next: Step = !evidence.done ? { ...base, done: false } : evidence.session ? { ...base, done: true, done_at: evidence.at, done_set_by: "evidence" } : { ...base, done: true, done_at: evidence.at };
   if (next.done === step.done && next.done_at === step.done_at && next.done_set_by === step.done_set_by) return false;
   await ctx.db.patch(p._id, { steps: p.steps.map((s, k) => (k === i ? next : s)), updated_at: Date.now() });
+  await settleStatus(ctx, p._id);
   return true;
+}
+
+/**
+ * Bring a priority's status in line with its critical path after a milestone
+ * moved (pathStatus): done when its last critical milestone finished, at that
+ * milestone's time, leaving the pass's ranking; active again when one
+ * reopened, placed after every active one (as a restore is). Never a
+ * set-aside, merged, or person-held status.
+ */
+export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Promise<void> {
+  const p: Priority | null = await ctx.db.get(priorityId);
+  const next = p && pathStatus(p, p.steps);
+  if (!p || !next) return;
+  const now = Date.now();
+  if (next === "done") await ctx.db.patch(p._id, { status: "done", done_at: criticalDoneAt(p.steps) ?? now, ai_rank: undefined, updated_at: now });
+  else await ctx.db.patch(p._id, { status: "active", done_at: undefined, ai_rank: lastPriorityKey(await activeGroup(ctx, p.user_id, p.workspace)), updated_at: now });
 }
 
 // ── Evidence hooks ──────────────────────────────────────────────────────────

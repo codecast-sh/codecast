@@ -9,6 +9,7 @@ import { clearDeadStepKeysNow, moveMergedSessionsNow, sessionMover } from "./pri
 import { activeGroup, positionsOf, stepKeyMark } from "./lib/priorityGroup";
 import { inWorkspace } from "./priorityPassInputs";
 import { passActivity } from "./lib/priorityPassSchedule";
+import { settleStatus } from "./lib/priorityLinks";
 import type { PriorDone, PriorityCorrection, PriorityRow, PriorityStep } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type Ctx, OWN_SCAN_READ, type Priority, type Result, correctionOut, echo, owned } from "./priorityRead";
@@ -86,6 +87,8 @@ export async function doMilestone(ctx: Ctx & { scheduler: any }, viewer: Id<"use
     next = { ...rest, done: false, done_set_by: "person" };
   }
   await ctx.db.patch(p._id, { steps: p.steps.map((s) => (s.key === step.key ? next : s)), updated_at: now });
+  // Its last critical milestone done (or re-tiered, or dropped) finishes the priority; one reopened brings it back.
+  await settleStatus(ctx, p._id);
   // A drop takes the milestone off the sessions on it (a page now, the rest by scheduled runs); they keep the priority.
   if ("drop" in change) await clearDeadStepKeysNow(ctx, p._id);
   return echo(ctx, viewer, p._id);

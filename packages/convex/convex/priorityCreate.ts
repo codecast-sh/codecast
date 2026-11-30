@@ -12,6 +12,7 @@ import { parseWorkspaceKey } from "./lib/accessKeys";
 import { FEATURE, featureCheck, readerFor } from "./lib/priorityAccess";
 import { activeGroup, stepKeyMark } from "./lib/priorityGroup";
 import { askRerun } from "./lib/priorityClassifierHook";
+import { settleStatus } from "./lib/priorityLinks";
 import { insertPriority } from "./lib/priorityInsert";
 import { teamRoster } from "./lib/mentionResolve";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
@@ -88,6 +89,8 @@ export async function appendTaskStep(ctx: Ctx, p: Doc<"priorities">, task: { sho
   const key = `s${mark}`;
   const step = { key, title: task.title, tier: "critical" as const, tier_set_by: "person" as const, refs: [{ kind: "task" as const, id: task.short_id }], done: false };
   await ctx.db.patch(p._id, { steps: [...p.steps, step], step_key_max: mark, updated_at: Date.now() });
+  // An open critical milestone filed on a finished priority reopens it.
+  await settleStatus(ctx, p._id);
   await askRerun(ctx, p.user_id, p.workspace);
   return key;
 }
