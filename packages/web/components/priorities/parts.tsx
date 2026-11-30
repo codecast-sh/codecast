@@ -24,6 +24,13 @@ import { stableRefId } from "../../store/wakeSig";
 const stop = (e: React.MouseEvent) => e.stopPropagation();
 const NO_TASKS: string[] = [];
 
+/** A phone row's strip gives way to the title as the list narrows: a day N days old hides below (15 + N)rem, so the oldest go first and below 15rem none show. */
+const MINI_HIDE_BELOW = [
+  "[@container(max-width:15rem)]:hidden", "[@container(max-width:16rem)]:hidden", "[@container(max-width:17rem)]:hidden", "[@container(max-width:18rem)]:hidden",
+  "[@container(max-width:19rem)]:hidden", "[@container(max-width:20rem)]:hidden", "[@container(max-width:21rem)]:hidden", "[@container(max-width:22rem)]:hidden",
+  "[@container(max-width:23rem)]:hidden", "[@container(max-width:24rem)]:hidden",
+];
+
 /** Ten days as thin bars on the page's one scale, a stub for none; today outlined; a tick over a day a critical milestone landed. */
 export function DayStrip({ counts, todayIndex, landed, peak, size = "row" }: { counts: number[]; todayIndex: number; landed?: boolean[]; peak: number; size?: "row" | "mini" }) {
   const max = size === "row" ? 16 : 10;
@@ -34,7 +41,7 @@ export function DayStrip({ counts, todayIndex, landed, peak, size = "row" }: { c
         const h = c <= 0 ? 1 : Math.max(2, Math.round((Math.min(c, top) / top) * max));
         const today = i === todayIndex;
         return (
-          <span key={i} className="flex flex-col items-center justify-end gap-[2px]" title={`${c} messages${today ? " today" : ""}${landed?.[i] ? " · a milestone landed" : ""}`}>
+          <span key={i} className={cn("flex flex-col items-center justify-end gap-[2px]", size === "mini" && MINI_HIDE_BELOW[Math.min(Math.max(todayIndex - i, 0), MINI_HIDE_BELOW.length - 1)])} title={`${c} messages${today ? " today" : ""}${landed?.[i] ? " · a milestone landed" : ""}`}>
             {landed && <i className={cn("block h-[3px] w-[2px]", landed[i] ? "bg-sol-text" : "bg-transparent")} />}
             <i
               className={cn("block rounded-[1px]", size === "row" ? "w-[5px]" : "w-[3px]", today ? "border border-sol-green bg-transparent" : c > 0 ? "bg-sol-green" : "bg-sol-text/10")}
@@ -88,7 +95,7 @@ export function AnswerSecondary({ s, showName = true, tall }: { s: SessionLine; 
         onClick={stop}
         data-answer="secondary"
         title={label}
-        className={cn("inline-flex shrink-0 items-center gap-1 rounded-control border border-sol-text/70 font-semibold text-sol-text hover:bg-sol-text/[0.06]", tall ? "h-11 px-3 text-ui" : cn("h-6 px-2 text-meta", TOUCH_AREA))}
+        className={cn("inline-flex shrink-0 items-center gap-1 rounded-control border border-sol-text/70 font-semibold text-sol-text hover:bg-sol-text/[0.06]", tall ? "h-7 px-3 text-ui [@media(pointer:coarse)]:h-11" : cn("h-6 px-2 text-meta", TOUCH_AREA))}
       >
         <Reply className="size-3" aria-hidden /> Answer
       </Link>
@@ -115,7 +122,7 @@ export function ActionButton({ row, action, tall, showSession = true }: { row: P
   const taskIds = action.kind === "start" ? action.milestone.tasks : NO_TASKS;
   const s = useTrackedStore([(st) => taskIds.map((id) => { const t = lookup(st.tasks, id); return t ? stableRefId(t) : 0; }).join(",")]);
   const href = action.kind === "start" ? milestoneStartHref(row, action.milestone, (id) => lookup(s.tasks, id)) : action.session!.href;
-  const size = tall ? "h-11 px-4 text-ui" : TOUCH_AREA;
+  const size = tall ? "h-7 px-3 text-ui [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:px-4" : TOUCH_AREA;
   return (
     // The words after the button ellipsize inside the chips cell; the button never shrinks.
     <span data-action-group className="inline-flex min-w-0 items-center gap-2">

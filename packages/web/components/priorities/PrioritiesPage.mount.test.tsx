@@ -180,7 +180,7 @@ test("a teammate's priority offers no action, and a teammate's ask on the viewer
   }
 }, 60_000);
 
-test("an ask on a polish milestone shows its Answer with polish collapsed; the phone has its own 44px Polish toggle", async () => {
+test("an ask on a polish milestone shows its Answer with polish collapsed; the phone has its own Polish toggle, 44px under a coarse pointer", async () => {
   const polishAsk = row(7, "Polish asks", 1, [step("s1", "Ship it", "critical"), step("p1", "Tidy the copy", "polish"), step("p2", "Other polish", "polish")], {
     links: [links("s1", [sess("polshp", "Ship session", "dormant", 2)]), links("p1", [sess("polask", "Copy review", "needs_you", 1)]), links("p2", [])],
   });
@@ -194,7 +194,7 @@ test("an ask on a polish milestone shows its Answer with polish collapsed; the p
       // Only the asking polish line shows until Polish opens.
       expect(b.querySelector('[data-milestone="p2"]')).toBeNull();
       const toggle = b.querySelector("[data-polish]") as HTMLElement;
-      if (layout === "phone") expect(toggle.className).toContain("h-11");
+      if (layout === "phone") for (const c of ["h-7", "[@media(pointer:coarse)]:h-11"]) expect(toggle.className.split(" ")).toContain(c);
       await act(async () => { toggle.click(); });
       expect(b.querySelector('[data-milestone="p2"]')).not.toBeNull();
     } finally {
@@ -392,27 +392,32 @@ test("phone, Daylight and desktop: the list's own width picks the layout", async
   try {
     expect(describeFailures(phone)).toBe("");
     expect(phone.container.querySelector('[data-waiting="phone"]')).not.toBeNull();
-    // 44px rows, at most three.
+    // Full-width rows, 44px under a coarse pointer, at most three.
     expect(phone.container.querySelectorAll('[data-waiting="phone"] [data-waiting-item]')).toHaveLength(3);
-        expect(phone.container.querySelector('[data-waiting-item]')!.className).toContain("h-11");
+        for (const c of ["h-7", "[@media(pointer:coarse)]:h-11"]) expect(phone.container.querySelector('[data-waiting-item]')!.className.split(" ")).toContain(c);
     expect(phone.container.querySelector("[data-show-chips]")).toBeNull();
     expect(phone.container.querySelector("[data-show-menu]")!.textContent).toMatch(/Show\s*2/);
-    // Lines carry only their trail: the action (44px), an Answer, or the state in a word.
+    // Lines carry only their trail: the action (44px under a coarse pointer), an Answer, or the state in a word.
     expect(phone.container.querySelector("[data-line-chips]")).toBeNull();
-    expect(block(phone.container, "pri-1").querySelector('[data-action="answer"]')!.className).toContain("h-11");
+    for (const c of ["h-7", "[@media(pointer:coarse)]:h-11"]) expect(block(phone.container, "pri-1").querySelector('[data-action="answer"]')!.className.split(" ")).toContain(c);
     expect(block(phone.container, "pri-1").querySelector('[data-milestone="s1"]')!.textContent).toContain("Dormant");
     expect(block(phone.container, "pri-1").querySelector("[data-priority-head]")!.textContent).toContain("4 today");
-    // Each line clips its box's press area to its own height (52px from 8px above the title, drawn 15px down beside
-    // the first line), so a tap never lands on a neighbour's box; measured in the browser at 402px.
+    // A narrow list on a mouse keeps the desktop's compact lines (28px). Under a coarse pointer each line is 44px and clips
+    // its box's press area to its own height (52px from 8px above the title, drawn 15px down beside the first line), so a
+    // tap never lands on a neighbour's box; measured in the browser at 402px.
     for (const li of phone.container.querySelectorAll("li[data-milestone]")) {
       const line = li.querySelector("[role=button]")!;
-      expect(line.className).toContain("min-h-11");
-      expect(line.className).toContain("overflow-y-clip");
+      for (const c of ["min-h-7", "[@media(pointer:coarse)]:min-h-11", "[@media(pointer:coarse)]:overflow-y-clip"]) expect(line.className.split(" ")).toContain(c);
       const toggle = li.querySelector("[data-milestone-toggle]");
-      if (toggle) for (const c of ["-mt-2", "-mb-4", "h-[52px]", "items-start", "pt-[15px]"]) expect(toggle.className.split(" ")).toContain(c);
+      if (toggle) for (const c of ["h-7", ...["-mt-2", "-mb-4", "h-[52px]", "items-start", "pt-[15px]"].map((k) => `[@media(pointer:coarse)]:${k}`)]) expect(toggle.className.split(" ")).toContain(c);
     }
-    // Every ⋯ is a 44px target.
-    for (const b of phone.container.querySelectorAll('button[aria-label^="More for"]')) expect(b.className).toContain("size-11");
+    // The day strip gives way to the title as the list narrows: the oldest day first (below 24rem), today last (below 15rem).
+    const bars = [...block(phone.container, "pri-1").querySelector("[data-day-strip]")!.children].map((d) => d.className);
+    expect(bars).toHaveLength(10);
+    expect(bars[0]).toContain("[@container(max-width:24rem)]:hidden");
+    expect(bars[9]).toContain("[@container(max-width:15rem)]:hidden");
+    // Every ⋯ is 24px on a mouse and a 44px target under a coarse pointer.
+    for (const b of phone.container.querySelectorAll('button[aria-label^="More for"]')) for (const c of ["size-6", "[@media(pointer:coarse)]:size-11"]) expect(b.className.split(" ")).toContain(c);
   } finally {
     await phone.unmount();
   }
