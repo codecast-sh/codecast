@@ -3,6 +3,7 @@
 // priorities, read the way the Priorities view reads it (store/priorityOrder).
 // A leaf beside inboxStore: types only from there, so no import cycle.
 import type { InboxSession, ProjectFilterTerm } from "./inboxStore";
+import { isOpen } from "../lib/priorityFilters";
 import { priorityRanks, sessionPriorityOf, type PriorityOrderState } from "./priorityOrder";
 import { PRIORITY_TOP_NS, priorityChipKey, priorityChipKeysOf, priorityTopNOfChipKey, projectAxisNoun } from "./workProjects";
 
@@ -10,7 +11,7 @@ import { PRIORITY_TOP_NS, priorityChipKey, priorityChipKeysOf, priorityTopNOfChi
 export type PriorityRankOf = (s: { _id: string }) => number | null;
 
 /** The rank resolver off a store snapshot. A session ranks when it is linked
- *  to one of the viewer's own active priorities, in any workspace, at that
+ *  to one of the viewer's own open priorities (a completed one holds no rank), in any workspace, at that
  *  priority's place among the viewer's priorities in its workspace
  *  (store/priorityOrder priorityRanks): ranks mean something only within one
  *  workspace, so Top 3 is the top three of each. A teammate's priority (a
@@ -24,7 +25,7 @@ export function priorityRankOfFromState(state: PriorityOrderState): PriorityRank
   return (s) => {
     const link = sessionPriorityOf(state.sessions?.[s._id] ?? (s as Parameters<typeof sessionPriorityOf>[0]));
     const row = link ? state.priorities?.[link.priorityId] : undefined;
-    if (!row || !viewer || String(row.user_id) !== viewer || row.status !== "active") return null;
+    if (!row || !viewer || String(row.user_id) !== viewer || !isOpen(row)) return null;
     return ranks.get(String(row._id)) ?? null;
   };
 }
