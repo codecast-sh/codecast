@@ -143,9 +143,9 @@ async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates = 0) {
     return { list, calls: counted.calls(), docs: counted.docs() };
   });
   /** Bea's history of every workspace, counted the same way. */
-  const history = () => t.run(async (ctx: any) => {
+  const history = (workspace?: string) => t.run(async (ctx: any) => {
     const counted = counting(ctx);
-    const out = await historyFor(counted.ctx, ids.bea, { days: 15 });
+    const out = await historyFor(counted.ctx, ids.bea, { days: 15, workspace });
     return { out, calls: counted.calls(), docs: counted.docs() };
   });
   return { t, ...ids, listed, shown, history };
@@ -730,7 +730,7 @@ test("teammates whose milestones each name many sessions spend one ref budget: t
   expect(page.steps.map((s: any) => s.refs.length)).toEqual(Array(12).fill(6));
 });
 
-test("a history at the teammate cap follows milestone links within its ref budget and stays under the read cap", async () => {
+test("a history at the teammate cap, of one workspace or every one, follows milestone links within its ref budget and stays under the read cap with typing at the caps", async () => {
   const { t, ada, bea, history } = await world(TEAMMATE_PRIORITIES_CAP);
   const quiet = await history();
   console.log(`priority history, no typing: ${quiet.calls} db calls, ${quiet.docs} documents`);
@@ -738,21 +738,26 @@ test("a history at the teammate cap follows milestone links within its ref budge
   // No typing, no lanes: nothing marks a priority the reach left out.
   expect(quiet.out.lanes).toEqual([]);
 
-  // Bea and Ada each type a quarter of what a history reads at most, over a quarter of its sessions.
+  // Bea and Ada each type the most a history reads of one person beside teammates, over the most sessions it reads.
   await t.run(async (ctx: any) => {
-    for (const [user, share] of [[bea, 4], [ada, 4]] as const) {
-      const convs = (await ctx.db.query("conversations").collect()).filter((c: any) => String(c.user_id) === String(user)).slice(-HISTORY_CONVERSATION_CAP / share);
-      for (let i = 0; i < HISTORY_SENDS_CAP / share; i++) {
+    for (const user of [bea, ada]) {
+      const convs = (await ctx.db.query("conversations").collect()).filter((c: any) => String(c.user_id) === String(user)).slice(-HISTORY_CONVERSATION_CAP / 2);
+      for (let i = 0; i < HISTORY_SENDS_CAP / 2; i++) {
         const c = convs[i % convs.length];
         const message = await ctx.db.insert("messages", { conversation_id: c._id, role: "user", content: "x", timestamp: NOW - i * 1_000 });
         await ctx.db.insert("user_sends", { user_id: user, team_id: c.team_id, conversation_id: c._id, message_id: message, timestamp: NOW - i * 1_000, words: 1, text: "x", clipped: false });
       }
     }
   });
-  const busy = await history();
-  console.log(`priority history, typing at half the caps: ${busy.calls} db calls, ${busy.docs} documents`);
-  expect(busy.docs).toBeLessThan(DOCS_CAP);
-  // Bea's sessions that only a milestone's task names count on her priorities, not unassigned.
-  const unassigned = busy.out.lanes.find((l: any) => l.key === "unassigned");
-  expect(unassigned?.total ?? 0).toBeLessThan(busy.out.lanes.filter((l: any) => !l.owner && l.key !== "unassigned").reduce((n: number, l: any) => n + l.total, 0));
+  // The CLI reads one workspace; web and phone read every workspace.
+  const ws = await t.run(async (ctx: any) => (await ctx.db.query("priorities").collect()).find((p: any) => String(p.user_id) === String(bea)).workspace);
+  for (const workspace of [ws, undefined]) {
+    const busy = await history(workspace);
+    console.log(`priority history ${workspace ? "of one workspace" : "of every workspace"}, typing at the caps: ${busy.calls} db calls, ${busy.docs} documents`);
+    expect(busy.docs).toBeLessThan(DOCS_CAP);
+    // Every session Bea typed in is one of her priorities': mapped, or a session of a task a milestone names, which only reach counts.
+    const own = busy.out.lanes.filter((l: any) => !l.owner);
+    expect(own.find((l: any) => l.key === "unassigned")?.total ?? 0).toBe(0);
+    expect(own.reduce((n: number, l: any) => n + l.total, 0)).toBe(HISTORY_SENDS_CAP / 2);
+  }
 });

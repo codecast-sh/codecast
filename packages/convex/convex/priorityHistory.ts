@@ -48,10 +48,10 @@ async function reachedSessions(r: Reader, reads: LinkReads, priorities: Priority
  * Typed messages per local day: one lane per priority the viewer can read and
  * one ("unassigned") for the viewer's sessions no priority holds. A lane counts
  * its owner's typing, in the sessions each priority holds and the ones only it
- * reaches (reachedSessions, judged over the owner's priorities the viewer can
- * read in every workspace, so a workspace's read agrees with the all-workspace
- * one): the viewer's own for their priorities; a teammate's for theirs, each
- * message only in a session listed to that team
+ * reaches (reachedSessions; the viewer's own judged over their active
+ * priorities in every workspace, so a workspace's read agrees with the
+ * all-workspace one): the viewer's own for their priorities; a teammate's for
+ * theirs, each message only in a session listed to that team
  * (lib/prioritySessionVisibility) and only if the teammate shared at least
  * their activity with the team when they typed it. Option picks on a decision
  * card are not typing. `sessions` splits the same counts by session, for
@@ -78,8 +78,16 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
   const own = new Map(visible.filter((p) => String(p.user_id) === String(viewer)).map((p) => [String(p._id), p]));
   const byOwner = new Map<string, Priority[]>();
   for (const p of visible) if (String(p.user_id) !== String(viewer)) byOwner.set(String(p.user_id), [...(byOwner.get(String(p.user_id)) ?? []), p]);
-  const everywhere = args.workspace ? (await visiblePriorities(ctx, r, undefined, undefined, false)).rows : visible;
-  const reach = await reachedSessions(r, linkReads(ctx, r), everywhere);
+  // A workspace's read follows the viewer's own reach over their active priorities in every workspace, as the
+  // all-workspace read does, so a session two of them reach counts the same in both (one indexed read a workspace).
+  const ownActive = (key: string): Promise<Priority[]> => ctx.db.query("priorities")
+    .withIndex("by_user_workspace_status_active", (q: any) => q.eq("user_id", viewer).eq("workspace", key).eq("status", "active"))
+    .order("desc").take(OWN_LINKED);
+  const reachFrom = !args.workspace ? visible : [
+    ...(await Promise.all([...r.held].map(async (key) => ((await featureOn(key)) ? ownActive(key) : [])))).flat(),
+    ...visible.filter((p) => String(p.user_id) !== String(viewer)),
+  ];
+  const reach = await reachedSessions(r, linkReads(ctx, r), reachFrom);
   const reachOf = (owner: string) => reach.get(owner) ?? new Map<string, Priority | null>();
 
   const convs = new Map<string, Promise<Doc<"conversations"> | null>>();

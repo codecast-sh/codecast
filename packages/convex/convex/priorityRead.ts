@@ -65,9 +65,11 @@ export const MAX_HISTORY_DAYS = 30;
  * The most typed messages, and the most sessions, one history reads in all
  * (newest first). The viewer's own read takes at most half when teammates'
  * lanes share it (all of it otherwise); the teammates covered split the rest
- * evenly.
+ * evenly. Each message and session is a document, and Convex refuses a
+ * query past 4,096: these leave room for the priorities and the milestone
+ * reach (HISTORY_REACH_REFS) at the teammate cap (priorityReadBudget).
  */
-export const HISTORY_SENDS_CAP = 3_000;
+export const HISTORY_SENDS_CAP = 2_400;
 export const HISTORY_CONVERSATION_CAP = 500;
 /** The most milestone refs one history follows to the sessions a priority reaches (priorityHistory reachedSessions): each reads a task and its newest sessions, so this keeps the reach to about a fifth of Convex's 4,096-document cap. */
 export const HISTORY_REACH_REFS = 200;
