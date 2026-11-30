@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 import { findDirs, resetFindDirs } from "./findDirs";
 
 let home: string;
@@ -51,15 +52,50 @@ test("skips Library, dot folders and folders deeper than four levels", async () 
   expect(names).not.toContain("legislative-too-deep");
 });
 
-test.skipIf(process.platform !== "darwin")("on macOS, never reads the prompt-guarded Desktop, Documents and Downloads", async () => {
+test.skipIf(process.platform !== "darwin")("on macOS, searches Desktop and Documents but never reads Downloads", async () => {
   for (const d of ["Desktop/legislative-a", "Documents/legislative-b", "Downloads/legislative-c", "code/Documents/legislative-d"]) {
     fs.mkdirSync(path.join(home, d), { recursive: true });
   }
   const names = (await findDirs("legislative-", home)).map((d) => d.name);
-  expect(names).not.toContain("legislative-a");
-  expect(names).not.toContain("legislative-b");
+  expect(names).toContain("legislative-a");
+  expect(names).toContain("legislative-b");
   expect(names).not.toContain("legislative-c");
   expect(names).toContain("legislative-d");
+});
+
+test.skipIf(process.platform !== "darwin")("a Desktop read held by an unanswered prompt and a denied Documents read leave the rest of the search intact", async () => {
+  for (const d of ["Desktop/legislative-a", "Documents/legislative-b"]) fs.mkdirSync(path.join(home, d), { recursive: true });
+  const desktop = path.join(home, "Desktop");
+  const documents = path.join(home, "Documents");
+  const realReaddir = fs.promises.readdir;
+  let answerPrompt!: () => void;
+  const prompt = new Promise<void>((resolve) => { answerPrompt = resolve; });
+  const desktopReads: string[] = [];
+  const spy = spyOn(fs.promises, "readdir").mockImplementation(((dir: string, opts: never) => {
+    if (dir === desktop) {
+      desktopReads.push(dir);
+      return prompt.then(() => realReaddir(dir, opts));
+    }
+    if (dir === documents) return Promise.reject(Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }));
+    return realReaddir(dir, opts);
+  }) as typeof fs.promises.readdir);
+  const names = async () => (await findDirs("legislative", home)).map((d) => d.name);
+  try {
+    const first = await names();
+    expect(first).toContain("legislative-red-team");
+    expect(first).not.toContain("legislative-a");
+    expect(first).not.toContain("legislative-b");
+
+    resetFindDirs();
+    expect(await names()).toContain("legislative-red-team");
+    expect(desktopReads).toHaveLength(1);
+
+    answerPrompt();
+    await pollUntil(async () => (await names()).includes("legislative-a"), "Desktop searched once the prompt is answered");
+    expect(await names()).not.toContain("legislative-b");
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 test("a path or empty text is not a name search", async () => {
