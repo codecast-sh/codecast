@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { milestoneStartHref, type PriorityRow } from "../priorities";
 import { buildModels, lastDays, type PriorityModel } from "../priorityList";
-import { focusAction, focusStops, headingAncestors, listedMilestones, moveFocus, resolveFocus, type FocusStop, type NavItem } from "../priorityNav";
+import { focusAction, focusStops, headingAncestors, listedMilestones, moveFocus, resolveFocus, timelineMilestones, timelineStops, type FocusStop, type NavItem } from "../priorityNav";
 import { milestoneSections } from "../../../mobile/lib/prioritiesList";
 
 const NOW = Date.now();
@@ -196,5 +196,26 @@ describe("focusAction", () => {
   });
   test("a milestone the model no longer has: nothing", () => {
     expect(focusAction("open", ms("gone"), m, task)).toBeNull();
+  });
+});
+
+describe("the Completed timeline's stops", () => {
+  const done = row("pri-9", { steps: [step("s1", { done: true }), step("p1", { tier: "polish", done: true }), step("p2", { tier: "polish" })] });
+  const [m] = buildModels([done], undefined, () => undefined, lastDays(10, NOW));
+  const NONE = new Set<string>();
+
+  test("an entry draws its polish (open ones first) unless folded, and its critical ones only once opened", () => {
+    expect(timelineMilestones(m, { criticalOpen: NONE, polishClosed: NONE })).toEqual(["p2", "p1"]);
+    expect(timelineMilestones(m, { criticalOpen: new Set(["pri-9"]), polishClosed: NONE })).toEqual(["s1", "p2", "p1"]);
+    expect(timelineMilestones(m, { criticalOpen: NONE, polishClosed: new Set(["pri-9"]) })).toEqual([]);
+  });
+
+  test("each entry, then what it draws; Compact keeps the entries alone; they follow the sections' stops", () => {
+    const of = () => ["p2"];
+    expect(timelineStops([done], { compact: false, milestonesOf: of }).map((s) => s.key)).toEqual(["row:pri-9", "ms:pri-9/p2"]);
+    expect(timelineStops([done], { compact: true, milestonesOf: of }).map((s) => s.key)).toEqual(["row:pri-9"]);
+    const stops = [...focusStops([{ kind: "row", key: "pri-1", row: row("pri-1"), under: [] }], { folded: NONE, compact: true, milestonesOf: () => [] }), ...timelineStops([done], { compact: true, milestonesOf: of })];
+    expect(moveFocus(stops, "row:pri-1", 1)).toBe("row:pri-9");
+    expect(focusAction("open", stops[1], m, () => undefined)).toEqual({ open: "/priorities/pri-9" });
   });
 });
