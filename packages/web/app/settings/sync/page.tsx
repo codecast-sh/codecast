@@ -146,7 +146,10 @@ export default function SyncPage() {
   const [gonePaths, setGonePaths] = useState<Set<string>>(() => new Set());
 
   const [searchQuery, setSearchQuery] = useState("");
-  const [home, setHome] = useState<string | undefined>(undefined);
+  const [pathsHome, setHome] = useState<string | undefined>(undefined);
+  // One write at a time: each Add replaces the whole chosen-folders list, so a
+  // second Add before the first lands would drop the first.
+  const [adding, setAdding] = useState(false);
   const [showAllDisk, setShowAllDisk] = useState(false);
   const [isUnsyncing, setIsUnsyncing] = useState(false);
   const unsyncingRef = useRef(false);
@@ -222,12 +225,16 @@ export default function SyncPage() {
   const query = searchQuery.trim();
   const pathLike = query.startsWith("/") || query.startsWith("~");
   const diskOn = !!query && localFolders !== null;
-  const { listing } = useDirListing(convex, pathLike ? query : "", home, undefined, { enabled: diskOn && pathLike });
+  // Home comes from whichever daemon answer arrives first: the existence check
+  // (which has nothing to ask while nothing is listed) or the listing itself.
+  const listQuery = query === "~" ? "~/" : query;
+  const { listing, home: listedHome } = useDirListing(convex, pathLike ? listQuery : "", pathsHome, undefined, { enabled: diskOn && pathLike });
+  const home = pathsHome ?? listedHome;
   const found = useDirSearch(convex, pathLike ? null : query, { enabled: diskOn && !pathLike });
   const diskDirs: DiskDir[] | null = (() => {
     if (!diskOn) return [];
     if (!pathLike) return found && found.query === query ? found.dirs : null;
-    const split = splitDirQuery(query, home, undefined);
+    const split = splitDirQuery(listQuery, home, undefined);
     if (!listing || !split || listing.path !== split.dir) return null;
     const prefix = split.prefix.toLowerCase();
     return listing.dirs.filter((d) => d.name.toLowerCase().startsWith(prefix));
@@ -495,12 +502,16 @@ export default function SyncPage() {
     }
     // The typed path stays in the field until the write lands, so a failed
     // save leaves it there to try again instead of vanishing with no word.
+    if (adding) return;
+    setAdding(true);
     try {
       await updateSyncSettings({ sync_projects: [...syncProjects, projectPath] });
     } catch (err) {
       console.error("Failed to add folder:", err);
       toast.error(`Could not add ${getProjectName(projectPath)}`, { description: "Nothing changed. Try again in a moment." });
       return;
+    } finally {
+      setAdding(false);
     }
     setSearchQuery("");
     toast.success(`${getProjectName(projectPath)} added`, { description: "Pick who can open it from its row." });
@@ -633,10 +644,10 @@ export default function SyncPage() {
   const shownDiskRows = showAllDisk ? diskRows : diskRows.slice(0, DISK_ROWS_SHOWN);
 
   const filteredProjects = shareRows.filter((row) => {
-    if (!searchQuery) return true;
+    if (!query) return true;
     if (worktreeMatchOf(row).length) return true;
-    const query = searchQuery.toLowerCase();
-    return rowName(row).toLowerCase().includes(query) || row.checkouts.some((checkout) => checkout.path.toLowerCase().includes(query));
+    const text = (query.startsWith("~") && home ? home + query.slice(1) : query).replace(/\/+$/, "").toLowerCase();
+    return rowName(row).toLowerCase().includes(text) || row.checkouts.some((checkout) => checkout.path.toLowerCase().includes(text));
   });
 
   // One group per team (its level control in the header, the projects that
@@ -913,7 +924,7 @@ export default function SyncPage() {
                       )}
                     </div>
                   </div>
-                  <Button variant="outline" size="sm" onClick={() => void handleAddProject(dir.path)}>Add</Button>
+                  <Button variant="outline" size="sm" disabled={adding} onClick={() => void handleAddProject(dir.path)}>Add</Button>
                 </div>
               ))}
               {diskRows.length > shownDiskRows.length && (
@@ -934,7 +945,7 @@ export default function SyncPage() {
                       <div className="text-meta text-sol-text-dim">Not on this Mac</div>
                     </div>
                   </div>
-                  <Button variant="outline" size="sm" onClick={() => void handleAddProject(typedPath!)}>Add</Button>
+                  <Button variant="outline" size="sm" disabled={adding} onClick={() => void handleAddProject(typedPath!)}>Add</Button>
                 </div>
               )}
               {diskDirs === null && <div className="px-4 py-2.5 text-sm text-sol-text-dim sm:px-5">Looking…</div>}
