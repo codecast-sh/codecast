@@ -1,6 +1,6 @@
 /**
  * Folder search for the project picker: the directories under home whose name
- * holds the typed text, for a person who knows a project's name but not where
+ * matches the typed text, for a person who knows a project's name but not where
  * it lives. The walk covers MAX_DEPTH levels under home (~/code/x,
  * ~/src/org/x), skips dot folders, Library, media and dependency folders (and
  * on macOS the prompt-guarded Desktop, Documents and Downloads), and is kept
@@ -67,6 +67,13 @@ function cachedWalk(home: string): Promise<string[]> {
   return dirs;
 }
 
+// The pickers' match rule (matchesProjectQuery in packages/web/lib/utils.ts):
+// the text starts the name or one of its words ("mobile" → union-mobile),
+// never mid-word ("esi" does not match sit-design).
+function nameMatches(name: string, q: string): boolean {
+  return name.startsWith(q) || name.split(/[-_.]/).some((seg) => seg.startsWith(q));
+}
+
 async function hasGit(dir: string): Promise<boolean> {
   try {
     await fs.promises.access(path.join(dir, ".git"));
@@ -76,7 +83,7 @@ async function hasGit(dir: string): Promise<boolean> {
   }
 }
 
-/** Folders under `home` whose name contains `query`, best first: an exact
+/** Folders under `home` whose name matches `query` (nameMatches), best first: an exact
  *  name, then names that start with it (the folder being typed toward), then
  *  repositories, then the shallower path, the order the picker's listing of
  *  one folder uses. A query holding a slash is a path, which the listing route
@@ -84,7 +91,7 @@ async function hasGit(dir: string): Promise<boolean> {
 export async function findDirs(query: string, home: string): Promise<FoundDir[]> {
   const q = query.trim().toLowerCase();
   if (!q || q.includes("/")) return [];
-  const hits = (await cachedWalk(home)).filter((p) => path.basename(p).toLowerCase().includes(q)).slice(0, 200);
+  const hits = (await cachedWalk(home)).filter((p) => nameMatches(path.basename(p).toLowerCase(), q)).slice(0, 200);
   const found = await Promise.all(hits.map(async (p) => ({ name: path.basename(p), path: p, repo: await hasGit(p) })));
   const rank = (d: FoundDir) => {
     const n = d.name.toLowerCase();

@@ -283,6 +283,14 @@ describe("buildProjectPathOptions with folders found by name", () => {
     expect(build("Transformerx", { query: "Transformer", dirs: [lens] })).toEqual([]);
   });
 
+  test("a name found only inside other folders' names still offers create, after them", () => {
+    const army = { name: "bot-army", path: "/Users/ashot/code/bot-army", repo: false };
+    expect(build("bot", { query: "bot", dirs: [army] })).toEqual([
+      { path: army.path, disk: true, repo: false, found: true },
+      { path: "/Users/ashot/.claude/bot", custom: true, create: true },
+    ]);
+  });
+
   test("when nothing is found anywhere, create comes back", () => {
     expect(build("weekend-hack", { query: "weekend-hack", dirs: [] })).toEqual([
       { path: "/Users/ashot/.claude/weekend-hack", custom: true, create: true },

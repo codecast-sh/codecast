@@ -275,22 +275,26 @@ export function buildProjectPathOptions(opts: {
   // the answer for this text is on its way, the previous answer narrowed to it
   // stands in (typing more only removes matches), and no "create" is offered:
   // the folder may well exist, and the row would flicker on every keystroke.
+  // Once answered, only a folder of exactly this name elsewhere withholds
+  // "create": a name that merely appears inside other folders' names is still
+  // a new folder the person may mean.
   const q = query.trim().toLowerCase();
   const prev = found?.query.toLowerCase() ?? "";
   const searching = !explicit && !!found && prev !== q;
   const elsewhere: ProjectPathOption[] =
-    !explicit && found && prev && q.includes(prev)
+    !explicit && found && prev && q.startsWith(prev)
       ? found.dirs
-          .filter((d) => !shown.has(d.path) && d.name.toLowerCase().includes(q))
+          .filter((d) => !shown.has(d.path) && matchesProjectQuery(d.path, q))
           .map((d) => ({ path: d.path, disk: true, repo: d.repo, found: true }))
       : [];
   for (const d of elsewhere) shown.add(d.path);
+  const existsElsewhere = !searching && !!found?.dirs.some((d) => d.name.toLowerCase() === q);
 
   const offerCustom =
     !!custom &&
     custom !== currentPath &&
     !shown.has(custom) &&
-    (explicit || (!searching && matches.length === 0 && disk.length === 0 && elsewhere.length === 0));
+    (explicit || (!searching && !existsElsewhere && matches.length === 0 && disk.length === 0));
   if (!offerCustom) return [...matches, ...disk, ...elsewhere];
   // Absent from a directory we listed (or under a directory that doesn't
   // exist) → the folder isn't there; picking it creates it.
