@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", "click-blank", "click-usermenu", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -181,6 +181,26 @@ await test("inbox-owners-push", "a push of the drawn cards' unchanged owners rea
   await setup("inbox-owners-push");
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "commits", "domMutations"]), keys: r.detail.storeKeys }).toEqual({ storeWrites: 0, commits: 0, domMutations: 0, keys: [] });
+  }
+});
+
+// ct-103980: on a long conversation a click stalled the page for up to 1.2 s
+// before anything answered it, the time going to a layout forced inside a
+// pointerdown listener (React's root listener; the document's for the shorter
+// stalls). A read made while a press is dispatched lays the whole transcript
+// out before the press is answered, so a press reads no layout. The list
+// names each read's site when one comes back.
+await test("click-blank", "a press on blank transcript space in a 500-message conversation reads no layout while its pointerdown is dispatched", async () => {
+  await setup("click-blank");
+  for (const r of await twice()) {
+    expect({ pressLayoutReads: r.counts.pressLayoutReads, reads: r.detail.pressLayoutReads }).toEqual({ pressLayoutReads: 0, reads: [] });
+  }
+});
+
+await test("click-usermenu", "a press on the user menu's button beside a 500-message conversation reads no layout while its pointerdown is dispatched", async () => {
+  await setup("click-usermenu");
+  for (const r of await twice()) {
+    expect({ pressLayoutReads: r.counts.pressLayoutReads, reads: r.detail.pressLayoutReads }).toEqual({ pressLayoutReads: 0, reads: [] });
   }
 });
 

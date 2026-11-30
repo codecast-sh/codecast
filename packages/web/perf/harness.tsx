@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "click-blank" | "click-usermenu" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -35,7 +35,10 @@ const ROW = 50;
 const VIEWPORT = 800;
 let layoutReads: string[] = [];
 // Named by the first app frame, or the diff viewer's own (it measures outside the app).
-const readSite = (name: string) => `${name} ${new Error().stack!.split("\n").find((l) => (l.includes("/packages/web/") && !l.includes("/perf/") && !l.includes("/node_modules/")) || l.includes("/@pierre/diffs/"))?.trim().replace(/^at /, "").replace(/\/\S*\/node_modules\//, "") ?? "?"}`;
+const readSite = (name: string) => `${name} ${new Error().stack!.split("\n").find((l) => (l.includes("/packages/web/") && !l.includes("/perf/") && !l.includes("/node_modules/")) || l.includes("/@pierre/diffs/"))?.trim().replace(/^at /, "").replace(/\/\S*\/node_modules\//, "") ?? libSite()}`;
+// No app frame: the first library frame outside React and the harness, so a
+// read a dependency makes (Radix measuring a closing popper) is still named.
+const libSite = () => new Error().stack!.split("\n").slice(1).find((l) => l.includes("/node_modules/") && !/react-dom|scheduler|\/react\//.test(l) && !l.includes("/perf/"))?.trim().replace(/^at /, "").replace(/\/\S*\/node_modules\//, "") ?? "?";
 const offsets = new WeakMap<Element, number>();
 // A scroller a workload mounts its subject in (`data-perf-viewport`) is a
 // viewport tall, like a virtualized feed.
@@ -69,6 +72,11 @@ w.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
   const h = heightOf(this);
   return { x: 0, y: 0, top: 0, left: 0, right: 700, bottom: h, width: 700, height: h, toJSON() {} };
 };
+// A pointer event's offsetX/offsetY are relative to the target's padding box,
+// so a browser lays the page out to answer them (as it does for layerX/Y).
+for (const axis of ["offsetX", "offsetY"] as const) {
+  Object.defineProperty(w.MouseEvent.prototype, axis, { get(this: MouseEvent) { layoutReads.push(readSite(axis)); return axis === "offsetX" ? this.clientX : this.clientY; }, configurable: true });
+}
 w.HTMLElement.prototype.scrollTo = function (this: HTMLElement, x: any, y?: number) { this.scrollTop = typeof x === "object" ? x.top ?? this.scrollTop : y ?? 0; };
 w.HTMLElement.prototype.scrollIntoView = () => {};
 w.HTMLCanvasElement.prototype.getContext = () => ({ font: "", measureText: (t: string) => ({ width: t.length * 7 }) });
@@ -489,6 +497,92 @@ async function setupAppend(): Promise<Bench> {
   };
 }
 
+// A press in a long conversation (ct-103980): 500 cached messages on screen
+// beside the topbar's user menu, then pointerdown, pointerup and click as a
+// reader's click lands, on blank transcript space (`click-blank`, the feed
+// itself, between rows) or on the user menu's button (`click-usermenu`). A
+// pointerdown listener that reads layout (React's root listener, or one on the
+// document, window or the scroller) makes a browser lay out the whole
+// transcript before anything answers the press: up to a second on a long
+// page. The reads made while the pointerdown is dispatched are counted on
+// their own (pressLayoutReads); the click that opens the menu may measure.
+async function setupClickPress(target: "blank" | "usermenu"): Promise<Bench> {
+  // The app tells pointer events apart by the global PointerEvent
+  // (ShortcutTooltip's stuck-open guard); jsdom has it on its window only.
+  // This workload's process alone gets it.
+  (globalThis as any).PointerEvent = w.PointerEvent;
+  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  const { UserMenu } = await import("../components/UserMenu");
+  // The menu holds a sign-out (@convex-dev/auth's actions context), which the
+  // app's auth provider supplies. The context is the package's own, not exported
+  // by name, so it is taken from the copy the platform auth hook resolves.
+  const authReact = Bun.resolveSync("@convex-dev/auth/react", Bun.resolveSync("@platform/auth/web", import.meta.dir + "/"));
+  const { ConvexAuthActionsContext } = await import(authReact.replace(/index\.js$/, "client.js"));
+  const actions = { signIn: async () => ({ signingIn: false }), signOut: async () => {} };
+  await seedStore(2000);
+  const a = convId(1);
+  useInboxStore.getState().setMessages(a, messages(a, 500), { hasMoreAbove: false, initialized: true });
+  mount();
+  await render(<><ConvexAuthActionsContext.Provider value={actions}><UserMenu /></ConvexAuthActionsContext.Provider><InboxConversation sessionId={a} isIdle autoFocusInput={false} /></>);
+  await until(() => host.textContent!.includes(`Last line of answer 499 in ${a.slice(-6)}`), `conversation ${a} to paint`);
+  await settle();
+  const subject = () => target === "blank"
+    ? host.querySelector<HTMLElement>("[data-sv-feed]")
+    : host.querySelector<HTMLElement>('[aria-label="User menu"]');
+  let pressReads: string[] = [];
+  return {
+    run: async () => {
+      if (target === "usermenu") {
+        // The reader's pointer rests on the button before the press, as it
+        // does on a real click: its label tooltip arms and shows (300 ms).
+        const btn = subject()!;
+        const hover = { bubbles: true, clientX: 300, clientY: 400, pointerId: 1, pointerType: "mouse", isPrimary: true };
+        const Pointer = w.PointerEvent;
+        // The first pointerover arms the tooltip (its Radix trigger replaces
+        // the bare button); the second reaches that trigger.
+        await act(async () => { btn.dispatchEvent(new Pointer("pointerover", hover)); });
+        await act(async () => { subject()!.dispatchEvent(new Pointer("pointerover", hover)); subject()!.dispatchEvent(new Pointer("pointermove", hover)); });
+        await tick(400);
+        await settle();
+      }
+      const report = await measure(async () => {
+        const el = subject();
+        if (!el) throw new Error(`perf harness: no ${target === "blank" ? "transcript feed ([data-sv-feed])" : "user menu button"} on screen`);
+        const init = { bubbles: true, cancelable: true, composed: true, button: 0, buttons: 1, clientX: 300, clientY: 400, pointerId: 1, pointerType: "mouse", isPrimary: true };
+        const Pointer = w.PointerEvent;
+        const before = layoutReads.length;
+        await act(async () => {
+          el.dispatchEvent(new Pointer("pointerdown", init));
+          el.dispatchEvent(new w.MouseEvent("mousedown", init));
+        });
+        pressReads = layoutReads.slice(before);
+        await act(async () => {
+          el.dispatchEvent(new Pointer("pointerup", { ...init, buttons: 0 }));
+          el.dispatchEvent(new w.MouseEvent("mouseup", { ...init, buttons: 0 }));
+          el.dispatchEvent(new w.MouseEvent("click", { ...init, buttons: 0 }));
+        });
+        await settle();
+      });
+      report.counts.pressLayoutReads = pressReads.length;
+      report.detail.pressLayoutReads = tally(pressReads);
+      return report;
+    },
+    // A press outside closes the menu the click opened (UserMenu listens for
+    // mousedown on the document), and the pointer leaves the button.
+    reset: async () => {
+      if (target === "usermenu") {
+        const out = { bubbles: true, cancelable: true, button: 0, clientX: 5, clientY: 5, pointerId: 1, pointerType: "mouse", isPrimary: true };
+        await act(async () => {
+          subject()?.dispatchEvent(new w.PointerEvent("pointerout", { ...out, relatedTarget: w.document.body }));
+          subject()?.dispatchEvent(new w.PointerEvent("pointerleave", { ...out, bubbles: false, relatedTarget: w.document.body }));
+          w.document.body.dispatchEvent(new w.MouseEvent("mousedown", out));
+        });
+      }
+      await settle();
+    },
+  };
+}
+
 // The inbox's session list over a cache of 5,000 sessions, the size a busy
 // account holds. The panel caps what it draws (GLOBAL_CARD_BUDGET), so the
 // cost that grows with the cache is the walk over every row.
@@ -775,6 +869,8 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "inbox-owners-push": setupInboxOwnersPush,
   "inbox-priorities-pref": () => setupInboxPrioritiesPref(lent),
   diff: setupDiff,
+  "click-blank": () => setupClickPress("blank"),
+  "click-usermenu": () => setupClickPress("usermenu"),
 };
 
 /** Builds the workload's world, once per process. */
