@@ -71,12 +71,16 @@ export function ownedChildrenOf(sessions: Record<string, InboxSession>, meId: st
   return out;
 }
 
-// How a card shows its subagents. A person who had the old Subagents toggle
-// on keeps their nested cards; everyone else starts folded.
-export type SubagentRowsMode = "folded" | "compact" | "full" | "hidden";
-type SubagentPrefs = { show_subagents?: boolean; subagent_rows?: SubagentRowsMode; subagent_filter?: SubagentFilter };
+// How a card shows its subagents: "rows" a short row each (the default),
+// "full" a card each, "hidden" none. A person who had the old Subagents toggle
+// on keeps their nested cards. Any other saved value (the retired "folded"
+// and "compact") reads as rows.
+export type SubagentRowsMode = "rows" | "full" | "hidden";
+type SubagentPrefs = { show_subagents?: boolean; subagent_rows?: string; subagent_filter?: SubagentFilter };
 export function resolveSubagentRows(ui: SubagentPrefs | undefined): SubagentRowsMode {
-  return ui?.subagent_rows ?? (ui?.show_subagents ? "full" : "folded");
+  const saved = ui?.subagent_rows;
+  if (saved === "full" || saved === "hidden") return saved;
+  return saved === undefined && ui?.show_subagents ? "full" : "rows";
 }
 
 // Subagents drawn as their own cards (Full rows): what placement, nav and the

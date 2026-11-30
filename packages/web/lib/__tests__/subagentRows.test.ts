@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { InboxSession } from "../../store/inboxStore";
 import { resolveShowSubagents, resolveSubagentFilter, resolveSubagentRows, subagentLiveOf, subagentPasses, subagentRowsOf, subagentStatusOf, useInboxStore } from "../../store/inboxStore";
-import { subagentStateGroups } from "../subagentRows";
+import { capSubagentRows, SUBAGENT_ROW_CAP, subagentStateGroups } from "../subagentRows";
 import { SESSION_STATUSES } from "../sessionStatus";
 
 const NOW = 1_700_000_000_000;
@@ -126,13 +126,53 @@ describe("ordering and dedupe", () => {
   });
 });
 
+describe("the row cap", () => {
+  // n working subagents, newest first, as subagentRowsOf orders them.
+  const fan = (n: number) => subagentRowsOf(Array.from({ length: n }, (_, i) => working({ updated_at: NOW - (i + 1) * 1_000 })), NOW, "all");
+  const ids = (rows: readonly { session: InboxSession }[]) => rows.map((r) => r.session._id);
+
+  test("up to one past the cap draws every row: the overflow line would take that row anyway", () => {
+    for (const n of [1, SUBAGENT_ROW_CAP, SUBAGENT_ROW_CAP + 1]) {
+      const rows = fan(n);
+      const { shown, rest } = capSubagentRows(rows, null);
+      expect(ids(shown)).toEqual(ids(rows));
+      expect(rest).toEqual([]);
+    }
+  });
+
+  test("past that, the first five draw and the rest fold, in order", () => {
+    const rows = fan(9);
+    const { shown, rest } = capSubagentRows(rows, null);
+    expect(ids(shown)).toEqual(ids(rows.slice(0, 5)));
+    expect(ids(rest)).toEqual(ids(rows.slice(5)));
+  });
+
+  test("an open subagent among the first five changes nothing", () => {
+    const rows = fan(9);
+    expect(ids(capSubagentRows(rows, String(rows[2].session._id)).shown)).toEqual(ids(rows.slice(0, 5)));
+  });
+
+  test("an open subagent the cap would fold takes the last drawn row, and the row it displaced folds", () => {
+    const rows = fan(9);
+    const { shown, rest } = capSubagentRows(rows, String(rows[7].session._id));
+    expect(ids(shown)).toEqual([...ids(rows.slice(0, 4)), rows[7].session._id]);
+    expect(ids(rest)).toEqual([rows[4], rows[5], rows[6], rows[8]].map((r) => r.session._id));
+  });
+});
+
 describe("prefs", () => {
-  test("rows: the pick, else the legacy toggle's Full rows, else Folded", () => {
-    expect(resolveSubagentRows(undefined)).toBe("folded");
+  test("rows: the pick, else the legacy toggle's Full rows, else a row each", () => {
+    expect(resolveSubagentRows(undefined)).toBe("rows");
     expect(resolveSubagentRows({ show_subagents: true })).toBe("full");
-    expect(resolveSubagentRows({ show_subagents: false })).toBe("folded");
-    expect(resolveSubagentRows({ show_subagents: true, subagent_rows: "compact" })).toBe("compact");
+    expect(resolveSubagentRows({ show_subagents: false })).toBe("rows");
+    expect(resolveSubagentRows({ show_subagents: true, subagent_rows: "rows" })).toBe("rows");
+    expect(resolveSubagentRows({ subagent_rows: "full" })).toBe("full");
     expect(resolveSubagentRows({ subagent_rows: "hidden" })).toBe("hidden");
+  });
+  test("rows: the retired One line and short-row picks read as a row each, even over the legacy toggle", () => {
+    expect(resolveSubagentRows({ subagent_rows: "folded" })).toBe("rows");
+    expect(resolveSubagentRows({ subagent_rows: "compact" })).toBe("rows");
+    expect(resolveSubagentRows({ show_subagents: true, subagent_rows: "folded" })).toBe("rows");
   });
   test("resolveShowSubagents means Full rows", () => {
     expect(resolveShowSubagents({ show_subagents: true })).toBe(true);

@@ -189,7 +189,7 @@ test("a role's sessions are subagent rows under the role's card, with a count on
   await m.unmount();
 
   // Unless subagents are Full rows, no card draws them, like any other subagent row.
-  useInboxStore.setState({ clientState: { ui: { inbox_scope: "mine", show_old: true, subagent_rows: "folded" } } } as any);
+  useInboxStore.setState({ clientState: { ui: { inbox_scope: "mine", show_old: true, subagent_rows: "rows" } } } as any);
   const hidden = await mountInbox();
   for (const sid of [WAITING, WORKING]) expect(cardOf(hidden.host, sid)).toBeNull();
   expect(cardOf(hidden.host, STANDING)).not.toBeNull();

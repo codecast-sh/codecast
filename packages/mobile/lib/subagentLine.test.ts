@@ -26,11 +26,8 @@ const waiting = (extra = {}) => row({ spawned_by_conversation_id: 'jx7parent', a
 const finished = (extra = {}) => row(extra);
 
 describe('drawsSubagentLine', () => {
-  test('Folded and Compact draw the line in every view', () => {
-    for (const flat of [false, true]) {
-      expect(drawsSubagentLine('folded', flat)).toBe(true);
-      expect(drawsSubagentLine('compact', flat)).toBe(true);
-    }
+  test('Rows draw the line in every view', () => {
+    for (const flat of [false, true]) expect(drawsSubagentLine('rows', flat)).toBe(true);
   });
   test('Full rows list subagents as rows in the flat views, and keep the line where the phone nests none', () => {
     expect(drawsSubagentLine('full', true)).toBe(false);

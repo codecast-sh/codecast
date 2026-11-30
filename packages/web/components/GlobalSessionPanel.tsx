@@ -2061,7 +2061,7 @@ function SessionListPanelImpl({
   // members nested under a same-bucket lead — what the tally and the CLI
   // report) while no chip narrows the list and the nested rows are on screen
   // (useCardSubagents countOf, over the shared sectionHeaderCount mobile reads).
-  const { mode: subagentRows, showSubagents, filter: subagentFilter, keptSubIds, rowsUnder, nestedCardsOf, cardSubagents, countOf, withoutCompactOpen } = useCardSubagents({
+  const { mode: subagentRows, showSubagents, filter: subagentFilter, keptSubIds, rowsUnder, nestedCardsOf, cardSubagents, countOf, withoutShortRowOpen } = useCardSubagents({
     ui: s.clientState.ui, decisions: s.sessionDecisions, liveKeys: [s.pendingMessages, s.blockedReviveRequestedAt, stopsSig],
     placed, now: coarseNow, activeSessionId, onOpen: handleSelect,
   });
@@ -2404,8 +2404,8 @@ function SessionListPanelImpl({
   // Shared flatViewComparator so this render and the keyboard-nav order
   // (computeVisualOrder) can't drift. Unless subagents are Full rows, the rows
   // the grouped view nests away are left out but the selected one; in Full rows
-  // the ones the filter drops (keptSubIds). Folded and Compact draw their line
-  // or rows under each card here as in the grouped view.
+  // the ones the filter drops (keptSubIds). Short rows draw under each card
+  // here as in the grouped view.
   // Render and keyboard-nav share the same frozen order during recent-mode j/k
   // (see recentFreezeOrder) so the list can't move out from under the cursor.
   const recentFreezeOrder = s.recentFreezeOrder;
@@ -2428,7 +2428,7 @@ function SessionListPanelImpl({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sortedSessions, showSubagents, globalSubByParent, activeSessionId, viewMode, manualOrder, recentFreezeOrder, oldestFirst, fullKeptIds, s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv, priorityRanksKey],
   );
-  const flatShown = useMemo(() => withoutCompactOpen(flatList), [flatList, withoutCompactOpen]);
+  const flatShown = useMemo(() => withoutShortRowOpen(flatList), [flatList, withoutShortRowOpen]);
   const totalSubagentCount = useMemo(() => {
     let count = 0;
     for (const subs of globalSubByParent.values()) count += subs.length;
@@ -2871,7 +2871,7 @@ function SessionListPanelImpl({
                 {/* The workers this agent spawned fold under its card (Modern
                     focused, nestsWorkers). In Full rows they are cards of
                     their own, and this line names any that wait on you;
-                    Folded and Compact draw those among the card's subagents. */}
+                    short rows draw those among the card's subagents. */}
                 {showSubagents && workersNeedingYouByParent.has(session._id) && (
                   <CardWorkersLine
                     count={workerCountByParent.get(session._id) ?? 0}
@@ -3077,7 +3077,7 @@ function SessionListPanelImpl({
             const subRows = rowsUnder(session);
             // The selected subagent always renders — whatever the mode and
             // filter, and past the "+N more" cutoff — as a nested card, unless
-            // its Compact row under this card stands in, highlighted
+            // its short row under this card stands in, highlighted
             // (nestedCardsOf). The row being viewed must never vanish.
             const subs = nestedCardsOf(session, allSubs, subRows);
             const subsExpanded = !!expandedSubSessions[session._id];

@@ -1,8 +1,8 @@
 // A card's subagents under it, mounted in jsdom from real rows through the
-// shared helper (store subagentRowsOf): Folded is one line of a mark and a count
-// per state, most urgent first and no words, each count opening the newest
-// subagent in its state; Compact rows is one row each (mark, title, state
-// word) in the same order, opening that subagent, the open one highlighted.
+// shared helper (store subagentRowsOf): one short row each (mark, title, state
+// word) most urgent first, opening that subagent, the open one highlighted;
+// past the cap the rest fold into one line of a mark and a count per state,
+// each count opening the newest of those in its state.
 //
 // Run: bun test components/inbox/CardSubagents.mount.test.tsx
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
@@ -76,31 +76,7 @@ const render = (el: React.ReactElement) => {
 const onOpen = (s: InboxSession) => { opened.push(s.title as string); };
 const click = (el: Element) => React.act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })); });
 
-test("Folded: a mark and a count per state, most urgent first, no words", () => {
-  render(React.createElement(parts.CardSubagentsLine, { rows: rowsOf(kids, NOW, "all"), onOpen }));
-  const line = document.querySelector("[data-sv-subagents-line]")!;
-  expect(line.getAttribute("data-card-bar")).not.toBeNull();
-  const counts = [...line.querySelectorAll<HTMLElement>("[data-sv-subagents-state]")];
-  expect(counts.map((b) => [b.dataset.svSubagentsState, b.textContent])).toEqual([["needs_you", "1"], ["working", "2"], ["done", "1"]]);
-  for (const b of counts) expect(b.querySelector("[data-status-mark]")?.getAttribute("data-status-mark")).toBe(b.dataset.svSubagentsState!);
-  // No words on the line itself: only the counts (the arrow's label is an svg title).
-  expect(line.textContent!.replace(/Subagents/, "")).toBe("121");
-});
-
-test("Folded: a count opens the newest subagent in its state", () => {
-  render(React.createElement(parts.CardSubagentsLine, { rows: rowsOf(kids, NOW, "all"), onOpen }));
-  click(document.querySelector("[data-sv-subagents-state=working]")!);
-  click(document.querySelector("[data-sv-subagents-state=needs_you]")!);
-  expect(opened).toEqual(["Read docs", "Deploy worker"]);
-});
-
-test("Folded: no line when the filter keeps nothing", () => {
-  render(React.createElement(parts.CardSubagentsLine, { rows: rowsOf([doneSub], NOW, "active"), onOpen }));
-  expect(document.querySelector("[data-sv-subagents-line]")).toBeNull();
-  expect(document.getElementById("root")!.innerHTML).toBe("");
-});
-
-test("Compact rows: one row each, most urgent first, mark and title, the state's word in its name", () => {
+test("one row each, most urgent first, mark and title, the state's word in its name", () => {
   render(React.createElement(parts.CardSubagentRows, { rows: rowsOf(kids, NOW, "active_done"), activeSessionId: null, onOpen }));
   const rows = [...document.querySelectorAll<HTMLElement>("[data-sv-subagent-row]")];
   expect(rows.map((r) => r.textContent)).toEqual(["Deploy worker", "Read docs", "Search auth", "Map routes"]);
@@ -108,11 +84,51 @@ test("Compact rows: one row each, most urgent first, mark and title, the state's
   expect(rows.map((r) => r.querySelector("[data-status-mark]")?.getAttribute("data-status-mark"))).toEqual(["needs_you", "working", "working", "done"]);
 });
 
-test("Compact rows: a row opens its subagent, and the open one is highlighted", () => {
+test("a row opens its subagent, and the open one is highlighted", () => {
   render(React.createElement(parts.CardSubagentRows, { rows: rowsOf(kids, NOW, "active"), activeSessionId: String(newWork._id), onOpen }));
   const rows = [...document.querySelectorAll<HTMLElement>("[data-sv-subagent-row]")];
   expect(rows).toHaveLength(3);
   expect(rows.filter((r) => r.dataset.active).map((r) => r.dataset.svSubagentRow)).toEqual([String(newWork._id)]);
   click(rows[2]);
   expect(opened).toEqual(["Search auth"]);
+});
+
+// Nine subagents: four waiting on you, five working, newest first in each.
+const fanOut = [
+  ...Array.from({ length: 4 }, (_, i) => row(`Ask ${i}`, 1 + i, { spawned_by_conversation_id: "jx7parent", agent_status: "idle" })),
+  ...Array.from({ length: 5 }, (_, i) => row(`Work ${i}`, 1 + i, { is_idle: false, agent_status: "working" })),
+];
+
+test("past five rows the rest fold into one line: a plus, then a mark and a count per state", () => {
+  render(React.createElement(parts.CardSubagentRows, { rows: rowsOf(fanOut, NOW, "all"), activeSessionId: null, onOpen }));
+  expect([...document.querySelectorAll<HTMLElement>("[data-sv-subagent-row]")].map((r) => r.textContent)).toEqual(["Ask 0", "Ask 1", "Ask 2", "Ask 3", "Work 0"]);
+  const overflow = document.querySelector<HTMLElement>("[data-sv-subagent-overflow]")!;
+  expect(overflow.dataset.svSubagentOverflow).toBe("4");
+  expect(overflow.textContent).toBe("+4");
+  const counts = [...overflow.querySelectorAll<HTMLElement>("[data-sv-subagents-state]")];
+  expect(counts.map((b) => [b.dataset.svSubagentsState, b.textContent, b.getAttribute("aria-label")])).toEqual([["working", "4", "4 more subagents working"]]);
+  click(counts[0]);
+  expect(opened).toEqual(["Work 1"]);
+});
+
+test("the overflow line's counts split by state", () => {
+  const mixed = [...fanOut, row("Done one", 3, { status: "completed" })];
+  render(React.createElement(parts.CardSubagentRows, { rows: rowsOf(mixed, NOW, "all"), activeSessionId: null, onOpen }));
+  const counts = [...document.querySelectorAll<HTMLElement>("[data-sv-subagent-overflow] [data-sv-subagents-state]")];
+  expect(counts.map((b) => [b.dataset.svSubagentsState, b.textContent])).toEqual([["working", "4"], ["done", "1"]]);
+});
+
+test("the open subagent keeps a row past the cap", () => {
+  const rows = rowsOf(fanOut, NOW, "all");
+  const last = rows[rows.length - 1].session;
+  render(React.createElement(parts.CardSubagentRows, { rows, activeSessionId: String(last._id), onOpen }));
+  const drawn = [...document.querySelectorAll<HTMLElement>("[data-sv-subagent-row]")];
+  expect(drawn).toHaveLength(5);
+  expect(drawn[4].dataset.svSubagentRow).toBe(String(last._id));
+  expect(drawn[4].dataset.active).toBe("true");
+});
+
+test("no rows when the filter keeps nothing", () => {
+  render(React.createElement(parts.CardSubagentRows, { rows: rowsOf([doneSub], NOW, "active"), activeSessionId: null, onOpen }));
+  expect(document.getElementById("root")!.innerHTML).toBe("");
 });

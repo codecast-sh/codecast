@@ -16,8 +16,7 @@ import { resolveSubagentFilter, resolveSubagentRows, type SubagentFilter, type S
 export type { CardBarsMode };
 
 const SUBAGENT_ROWS: { value: SubagentRowsMode; label: string; icon: LucideIcon }[] = [
-  { value: "folded", label: "One line", icon: ChevronsDownUp },
-  { value: "compact", label: "A short row each", icon: List },
+  { value: "rows", label: "A row each", icon: List },
   { value: "full", label: "A card each", icon: Rows3 },
   { value: "hidden", label: "Hidden", icon: EyeOff },
 ];

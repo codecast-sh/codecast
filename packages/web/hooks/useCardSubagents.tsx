@@ -5,11 +5,11 @@ import { awaitingOkIds } from "../lib/decisionQueue";
 import { withSafetyBlock } from "@codecast/shared/contracts";
 import { isBlockedConversation, isCurrentBlock } from "@codecast/convex/convex/ccAccountsShared";
 import { standingRoleIdOf } from "../lib/sessionIdentity";
-import { CardSubagentRows, CardSubagentsLine } from "../components/inbox/SessionCardParts";
+import { CardSubagentRows } from "../components/inbox/SessionCardParts";
 
 // The rail's subagents on cards (GlobalSessionPanel): which of a card's
 // subagents and waiting workers it shows under the person's "Subagents on
-// cards" and "Which ones" picks, as a line, short rows or nested cards, and
+// cards" and "Which ones" picks, as short rows or nested cards, and
 // what the section headers count for them.
 
 const EMPTY_SUBAGENT_ROWS: readonly SubagentRow[] = [];
@@ -111,28 +111,24 @@ export function useCardSubagents({ ui, decisions, liveKeys, placed, now, activeS
   // their rows are worked out where the open bucket draws them.
   const rowsUnder = (parent: InboxSession, bucketSubs?: readonly InboxSession[]): readonly SubagentRow[] =>
     hidden ? EMPTY_SUBAGENT_ROWS : bucketSubs ? subagentRowsOf(bucketSubs, now, filter, activeSessionId, nestedActivityOf(now)) : (rowsByParent.get(parent._id) ?? EMPTY_SUBAGENT_ROWS);
-  // Whether the open session is one of these rows in Compact: its row stands
-  // in for its card. A role lead's card draws no rows, so there it keeps its card.
-  const openIsCompactRow = (parent: InboxSession, rows: readonly SubagentRow[]) =>
-    mode === "compact" && !standingRoleIdOf(parent) && rows.some((r) => r.session._id === activeSessionId);
+  // Whether the open session is one of these short rows: its row stands in
+  // for its card. A role lead's card draws no rows, so there it keeps its card.
+  const openIsShortRow = (parent: InboxSession, rows: readonly SubagentRow[]) =>
+    mode === "rows" && !standingRoleIdOf(parent) && rows.some((r) => r.session._id === activeSessionId);
   // The nested cards under a card: in Full rows the ones the filter keeps,
-  // otherwise only the open one, unless its Compact row stands in. Whatever
+  // otherwise only the open one, unless its short row stands in. Whatever
   // the mode, the open session is on the list.
   const nestedCardsOf = (parent: InboxSession, subs: readonly InboxSession[], rows: readonly SubagentRow[]) => {
     if (subs.length === 0) return subs;
-    if (!showSubagents) return subs.filter((sub) => sub._id === activeSessionId && !openIsCompactRow(parent, rows));
+    if (!showSubagents) return subs.filter((sub) => sub._id === activeSessionId && !openIsShortRow(parent, rows));
     const kept = new Set(rows.map((r) => String(r.session._id)));
     return subs.filter((sub) => sub._id === activeSessionId || kept.has(sub._id));
   };
-  // Folded and Compact rows: under a card, its subagents and the workers
-  // waiting on the person, as one line or one short row each. A role lead's
-  // card keeps its session count instead. Folded leaves out the open one,
-  // which is on the list as a card of its own.
+  // Under a card, its subagents and the workers waiting on the person, one
+  // short row each. A role lead's card keeps its session count instead.
   const cardSubagents = (parent: InboxSession, rows: readonly SubagentRow[]) => {
-    if ((mode !== "folded" && mode !== "compact") || standingRoleIdOf(parent)) return null;
-    return mode === "compact"
-      ? <CardSubagentRows rows={rows} activeSessionId={activeSessionId} onOpen={onOpen} />
-      : <CardSubagentsLine rows={rows.some((r) => r.session._id === activeSessionId) ? rows.filter((r) => r.session._id !== activeSessionId) : rows} onOpen={onOpen} />;
+    if (mode !== "rows" || standingRoleIdOf(parent)) return null;
+    return <CardSubagentRows rows={rows} activeSessionId={activeSessionId} onOpen={onOpen} />;
   };
   // Full rows draw only the nested rows the filter keeps, so the header
   // counts only those.
@@ -142,11 +138,11 @@ export function useCardSubagents({ ui, decisions, liveKeys, placed, now, activeS
   );
   const countOf = (shown: InboxSession[], full: InboxSession[], key: InboxSectionKey) =>
     sectionHeaderCount(shown, full, fullCounts[key], showSubagents);
-  // Compact rows in a flat view: the open subagent is listed as its own row,
-  // but when its parent's card is listed too, the parent's Compact row for it
+  // Short rows in a flat view: the open subagent is listed as its own row,
+  // but when its parent's card is listed too, the parent's short row for it
   // stands in, as in the grouped view.
-  const withoutCompactOpen = useCallback((flatList: InboxSession[]) => {
-    if (mode !== "compact" || !activeSessionId) return flatList;
+  const withoutShortRowOpen = useCallback((flatList: InboxSession[]) => {
+    if (mode !== "rows" || !activeSessionId) return flatList;
     const listed = new Map(flatList.map((sess) => [sess._id, sess]));
     for (const [parentId, subs] of subsByParent) {
       const parent = listed.get(parentId);
@@ -156,5 +152,5 @@ export function useCardSubagents({ ui, decisions, liveKeys, placed, now, activeS
     }
     return flatList;
   }, [mode, activeSessionId, subsByParent, rowsByParent]);
-  return { mode, showSubagents, filter, hidden, keptSubIds, rowsUnder, nestedCardsOf, cardSubagents, countOf, withoutCompactOpen };
+  return { mode, showSubagents, filter, hidden, keptSubIds, rowsUnder, nestedCardsOf, cardSubagents, countOf, withoutShortRowOpen };
 }

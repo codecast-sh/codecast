@@ -2129,9 +2129,9 @@ export type ClientUI = HuddleClientUI & {
   // bar as its own row, "hidden" removes them entirely (as Hidden does for
   // subagent_rows). Absent = show_triggers legacy, then "strip".
   card_bars?: "strip" | "full" | "hidden";
-  // A card's subagents and workers: "folded" is one line of state marks and
-  // counts, "compact" one short row each, "full" a card each, "hidden" none.
-  // Absent = show_subagents ? "full" : "folded" (resolveSubagentRows).
+  // A card's subagents and workers: "rows" a short row each, "full" a card
+  // each, "hidden" none. Absent, or a retired value, = show_subagents ?
+  // "full" : "rows" (resolveSubagentRows).
   subagent_rows?: SubagentRowsMode;
   // Which of them a card shows (lib/subagentRows SUBAGENT_FILTER_STATES):
   // "active" the ones working or waiting, "active_done" those and the done

@@ -49,7 +49,7 @@ function mount(over: Partial<Props> = {}) {
     teamScope: false,
     onTeamScope: () => {},
     subagentCount: 106,
-    subagentRows: "folded",
+    subagentRows: "rows",
     onSubagentRows: (v) => picks.push(["rows", v]),
     subagentFilter: "active",
     onSubagentFilter: (v) => picks.push(["filter", v]),
@@ -81,16 +81,16 @@ const checkboxes = () => [...document.querySelectorAll<HTMLElement>("[role=menui
 const click = (el: Element) => React.act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })); });
 const menuText = () => document.querySelector("[role=menu]")?.textContent ?? "";
 
-test("the subagents group: its count, four modes, then Which ones with three levels; no Show checkbox", () => {
+test("the subagents group: its count, three modes, then Which ones with three levels; no Show checkbox", () => {
   mount();
   open();
   expect(menuText()).toContain("Subagents on cards");
   expect(menuText()).toContain("106");
   const labels = radios().map((el) => el.textContent?.trim());
-  expect(labels.slice(0, 4)).toEqual(["One line", "A short row each", "A card each", "Hidden"]);
-  expect(labels.slice(4, 7)).toEqual(["Working or waiting", "Also done", "All"]);
+  expect(labels.slice(0, 3)).toEqual(["A row each", "A card each", "Hidden"]);
+  expect(labels.slice(3, 6)).toEqual(["Working or waiting", "Also done", "All"]);
   expect(document.querySelector("[data-sv-subagent-filter-label]")?.textContent).toBe("Which ones");
-  expect(radio("One line").getAttribute("aria-checked")).toBe("true");
+  expect(radio("A row each").getAttribute("aria-checked")).toBe("true");
   expect(radio("Working or waiting").getAttribute("aria-checked")).toBe("true");
   // Show holds only what it held before; subagents left it.
   expect(checkboxes()).toEqual(["Old sessions1"]);
@@ -107,11 +107,11 @@ test("Hidden takes Which ones away", () => {
 test("picks hand back the prefs", () => {
   mount();
   open();
-  click(radio("A short row each"));
+  click(radio("A card each"));
   click(radio("Also done"));
   click(radio("All"));
   click(radio("Hidden"));
-  expect(picks).toEqual([["rows", "compact"], ["filter", "active_done"], ["filter", "all"], ["rows", "hidden"]]);
+  expect(picks).toEqual([["rows", "full"], ["filter", "active_done"], ["filter", "all"], ["rows", "hidden"]]);
 });
 
 test("the dot shows when the mode or the filter is off its default", () => {
@@ -119,7 +119,7 @@ test("the dot shows when the mode or the filter is off its default", () => {
   mount();
   expect(dot()).toBeNull();
   React.act(() => root!.unmount());
-  mount({ subagentRows: "compact" });
+  mount({ subagentRows: "full" });
   expect(dot()).not.toBeNull();
   React.act(() => root!.unmount());
   mount({ subagentFilter: "all" });

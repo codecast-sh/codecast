@@ -3,14 +3,16 @@
 // that the open subagent is always somewhere on the list.
 //
 // The cases:
-//   role       a role lead's card draws no line or rows, and its open session
-//              keeps its card in Compact rows
+//   role       a role lead's card draws no rows, and its open session keeps
+//              its card
 //   hidden     Hidden draws nothing under a card but the open subagent
 //   full       Full rows draw only the subagents the filter keeps, and the
 //              section header counts only those
-//   flat       Recent draws the Folded line and the Compact rows under each
-//              card, and Full rows there follow the filter
-//   scroll     opening a subagent in Compact rows scrolls to its row
+//   flat       Recent draws the short rows under each card, and Full rows
+//              there follow the filter
+//   overflow   past five rows the rest fold into one line, and the open
+//              subagent keeps its row
+//   scroll     opening a subagent scrolls to its short row
 //   reveal     opening a subagent its session owns opens the collapsed
 //              section that holds its session's card
 //   nested     a finished subagent reads Done under a Working parent in A
@@ -153,7 +155,6 @@ async function mountInbox(activeSessionId: string | null = null, opts: { modern?
 
 const cardOf = (host: HTMLElement, sessionId: string) => host.querySelector(`[data-session-id="${sessionId}"]`);
 const compactRow = (host: HTMLElement, sessionId: string) => host.querySelector(`[data-sv-subagent-row="${sessionId}"]`);
-const line = (host: HTMLElement) => host.querySelector("[data-sv-subagents-line]");
 const rows = (host: HTMLElement) => host.querySelector("[data-sv-subagent-rows]");
 const headerCount = (host: HTMLElement, section: string) =>
   host.querySelector(`[data-inbox-section="${section}"]`)?.getAttribute("data-inbox-section-count") ?? null;
@@ -163,7 +164,7 @@ beforeEach(() => {
   scrolledTo.length = 0;
 });
 
-test("a role lead's card draws no line or rows, and its open session keeps its card in Compact rows", async () => {
+test("a role lead's card draws no rows, and its open session keeps its card", async () => {
   const ROLE_ID = id("orgrolesgrowth");
   const ROLE = { _id: ROLE_ID, short_id: "or-7", name: "Growth lead", handle: "growth", avatar: "fox", status: "active", tenure_kind: "standing" as const };
   const STANDING = id("standing");
@@ -171,11 +172,10 @@ test("a role lead's card draws no line or rows, and its open session keeps its c
   seed([
     row(STANDING, { title: "Growth lead", is_anchor: true, anchor_id: id("anchor"), standing_role_id: ROLE_ID, role: ROLE, agent_status: "dormant", thread_state_status: "dormant" }),
     row(HAND, { title: "Pricing page copy", org_role_id: ROLE_ID, role: ROLE, agent_status: "working", is_idle: false }),
-  ], { subagent_rows: "compact", subagent_filter: "all" });
+  ], { subagent_rows: "rows", subagent_filter: "all" });
   const closed = await mountInbox();
   expect(cardOf(closed.host, STANDING)).not.toBeNull();
   expect(rows(closed.host)).toBeNull();
-  expect(line(closed.host)).toBeNull();
   await closed.unmount();
 
   const open = await mountInbox(HAND);
@@ -192,13 +192,12 @@ test("Hidden draws nothing under a card but the open subagent", async () => {
     expect(cardOf(closed.host, sid)).toBeNull();
     expect(compactRow(closed.host, sid)).toBeNull();
   }
-  expect(line(closed.host)).toBeNull();
+  expect(rows(closed.host)).toBeNull();
   await closed.unmount();
 
   const open = await mountInbox(FINISHED);
   expect(cardOf(open.host, FINISHED)).not.toBeNull();
   expect(cardOf(open.host, BUSY)).toBeNull();
-  expect(line(open.host)).toBeNull();
   expect(rows(open.host)).toBeNull();
   await open.unmount();
 });
@@ -238,21 +237,21 @@ test("Full rows draw only the subagents the filter keeps, and the header counts 
   await filtered.unmount();
 });
 
-test("Recent draws the Folded line and the Compact rows under each card, and Full rows there follow the filter", async () => {
-  seed([parent(), busy(), finished()], { inbox_view_mode: "recent", subagent_rows: "folded", subagent_filter: "all" });
-  const folded = await mountInbox();
-  expect(cardOf(folded.host, PARENT)).not.toBeNull();
-  expect(line(folded.host)?.getAttribute("data-sv-subagents-line")).toBe("2");
-  expect(cardOf(folded.host, BUSY)).toBeNull();
-  await folded.unmount();
+test("Recent draws the short rows under each card, and Full rows there follow the filter", async () => {
+  seed([parent(), busy(), finished()], { inbox_view_mode: "recent", subagent_rows: "rows", subagent_filter: "all" });
+  const closed = await mountInbox();
+  expect(cardOf(closed.host, PARENT)).not.toBeNull();
+  expect(rows(closed.host)?.getAttribute("data-sv-subagent-rows")).toBe("2");
+  expect(cardOf(closed.host, BUSY)).toBeNull();
+  await closed.unmount();
 
-  seed([parent(), busy(), finished()], { inbox_view_mode: "recent", subagent_rows: "compact", subagent_filter: "all" });
-  const compact = await mountInbox(FINISHED);
-  expect(compactRow(compact.host, BUSY)).not.toBeNull();
-  expect(compactRow(compact.host, FINISHED)?.getAttribute("data-active")).toBe("true");
-  // Its Compact row stands in for the open subagent's own row.
-  expect(cardOf(compact.host, FINISHED)).toBeNull();
-  await compact.unmount();
+  seed([parent(), busy(), finished()], { inbox_view_mode: "recent", subagent_rows: "rows", subagent_filter: "all" });
+  const open = await mountInbox(FINISHED);
+  expect(compactRow(open.host, BUSY)).not.toBeNull();
+  expect(compactRow(open.host, FINISHED)?.getAttribute("data-active")).toBe("true");
+  // Its short row stands in for the open subagent's own row.
+  expect(cardOf(open.host, FINISHED)).toBeNull();
+  await open.unmount();
 
   seed([parent(), busy(), finished()], { inbox_view_mode: "recent", subagent_rows: "full", subagent_filter: "active" });
   const full = await mountInbox();
@@ -261,8 +260,28 @@ test("Recent draws the Folded line and the Compact rows under each card, and Ful
   await full.unmount();
 });
 
-test("opening a subagent in Compact rows scrolls to its row", async () => {
-  seed([parent(), busy(), finished()], { subagent_rows: "compact", subagent_filter: "all" });
+test("past five rows the rest fold into one line, and the open subagent keeps its row", async () => {
+  const fanOut = Array.from({ length: 8 }, (_, i) =>
+    row(id(`fan${i}`), { title: `Worker ${i}`, is_subagent: true, parent_conversation_id: PARENT, agent_status: "working", is_idle: false, updated_at: NOW - 4_000 - i * 1_000 }));
+  for (const view of ["grouped", "recent"]) {
+    seed([parent(), ...fanOut], { inbox_view_mode: view, subagent_rows: "rows", subagent_filter: "all" });
+    const closed = await mountInbox();
+    expect([...closed.host.querySelectorAll("[data-sv-subagent-row]")]).toHaveLength(5);
+    expect(closed.host.querySelector("[data-sv-subagent-overflow]")?.getAttribute("data-sv-subagent-overflow")).toBe("3");
+    await closed.unmount();
+
+    // The oldest worker sorts last; opened, it takes the fifth row.
+    const last = fanOut[7]._id as string;
+    const open = await mountInbox(last);
+    expect(compactRow(open.host, last)?.getAttribute("data-active")).toBe("true");
+    expect([...open.host.querySelectorAll("[data-sv-subagent-row]")]).toHaveLength(5);
+    expect(cardOf(open.host, last)).toBeNull();
+    await open.unmount();
+  }
+});
+
+test("opening a subagent scrolls to its short row", async () => {
+  seed([parent(), busy(), finished()], { subagent_rows: "rows", subagent_filter: "all" });
   const m = await mountInbox(FINISHED);
   const target = compactRow(m.host, FINISHED);
   expect(target).not.toBeNull();
@@ -277,7 +296,7 @@ test("opening a subagent its session owns peeks its session's card out of the co
   seed([
     row(PARENT, { title: "Parent session", owners_model: true, agent_status: "working", is_idle: false, updated_at: NOW - 5_000 }),
     row(OWNED, { title: "Owned subagent", owners_model: true, owned_by_me: false, owner_session_id: PARENT, is_subagent: true, parent_conversation_id: PARENT, agent_status: "working", is_idle: false, updated_at: NOW - 4_000 }),
-  ], { subagent_rows: "folded", subagent_filter: "all" });
+  ], { subagent_rows: "rows", subagent_filter: "all" });
   useInboxStore.setState({ collapsedSections: { working: true } } as any);
   const m = await mountInbox(OWNED);
   expect(useInboxStore.getState().collapsedSections.working).toBe(true);
@@ -349,14 +368,14 @@ test("Recent keeps an open owned subagent and its card when the card sits past t
 
 // Its parent not loaded, a subagent stands as a card of its own right below
 // whatever card precedes it. Drawn nested it would read as that card's
-// subagent, even in One line and Hidden, where nothing is drawn under a card;
+// subagent, even in Hidden, where nothing is drawn under a card;
 // drawn under its parent it keeps the nested look.
 test("a subagent whose parent is not loaded draws as a full card; under its parent it stays nested", async () => {
   const ORPHAN = id("orphan");
   const OTHER = id("other");
   const look = (host: HTMLElement, sessionId: string) => cardOf(host, sessionId)?.getAttribute("data-mc") ?? null;
   for (const view of ["grouped", "recent"]) {
-    for (const mode of ["folded", "hidden", "full"]) {
+    for (const mode of ["rows", "hidden", "full"]) {
       seed([
         row(OTHER, { title: "Unrelated session", agent_status: "working", is_idle: false, updated_at: NOW - 3_000 }),
         row(ORPHAN, { title: "Orphan subagent", is_subagent: true, parent_conversation_id: id("unloaded"), agent_status: "working", is_idle: false, updated_at: NOW - 4_000 }),
