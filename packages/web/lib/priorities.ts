@@ -50,9 +50,10 @@ export function nextPassLabel(at: number | null | undefined, now: number): strin
   return `Next pass ${sameDay ? time : `${when.toLocaleDateString("en-US", { weekday: "short" })} ${time}`}`;
 }
 
-/** Where a priority opens: its own page. */
-export function priorityHref(shortId: string): string {
-  return `/priorities/${encodeURIComponent(shortId)}`;
+/** Where a priority opens: its own page; with `session`, at that session's row, highlighted (PriorityPage). */
+export function priorityHref(shortId: string, session?: string): string {
+  const page = `/priorities/${encodeURIComponent(shortId)}`;
+  return session ? `${page}?session=${encodeURIComponent(session)}` : page;
 }
 
 export type { PriorityDetail, PriorityHistory, PriorityHistoryLane };

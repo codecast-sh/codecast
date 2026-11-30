@@ -29,6 +29,7 @@ const { useInboxStore } = await import("../../store/inboxStore");
 const { EntityIdPill } = await import("../EntityIdPill");
 const { EntityObjectCard } = await import("../EntityObjectCard");
 const { default: PriorityPage } = await import("./PriorityPage");
+const { PriorityRankChip } = await import("../inbox/PriorityRankChip");
 const { lastDays } = await import("../../lib/priorityList");
 
 const HOUR = 3_600_000;
@@ -220,6 +221,23 @@ test("on a touch screen a tap opens the same card as a bottom sheet, and does no
   }
 });
 
+test("a card's priority chip, tapped, opens the sheet whose Open lands on that card's session; Share still sends the priority's own page", async () => {
+  coarse(true);
+  const page = await inRouter(<PriorityRankChip rank={{ rank: 1, workspace: null, shortId: "pri-60", title: "Priorities for Union" }} sessionId={fixtureId("chipped")} />);
+  try {
+    const chip = page.container.querySelector("[data-priority-chip]") as HTMLElement;
+    expect(chip.getAttribute("href")).toBe(`/priorities/pri-60?session=${fixtureId("chipped")}`);
+    await act(async () => {
+      chip.dispatchEvent(new (window as any).MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    });
+    await page.waitFor(() => !!document.querySelector("[data-priority-sheet] [data-priority-open]"), 2000);
+    expect(document.querySelector("[data-priority-sheet] [data-priority-open]")?.getAttribute("href")).toBe(`/priorities/pri-60?session=${fixtureId("chipped")}`);
+  } finally {
+    await page.unmount();
+    coarse(false);
+  }
+});
+
 test("pri-N alone on its line is the card its pill opens", async () => {
   const page = await inRouter(<EntityObjectCard refId="pri-60" count={1} />);
   try {
@@ -299,6 +317,54 @@ test("the page opened at a milestone (the list's \"+N older sessions\") brings t
     expect(seen).toEqual(["s4"]);
     await at.unmount();
   } finally {
+    if (real) proto.scrollIntoView = real;
+    else delete proto.scrollIntoView;
+  }
+}, 60_000);
+
+test("the page opened at a session (a card's priority chip) highlights that session's row alone and brings it into view", async () => {
+  const proto = (window as any).HTMLElement.prototype;
+  const real = proto.scrollIntoView;
+  const seen: string[] = [];
+  proto.scrollIntoView = function (this: Element) { seen.push(this.getAttribute("data-session-row") ?? this.getAttribute("data-milestone") ?? ""); };
+  // Listed under two milestones: s2 (whose tasks it touched) and s3, its own.
+  const chipped = sess("chipped", "Priority page cleanup", "working", 3);
+  answers["priorities:show"] = { ...DETAIL, links: DETAIL.links.map((l: any) => (l.key === "s2" ? { ...l, sessions: [chipped, sess("other", "Mapping notes", "working", 2)] } : l.key === "s3" ? { ...l, sessions: [chipped] } : l)) };
+  const lit = (page: { container: Element }) => [...page.container.querySelectorAll("[data-session-row][data-focus]")].map((r) => `${r.closest("[data-milestone]")!.getAttribute("data-milestone")}:${r.getAttribute("data-session-row")}`);
+  try {
+    // The milestone named beside it is ignored when the session's row is on the page: the row is what the link is for.
+    // With its own milestone unknown, every row of it is lit, and the first in view.
+    let at = await inRouter(<PriorityPage id="pri-60" />, `/priorities/pri-60?session=${fixtureId("chipped")}&milestone=s4`);
+    try {
+      await at.waitFor(() => !!at.container.querySelector("[data-session-row]"));
+      expect(lit(at)).toEqual([`s2:${fixtureId("chipped")}`, `s3:${fixtureId("chipped")}`]);
+      expect(seen).toEqual([fixtureId("chipped")]);
+    } finally {
+      await at.unmount();
+    }
+    // The store knows its own milestone: only that row is lit.
+    seen.length = 0;
+    useInboxStore.getState().syncRecord("sessions", fixtureId("chipped"), { _id: fixtureId("chipped"), title: "Priority page cleanup", priority_id: DETAIL._id, priority_step_key: "s3" } as any);
+    at = await inRouter(<PriorityPage id="pri-60" />, `/priorities/pri-60?session=${fixtureId("chipped")}`);
+    try {
+      await at.waitFor(() => !!at.container.querySelector("[data-session-row]"));
+      expect(lit(at)).toEqual([`s3:${fixtureId("chipped")}`]);
+      expect(seen).toEqual([fixtureId("chipped")]);
+    } finally {
+      await at.unmount();
+    }
+    // A session no longer on the page highlights nothing and falls back to the milestone.
+    seen.length = 0;
+    const gone = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60?session=nowhere&milestone=s4");
+    try {
+      await gone.waitFor(() => !!gone.container.querySelector("[data-milestones]"));
+      expect(gone.container.querySelector("[data-session-row][data-focus]")).toBeNull();
+      expect(seen).toEqual(["s4"]);
+    } finally {
+      await gone.unmount();
+    }
+  } finally {
+    answers["priorities:show"] = DETAIL;
     if (real) proto.scrollIntoView = real;
     else delete proto.scrollIntoView;
   }

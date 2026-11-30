@@ -169,8 +169,8 @@ test("in the Priorities view a card shows its rank and title, another workspace'
   expect(rankOf(m.host, FIRST)).toBe("#1p1");
   expect(rankOf(m.host, SECOND)).toBe("#7p2");
   expect(link(FIRST)?.getAttribute("aria-label")).toBe("Your priority #1: p1");
-  // It opens the priority's page.
-  expect(link(FIRST)?.getAttribute("href")).toBe("/priorities/p1");
+  // It opens the priority's page at this card's session.
+  expect(link(FIRST)?.getAttribute("href")).toBe(`/priorities/p1?session=${FIRST}`);
   expect(chip(FIRST)?.querySelectorAll("svg").length).toBe(1);
   // No priority, a teammate's, or one whose rank is nowhere loaded: no chip at all.
   expect(chip(UNLINKED)).toBeNull();
@@ -180,7 +180,7 @@ test("in the Priorities view a card shows its rank and title, another workspace'
   expect(rankOf(m.host, ELSEWHERE)).toBe("#2Personal goal");
   expect(chip(ELSEWHERE)?.getAttribute("data-priority-workspace")).toBe("user:me");
   expect(link(ELSEWHERE)?.getAttribute("aria-label")).toBe("Your priority #2: Personal goal in your personal workspace");
-  expect(link(ELSEWHERE)?.getAttribute("href")).toBe("/priorities/pri-9");
+  expect(link(ELSEWHERE)?.getAttribute("href")).toBe(`/priorities/pri-9?session=${ELSEWHERE}`);
   expect(chip(ELSEWHERE)?.querySelectorAll("svg").length).toBe(2);
   // By rank whatever the workspace: the personal #2 above this workspace's #7, then the rest.
   const order = cardOrder(m.host);

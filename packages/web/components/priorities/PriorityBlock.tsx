@@ -311,11 +311,14 @@ type Section = { kind: string; label: string; count: string; open: boolean; togg
  * Memoized: a block that re-renders for its head alone (its rank becoming a
  * drag handle or not) leaves its milestones be.
  */
-export const Milestones = memo(function Milestones({ model, layout, expand, focus, dim, kbFocus }: {
+export const Milestones = memo(function Milestones({ model, layout, expand, focus, focusSession, focusSessionStep, dim, kbFocus }: {
   model: PriorityModel;
   layout: ListLayout;
   expand?: boolean;
   focus?: string | null;
+  /** On the priority's page (`expand`): the session a link named, highlighted in `focusSessionStep` when given, else wherever it is listed. */
+  focusSession?: string | null;
+  focusSessionStep?: string | null;
   dim?: readonly MilestoneFacet[];
   /** The keyboard focus's key when it is on one of these milestones (`ms:<id>/<step>`). */
   kbFocus?: string;
@@ -327,7 +330,7 @@ export const Milestones = memo(function Milestones({ model, layout, expand, focu
   const done = model.milestones.filter((m) => m.tier === "critical" && !unfolded(m));
   const [doneOpen, setDoneOpen] = useState(() => done.some((m) => m.key === focus));
   const [polishOpen, setPolishOpen] = useState(() => polish.some((m) => m.key === focus));
-  if (expand) return <ul data-milestone-list>{milestonesByState(model.milestones).map((m) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen page />)}</ul>;
+  if (expand) return <ul data-milestone-list>{milestonesByState(model.milestones).map((m) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen page focusSession={!focusSessionStep || m.key === focusSessionStep ? focusSession : null} />)}</ul>;
   const line = (m: MilestoneModel) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen={m.key === focus} dimmed={!!dim && !(dim as readonly string[]).includes(m.state.kind)} kbFocus={kbFocus === milestoneFocusKey(model.row.short_id, m.key) ? kbFocus : undefined} />;
   const sections: Section[] = [];
   if (done.length) sections.push({ kind: "done", label: "Done", count: `${done.length}`, open: doneOpen, toggle: () => setDoneOpen((o) => !o), rows: done });
@@ -354,11 +357,12 @@ export const Milestones = memo(function Milestones({ model, layout, expand, focu
 });
 
 /** One milestone line: its state mark, title and ⋯, opening in place to what it is connected to (also the Completed timeline's). */
-export function MilestoneRow({ model, m, layout, defaultOpen = false, page = false, dimmed = false, kbFocus }: {
+export function MilestoneRow({ model, m, layout, defaultOpen = false, page = false, dimmed = false, kbFocus, focusSession }: {
   model: PriorityModel;
   m: MilestoneModel;
   layout: ListLayout;
   defaultOpen?: boolean;
+  focusSession?: string | null;
   /** Outside the milestone-state filter: drawn faint. */
   dimmed?: boolean;
   /** On the priority's own page: room above it, a polish one says so beside its title, and its sessions are not folded. */
@@ -440,7 +444,7 @@ export function MilestoneRow({ model, m, layout, defaultOpen = false, page = fal
           <ChevronRight aria-hidden data-line-chevron className={cn("size-3.5 shrink-0 text-sol-text-dim opacity-0 transition group-hover/line:opacity-100", open && "rotate-90 opacity-100")} />
         </span>
       </div>
-      {open && <Connected model={model} m={m} flat={page} />}
+      {open && <Connected model={model} m={m} flat={page} focusSession={focusSession} />}
     </li>
   );
 }

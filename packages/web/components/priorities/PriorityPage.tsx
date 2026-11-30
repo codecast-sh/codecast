@@ -22,6 +22,8 @@ import { usePriorityDetail, useSyncPriorityDetail } from "../../hooks/usePriorit
 import { usePriorityModel } from "../../hooks/usePriorityModels";
 import { useSidebarFocusId } from "../../hooks/useSidebarFocusId";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { useInboxStore } from "../../store/inboxStore";
+import { sessionPriorityOf } from "../../store/priorityOrder";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useSearchParams } from "next/navigation";
 import { Mark } from "../Mark";
@@ -64,11 +66,15 @@ export default function PriorityPage({ id }: { id: string }) {
 
 function PriorityBody({ row }: { row: PriorityView }) {
   const now = useCoarseNow(30_000);
-  // Opened at a milestone (`?milestone=`): that milestone, and the section that holds it, in view.
-  const focus = useSearchParams()?.get("milestone") ?? null;
+  // Opened at a milestone (`?milestone=`): that milestone in view. Opened at a session (`?session=`, a card's
+  // priority chip): its row highlighted and in view, in whichever milestone holds it now.
+  const params = useSearchParams();
+  const focus = params?.get("milestone") ?? null;
+  const focusSession = params?.get("session") ?? null;
   useMountEffect(() => {
-    if (!focus) return;
-    document.querySelector(`[data-priority-page] [data-milestone="${focus.replace(/["\\]/g, "\\$&")}"]`)?.scrollIntoView?.({ block: "start" });
+    const session = focusSession && document.querySelector("[data-priority-page] [data-session-row][data-focus]");
+    if (session) session.scrollIntoView?.({ block: "center" });
+    else if (focus) document.querySelector(`[data-priority-page] [data-milestone="${focus.replace(/["\\]/g, "\\$&")}"]`)?.scrollIntoView?.({ block: "start" });
   });
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
   const todayIndex = days.indexOf(localDayKey(now));
@@ -80,6 +86,13 @@ function PriorityBody({ row }: { row: PriorityView }) {
     { remember: true },
   ).data as PriorityHistory | undefined;
   const model = usePriorityModel(row, history, days, "sidebar", useSidebarFocusId());
+  // A session can be listed under several milestones (its own, and those whose tasks it touched): the link lights it
+  // in its own milestone (the conversation's priority_step_key) when that one lists it, else wherever it is listed.
+  const ownStep = useInboxStore((s) => {
+    const conv = focusSession ? s.sessions?.[focusSession] : undefined;
+    return (conv && sessionPriorityOf(conv)?.stepKey) ?? null;
+  });
+  const focusStep = ownStep && model.milestones.some((m) => m.key === ownStep && m.sessions.some((x) => x.conversation_id === focusSession)) ? ownStep : null;
   // The priority's plan shows once, above the milestones; a milestone lists only a plan of its own (Connected).
   const plan = model.plan;
   const corrections = row.corrections;
@@ -138,7 +151,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
       )}
 
       <section data-milestones className="mt-4">
-        <Milestones model={model} layout="wide" expand focus={focus} />
+        <Milestones model={model} layout="wide" expand focus={focus} focusSession={focusSession} focusSessionStep={focusStep} />
       </section>
 
       {corrections.length > 0 && (
