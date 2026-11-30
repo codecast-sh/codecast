@@ -36,7 +36,7 @@ export function NewSessionButton({ variant }: { variant: "row" | "icon" }) {
       <Button
         type="button"
         variant="primary"
-        size="icon-sm"
+        size="icon-xs"
         data-new-session="icon"
         aria-label="New session"
         onClick={() => openCompose()}
