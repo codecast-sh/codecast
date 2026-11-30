@@ -12935,14 +12935,13 @@ program
     }
 
     const { spawnStartDevice } = await import("./spawnArgs.js");
-    const { folderCantTravel } = await import("./folderSync.js");
+    const { folderOutsideHome } = await import("./folderSync.js");
     const startDevice = spawnStartDevice({
       device: options.device,
       worker: !!parentSession,
       cloud: !!cloud,
       folderHere: fs.existsSync(dir),
-      // Home runs anywhere as that machine's home; only a folder in it, or outside it, travels or not.
-      folderCantTravel: dir !== path.resolve(process.env.HOME || "/") && !!folderCantTravel(dir, process.env.HOME || ""),
+      folderOutsideHome: folderOutsideHome(dir, process.env.HOME || ""),
       thisDevice: fleetDevice,
     });
 

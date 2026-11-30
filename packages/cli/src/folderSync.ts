@@ -104,6 +104,12 @@ export function folderCantTravel(recorded: string, home: string): string | null 
   return path.isAbsolute(recorded) ? refusedFolder(localFolderFor(recorded, home), home) : null;
 }
 
+/** A folder outside home (a /tmp scratch worktree) exists on one machine only.
+ *  A private one (~/.claude) is in every machine's home, so it is not. */
+export function folderOutsideHome(dir: string, home: string): boolean {
+  return !!home && placeRefusal(realPathOf(dir), realPathOf(home)) === "outside";
+}
+
 export type FolderPlan =
   | { ok: true; dir: string; entries: string[]; bytes: number; files: number }
   | { ok: false; reason: string; missing?: boolean };

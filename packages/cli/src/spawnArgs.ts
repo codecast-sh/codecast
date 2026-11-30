@@ -24,20 +24,20 @@ export function recoverSwallowedPrompt(
 }
 
 // The machine a spawn names when its folder is on this machine. A worker runs
-// beside its spawner's checkout, and a folder that can't be copied between
-// machines (a /tmp scratch worktree) can only run here. Left unnamed, the
-// server routes by path or to the saved default machine, and the start lands
-// on a machine without the folder. Any other spawn keeps that routing: folder
-// sync fetches a home folder to whichever machine takes it.
+// beside its spawner's checkout, and a folder outside home (a /tmp scratch
+// worktree) exists only here. Left unnamed, the server routes by path or to
+// the saved default machine, and the start lands on a machine without the
+// folder. Any other spawn keeps that routing: a folder in home is on every
+// machine, or folder sync fetches it to whichever machine takes it.
 export function spawnStartDevice(opts: {
   device?: string;
   worker: boolean;
   cloud: boolean;
   folderHere: boolean;
-  folderCantTravel: boolean;
+  folderOutsideHome: boolean;
   thisDevice: string;
 }): string | undefined {
   if (opts.device) return opts.device;
   if (opts.cloud || !opts.folderHere) return undefined;
-  return opts.worker || opts.folderCantTravel ? opts.thisDevice : undefined;
+  return opts.worker || opts.folderOutsideHome ? opts.thisDevice : undefined;
 }
