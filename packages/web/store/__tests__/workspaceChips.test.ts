@@ -44,6 +44,14 @@ describe("workspace chips", () => {
     expect(visible(PERSONAL, true)).toEqual(["u1", "u2", "c1"]);
   });
 
+  it("a session moved to Personal keeps its team_id as routing but sits in Personal", () => {
+    // What "Move to workspace → Personal" writes: the team stays stamped, the sharing goes private.
+    const moved = row("m1", { team_id: "union", is_private: true, team_visibility: "private" });
+    expect(workspaceChipKeyOf(moved)).toBe(PERSONAL);
+    expect(chipMatchesSession(moved, chipFilterOpts({ activeProjectFilter: PERSONAL, chipFilterExclude: true }, {}))).toBe(false);
+    expect(chipMatchesSession(moved, chipFilterOpts({ activeProjectFilter: UNION }, {}))).toBe(false);
+  });
+
   it("names a workspace key by its team, or Personal for the viewer's own", () => {
     const teams = [{ _id: "union", name: "Union" }];
     expect(projectAxisNoun(UNION)).toBe("workspace");
