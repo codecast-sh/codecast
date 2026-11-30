@@ -215,15 +215,20 @@ export function useDirListing(
  * what lets a bare name reach a project that is neither a recent nor beside
  * the current folder. `query` is the text the answer is for, so it trails the
  * typed text while a search is in flight (`""` before the first answer). A
- * daemon that can't answer (an older one 404s) answers "nothing found". Null
+ * daemon that can't answer (an older one 404s) answers no folders with
+ * `unavailable` set, which callers show apart from "nothing found". Null
  * when no search runs: disabled, or no name.
  */
+/** One search's answer. `unavailable`: the daemon could not search (an older
+ *  one without /fs/find, or none reachable), which is not "nothing found". */
+export type DirSearch = { query: string; dirs: DiskDir[]; unavailable?: true };
+
 export function useDirSearch(
   convex: ConvexReactClient,
   name: string | null,
   opts: { enabled: boolean; deviceId?: string | null },
-): { query: string; dirs: DiskDir[] } | null {
-  const [found, setFound] = useState<{ query: string; dirs: DiskDir[] } | null>(null);
+): DirSearch | null {
+  const [found, setFound] = useState<DirSearch | null>(null);
   const q = opts.enabled && name ? name.trim() : "";
 
   useWatchEffect(() => {
@@ -231,7 +236,7 @@ export function useDirSearch(
     let live = true;
     const timer = setTimeout(() => {
       void daemonJson<{ dirs: DiskDir[] }>(convex, `/fs/find?q=${encodeURIComponent(q)}`, { deviceId: opts.deviceId }).then((body) => {
-        if (live) setFound({ query: q, dirs: body?.dirs ?? [] });
+        if (live) setFound(body ? { query: q, dirs: body.dirs } : { query: q, dirs: [], unavailable: true });
       });
     }, DEBOUNCE_MS);
     return () => {

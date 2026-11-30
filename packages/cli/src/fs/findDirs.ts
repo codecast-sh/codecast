@@ -10,6 +10,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { gitInfoOf } from "./checkoutOf.js";
 
 const MAX_DEPTH = 4;
 const MAX_DIRS = 50_000;
@@ -36,8 +37,10 @@ const guardedReads = new Map<string, Promise<fs.Dirent[]>>();
 export interface FoundDir {
   name: string;
   path: string;
-  /** A `.git` lives directly inside — the folder is a repository root. */
+  /** A `.git` lives directly inside (a directory, or a linked worktree's file). */
   repo: boolean;
+  /** For a linked worktree, the checkout it was made from. */
+  checkout?: string;
 }
 
 let walk: { at: number; home: string; dirs: Promise<string[]> } | null = null;
@@ -106,15 +109,6 @@ function nameMatches(name: string, q: string): boolean {
   return name.startsWith(q) || name.split(/[-_.]/).some((seg) => seg.startsWith(q));
 }
 
-async function hasGit(dir: string): Promise<boolean> {
-  try {
-    await fs.promises.access(path.join(dir, ".git"));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** Folders under `home` whose name matches `query` (nameMatches), best first: an exact
  *  name, then names that start with it (the folder being typed toward), then
  *  repositories, then the shallower path, the order the picker's listing of
@@ -124,7 +118,7 @@ export async function findDirs(query: string, home: string): Promise<FoundDir[]>
   const q = query.trim().toLowerCase();
   if (!q || q.includes("/")) return [];
   const hits = (await cachedWalk(home)).filter((p) => nameMatches(path.basename(p).toLowerCase(), q)).slice(0, 200);
-  const found = await Promise.all(hits.map(async (p) => ({ name: path.basename(p), path: p, repo: await hasGit(p) })));
+  const found: FoundDir[] = await Promise.all(hits.map(async (p) => ({ name: path.basename(p), path: p, ...(await gitInfoOf(p)) })));
   const rank = (d: FoundDir) => {
     const n = d.name.toLowerCase();
     return [Number(n !== q), Number(!n.startsWith(q)), Number(!d.repo), d.path.split("/").length];

@@ -3,10 +3,10 @@ import { useInboxStore } from "../../../store/inboxStore";
 import { withoutUndo } from "../../../store/undoStack";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useConvex, useMutation } from "convex/react";
-import { fetchLocalSessions, fetchPathsExist, type LocalFolder } from "../../../lib/fsBrowse";
+import { fetchLocalSessions, fetchPathsExist, useDirListing, useDirSearch, type LocalFolder } from "../../../lib/fsBrowse";
+import { resolveCustomPath, splitDirQuery, type DiskDir } from "../../../lib/utils";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { Input } from "../../../components/ui/input";
 import { Button } from "../../../components/ui/button";
 import { Switch } from "../../../components/ui/switch";
 import { Fragment, useMemo, useRef, useState } from "react";
@@ -30,6 +30,8 @@ import { TeamVisibilityControl } from "../../../components/settings/TeamVisibili
 import Link from "next/link";
 import { SharePanel, ShareTrigger, type ShareChoice, type ShareCurrent } from "../../../components/settings/SharePanel";
 import { SharingAgentCard } from "../../../components/settings/SharingAgentCard";
+import { NotListedFolders } from "../../../components/settings/NotListedFolders";
+import { foldDiskDirs, worktreeLine } from "../../../lib/notListedFolders";
 import { CloudAgentSyncConnect, CloudAgentSyncNote } from "../../../components/cloudAgents";
 import { isFolderSyncing, planSyncChange, type SyncChange, type SyncSettings } from "@codecast/shared/team/syncPlan";
 import { useShareSummaries } from "../../../hooks/useShareSummaries";
@@ -140,9 +142,11 @@ export default function SyncPage() {
   // that moved leaves its old path behind with sessions that stop on the move.
   const [gonePaths, setGonePaths] = useState<Set<string>>(() => new Set());
 
-  const [editMode, setEditMode] = useState(false);
-  const [newProject, setNewProject] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+  const [pathsHome, setHome] = useState<string | undefined>(undefined);
+  // One write at a time: each Add replaces the whole chosen-folders list, so a
+  // second Add before the first lands would drop the first.
+  const [adding, setAdding] = useState(false);
   const [isUnsyncing, setIsUnsyncing] = useState(false);
   const unsyncingRef = useRef(false);
   const [pendingUnsync, setPendingUnsync] = useState<{
@@ -184,8 +188,9 @@ export default function SyncPage() {
     let live = true;
     void fetchPathsExist(convex, list).then((answer) => {
       if (!live || !answer) return;
-      const home = answer.home.endsWith("/") ? answer.home : `${answer.home}/`;
-      setGonePaths(new Set(Object.entries(answer.exists).filter(([p, ok]) => !ok && p.startsWith(home)).map(([p]) => p)));
+      setHome(answer.home.replace(/\/+$/, ""));
+      const homeDir = answer.home.endsWith("/") ? answer.home : `${answer.home}/`;
+      setGonePaths(new Set(Object.entries(answer.exists).filter(([p, ok]) => !ok && p.startsWith(homeDir)).map(([p]) => p)));
     });
     return () => { live = false; };
   }, [convex, existKey]);
@@ -209,6 +214,32 @@ export default function SyncPage() {
 
   const activeTeam = user?.active_team_id ? teams.find((team) => team._id === user.active_team_id) || null : null;
   const teamSharePaths: string[] = (user as any)?.team_share_paths ?? [];
+
+  // The one box also finds folders on this machine that are not listed: a
+  // name searches home (/fs/find), a path lists its parent like shell
+  // completion. Off when the daemon can't be asked (another machine).
+  const query = searchQuery.trim();
+  const pathLike = query.startsWith("/") || query.startsWith("~");
+  const diskOn = !!query && localFolders !== null;
+  // Home comes from whichever daemon answer arrives first: the existence check
+  // (which has nothing to ask while nothing is listed) or the listing itself.
+  const listQuery = query === "~" ? "~/" : query;
+  const { listing, home: listedHome } = useDirListing(convex, pathLike ? listQuery : "", pathsHome, undefined, { enabled: diskOn && pathLike });
+  const home = pathsHome ?? listedHome;
+  const found = useDirSearch(convex, pathLike ? null : query, { enabled: diskOn && !pathLike });
+  const diskDirs: DiskDir[] | null = (() => {
+    if (!diskOn) return [];
+    if (!pathLike) return found && found.query === query ? found.dirs : null;
+    const split = splitDirQuery(listQuery, home, undefined);
+    if (!listing || !split || listing.path !== split.dir) return null;
+    const prefix = split.prefix.toLowerCase();
+    return listing.dirs.filter((d) => d.name.toLowerCase().startsWith(prefix));
+  })();
+  const searchUnavailable = !pathLike && !!found && found.query === query && !!found.unavailable;
+  const typedPath = pathLike ? resolveCustomPath(query, home) ?? null : null;
+  // A path ending in "/" browses into that folder: the folder itself is an
+  // answer too, and the listing says whether it is on this machine.
+  const browsingTyped = pathLike && query.endsWith("/");
 
   if (!user || !syncSettings) {
     return null;
@@ -462,28 +493,26 @@ export default function SyncPage() {
   // path joins the chosen folders list either way: with sync all on the
   // list is not read by the daemon, and it is what keeps the row across a
   // reload until a rule of its own does.
-  const handleAddProject = async () => {
-    const projectPath = newProject.trim().replace(/\/+$/, "");
-    if (!projectPath) return;
-    if (!projectPath.startsWith("/")) {
-      toast.error("Type the full path", { description: "Like /Users/you/src/app. Rules match full paths, so ~ does not work here." });
-      return;
-    }
+  const handleAddProject = async (projectPath: string) => {
     if (syncProjects.includes(projectPath) || recentProjects.some((p) => p.path === projectPath)) {
-      setNewProject("");
+      setSearchQuery("");
       toast.info(`${getProjectName(projectPath)} is already listed`);
       return;
     }
     // The typed path stays in the field until the write lands, so a failed
     // save leaves it there to try again instead of vanishing with no word.
+    if (adding) return;
+    setAdding(true);
     try {
       await updateSyncSettings({ sync_projects: [...syncProjects, projectPath] });
     } catch (err) {
       console.error("Failed to add folder:", err);
       toast.error(`Could not add ${getProjectName(projectPath)}`, { description: "Nothing changed. Try again in a moment." });
       return;
+    } finally {
+      setAdding(false);
     }
-    setNewProject("");
+    setSearchQuery("");
     toast.success(`${getProjectName(projectPath)} added`, { description: "Pick who can open it from its row." });
   };
 
@@ -584,10 +613,26 @@ export default function SyncPage() {
 
   const rowName = (row: ShareRow) => row.repository ? row.repository.split("/").pop() || row.repository : getProjectName(row.path);
 
+  const listedPaths = new Set(shareRows.flatMap((row) => row.checkouts.map((checkout) => checkout.path)));
+  const { rows: diskRows, worktreeHits } = foldDiskDirs(diskDirs ?? [], listedPaths);
+  const worktreeMatchOf = (row: ShareRow) => row.checkouts.flatMap((checkout) => worktreeHits.get(checkout.path) ?? []);
+  // The typed path itself is offered unless a row already stands for it: when
+  // browsing into it (first), or as a folder not made yet beside the ones its
+  // name starts (last), whose rule waits for it to appear. Its label says only
+  // what the daemon said.
+  const typedOnDisk = !!typedPath && (diskDirs ?? []).some((d) => d.path.toLowerCase() === typedPath.toLowerCase());
+  const offerTyped = !!typedPath && diskDirs !== null && !typedOnDisk && !listedPaths.has(typedPath)
+    && !diskRows.some((r) => r.path === typedPath);
+  const typedMissing = localFolders !== null && !!listing
+    && (!browsingTyped || (listing.path === typedPath && !listing.exists));
+
   const filteredProjects = shareRows.filter((row) => {
-    if (!searchQuery) return true;
-    const query = searchQuery.toLowerCase();
-    return rowName(row).toLowerCase().includes(query) || row.checkouts.some((checkout) => checkout.path.toLowerCase().includes(query));
+    if (!query) return true;
+    if (worktreeMatchOf(row).length) return true;
+    const text = (query.startsWith("~") && home ? home + query.slice(1) : query).replace(/\/+$/, "").toLowerCase();
+    const shown = query.toLowerCase().replace(/\/+$/, "");
+    return rowName(row).toLowerCase().includes(text)
+      || row.checkouts.some((checkout) => checkout.path.toLowerCase().includes(text) || prettyPath(checkout.path).toLowerCase().includes(shown));
   });
 
   // One group per team (its level control in the header, the projects that
@@ -663,45 +708,16 @@ export default function SyncPage() {
             ? "Everything is private to you until you share a repository with a team. A share covers all its checkouts and worktrees. Never share locks a folder private for good."
             : "Repositories and folders whose sessions sync to your workspace. Anything not listed here is private to you."
         }
-        actions={
-          shareRows.length > 0 && (
-            <Button variant="outline" size="sm" onClick={() => setEditMode(!editMode)}>
-              {editMode ? "Done" : "+ Add path"}
-            </Button>
-          )
-        }
       >
-        {shareRows.length > 0 && (
         <div className="flex items-center gap-2.5 px-4 py-2.5 sm:px-5">
           <Search className="h-4 w-4 flex-shrink-0 text-sol-text-dim" />
           <input
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search repositories and folders..."
+            placeholder="Find a folder by name, or paste a path"
             className="w-full bg-transparent text-sm text-sol-text placeholder:text-sol-text-dim focus:outline-none"
           />
         </div>
-        )}
-
-        {/* Open for good while nothing is listed: adding a folder is the one
-            thing a person who has not synced yet can do here. */}
-        {(editMode || shareRows.length === 0) && (
-          <div className="flex items-center gap-2 px-4 py-2.5 sm:px-5">
-            <Input
-              type="text"
-              value={newProject}
-              onChange={(e) => setNewProject(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleAddProject()}
-              placeholder="Full path of a folder, like /Users/you/src/app"
-              className="flex-1 bg-sol-bg border-sol-border text-sol-text"
-            />
-            {/* Nothing to add until a path is typed: an enabled button that
-                ignores the click reads as broken. */}
-            <Button onClick={handleAddProject} variant="cyan" disabled={!newProject.trim()}>
-              Add
-            </Button>
-          </div>
-        )}
 
         {sharingGroups.length > 0 ? (
           <>
@@ -800,6 +816,9 @@ export default function SyncPage() {
                               {!synced && local && <span className="flex-shrink-0 text-sol-text-dim">· not synced</span>}
 
                             </div>
+                            {query && worktreeMatchOf(project).length > 0 && (
+                              <div className="truncate text-meta text-sol-text-dim">{worktreeLine(worktreeMatchOf(project))}</div>
+                            )}
                             {/* Its own line: beside the count it squeezed the path to nothing. */}
                             {isGone(project) && (
                               <div className="mt-0.5 text-meta text-sol-yellow">Folder moved or deleted on this machine</div>
@@ -857,18 +876,31 @@ export default function SyncPage() {
             ))}
           </>
         ) : (
+          !query && (
           <div className="px-4 py-8 text-center text-sm text-sol-text-muted">
-            {searchQuery ? (
-              <p>Nothing matching &ldquo;{searchQuery}&rdquo;</p>
-            ) : (
-              <>
-                <p>Nothing has synced yet, so nothing is shared.</p>
-                <p className="mt-1 text-xs text-sol-text-dim">
-                  Folders show up here as your agents run. To set a rule before that, add a folder above.
-                </p>
-              </>
-            )}
+            <p>Nothing has synced yet, so nothing is shared.</p>
+            <p className="mt-1 text-xs text-sol-text-dim">
+              Folders show up here as your agents run. To set a rule before that, add a folder above.
+            </p>
           </div>
+          )
+        )}
+
+        {query && (diskRows.length > 0 || offerTyped || filteredProjects.length === 0) && (
+          <NotListedFolders
+            key={query}
+            rows={diskRows}
+            typed={offerTyped ? { path: typedPath!, missing: typedMissing, first: browsingTyped } : null}
+            looking={diskDirs === null}
+            emptyLabel={diskDirs !== null && !diskRows.length && !offerTyped
+              ? localFolders === null
+                ? "Open this page on the machine that has the folder to search it"
+                : searchUnavailable ? "Update codecast on this Mac to search folders" : `No folder matching “${query}”`
+              : null}
+            adding={adding}
+            onAdd={(path) => void handleAddProject(path)}
+            prettyPath={prettyPath}
+          />
         )}
       </SettingsSection>
 
