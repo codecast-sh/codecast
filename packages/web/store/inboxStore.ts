@@ -49,7 +49,7 @@ import {
   bindUndoStore,
   type DurableCreateContinuation,
 } from "./mutativeMiddleware";
-import { afterCommit, rekeyUndoIds, sameShape, withoutUndo } from "@platform/engine";
+import { afterCommit, freezeTable, rekeyUndoIds, sameShape, withoutUndo } from "@platform/engine";
 import { isAckSettledLockKey } from "./ackSettledLocks";
 import { adoptWorkspaceSnapshot, createWorkspace, serializeWorkspace, hydrateWorkspace, autoAllowed as wsAutoAllowedPure, isSessionRailOpen, isCommentRailOpen, SESSION_LIST_PANE, TERMINAL_PANE, type PersistedWorkspace, showPane, hidePane, togglePane, setPresentation as wsSetPresentationPure, setSize as wsSetSizePure, type WorkspaceState, type SlotId, type Pane, type Presentation } from "./workspace";
 import { applyWorkbench as applyWorkbenchPure, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, type WorkbenchSnapshot } from "./workbench";
@@ -367,7 +367,6 @@ import { sessionFocusKind, type SessionFocusKind } from "../lib/inboxRouting";
 import {
   createChatSlice,
   CHAT_SYNC_REGISTRY,
-  liftExcludesForIncoming,
   selectChannelReadMarker,
   type ChatSliceState,
 } from "./chatSlice";
@@ -431,55 +430,11 @@ import { isTriggerEditable } from "../lib/triggerEditable";
 import { computeChipCounts, getProjectName } from "./chipCounts";
 import { detailRowsToEvict, isDetailKey, isDetailPinned, pullRequestDetailRow, taskCommentsRow, thinPullRequestRow, thinTaskRow, type DetailKey, type PullRequestDetailRow, type TaskCommentsRow } from "../lib/detailRows";
 export type { ThreadsCursor } from "./threadTypes";
-
-// Critical UI prefs mirrored to localStorage so they're available
-// synchronously at module load — avoids a layout flash between first paint
-// and IDB hydration. The IDB-backed clientState remains the source of truth
-// across tabs; localStorage is just a sync-readable cache for first-paint
-// values that affect layout. Keep this set TINY — every key here adds
-// localStorage churn on every change.
-// pinned_surfaces joins the critical set for the same reason sidebar_collapsed
-// is here: it decides the ARRANGEMENT at first paint. Seeded from localStorage
-// synchronously, a pinned split renders as a split immediately instead of
-// flashing a peek overlay until the server clientState arrives.
-const CRITICAL_UI_KEYS = ["sidebar_collapsed", "zen_mode", "inbox_shortcuts_hidden", "inbox_flat_view", "workspace", "nav_sections"] as const;
-const CRITICAL_PREFS_LS_KEY = "codecast-critical-ui";
-
-function readCriticalUiPrefs(): Record<string, any> {
-  // Guard on localStorage itself (not window): React Native may define `window`
-  // without a DOM Storage, and SSR has neither.
-  if (typeof localStorage === "undefined") return {};
-  try {
-    const raw = localStorage.getItem(CRITICAL_PREFS_LS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    const out: Record<string, any> = {};
-    for (const k of CRITICAL_UI_KEYS) {
-      if (parsed[k] !== undefined) out[k] = parsed[k];
-    }
-    return out;
-  } catch { return {}; }
-}
-
-function writeCriticalUiPrefs(partial: Record<string, any>) {
-  if (typeof localStorage === "undefined") return;
-  let toWrite: Record<string, any> | null = null;
-  for (const k of CRITICAL_UI_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(partial, k)) {
-      if (!toWrite) toWrite = {};
-      toWrite[k] = partial[k];
-    }
-  }
-  if (!toWrite) return;
-  try {
-    const existing = JSON.parse(localStorage.getItem(CRITICAL_PREFS_LS_KEY) || "{}");
-    localStorage.setItem(CRITICAL_PREFS_LS_KEY, JSON.stringify({ ...existing, ...toWrite }));
-  } catch {}
-}
+import { readCriticalUiPrefs, writeCriticalUiPrefs } from "./criticalUiPrefs";
 
 // The arrangement (not its contents) is a durable preference: mirror it into
 // the ui bag on every slot mutation so it survives reload and rides the same
-// per-device sync as the other layout prefs. In CRITICAL_UI_KEYS, so the shell
+// per-device sync as the other layout prefs. In CRITICAL_UI_KEYS (criticalUiPrefs.ts), so the shell
 // paints the right arrangement immediately instead of flashing a default.
 function persistWorkspace(draft: any) {
   // A detached tab window keeps its own in-memory arrangement but never
@@ -715,9 +670,9 @@ export type InboxSession = ToolBlockerRow & {
   // focused. It survives a parked create/reload and is cleared only after the
   // authoritative bucket-assignment row syncs back.
   _postCreateBucketId?: string;
-  // Local only: the new-session composer's Personal / Team switch
-  // (TeamSessionSwitch). Team is folded into createSession as `team`;
-  // Personal, or no pick, changes nothing.
+  // Local only: Team session picked in the new-session composer's sharing
+  // menu (NewSessionSharing). Team is folded into createSession as `team`;
+  // mine, or no pick, changes nothing.
   _team?: "mine" | "team";
   // Local only: what the team sees of a new session, picked in the composer
   // (Hidden / Summary / Full, the share popover's levels). Folded into
@@ -5680,6 +5635,16 @@ import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { teamMembersOf } from "../lib/activeTeam";
 import type { TeamShareMode } from "../lib/teamFeedRows";
 
+// A Team pick names the folder's team (the sharing menu offers Team only where
+// that team has Team sessions on), so a real folder change drops it and the new
+// folder's default applies: a pick made in one folder must never start a Team
+// session in another team. Share levels carry over against the new team.
+function dropFolderBoundTeamPick(draft: any, id: string, path: string) {
+  for (const row of [draft.sessions[id], draft.conversations[id]] as any[]) {
+    if (row?._team === "team" && (row.git_root || row.project_path) !== path) delete row._team;
+  }
+}
+
 // Thin InboxSession synthesized from a `favorites` list entry (listFavorites) for
 // a kept session that isn't in the cache — an old favorite the inbox window never
 // loaded. Enough for the shelf row + navigation; clicking hydrates the rest.
@@ -7998,6 +7963,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
      *  room again after LiveKit gave up. `phase` stays "connected" through it
      *  (a drop is not the call ending); this is what the surfaces show. */
     reconnecting?: boolean;
+    /** Held sound and unplayed voices, by identity (lib/calls/remoteAudio). */
+    audioBlocked?: boolean; unheard?: string[];
     /** The room this window last hung up on, and when. The server's seat and
      *  rings for it outlive the press by a round trip; the face row reads
      *  them as gone from here (lib/faces/faceRow `leftRoom`). */
@@ -8347,7 +8314,13 @@ export type SyncOpts = {
   merge?: Record<string, MergeSpec>;
   altKey?: string;
   keepSelected?: string;
-  transform?: (draft: any, result: any, incoming: any, initialized: boolean, prev?: any) => void;
+  // Runs after the merge has landed. For a collection, `result` is the frozen
+  // table just committed: read it and the draft, but never write into it, and
+  // never copy draft[field] (a copy made through the draft holds drafts the
+  // commit cannot finalize). To change rows, return a replacement built from
+  // `result`; syncTable commits it. A singleton or list transform edits
+  // `result` in place.
+  transform?: (draft: any, result: any, incoming: any, initialized: boolean, prev?: any) => Record<string, any> | void;
   extra?: Record<string, any>;
   // When true, `incoming` is treated as a partial set of changed records:
   // missing rows in `prev` are preserved instead of being dropped. Used for
@@ -8379,6 +8352,8 @@ export type SyncOpts = {
   // entry (the deletion contract the IDB diff honors). Per-call only — not for
   // SYNC_REGISTRY, since scope depends on what was crawled.
   pruneAbsentScope?: (record: any) => boolean;
+  // A row the push carries lifts its own exclude tombstone (RegistrySyncOpts).
+  incomingLiftsExcludes?: boolean;
   // Applied to `incoming` before the list/singleton equality bail. Use it to
   // quantize volatile fields (presence timestamps, streaming counters) whose
   // per-push value changes defeat the JSON compare even though nothing the UI
@@ -8830,7 +8805,6 @@ const STORE_SYNC_OPTS: Record<string, SyncOpts> = {
   // The calls list prunes the window each answer covers (useCallList), which
   // leaves a tombstone; a call the server lists again (a recording shared
   // back, a team rejoined) lifts it, the same rule as a chat room.
-  callList: { ...REGISTRY_SYNC_OPTS.callList, transform: liftExcludesForIncoming("callList") },
   // Server-authoritative call state: wholesale replace (no local edits to
   // protect — the optimistic layer for calls is the ephemeral `call` slice,
   // not these rows). Timestamps are bucketed server-side (calls.ts), so
@@ -8846,7 +8820,6 @@ const STORE_SYNC_OPTS: Record<string, SyncOpts> = {
     },
   },
   callOccupancy: { kind: "singleton" },
-  callConfig: { kind: "singleton" },
   // Live huddles, wholesale-replaced on every push (the server sorts rooms
   // and rosters and buckets timestamps, so a heartbeat that changed nothing
   // bails on the JSON compare). Nothing local to protect: the flags a person
@@ -12383,6 +12356,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   switchProject: action(function (this: Draft, convId: string, path: string) {
+    dropFolderBoundTeamPick(this, convId, path);
     if (this.sessions[convId]) {
       this.sessions[convId].project_path = path;
       this.sessions[convId].git_root = path;
@@ -13643,13 +13617,14 @@ const inboxStoreConfig = (set: any, get: any) => ({
     }
     let { table, pending } = applySyncTable(
       field, incoming, base.pending, prevCollection,
-      (config.isDelta || config.ignoreFields || config.deepFields || config.preserveFields || config.pruneAbsentScope)
+      (config.isDelta || config.ignoreFields || config.deepFields || config.preserveFields || config.pruneAbsentScope || config.incomingLiftsExcludes)
         ? {
             isDelta: config.isDelta,
             ignoreFields: config.ignoreFields,
             deepFields: config.deepFields as string[] | undefined,
             preserveFields: config.preserveFields,
             pruneAbsentScope: config.pruneAbsentScope,
+            incomingLiftsExcludes: config.incomingLiftsExcludes,
           }
         : undefined,
     );
@@ -13775,6 +13750,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // applySyncTable returns the PREVIOUS table/pending objects untouched when
     // a push changed nothing (whole-collection identity reuse) — skip the draft
     // writes so a no-op sync produces no commit at all.
+    // Built only from base state and the payload, so it holds no draft and
+    // freezes plainly; a transform's replacement goes through freezeTable.
     if (base[field] !== table) (this as any)[field] = Object.freeze(table);
     if (base.pending !== (pending as any)) this.pending = pending as any;
     if (field === "sessions") this.pending = applyHeldOverlayFacts(this.sessions as Record<string, unknown>, this.pending);
@@ -13792,7 +13769,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
         clear(this.conversations[row.conversation_id]);
       }
     }
-    if (config.transform) config.transform(this, table, incoming, false, prevCollection);
+    if (config.transform) {
+      const replaced = config.transform(this, table, incoming, false, prevCollection);
+      if (replaced && replaced !== table) (this as any)[field] = freezeTable(replaced);
+    }
     if (config.extra) Object.assign(this, config.extra);
   }),
 
@@ -14092,6 +14072,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   updateSessionProject: action(function (this: Draft, id: string, projectPath: string) {
+    dropFolderBoundTeamPick(this, id, projectPath);
     if (this.sessions[id]) {
       this.sessions[id].project_path = projectPath;
       this.sessions[id].git_root = projectPath;
@@ -16946,7 +16927,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   ...createLiveArtifactsSlice(),
   // Meeting bot writes (store/meetingBotsSlice.ts): send to a pasted link, remove.
   ...createMeetingBotsSlice(),
-  // A huddle's board view, Scribe and live feeds (store/huddleSlice.ts).
+  // A huddle's board, Scribe and live feeds (store/huddleSlice.ts).
   ...createHuddleSlice(set, get),
   // Outside agents over MCP (store/agentConnectionsSlice.ts): disconnect from Settings.
   ...createAgentConnectionsSlice(),

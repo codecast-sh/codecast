@@ -48,6 +48,10 @@ test-results/
 !.codecast/line.toml
 !.codecast/deploy.toml
 !.codecast/generated.toml
+# What the repo's ci.yml cannot tell codecast's own CI runner (cast ci run)
+!.codecast/ci.toml
+# A CLI release on codecast's own machines: what its two workflows need on the signing Mac and a Linux host
+!.codecast/release/
 # The project's own line graph and station prompts (docs/architecture/line-map.md LX5)
 !.codecast/line/
 # How this project's change flow differs from the library's (cast flow edit)
