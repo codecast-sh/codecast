@@ -17,8 +17,8 @@ import {
   type BucketItem,
 } from "../store/inboxStore";
 import { clickBucketChip, clickProjectChip } from "../store/chipFilterClicks";
-import { axisKeyShowsCount, projectAxisLabel, projectAxisNoun, workProjectIdOfChipKey } from "../store/workProjects";
-import { useRosterMachines } from "./DeviceBadge";
+import { axisKeyShowsCount, projectAxisNoun, workProjectIdOfChipKey } from "../store/workProjects";
+import { useProjectAxisLabel } from "../hooks/useProjectAxisLabel";
 import { ProjectAxisPopoverSections } from "./ProjectAxisPopoverSections";
 import type { FolderActivity } from "../lib/railFolderFilter";
 import { priorityMenuRows } from "../store/priorityChips";
@@ -67,6 +67,7 @@ export function LabelChipsRow({
   projectActivity,
   machineCounts,
   priorityCounts,
+  workspaceCounts,
   dropSessionOnLabel,
 }: {
   bucketCounts: Record<string, number>;
@@ -77,6 +78,8 @@ export function LabelChipsRow({
   machineCounts: Array<[string, number]>;
   /** `pr:<n>` keys (Top 3, 5, 10); empty when no session serves a top priority. */
   priorityCounts: Array<[string, number]>;
+  /** `ws:` keys on the same axis; empty when every session is in one workspace. */
+  workspaceCounts: Array<[string, number]>;
   dropSessionOnLabel: (draggedId: string, bucketId: string | null) => void;
 }) {
   const s = useTrackedStore([
@@ -90,12 +93,9 @@ export function LabelChipsRow({
     st => st.activeProjectPath,
     st => st.extraProjectFilters,
   ]);
-  const machines = useRosterMachines();
   const visibleBuckets = useMemo(() => sortLabels(s.buckets), [s.buckets]);
   const router = useRouter();
-  // A project-axis chip is a project (`pj:` key, shown by its title), a machine
-  // (`mc:` key, shown by the device's name) or a folder.
-  const chipLabel = (name: string) => projectAxisLabel(name, s.projects, (id) => machines.get(id));
+  const chipLabel = useProjectAxisLabel();
   const workProjects = useMemo(() => projectCounts.filter(([name]) => workProjectIdOfChipKey(name)), [projectCounts]);
   const folders = useMemo(() => projectCounts.filter(([name]) => !workProjectIdOfChipKey(name)), [projectCounts]);
   // Each filter axis as a list (head chip + shift-added terms) — every chip
@@ -113,12 +113,12 @@ export function LabelChipsRow({
   // live in the popover; one joins the row only while it is in the filter, so
   // the filter stays visible with the popover closed.
   const axisChips = useMemo(
-    () => [...projectCounts, ...[...machineCounts, ...priorityRows].filter(([name]) => projectFilters.some((t) => t.id === name))],
-    [projectCounts, machineCounts, priorityRows, projectFilters],
+    () => [...projectCounts, ...[...machineCounts, ...priorityRows, ...workspaceCounts].filter(([name]) => projectFilters.some((t) => t.id === name))],
+    [projectCounts, machineCounts, priorityRows, workspaceCounts, projectFilters],
   );
-  // Popover rows the row never draws (machines and Top N out of the filter):
-  // the +N pill counts them, so the popover is reachable even when every chip fits.
-  const popoverOnlyCount = [...machineCounts, ...priorityRows].filter(([name]) => !projectFilters.some((t) => t.id === name)).length;
+  // Popover rows the row never draws (machines, Top N and workspaces out of the
+  // filter): the +N pill counts them, so the popover is reachable even when every chip fits.
+  const popoverOnlyCount = [...machineCounts, ...priorityRows, ...workspaceCounts].filter(([name]) => !projectFilters.some((t) => t.id === name)).length;
 
   // Modifier-click hints, rendered as real keycaps (never bare glyphs in text).
   const clickHint = (...mods: string[]) => (
@@ -643,7 +643,7 @@ export function LabelChipsRow({
                   ? `${pc.bg} ${pc.text}`
                   : "bg-sol-text-dim/10 text-sol-text-muted hover:bg-sol-text-dim/20 hover:text-sol-text modern:text-sol-text"
               }`}
-              title={active ? filterChipTitle(label, excluded, sole) : `${{ project: "Project", machine: "Machine", priority: "Priorities", folder: "Folder" }[projectAxisNoun(name)]}: ${label} — click to filter, right-click for more`}
+              title={active ? filterChipTitle(label, excluded, sole) : `${{ project: "Project", machine: "Machine", priority: "Priorities", workspace: "Workspace", folder: "Folder" }[projectAxisNoun(name)]}: ${label} — click to filter, right-click for more`}
             >
               {/* Same exclude cues + constant-width construction as the label
                   chips above. */}
@@ -739,7 +739,7 @@ export function LabelChipsRow({
               setEmptyOpen(true);
             }
           }}
-          title={`${hiddenCount + zeroHiddenCount + popoverOnlyCount} more: every project, folder, machine, priority and label`}
+          title={`${hiddenCount + zeroHiddenCount + popoverOnlyCount} more: every workspace, project, folder, machine, priority and label`}
           // Outside the clip shell, so the shell can collapse to nothing and
           // the pill still paints and still takes clicks. flex-shrink-0 is what
           // holds its width while the shell (flex-1 min-w-0) gives way first —
@@ -758,7 +758,7 @@ export function LabelChipsRow({
           className="fixed z-[9999] w-64 overflow-y-auto rounded-lg border border-sol-border/70 bg-sol-bg shadow-2xl shadow-black/30 py-1 modern:rounded-card modern:border-sol-border modern:bg-sol-card modern:shadow-popover"
         >
           <ProjectAxisPopoverSections
-            sections={[["Projects", workProjects], ["Folders", folders], ["Machines", machineCounts], ["Priorities", priorityRows]]}
+            sections={[["Workspaces", workspaceCounts], ["Projects", workProjects], ["Folders", folders], ["Machines", machineCounts], ["Priorities", priorityRows]]}
             folderActivity={projectActivity}
             chipLabel={chipLabel}
             projectFilters={projectFilters}
@@ -770,7 +770,7 @@ export function LabelChipsRow({
             }}
           />
           {/* Labels last, under the axis sections, ruled off when any drew. */}
-          <div className={`px-3 pb-1 text-mark font-semibold uppercase tracking-widest text-sol-text-dim/70 flex items-center gap-1.5 modern:text-meta modern:font-medium modern:normal-case modern:tracking-normal modern:text-sol-text-dim ${workProjects.length + folders.length + machineCounts.length + priorityRows.length > 0 ? "mt-0.5 border-t border-sol-border/40 pt-2" : "pt-1.5"}`}>
+          <div className={`px-3 pb-1 text-mark font-semibold uppercase tracking-widest text-sol-text-dim/70 flex items-center gap-1.5 modern:text-meta modern:font-medium modern:normal-case modern:tracking-normal modern:text-sol-text-dim ${workspaceCounts.length + workProjects.length + folders.length + machineCounts.length + priorityRows.length > 0 ? "mt-0.5 border-t border-sol-border/40 pt-2" : "pt-1.5"}`}>
             <Tag className="w-2.5 h-2.5" /> Labels
           </div>
           {visibleBuckets.length === 0 && (

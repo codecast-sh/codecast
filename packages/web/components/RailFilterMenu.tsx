@@ -16,8 +16,8 @@ import {
   type BucketItem,
 } from "../store/inboxStore";
 import { clickBucketChip, clickProjectChip } from "../store/chipFilterClicks";
-import { axisKeyShowsCount, projectAxisLabel, projectAxisNoun, workProjectIdOfChipKey } from "../store/workProjects";
-import { useRosterMachines } from "./DeviceBadge";
+import { axisKeyShowsCount, projectAxisNoun, workProjectIdOfChipKey } from "../store/workProjects";
+import { useProjectAxisLabel } from "../hooks/useProjectAxisLabel";
 import { useRouter } from "next/navigation";
 import { getLabelColor } from "../lib/labelColors";
 import { OWNS_MODIFIER_CLICK } from "../lib/openIntent";
@@ -68,6 +68,7 @@ export function RailFilterMenu({
   projectActivity,
   machineCounts,
   priorityCounts,
+  workspaceCounts,
   dropSessionOnLabel,
 }: {
   bucketCounts: Record<string, number>;
@@ -78,6 +79,8 @@ export function RailFilterMenu({
   machineCounts: Array<[string, number]>;
   /** `pr:<n>` keys (Top 3, 5, 10); empty when no session serves a top priority. */
   priorityCounts: Array<[string, number]>;
+  /** `ws:` keys on the same axis; empty when every session is in one workspace. */
+  workspaceCounts: Array<[string, number]>;
   dropSessionOnLabel: (draggedId: string, bucketId: string | null) => void;
 }) {
   const s = useTrackedStore([
@@ -91,13 +94,12 @@ export function RailFilterMenu({
     st => st.activeProjectPath,
     st => st.extraProjectFilters,
   ]);
-  const machines = useRosterMachines();
   const labels = useMemo(() => sortLabels(s.buckets), [s.buckets]);
   const router = useRouter();
   // The project axis holds Codecast projects (`pj:` keys, shown by their
-  // title, store/workProjects), folders (where a session ran) and machines
-  // (`mc:` keys, shown by the device's name).
-  const chipLabel = (name: string) => projectAxisLabel(name, s.projects, (id) => machines.get(id));
+  // title, store/workProjects), folders (where a session ran), machines
+  // (`mc:` keys, shown by the device's name) and workspaces (`ws:` keys).
+  const chipLabel = useProjectAxisLabel();
   const workProjects = useMemo(() => projectCounts.filter(([name]) => workProjectIdOfChipKey(name)), [projectCounts]);
   const folders = useMemo(() => projectCounts.filter(([name]) => !workProjectIdOfChipKey(name)), [projectCounts]);
   const labelFilters = useMemo(
@@ -250,7 +252,7 @@ export function RailFilterMenu({
 
   // ── Folders ──────────────────────────────────────────────────────────────
   const priorityRows = useMemo(() => priorityMenuRows(priorityCounts, projectFilters), [priorityCounts, projectFilters]);
-  const countByFolder = useMemo(() => new Map([...projectCounts, ...machineCounts, ...priorityRows]), [projectCounts, machineCounts, priorityRows]);
+  const countByFolder = useMemo(() => new Map([...projectCounts, ...machineCounts, ...priorityRows, ...workspaceCounts]), [projectCounts, machineCounts, priorityRows, workspaceCounts]);
   const shortFolders = useMemo(() => {
     const list = folderShortList(folders, projectActivity);
     // A folder in the filter always shows here, so it can be seen and undone
@@ -278,7 +280,7 @@ export function RailFilterMenu({
     ? activeTerms
         .map((t) => `${t.exclude ? "Hiding" : "Showing"} ${activeKind === "label" ? "label" : projectAxisNoun(t.id)} "${activeKind === "label" ? s.buckets[t.id]?.name ?? t.id : chipLabel(t.id)}"`)
         .join(", ")
-    : "Filter by project, folder, machine, priority or label";
+    : "Filter by workspace, project, folder, machine, priority or label";
   const clearFilter = () => {
     const store = useInboxStore.getState();
     if (labelFilters.length > 0) store.setActiveBucketFilter(null);
@@ -460,6 +462,15 @@ export function RailFilterMenu({
                     <FilterX className="w-3.5 h-3.5 text-sol-text-dim" />
                     <span>Clear filter</span>
                   </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              {workspaceCounts.length > 0 && (
+                <>
+                  {/* The workspace a session routes to (its team, or
+                      personal): "mine" spans every one the viewer is in. */}
+                  <DropdownMenuLabel className={groupLabel}>Workspaces</DropdownMenuLabel>
+                  {workspaceCounts.map(([name]) => folderItem(name))}
                   <DropdownMenuSeparator />
                 </>
               )}
