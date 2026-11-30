@@ -115,6 +115,22 @@ test("a folder click with a conversation open stays in the conversation", async 
   expect(location.startsWith("/team/activity")).toBe(false);
   expect(location.startsWith("/conversation/s1")).toBe(true);
 
+  // The folder's sessions are listed beside it: the session rail opens,
+  // filtered to the folder, and the rail marks the folder.
+  const { isSessionRailOpen } = await import("../../store/workspace");
+  expect(useInboxStore.getState().activeProjectFilter).toBe("codecast");
+  expect(useInboxStore.getState().activeProjectPath).toBe("/code/codecast");
+  expect(isSessionRailOpen(useInboxStore.getState().workspace as any)).toBe(true);
+  expect(folder!.className).toContain("border-sol-cyan");
+
+  // Clicking the folder again clears the filter, still in the conversation.
+  await act(async () => {
+    folder!.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  });
+  expect(useInboxStore.getState().activeProjectFilter).toBeNull();
+  expect(location.startsWith("/conversation/s1")).toBe(true);
+  expect(folder!.className).not.toContain("border-sol-cyan");
+
   await act(async () => root.unmount());
   host.remove();
 });

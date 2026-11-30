@@ -15,7 +15,9 @@ import { cleanTitle } from "../lib/conversationProcessor";
 import { visitTimeAgo } from "../lib/recentVisits";
 import { getLabelColor } from "../lib/labelColors";
 import { shouldShowSession } from "../lib/sessionFilters";
-import { useInboxStore } from "../store/inboxStore";
+import { useInboxStore, getProjectName } from "../store/inboxStore";
+import { isSessionRailOpen } from "../store/workspace";
+import { sessionFocusKind } from "../lib/inboxRouting";
 import { useCollectionRows } from "../hooks/useCollectionRows";
 import { useNeedsInputCount } from "../hooks/useNeedsInputCount";
 import { useDecisionQueue } from "../hooks/useDecisionQueue";
@@ -405,7 +407,27 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   });
   const conversations = useMemo(() => ownSessions.slice(0, 100), [ownSessions]);
 
+  // With a session on stage, a folder filters the session rail beside it
+  // (opening the rail if hidden) instead of leaving for Activity, so the
+  // folder's sessions stay one click away from the open conversation. The
+  // filter is the rail's own folder chip (activeProjectFilter): one home,
+  // shown and cleared in the rail's filter, kept when the rail hides.
+  // The phone drawer keeps the Activity route: its session list is a drawer
+  // of its own that this rail can't open.
+  const onSessionStage = useInboxStore((st) => {
+    if (isMobileOpen) return false;
+    const kind = sessionFocusKind(pathname, st.currentConversation?.source);
+    return kind === "url" || (kind === "current" && !st.showMySessions);
+  });
+  const railFolder = useInboxStore((st) => (st.chipFilterExclude ? null : st.activeProjectFilter));
   const handleDirectoryClick = (dir: string) => {
+    if (onSessionStage) {
+      const st = useInboxStore.getState();
+      const name = getProjectName(dir);
+      st.setActiveProjectFilter(railFolder === name ? null : name, railFolder === name ? null : dir);
+      if (railFolder !== name && !isSessionRailOpen(st.workspace)) st.toggleSidePanel();
+      return;
+    }
     const newDir = directoryFilter === dir ? null : dir;
     // Workspace filtering is personal-scoped: it matches your own sessions by the
     // path's leaf, so it only makes sense on the "my" feed (the team feed would send
@@ -577,7 +599,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
           key={dir}
           onClick={() => handleDirectoryClick(dir)}
           className={`w-full flex items-center gap-2 px-4 py-1.5 transition-colors motion-reduce:transition-none text-left text-sm ${
-            directoryFilter === dir
+            (onSessionStage ? railFolder === getProjectName(dir) : directoryFilter === dir)
               ? "bg-sol-bg-highlight text-sol-text border-l-2 border-sol-cyan"
               : "text-sol-text-muted hover:text-sol-text hover:bg-sol-bg-highlight/60"
           }`}
