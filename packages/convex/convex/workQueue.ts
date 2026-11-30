@@ -205,8 +205,8 @@ export async function updateQueuedStart(ctx: Ctx, conv: Doc<"conversations">, op
 export async function startQueuedOn(
   ctx: Ctx,
   id: Id<"conversations">,
-  deviceId: string,
-  extra: { projectPath?: string; requestId?: string } = {},
+  deviceId: string | null,
+  extra: { start?: Record<string, unknown>; requestId?: string } = {},
 ): Promise<{ commandId: Id<"daemon_commands"> | null } | null> {
   const conv: Doc<"conversations"> | null = await ctx.db.get(id);
   if (!conv?.start_queue || conv.start_queue_key === undefined) return null;
@@ -214,14 +214,35 @@ export async function startQueuedOn(
     await leaveStartQueue(ctx, conv);
     return { commandId: null };
   }
-  const row = extra.projectPath
-    ? { ...conv, start_queue: { ...conv.start_queue, start: { ...conv.start_queue.start, projectPath: extra.projectPath } } }
+  const row = extra.start
+    ? { ...conv, start_queue: { ...conv.start_queue, start: { ...conv.start_queue.start, ...JSON.parse(JSON.stringify(extra.start)) } } }
     : conv;
   const now = Date.now();
-  const commandId = await startQueued(ctx, row, deviceId, await machinesOf(ctx, conv.user_id, now), now);
+  const machines = await machinesOf(ctx, conv.user_id, now);
+  // No machine named: Start now's choice (its pin, else the freest machine that can run it, else its normal route).
+  const device = deviceId ?? startNowDevice(queueStartOf(row), machines);
+  const commandId = await startQueued(ctx, row, device, machines, now);
   // The move's request id rides the start, so a replayed move finds it instead of moving again.
   if (commandId && extra.requestId) await ctx.db.patch(commandId, { request_id: extra.requestId });
   return { commandId };
+}
+
+/**
+ * A restart, repair or resume asked for a row still waiting in the work queue
+ * (`cast restart`, `cast resume --tmux`, the header's Restart, a context
+ * recovery, a role's seat): a session that never ran has nothing to kill or
+ * resume, and a resume would bring it up beside the drain's later start. It
+ * starts now instead: on its pin, else the machine the caller named, else
+ * Start now's choice. Null when the row is not queued.
+ */
+export async function startQueuedForResume(
+  ctx: Ctx,
+  id: Id<"conversations">,
+  opts: { device?: string | null; requestId?: string; start?: Record<string, unknown> } = {},
+): Promise<{ commandId: Id<"daemon_commands"> | null } | null> {
+  const conv: Doc<"conversations"> | null = await ctx.db.get(id);
+  if (conv?.start_queue_key === undefined) return null;
+  return startQueuedOn(ctx, id, conv.start_queue?.device ?? opts.device ?? null, { requestId: opts.requestId, start: opts.start });
 }
 
 /** Each queued row's place (1 = next), by conversation id. */
