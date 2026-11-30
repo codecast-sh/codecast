@@ -23,7 +23,8 @@ export type QueueReport = {
   interactive_jobs: { cap: number; running: SlotEntry[]; waiting: SlotEntry[] };
   slots: Array<{ name: string; cap: number; running: SlotEntry[]; waiting: SlotEntry[] }>;
   workers: { device: string; rows: Array<WorkerRow & { ahead: number | null }> } | { error: string };
-  start_queue?: { rows: StartQueueRow[] } | { error: string };
+  /** Only with the work_queue feature on; absent when it is off or the server could not say. */
+  start_queue?: { rows: StartQueueRow[] };
 };
 
 export function localQueues(): Pick<QueueReport, "check" | "interactive_jobs" | "slots"> {
@@ -45,14 +46,21 @@ export function withQueuePositions(rows: WorkerRow[]): Array<WorkerRow & { ahead
   return rows.map((r) => ({ ...r, ahead: r.slot === "queued" ? queueAhead(r.id, rows) : null }));
 }
 
-async function serverStartQueue(): Promise<NonNullable<QueueReport["start_queue"]>> {
+type StartQueueList = { on?: boolean; rows: StartQueueRow[] };
+
+async function listStartQueue(): Promise<StartQueueList> {
+  const { convexClient } = await import("./remote/convexClient.js");
+  const cc = await convexClient({ timeoutMs: 10_000 });
+  return (await cc.client.query(cc.api.workQueue.list, { api_token: cc.token })) as StartQueueList;
+}
+
+/** The start queue, only when the work_queue feature is on; off, an older server or a failed read leaves the section out. */
+export async function serverStartQueue(list: () => Promise<StartQueueList> = listStartQueue): Promise<QueueReport["start_queue"]> {
   try {
-    const { convexClient } = await import("./remote/convexClient.js");
-    const cc = await convexClient({ timeoutMs: 10_000 });
-    const res = (await cc.client.query(cc.api.workQueue.list, { api_token: cc.token })) as { rows: StartQueueRow[] };
-    return { rows: res.rows };
-  } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
+    const res = await list();
+    return res.on === true ? { rows: res.rows } : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -106,9 +114,7 @@ export function renderQueueReport(r: QueueReport, now = Date.now()): string {
     if (elsewhere) lines.push(`  (${elsewhere} more on your other machines)`);
   }
 
-  if (r.start_queue && "error" in r.start_queue) {
-    lines.push(`Waiting to start  unavailable: ${r.start_queue.error}`);
-  } else if (r.start_queue) {
+  if (r.start_queue) {
     const rows = r.start_queue.rows;
     lines.push(`Waiting to start  ${rows.length ? `${rows.length} waiting for a machine with room` : "nothing waiting"}`);
     for (const s of rows) {
@@ -124,8 +130,8 @@ export function renderQueueReport(r: QueueReport, now = Date.now()): string {
   return lines.join("\n");
 }
 
-export async function runQueueCommand(opts: { json?: boolean }): Promise<void> {
-  const [workers, start_queue] = await Promise.all([serverWorkers(), serverStartQueue()]);
-  const report: QueueReport = { ...localQueues(), workers, start_queue };
+export async function runQueueCommand(opts: { json?: boolean }, read = { local: localQueues, workers: serverWorkers, startQueue: () => serverStartQueue() }): Promise<void> {
+  const [workers, start_queue] = await Promise.all([read.workers(), read.startQueue()]);
+  const report: QueueReport = { ...read.local(), workers, ...(start_queue ? { start_queue } : {}) };
   console.log(opts.json ? JSON.stringify(report, null, 2) : renderQueueReport(report));
 }

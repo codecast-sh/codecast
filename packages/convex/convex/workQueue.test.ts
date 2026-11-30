@@ -79,6 +79,8 @@ describe("flag off", () => {
     const r = await w.row(id);
     expect(r.start_queue_key).toBeUndefined();
     expect(r.start_queue).toBeUndefined();
+    // The list says the feature is off, so `cast queue` leaves its section out.
+    expect((await w.asUser.query(api.workQueue.list, {})).on).toBe(false);
   });
   test("rows left in the queue when the flag goes off start on the next drain instead of waiting forever", async () => {
     const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
@@ -141,6 +143,7 @@ describe("the drain", () => {
     const firstEarlier = await w.conv("firstearlier", { priority_id: p1 });
     expect(await w.start(firstEarlier)).toBeNull();
     const list = await w.asUser.query(api.workQueue.list, {});
+    expect(list.on).toBe(true);
     expect(list.rows.map((r: any) => r.title)).toEqual(["firstlate", "firstearlier", "second", "none"]);
     expect(list.rows.map((r: any) => r.rank)).toEqual([1, 1, 2, null]);
     expect(list.rows[0].priority).toEqual({ id: "pri-1", title: "pri-1", rank: 1 });
@@ -163,6 +166,9 @@ describe("the drain", () => {
     const worker = await w.conv("worker", { parent_conversation_id: parent, is_subagent: true });
     await w.start(worker);
     expect((await w.row(worker)).start_queue.rank).toBe(2);
+    // Its row's chip names the parent's priority too.
+    const row = (await w.asUser.query(api.workQueue.list, {})).rows.find((r: any) => r.id === String(worker));
+    expect(row.priority).toEqual({ id: "pri-2", title: "pri-2", rank: 2 });
   });
 
   test("a pinned row goes only to its machine, and a row nobody has room for is skipped while the rest drain", async () => {
@@ -245,18 +251,20 @@ describe("typecheck asks served by rank", () => {
     expect(other.ranks).toEqual({ [elsewhere]: 1 });
   });
 
-  test("a report whose process capture timed out still answers the ranks, from the process list it carries over", async () => {
+  test("reports whose process capture timed out, twice in a row, still answer the ranks from the process list they carry over", async () => {
     const { w, a, b } = await seed(true);
     await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: reportOf("mac", ["s-a", "s-b"]) as any });
-    // Past the once-a-minute throttle; the next capture misses its budget and sends no processes.
-    await w.t.run(async (ctx) => {
-      const r = await ctx.db.query("machine_resources").withIndex("by_user_device", (q) => q.eq("user_id", w.user).eq("device_id", "mac")).unique();
-      await ctx.db.patch(r!._id, { received_at: Date.now() - 120_000 });
-    });
-    const timedOut = { ...snapshot("mac", Date.now() + 1, { id: "mac" }), limitations: ["Process capture failed or timed out; process totals and session attribution are unavailable."] };
-    const reply: any = await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: timedOut as any });
-    expect(reply.accepted).toBe(true);
-    expect(reply.ranks).toEqual({ [b]: 1, [a]: 2 });
+    for (const step of [1, 2]) {
+      // Past the once-a-minute throttle; the next capture misses its budget and sends no processes.
+      await w.t.run(async (ctx) => {
+        const r = await ctx.db.query("machine_resources").withIndex("by_user_device", (q) => q.eq("user_id", w.user).eq("device_id", "mac")).unique();
+        await ctx.db.patch(r!._id, { received_at: Date.now() - 120_000 });
+      });
+      const timedOut = { ...snapshot("mac", Date.now() + step, { id: "mac" }), limitations: ["Process capture failed or timed out; process totals and session attribution are unavailable."] };
+      const reply: any = await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: timedOut as any });
+      expect(reply.accepted).toBe(true);
+      expect(reply.ranks).toEqual({ [b]: 1, [a]: 2 });
+    }
   });
 
   test("with the feature off the answer carries no ranks", async () => {

@@ -85,7 +85,9 @@ export async function storeResourceSnapshot(ctx: MutationCtx, userId: Id<"users"
   const alert = overloadAlertDue(incident, existing?.overload_alert, now);
   const stamp = alert ? { overload_alert: { since: alert.since, level: alert.level, at: now } } : {};
   const ranked = await workQueueOn(ctx, userId);
-  const session_attendance = await sessionAttendance(ctx, userId, snapshot, existing?.session_attendance ?? [], now, ranked);
+  // A timed-out capture lists no processes; with the queue on, keep the stored attendance its carried list was read with.
+  const carried = ranked && data.snapshot !== snapshot && existing?.session_attendance;
+  const session_attendance = carried || await sessionAttendance(ctx, userId, snapshot, existing?.session_attendance ?? [], now, ranked);
   if (existing) await ctx.db.patch(existing._id, { ...data, ...stamp, session_attendance });
   else await ctx.db.insert("machine_resources", { ...data, ...stamp, session_attendance });
   if (alert) await notifyOverload(ctx, userId, device, snapshot, alert, now);

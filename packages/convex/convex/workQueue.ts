@@ -390,13 +390,13 @@ export type QueueMachine = { device_id: string; name: string; working: number; r
 /**
  * The caller's start queue in drain order, with every machine's working
  * count (distinct sessions with an agent process in its latest report) and
- * room state.
+ * room state. `on`: whether the work_queue feature is on for them.
  */
 export const list = query({
   args: { api_token: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<{ rows: QueueRow[]; machines: QueueMachine[] }> => {
+  handler: async (ctx, args): Promise<{ on: boolean; rows: QueueRow[]; machines: QueueMachine[] }> => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
-    if (!userId) return { rows: [], machines: [] };
+    if (!userId) return { on: false, rows: [], machines: [] };
     const now = Date.now();
     const machines = await machinesOf(ctx, userId, now);
     const names = new Map(machines.map((m) => [m.device.device_id, deviceDisplayName(m.row)]));
@@ -417,9 +417,10 @@ export const list = query({
     const liveRanks = new Map<string, number | null>();
     const out: QueueRow[] = [];
     for (const [i, r] of rows.entries()) {
-      const p: Doc<"priorities"> | null = r.priority_id ? await ctx.db.get(r.priority_id) : null;
+      const priorityId = await rankPriorityId(ctx, r);
+      const p: Doc<"priorities"> | null = priorityId ? await ctx.db.get(priorityId) : null;
       if (p && !liveRanks.has(String(p._id))) liveRanks.set(String(p._id), await startRank(ctx, r));
-      const on = startsOn.get(String(r._id)) ?? null;
+      const startDevice = startsOn.get(String(r._id)) ?? null;
       const pin = r.start_queue?.device ?? null;
       const author: Doc<"users"> | null = r.author_user_id && r.author_user_id !== userId ? await ctx.db.get(r.author_user_id) : null;
       out.push({
@@ -434,10 +435,10 @@ export const list = query({
         author_name: author ? author.name ?? author.email ?? null : null,
         pinned: pin ? { device_id: pin, name: names.get(pin) ?? pin } : null,
         queued_at: r.start_queue?.at ?? r._creationTime,
-        starts_on: on ? { device_id: on, name: names.get(on) ?? on } : null,
+        starts_on: startDevice ? { device_id: startDevice, name: names.get(startDevice) ?? startDevice } : null,
       });
     }
-    return { rows: out, machines: shown };
+    return { on, rows: out, machines: shown };
   },
 });
 
