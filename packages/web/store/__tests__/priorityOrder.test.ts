@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { computeVisualOrder, placeInboxRows, resolveInboxViewMode, type InboxSession } from "../inboxStore";
+import { inboxViewModes } from "../inboxViewModes";
 import { priorityOrderSig, priorityPlaceReader, priorityRanks, rankLabelOf, sortByPriority, sortQueueByPriority, walkPick } from "../priorityOrder";
 import { withLiveRanks } from "../../lib/priorities";
 
@@ -85,6 +86,23 @@ const state = (mode: "priorities" | "grouped") => ({
   priorities,
   teams: [PRIORITIES_TEAM],
   clientState: { ui: { inbox_view_mode: mode, active_team_id: PRIORITIES_TEAM._id } },
+});
+
+describe("the inbox view with none chosen", () => {
+  it("is Priorities in a workspace with the feature on, and grouped elsewhere", () => {
+    const on = { teams: [PRIORITIES_TEAM], clientState: { ui: { active_team_id: PRIORITIES_TEAM._id } } };
+    expect(resolveInboxViewMode(on)).toBe("priorities");
+    expect(resolveInboxViewMode({ ...on, teams: [{ ...PRIORITIES_TEAM, features: { priorities: false } }] })).toBe("grouped");
+    // A chosen view, and the legacy flat flag, still win.
+    expect(resolveInboxViewMode({ ...on, clientState: { ui: { ...on.clientState.ui, inbox_view_mode: "grouped" } } })).toBe("grouped");
+    expect(resolveInboxViewMode({ ...on, clientState: { ui: { ...on.clientState.ui, inbox_flat_view: true } } })).toBe("time");
+  });
+
+  it("lists Priorities first in the picker while the feature is on", () => {
+    const base = { hasLabels: false, hasPlans: false, orgLenses: [], hasTriggers: false, hasMachines: false };
+    expect(inboxViewModes({ ...base, hasPriorities: true }).slice(0, 2)).toEqual(["priorities", "grouped"]);
+    expect(inboxViewModes({ ...base, hasPriorities: false })[0]).toBe("grouped");
+  });
 });
 
 describe("a stored Priorities view in a workspace with the feature off", () => {
