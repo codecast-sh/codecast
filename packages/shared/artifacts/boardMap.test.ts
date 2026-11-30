@@ -120,7 +120,7 @@ describe("map verb", () => {
     expect(onSticky("Give it to four people today; their outcomes decide")).toEqual([]);
   });
 
-  test("--in redraws on the same keys: a person's edit stays visible, their arrow stays attached", () => {
+  test("--in redraws on the same keys: a person's rewrite stays, beside the map, and their arrow stays attached", () => {
     const first = drawn().view;
     const frame = first.elements.find((e) => e.kind === "frame")!;
     const side = first.elements.find((e) => e.text === "Network: too few people on it to match")!;
@@ -134,13 +134,13 @@ describe("map verb", () => {
     ]);
     const { res, view } = run(touched, "map", ["--in", frame.key], TREE.replace("from it now @ashot", "from it now @ashot @samvit"));
     expect(res.status).toContain("redrew a crux map");
-    expect(res.status).toContain(`kept a person's version in place of yours: ${side.key} "Network: nobody in SF yet"`);
+    expect(res.status).toContain(`kept 1 piece a person rewrote, beside the map: ${side.key} "Network: nobody in SF yet"`);
     expect(view.elements.filter((e) => e.kind === "frame")).toHaveLength(1);
     expect(view.get(frame.key)).toMatchObject({ x: frame.x, y: frame.y, layout: "map", title: "Launch" });
-    // The person's side is the only one in its slot: nothing drawn over it.
+    // The person's rewrite stays where it is, and the side the tree still says is drawn clear of it.
     expect(view.get(side.key)?.text).toBe("Network: nobody in SF yet");
-    expect(view.elements.filter((e) => e.slot === side.slot)).toHaveLength(1);
-    expect(view.elements.some((e) => e.text === "Network: too few people on it to match")).toBe(false);
+    const redrawn = view.elements.find((e) => e.text === "Network: too few people on it to match")!;
+    expect(overlap(elementBox(redrawn), elementBox(view.get(side.key)!))).toBe(false);
     // Same keys: the person's arrow still lands on the crux.
     expect(view.get(crux.key)?.slot).toBe(crux.slot);
     expect(view.get("el_arrow")?.to).toBe(crux.key);
@@ -184,9 +184,9 @@ describe("map verb", () => {
       const touched = board([...view.elements.filter((e) => e.key !== a.key), { ...a, text: "Side A, as I'd put it", by: "u:ashot" }]);
       const { res, view: after } = run(touched, "map", ["--in", frame.key], "Q?\n  C1?\n    Side Z @samvit\n    Side A @ashot\n    Side B @jasonbenn");
       expect(after.elements.filter((e) => e.text === "Side Z")).toHaveLength(1);
-      expect(after.elements.some((e) => e.text === "Side A")).toBe(false);
       expect(after.get(a.key)?.text).toBe("Side A, as I'd put it");
-      expect(res.status).toContain(`kept a person's version in place of yours: ${a.key} "Side A, as I'd put it" where you wrote "Side A"`);
+      expect(res.status).toContain(`beside the map: ${a.key} "Side A, as I'd put it"`);
+      for (const e of after.elements.filter((e) => e.map && e.kind === "sticky" && e.key !== a.key)) expect(overlap(elementBox(e), elementBox(after.get(a.key)!))).toBe(false);
       // Samvit's face sits on Side Z, not on the person's sticky.
       const z = elementBox(after.elements.find((e) => e.text === "Side Z")!);
       const samvit = after.elements.find((e) => e.kind === "stamp" && e.who === "samvit")!;
@@ -210,12 +210,15 @@ describe("map verb", () => {
         const { view } = run(board([]), "map", ["--at", "0,0"], yesNo);
         const frame = view.elements.find((e) => e.kind === "frame")!;
         const c2 = view.elements.find((e) => e.text === "C2?")!;
-        const yes2 = view.elements.find((e) => e.text === "Yes" && e.under === c2.key)!;
+        const yes2 = view.elements.find((e) => e.text === "Yes" && e.under === "C2?")!;
         const touched = board([...view.elements.filter((e) => e.key !== yes2.key), { ...yes2, text: "Yes, clearly", by: "u:ashot" }]);
         const { view: after } = run(touched, "map", ["--in", frame.key], yesNo);
-        // C2's arrow still runs to the person's sticky; C1 keeps its own "Yes".
-        expect(after.elements.find((e) => e.kind === "connector" && e.from === c2.key && e.to === yes2.key)).toBeDefined();
-        expect(after.elements.filter((e) => e.text === "Yes")).toHaveLength(1);
+        // C1 keeps its own "Yes"; C2 gets a fresh one clear of the person's rewrite.
+        const yes1 = view.elements.find((e) => e.text === "Yes" && e.under === "C1?")!;
+        expect(after.get(yes1.key)?.under).toBe("C1?");
+        expect(after.elements.filter((e) => e.text === "Yes" && e.under === "C2?")).toHaveLength(1);
+        const fresh = after.elements.find((e) => e.text === "Yes" && e.under === "C2?")!;
+        expect(overlap(elementBox(fresh), elementBox(after.get(yes2.key)!))).toBe(false);
       }
     });
 
@@ -224,13 +227,53 @@ describe("map verb", () => {
         const { view } = run(board([]), "map", ["--at", "0,0"], yesNo);
         const frame = view.elements.find((e) => e.kind === "frame")!;
         const c2 = view.elements.find((e) => e.text === "C2?")!;
-        const yes2 = view.elements.find((e) => e.text === "Yes" && e.under === c2.key)!;
+        const yes2 = view.elements.find((e) => e.text === "Yes" && e.under === "C2?")!;
         const withArrow = board([...view.elements,
           { key: "el_note", kind: "sticky", rev: 1, by: "u:jason", x: -400, y: 0, w: 200, h: 160, text: "note" } as ArtifactElement,
           { key: "el_arrow", kind: "connector", rev: 1, by: "u:jason", from: "el_note", to: yes2.key } as ArtifactElement]);
         const { view: after } = run(withArrow, "map", ["--in", frame.key], "Q?\n  C2?\n    Yes\n    No\n  C1?\n    Yes\n    No");
-        expect(after.get(after.get("el_arrow")!.to as string)?.under).toBe(c2.key);
+        expect(after.get("el_arrow")!.to).toBe(yes2.key);
+        expect(after.get(yes2.key)?.under).toBe("C2?");
       }
+    });
+
+    test("a crux reworded and moved keeps a person's side the tree still says", () => {
+      const { view } = run(board([]), "map", ["--at", "0,0"], "Q?\n  C1?\n    Side A\n    Side B\n  C2?\n    Side C\n    Side D");
+      const frame = view.elements.find((e) => e.kind === "frame")!;
+      const a = view.elements.find((e) => e.text === "Side A")!;
+      const touched = board([...view.elements.filter((e) => e.key !== a.key), { ...a, text: "Side A (person)", by: "u:ashot" }]);
+      const { res, view: after } = run(touched, "map", ["--in", frame.key], "Q?\n  C2?\n    Side C\n    Side D\n  C1 reworded?\n    Side A (person)\n    Side B");
+      expect(after.elements.filter((e) => e.text === "Side A (person)")).toHaveLength(1);
+      expect(res.status).not.toContain("beside the map");
+      const stickies = after.elements.filter((e) => e.kind === "sticky");
+      for (let i = 0; i < stickies.length; i++) for (let j = i + 1; j < stickies.length; j++) expect(overlap(elementBox(stickies[i]), elementBox(stickies[j]))).toBe(false);
+    });
+
+    test("a side whose crux is dropped stays beside the map, clear of the redraw", () => {
+      const { view } = run(board([]), "map", ["--at", "0,0"], "Q?\n  C1?\n    Side A\n    Side B\n  C2?\n    Side C\n    Side D");
+      const frame = view.elements.find((e) => e.kind === "frame")!;
+      const a = view.elements.find((e) => e.text === "Side A")!;
+      const touched = board([...view.elements.filter((e) => e.key !== a.key), { ...a, text: "Side A (person)", by: "u:ashot" }]);
+      const { view: after } = run(touched, "map", ["--in", frame.key], "Q?\n  C2?\n    Side C\n    Side D");
+      for (const e of after.elements.filter((e) => e.kind === "sticky" && e.key !== a.key)) expect(overlap(elementBox(e), elementBox(after.get(a.key)!))).toBe(false);
+      expect(contains(elementBox(after.get(frame.key)!), elementBox(after.get(a.key)!))).toBe(true);
+    });
+
+    test("a duplicated map redraws as itself, with no doubled sides", () => {
+      const { view } = run(board([]), "map", ["--at", "0,0"], "Q?\n  C1?\n    Side A\n    Side B\n  C2?\n    Side C\n    Side D");
+      const frame = view.elements.find((e) => e.kind === "frame")!;
+      const { ops, map } = cloneOps(view.elements, 0, 3000, 999);
+      const copies = ops.flatMap((o) => ("put" in o ? [{ ...(o.put as any), key: o.k, rev: 1, by: "u:jason" } as ArtifactElement] : []));
+      // A person's Duplicate makes the copies theirs; an agent then redraws the copy.
+      const both = board([...view.elements, ...copies]);
+      const copyKey = map.get(frame.key)!;
+      const { view: after } = run(both, "map", ["--in", copyKey], "Q?\n  C1?\n    Side A\n    Side B\n  C2?\n    Side C sharper\n    Side D");
+      const inCopy = after.elements.filter((e) => e.map === copyKey && e.kind === "sticky");
+      // Each line once: the copy's own pieces are kept, the changed line is drawn, and the copy's old "Side C" stays beside it.
+      expect(inCopy.map((e) => e.text).sort()).toEqual(["Side A", "Side B", "Side C", "Side C sharper", "Side D"]);
+      for (let i = 0; i < inCopy.length; i++) for (let j = i + 1; j < inCopy.length; j++) expect(overlap(elementBox(inCopy[i]), elementBox(inCopy[j]))).toBe(false);
+      // The original map is untouched.
+      expect(view.elements.filter((e) => e.map === frame.key).every((e) => after.get(e.key)?.text === e.text)).toBe(true);
     });
 
     test("a crux added ahead keeps a person's arrow on the crux it pointed at", () => {
@@ -267,7 +310,7 @@ describe("map verb", () => {
       const { view, frame, find } = start();
       const a = find("Side A");
       const touched = board([...view.elements.filter((e) => e.key !== a.key), { ...a, text: "mine", by: "u:ashot" }]);
-      const { view: after } = run(touched, "map", ["--in", frame.key], "Q?\n  C1?\n    Side A @a1 @a2 @a3 @a4 @a5 @a6\n    Side B @jasonbenn");
+      const { view: after } = run(touched, "map", ["--in", frame.key], "Q?\n  C1?\n    mine @a1 @a2 @a3 @a4 @a5 @a6\n    Side B @jasonbenn");
       const kept = elementBox(after.get(a.key)!);
       for (const f of after.elements.filter((e) => e.kind === "stamp" && /^a\d$/.test(String(e.who)))) {
         const b = elementBox(f);
@@ -276,7 +319,7 @@ describe("map verb", () => {
       }
       expect(contains(elementBox(after.get(frame.key)!), elementBox(after.elements.find((e) => e.who === "a6")!))).toBe(true);
       // The wrapped row stays clear of the Agreed block below.
-      const { view: withAgreed } = run(touched, "map", ["--in", frame.key], "Q?\n  C1?\n    Side A @a1 @a2 @a3 @a4 @a5 @a6\n    Side B @jasonbenn\nAgreed:\n  yes @a1");
+      const { view: withAgreed } = run(touched, "map", ["--in", frame.key], "Q?\n  C1?\n    mine @a1 @a2 @a3 @a4 @a5 @a6\n    Side B @jasonbenn\nAgreed:\n  yes @a1");
       const label = elementBox(withAgreed.elements.find((e) => e.text === "**Agreed**")!);
       for (const f of withAgreed.elements.filter((e) => e.kind === "stamp" && e.y !== undefined && Number(e.y) < label.y + 40 && /^a\d$/.test(String(e.who)))) {
         expect(Number(f.y) + 56 + 16).toBeLessThanOrEqual(label.y);

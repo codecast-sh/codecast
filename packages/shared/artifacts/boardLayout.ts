@@ -435,7 +435,7 @@ export function cloneOps(els: readonly ArtifactElement[], dx: number, dy: number
     // A piece of a crux map belongs to the copy of its map, or to no map: never two claims on one place in the tree.
     if (typeof fields.map === "string") {
       if (keyMap.has(fields.map)) out.map = keyMap.get(fields.map)!;
-      else { delete out.map; delete out.slot; delete out.drawn; }
+      else { delete out.map; delete out.slot; delete out.drawn; delete out.under; }
     }
     if (typeof fields.group === "string") {
       if (!groupMap.has(fields.group)) groupMap.set(fields.group, newElementKey("g"));
@@ -614,10 +614,12 @@ export type CruxMapOpts = {
   zFrame: number;
   title: string;
   ref?: string;
-  /** A redraw: the key a slot reuses (its old piece, matched by what was drawn), so arrows into the map stay attached. */
+  /** A redraw: the key a slot reuses (the agent's old piece that said the same words), so arrows into the map stay attached. */
   keys?: ReadonlyMap<string, string>;
-  /** A redraw: slots whose old piece a person edited. Their element stays as it is (faces go on its real edge) and the slot is not drawn again. */
+  /** A redraw: slots a person's piece already says, word for word. It stays as it is (faces go on its real edge) and the slot is not drawn again. */
   held?: ReadonlyMap<string, { key: string; box: Box }>;
+  /** A redraw: every person's element in the frame. New pieces land clear of them. */
+  avoid?: readonly Box[];
 };
 
 /** The pieces of a map that say something, by slot, with the words each says: what a redraw matches old pieces against. */
@@ -649,18 +651,17 @@ function faceWidth(n: number): number {
  * in the tree (`side:1:0`, `face:side:1:0:ashot`), so `map --in` redraws it on
  * the same keys; the frame carries `layout: "map"` so nothing else re-lays it.
  */
-export function cruxMapOps(map: CruxMap, opts: CruxMapOpts): { ops: ArtifactOp[]; keys: string[]; frame: ArtifactOp; faces: number; slots: Set<string>; kept: string[] } {
+export function cruxMapOps(map: CruxMap, opts: CruxMapOpts): { ops: ArtifactOp[]; keys: string[]; frame: ArtifactOp; faces: number; slots: Map<string, string>; kept: string[] } {
   const ops: ArtifactOp[] = [];
-  const slots = new Set<string>();
+  const slots = new Map<string, string>();
   const kept: string[] = [];
   let z = opts.z;
   // A person's kept pieces stay where they are; a new piece that would land on one moves clear of it.
-  const heldBoxes = [...(opts.held?.values() ?? [])].map((h) => h.box);
+  const heldBoxes = opts.avoid ?? [];
   const placed = new Map<string, Box>();
   const put = (slot: string, fields: Record<string, Json>): string => {
-    slots.add(slot);
     const held = opts.held?.get(slot);
-    if (held) { kept.push(held.key); placed.set(slot, held.box); return held.key; }
+    if (held) { kept.push(held.key); placed.set(slot, held.box); slots.set(slot, held.key); return held.key; }
     if (fields.kind !== "connector" && fields.kind !== "stamp" && typeof fields.x === "number" && typeof fields.y === "number") {
       const box = { x: fields.x, y: fields.y, w: Number(fields.w ?? 0), h: Number(fields.h ?? 0) };
       const off = heldBoxes.length ? clearOffset(box, heldBoxes) : { x: 0, y: 0 };
@@ -668,6 +669,7 @@ export function cruxMapOps(map: CruxMap, opts: CruxMapOpts): { ops: ArtifactOp[]
       placed.set(slot, { ...box, x: box.x + off.x, y: box.y + off.y });
     }
     const k = opts.keys?.get(slot) ?? newElementKey("el");
+    slots.set(slot, k);
     // What this piece says as drawn: a redraw finds it again by these words even when the tree's order changes.
     const drawn = typeof fields.text === "string" ? { drawn: fields.text } : typeof fields.ref === "string" ? { drawn: fields.ref } : {};
     ops.push({ k, put: { ...fields, ...drawn, map: opts.frame, slot, z: z++ } as any });
@@ -710,8 +712,8 @@ export function cruxMapOps(map: CruxMap, opts: CruxMapOpts): { ops: ArtifactOp[]
     let sx = x + (cols[i] - spans[i]) / 2;
     c.sides.forEach((s, j) => {
       const ss = `side:${i}:${j}`, w = faceWidth(s.who.length);
-      // `under` names the crux this side hangs from, so a redraw matches sides within their own crux.
-      const k = put(ss, { kind: "sticky", color: "blue", text: s.text, under: crux, x: sx, y: sideY, w, h: sideH });
+      // `under` holds the words of the crux this side hangs from: a side is the same side only under the same question.
+      const k = put(ss, { kind: "sticky", color: "blue", text: s.text, under: c.text, x: sx, y: sideY, w, h: sideH });
       arrow(crux, cs, k, ss);
       stamp(ss, { x: sx, y: sideY, w, h: sideH }, s.who);
       sx += w + MAP.gap;
