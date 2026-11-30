@@ -6,7 +6,7 @@ import Link from "next/link";
 import { ArrowUpRight, Columns2, FileCode, FileText, GitPullRequest, Image as ImageIcon, Paperclip } from "lucide-react";
 import { useTeamTaskStatusList } from "../../lib/taskStatuses";
 import { openBrowserPane } from "../../lib/stage";
-import { pageFrameSrc, pageShareUrl } from "../../lib/publishedPageUrls";
+import { pageFrameSrc, pageOpenUrl } from "../../lib/publishedPageUrls";
 import { TaskStatusBadge } from "../TaskStatusBadge";
 import { ImageGalleryProvider, useImageGallery } from "../ImageGallery";
 import { useSyncTaskEvidence, useTaskEvidence, type TaskEvidencePage, type TaskEvidenceRow } from "../../hooks/useSyncTaskEvidence";
@@ -30,7 +30,7 @@ type EvidenceTask = LineTask & {
 function PageCard({ page }: { page: TaskEvidencePage }) {
   return (
     <div className="group flex flex-col w-[152px] shrink-0 rounded-lg border border-sol-border/40 bg-sol-card/40 overflow-hidden hover:border-sol-border transition-colors" data-evidence-page={page.slug}>
-      <a href={pageShareUrl(page.slug)} target="_blank" rel="noopener noreferrer" className="block h-[88px] bg-sol-bg-highlight/60" title="Open in full">
+      <a href={pageOpenUrl(page.slug)} target="_blank" rel="noopener noreferrer" className="block h-[88px] bg-sol-bg-highlight/60" title="Open in full">
         {page.thumbnail_url ? (
           <img src={page.thumbnail_url} alt="" className="w-full h-full object-cover object-top" loading="lazy" />
         ) : (
@@ -50,7 +50,7 @@ function PageCard({ page }: { page: TaskEvidencePage }) {
           >
             <Columns2 className="w-3 h-3" />pane
           </button>
-          <a href={pageShareUrl(page.slug)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 hover:text-sol-blue" title="Open in full">
+          <a href={pageOpenUrl(page.slug)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 hover:text-sol-blue" title="Open in full">
             <ArrowUpRight className="w-3 h-3" />open
           </a>
         </div>

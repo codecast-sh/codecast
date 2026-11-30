@@ -1,0 +1,44 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { AUTH_JWT_STORAGE_KEY } from "../localAuth";
+import { pageOpenUrl } from "../publishedPageUrls";
+
+// A published page cannot see the app's sign-in, so "open" sends a signed-in
+// person through the comment sign-in relay and everyone else straight to the page.
+describe("pageOpenUrl", () => {
+  const g = globalThis as any;
+  const saved = { window: g.window, localStorage: g.localStorage };
+  let store: Record<string, string>;
+
+  beforeEach(() => {
+    store = {};
+    g.window = { location: { origin: "https://codecast.sh" } };
+    g.localStorage = { getItem: (k: string) => (k in store ? store[k] : null) };
+  });
+  afterEach(() => {
+    g.window = saved.window;
+    g.localStorage = saved.localStorage;
+  });
+
+  test("a guest opens the page itself", () => {
+    expect(pageOpenUrl("abc123")).toBe("https://codecast.sh/a/abc123");
+  });
+
+  test("a signed-in person opens it through the relay, keeping the link's query and fragment", () => {
+    store[AUTH_JWT_STORAGE_KEY] = "jwt";
+    const url = new URL(pageOpenUrl("abc123", "https://a.codecast.sh/abc123?v=3#o=key"));
+    expect(url.origin + url.pathname).toBe("https://codecast.sh/pages/auth");
+    expect(url.searchParams.get("slug")).toBe("abc123");
+    expect(url.searchParams.get("back")).toBe("https://a.codecast.sh/abc123?v=3#o=key");
+  });
+
+  test("a relative link resolves against the app before it rides along", () => {
+    store[AUTH_JWT_STORAGE_KEY] = "jwt";
+    expect(new URL(pageOpenUrl("abc123", "/a/abc123")).searchParams.get("back")).toBe("https://codecast.sh/a/abc123");
+  });
+
+  test("the desktop app opens the page itself: its links leave for the system browser", () => {
+    store[AUTH_JWT_STORAGE_KEY] = "jwt";
+    g.window.__CODECAST_ELECTRON__ = {};
+    expect(pageOpenUrl("abc123")).toBe("https://codecast.sh/a/abc123");
+  });
+});

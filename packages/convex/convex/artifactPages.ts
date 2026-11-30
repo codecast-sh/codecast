@@ -520,6 +520,15 @@ ${PAGE_VIEWS_CSS}
   // back here in the fragment (the sandbox's opaque origin has no storage that
   // survives navigation, so the fragment IS the session).
   var idTok=frag.get("i")||"";
+  // Unsent drafts carried across that sign-in hop (signinUrl puts them in the
+  // return address's fragment). Restored once the comment panel exists, and
+  // taken out of the address now so a reload or a copied link never repeats them.
+  var carried=[];
+  if(frag.has("dr")){
+    try{var cd=JSON.parse(frag.get("dr")||"");if(Array.isArray(cd))carried=cd;}catch(e){}
+    frag.delete("dr");
+    try{var fs=frag.toString();history.replaceState(history.state,"",location.pathname+location.search+(fs?"#"+fs:""));}catch(e){}
+  }
   // The viewing gates this document cleared, in the query string the origin
   // validated before serving us. Echoed back on every write so the mutation
   // re-checks them: it is reachable without going through this page.
@@ -807,7 +816,12 @@ ${PAGE_VIEWS_CSS}
   var signinUrl=function(){
     var origin="https://codecast.sh";
     try{origin=new URL(CC.shareUrl).origin;}catch(e){}
-    var back=location.href;try{var bu=new URL(back);keepGates(bu.searchParams);back=bu.href;}catch(e){}return origin+"/pages/auth?slug="+encodeURIComponent(CC.slug)+"&back="+encodeURIComponent(back);
+    var back=location.href;try{var bu=new URL(back);keepGates(bu.searchParams);
+      // Signing in leaves this document, and drafts live only in it: the relay
+      // hands the fragment back, so they ride there and come back restored.
+      var keep=drafts.filter(function(d){return d.text.trim();}).map(function(d){return {text:d.text,anchor:d.anchor};});
+      if(keep.length){var bf=new URLSearchParams(bu.hash.replace(/^#/,""));bf.set("dr",JSON.stringify(keep));bu.hash=bf.toString();}
+      back=bu.href;}catch(e){}return origin+"/pages/auth?slug="+encodeURIComponent(CC.slug)+"&back="+encodeURIComponent(back);
   };
   var avatarNode=function(x){
     if(x&&x.avatar){var im=document.createElement("img");im.className="__cc_av";im.src=x.avatar;im.alt="";im.referrerPolicy="no-referrer";return im;}
@@ -1286,6 +1300,8 @@ ${PAGE_VIEWS_JS}
       head.appendChild(mh);
     }else if(meLoaded){
       var sa=document.createElement("a");sa.className="__cc_signin";sa.href=signinUrl();
+      // Drafts typed since this header drew go too: the address is built at the click.
+      sa.addEventListener("click",function(){sa.href=signinUrl();});
       sa.textContent="Sign in";sa.title="Comment with your codecast profile \\u2014 hops to codecast.sh and comes right back";
       head.appendChild(sa);
     }
@@ -1541,6 +1557,13 @@ ${PAGE_VIEWS_JS}
         openC();
       }
     });
+  }
+  // Drafts back from sign-in: in the list again, with the discussion open on them.
+  if(carried.length&&cpanel){
+    carried.forEach(function(c){
+      if(c&&typeof c.text==="string"&&c.text.trim())drafts.push({id:"d"+(++dSeq),text:c.text,anchor:c.anchor&&typeof c.anchor==="object"?c.anchor:null,agent:steerRole()==="owner"});
+    });
+    if(drafts.length){renderPins();openC(drafts.length-1);syncSend();}
   }
   // --- manage sheet (owner key only) ---
   var mgr=document.getElementById("__cc_mgr");
