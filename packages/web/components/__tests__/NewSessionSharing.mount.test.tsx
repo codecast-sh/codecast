@@ -100,6 +100,15 @@ test("the menu is the three levels, then Team session where the team has it on",
   expect(checked()).toEqual(["full"]);
 });
 
+test("the level rows are the share popover's own: its names and glyphs", async () => {
+  const { TEAM_SHARE_MODES } = await import("../../lib/teamShareModes");
+  destination = team("full", false);
+  await render();
+  await open();
+  expect(options().map((o) => o.querySelector("span:nth-of-type(2)")?.textContent)).toEqual(TEAM_SHARE_MODES.map((m) => m.label));
+  expect(options().map((o) => o.querySelector("svg path")?.getAttribute("d"))).toEqual(TEAM_SHARE_MODES.map((m) => m.icon));
+});
+
 test("no Team session row where the team has it off", async () => {
   destination = team("private", false);
   await render();

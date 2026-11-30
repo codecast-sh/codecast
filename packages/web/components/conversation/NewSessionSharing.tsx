@@ -14,11 +14,12 @@
 // not-yet-started session (setStubVisibility, setStubTeam) until the first
 // send folds it into the create (createSessionFromStub). No team to see it,
 // no menu.
-import { BarChart2, ChevronDown, Eye, EyeOff, List, Users } from "lucide-react";
+import { BarChart2, ChevronDown, Users, type LucideIcon } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { isConvexId, useInboxStore } from "../../store/inboxStore";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
-import type { TeamShareMode } from "../../lib/teamFeedRows";
+import { TEAM_SHARE_MODE_LABEL, type TeamShareMode } from "../../lib/teamFeedRows";
+import { TEAM_SHARE_MODES } from "../../lib/teamShareModes";
 import { FOOT_PICK } from "../ModelEffortPicker";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
 
@@ -26,12 +27,27 @@ const api = _api as any;
 
 type SharingPick = TeamShareMode | "team";
 
-const ROWS: { key: SharingPick; icon: typeof Eye; label: string; hint: string; tone: string }[] = [
-  { key: "private", icon: EyeOff, label: "Hidden", hint: "only you", tone: "" },
-  { key: "summary", icon: List, label: "Summary", hint: "title and summary", tone: "text-teal-600 dark:text-teal-300" },
-  { key: "full", icon: Eye, label: "Full", hint: "whole conversation", tone: "text-emerald-600 dark:text-emerald-300" },
-  { key: "team", icon: Users, label: "Team session", hint: "in everyone's inbox", tone: "text-sol-violet" },
+// A row draws the share popover's own glyph (a stroke path) or a lucide icon.
+type Glyph = { path: string } | { Icon: LucideIcon };
+type Row = { key: SharingPick; glyph: Glyph; label: string; hint: string; tone: string };
+
+const LEVEL_HINT: Record<TeamShareMode, string> = { private: "only you", summary: "title and summary", full: "whole conversation" };
+
+// The levels are the share popover's (TEAM_SHARE_MODES: name, glyph, colour),
+// so the two cannot drift; Team session is the one row of this menu's own.
+const ROWS: Row[] = [
+  ...TEAM_SHARE_MODES.map((m) => ({ key: m.value, glyph: { path: m.icon }, label: m.label, hint: LEVEL_HINT[m.value], tone: m.tone ?? "" })),
+  { key: "team", glyph: { Icon: Users }, label: "Team session", hint: "in everyone's inbox", tone: "text-sol-violet" },
 ];
+
+function RowGlyph({ glyph, className }: { glyph: Glyph; className: string }) {
+  if ("Icon" in glyph) return <glyph.Icon className={className} />;
+  return (
+    <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2} aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" d={glyph.path} />
+    </svg>
+  );
+}
 
 export function NewSessionSharing({ conversationId }: { conversationId: string }) {
   const sig = useInboxStore((st) => {
@@ -50,10 +66,11 @@ export function NewSessionSharing({ conversationId }: { conversationId: string }
   // so the pick is visible and can be taken back.
   const rows = ROWS.filter((r) => r.key !== "team" || destination.team_sessions || current === "team");
   const now = rows.find((r) => r.key === current);
-  const Icon = now?.icon ?? BarChart2;
+  // An activity-only level is none of the rows.
+  const glyph: Glyph = now?.glyph ?? { Icon: BarChart2 };
   const name: string = destination.team_name;
   const words = current === "team" ? `Everyone on ${name}`
-    : current === "private" ? "Only you"
+    : current === "private" ? TEAM_SHARE_MODE_LABEL.private
     : `${name} · ${now?.label ?? "Activity only"}`;
 
   const pick = (key: SharingPick) => {
@@ -67,7 +84,7 @@ export function NewSessionSharing({ conversationId }: { conversationId: string }
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button type="button" data-new-session-sharing={current ?? "activity"} className={FOOT_PICK} title={`What ${name} sees of this session`}>
-          <Icon className={`w-3.5 h-3.5 ${now?.tone ?? ""}`} />
+          <RowGlyph glyph={glyph} className={`w-3.5 h-3.5 shrink-0 ${now?.tone ?? ""}`} />
           {words}
           <ChevronDown className="w-3 h-3 opacity-50" />
         </button>
@@ -87,7 +104,7 @@ export function NewSessionSharing({ conversationId }: { conversationId: string }
                 className="flex items-center gap-2 text-xs"
               >
                 <span className={`w-3 text-center ${on ? "text-sol-cyan" : "text-transparent"}`}>●</span>
-                <r.icon className={`w-3.5 h-3.5 ${on && r.tone ? r.tone : "text-sol-text-dim"}`} />
+                <RowGlyph glyph={r.glyph} className={`w-3.5 h-3.5 shrink-0 ${on ? r.tone : "text-sol-text-dim"}`} />
                 <span className={on ? "text-sol-text font-medium" : ""}>{r.label}</span>
                 <span className="ml-auto pl-3 text-meta text-sol-text-dim">{r.hint}</span>
               </DropdownMenuItem>
