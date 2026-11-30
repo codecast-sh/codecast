@@ -308,7 +308,7 @@ The definition: a priority is a strategic initiative, a big open problem they wo
 For every listed priority, give:
 - kind: "initiative" when it is a strategic initiative by that definition; otherwise what it is: "fix" (restores what was meant to work: a bug, a regression, reliability of an existing feature), "polish" (small improvements, cleanup, a bucket of small items), "support" (one user's problem or request), "one_off" (a single session's errand or question), or "standing" (an ongoing role or duty, not an outcome).
 - ideal: the id of the ideal priority it is, or is a part of, or null when it is neither. Several listed priorities may name the same ideal priority. Match by outcome, not wording; sessions they share are evidence.
-- relation: "same" when it names that ideal priority's whole outcome, "part" when it is a piece of it, null when ideal is null.
+- relation: "same" when it names that ideal priority's whole outcome, "part" when it is a piece of it, "none" when ideal is null.
 Give a short reason first.`;
 
 const SHAPE_SCHEMA = {
@@ -323,7 +323,7 @@ const SHAPE_SCHEMA = {
           reason: { type: 'string' },
           kind: { type: 'string', enum: ['initiative', 'fix', 'polish', 'support', 'one_off', 'standing'] },
           ideal: { type: ['string', 'null'] },
-          relation: { type: ['string', 'null'], enum: ['same', 'part', null] },
+          relation: { type: 'string', enum: ['same', 'part', 'none'] },
         },
         required: ['key', 'reason', 'kind', 'ideal', 'relation'],
         additionalProperties: false,
@@ -350,11 +350,11 @@ async function readShape(apiKey: string, ideal: Golden, list: Produced[], titles
   const res = await postMessages({ model: JUDGE_MODEL, max_tokens: 16_000, system: SHAPE_SYSTEM, prompt, output_schema: SHAPE_SCHEMA }, { apiKey });
   if (!res?.ok) throw new Error(`shape read failed: ${res?.status} ${res ? await res.text() : ''}`);
   const body = await res.json();
-  const out = parseJsonBlock(replyText(body)) as { priorities: ShapeRead[] } | null;
+  const out = parseJsonBlock(replyText(body)) as { priorities: Array<Omit<ShapeRead, 'relation'> & { relation: 'same' | 'part' | 'none' }> } | null;
   if (!out) throw new Error('shape read held no JSON');
   const keys = new Set(list.map((p) => p.key));
   const ids = new Set(ideal.priorities.map((g) => g.id));
-  const reads = out.priorities.filter((r) => keys.has(r.key)).map((r) => (r.ideal && !ids.has(r.ideal) ? { ...r, ideal: null, relation: null } : r));
+  const reads = out.priorities.filter((r) => keys.has(r.key)).map((r): ShapeRead => (r.ideal && ids.has(r.ideal) && r.relation !== 'none' ? { ...r, relation: r.relation } : { ...r, ideal: null, relation: null }));
   return { reads, cost_usd: modelCost(JUDGE_MODEL, body.usage) };
 }
 
