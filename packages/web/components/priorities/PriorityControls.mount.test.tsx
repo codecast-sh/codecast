@@ -425,25 +425,20 @@ test("each ⋯ ends its title's row, shown on hover, and always on a phone or a 
   for (const layout of ["wide", "phone"] as const) {
     const page = await mount(<Live layout={layout} />);
     try {
-      const head = block("pri-2").querySelector("[data-priority-head]")!;
       // The title's own span takes the cell; the ⋯ follows it, floated on a mouse, with the title's end fading under it on hover.
-      const headTitle = head.querySelector("[data-head-title]")!;
+      const headTitle = block("pri-2").querySelector("[data-priority-head] [data-head-title]")!;
       expect(headTitle.firstElementChild!.hasAttribute("data-priority-title")).toBe(true);
       expect(headTitle.nextElementSibling!.querySelector('[data-priority-menu="pri-2"]')).not.toBeNull();
       expect(headTitle.className).toContain(`${MOUSE}group-hover/head:[mask-image:`);
       expect(headTitle.nextElementSibling!.className).toContain(`${MOUSE}absolute`);
       // A milestone's ⋯ sits with its chevron at the line's end: floated on a mouse while the line is closed, and the title fades under them.
       const tail = line("pri-2", "s1").querySelector("[data-line-tail]")!;
-      expect(tail.querySelector('[data-milestone-menu="s1"]')).not.toBeNull();
-      expect(tail.querySelector("[data-line-chevron]")).not.toBeNull();
+      expect(tail.querySelector('[data-milestone-menu="s1"]') && tail.querySelector("[data-line-chevron]")).not.toBeNull();
       expect(tail.className).toContain(`${MOUSE}absolute`);
       expect(line("pri-2", "s1").querySelector("[data-milestone-title]")!.parentElement!.parentElement!.className).toContain(`${MOUSE}group-hover/line:[mask-image:`);
       for (const b of [priorityMenu("pri-2"), line("pri-2", "s1").querySelector('[data-milestone-menu="s1"]')!]) {
-        expect(b.className).toContain("opacity-0");
-        expect(b.className).toContain("[@media(hover:none)]:opacity-100");
-        expect(b.className).toContain("[@media(pointer:coarse)]:opacity-100");
+        for (const c of ["opacity-0", "[@media(hover:none)]:opacity-100", "[@media(pointer:coarse)]:opacity-100"]) expect(b.className).toContain(c);
       }
-      expect(head).not.toBeNull();
     } finally {
       await page.unmount();
     }
@@ -609,8 +604,7 @@ test("the row's correction pending sits by its title, on both layouts", async ()
     try {
       expect(block("pri-2").querySelector("[data-priority-head] [data-correction-pending]")).not.toBeNull();
       // A badge after the title is never covered: the ⋯ keeps its own room and the title does not fade.
-      expect(block("pri-2").querySelector("[data-head-title]")!.className).not.toContain("mask-image");
-      expect(priorityMenu("pri-2").closest("[data-head-title] ~ *")!.className).not.toContain("absolute");
+      for (const el of [block("pri-2").querySelector("[data-head-title]")!, priorityMenu("pri-2").closest("[data-head-title] ~ *")!]) expect(el.className).not.toMatch(/mask-image|absolute/);
     } finally {
       await page.unmount();
     }
@@ -675,8 +669,7 @@ test("Looks done? is the owner's button: it marks the milestone done through set
     for (const c of ["[@media(pointer:coarse)]:min-h-11", "[@media(pointer:coarse)]:min-w-11"]) expect(looks.className).toContain(c);
     expect(looks.querySelector("span")!.className).toContain("rounded-full");
     // A marked line keeps its ⋯ and chevron beside the title on every pointer, so hovering never covers Looks done?.
-    const tail = line("pri-3", "s1").querySelector("[data-line-tail]")!;
-    expect(tail.className).not.toContain("absolute");
+    expect(line("pri-3", "s1").querySelector("[data-line-tail]")!.className).not.toContain("absolute");
     expect(looks.closest("[data-milestone-marks]")!.parentElement!.className).not.toContain("mask-image");
     await press(looks);
     expect(stored("pri-3").steps[0].done).toBe(true);
