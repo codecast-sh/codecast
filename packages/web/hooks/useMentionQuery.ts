@@ -207,12 +207,15 @@ export function mentionItemMatches(m: MentionItem, query: string): boolean {
 
 /** What a chat composer's @ may offer beyond the shared match: chat names
  *  people by handle and has no labels. A bare @ belongs to the room (its
- *  people, its roles, what the thread already cites); once anything is typed,
- *  sessions compete by title like every other mention surface, so a session
- *  is reachable by name and not only by its short id. */
+ *  people, its roles, what the thread already cites) plus the sessions
+ *  running right now, so a person talking to a role can see they can pull
+ *  their working agent in rather than relay it by hand (ct-103906); idle
+ *  history stays out. Once anything is typed, sessions compete by title like
+ *  every other mention surface, so a session is reachable by name and not
+ *  only by its short id. */
 export function chatMentionOffers(m: MentionItem, query: string): boolean {
   if (m.type === "label" || (m.type === "person" && !m.handle)) return false;
-  if (m.type === "session" && !m.contextAt && !query.trim()) return false;
+  if (m.type === "session" && !m.contextAt && !m.awake && !query.trim()) return false;
   return true;
 }
 

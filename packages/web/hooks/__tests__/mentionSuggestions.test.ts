@@ -152,7 +152,7 @@ describe("match strength leads once the reader has typed", () => {
     expect(workers.filter((m) => mentionItemMatches(m, ""))).toEqual([]);
   });
 
-  test("chat offers sessions by title once typed, and only the room on a bare @", () => {
+  test("chat offers sessions by title once typed, and only the room and running sessions on a bare @", () => {
     const pool: MentionItem[] = [
       { id: "s1", type: "session", label: "CPU accounting for agent processes", updatedAt: 50 },
       { id: "s2", type: "session", label: "Feedback processing pipeline design", updatedAt: 40 },
@@ -167,6 +167,7 @@ describe("match strength leads once the reader has typed", () => {
     expect(offered("process")).toEqual(["s1", "s2", "t1", "d1"]);
     expect(offered("").filter((id) => id.startsWith("s"))).toEqual([]);
     expect(chatMentionOffers({ ...pool[0], contextAt: 1 }, "")).toBe(true);
+    expect(chatMentionOffers({ ...pool[0], awake: true }, "")).toBe(true);
   });
 });
 
