@@ -608,6 +608,9 @@ test("the row's correction pending sits by its title, on both layouts", async ()
     const page = await mount(<Live layout={layout} />);
     try {
       expect(block("pri-2").querySelector("[data-priority-head] [data-correction-pending]")).not.toBeNull();
+      // A badge after the title is never covered: the ⋯ keeps its own room and the title does not fade.
+      expect(block("pri-2").querySelector("[data-head-title]")!.className).not.toContain("mask-image");
+      expect(priorityMenu("pri-2").closest("[data-head-title] ~ *")!.className).not.toContain("absolute");
     } finally {
       await page.unmount();
     }
@@ -671,6 +674,10 @@ test("Looks done? is the owner's button: it marks the milestone done through set
     // The press itself is 44px under a coarse pointer; the pill inside is the look.
     for (const c of ["[@media(pointer:coarse)]:min-h-11", "[@media(pointer:coarse)]:min-w-11"]) expect(looks.className).toContain(c);
     expect(looks.querySelector("span")!.className).toContain("rounded-full");
+    // A marked line keeps its ⋯ and chevron beside the title on every pointer, so hovering never covers Looks done?.
+    const tail = line("pri-3", "s1").querySelector("[data-line-tail]")!;
+    expect(tail.className).not.toContain("absolute");
+    expect(looks.closest("[data-milestone-marks]")!.parentElement!.className).not.toContain("mask-image");
     await press(looks);
     expect(stored("pri-3").steps[0].done).toBe(true);
     // The press marks it done (its only critical milestone, so the priority leaves for the Completed timeline); it never opens the line.

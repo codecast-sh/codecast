@@ -96,6 +96,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
   // The row's own correction, when no milestone line carries it.
   const pending = row.correction_pending && !model.milestones.some((m) => m.correctionPending);
   const [renaming, setRenaming] = useState(false);
+  const headFloats = !renaming && !past && !pending;
   // Milestones stay mounted once drawn and are hidden while compact: Compact off then shows them without building every
   // row again (Milestones is memoized, so the press re-renders none of them). A display:none subtree adds nothing to the
   // row's height, so the size content-visibility remembers for a compact row is its head's.
@@ -133,8 +134,9 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
         <Rank row={row} drag={drag} />
         {face && <span data-priority-face className="flex justify-center"><OwnerFace row={row} /></span>}
         <span className="group/head relative flex min-w-0 items-center gap-1">
-          {/* The title runs to the cell's edge: on a mouse the ⋯ floats over its end on hover, and the end fades under it. */}
-          <span data-head-title className={cn("flex min-w-0 flex-1 items-center gap-1", !renaming && HEAD_FADE)}>
+          {/* The title runs to the cell's edge: on a mouse the ⋯ floats over its end on hover, and the end fades under it.
+              A badge after the title (past, a pending correction) is never covered: then the ⋯ keeps its own room. */}
+          <span data-head-title className={cn("flex min-w-0 flex-1 items-center gap-1", headFloats && HEAD_FADE)}>
             {renaming ? (
               <PriorityTitleInput row={row} onDone={() => setRenaming(false)} className={wide ? "font-semibold sm:text-body" : "font-semibold"} />
             ) : (
@@ -148,7 +150,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
             {past && <span data-past className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
             {pending && <PendingMark />}
           </span>
-          {!renaming && <PriorityMenu row={row} reveal="group-hover/head:opacity-100" onRename={() => setRenaming(true)} className={HEAD_MENU_FLOAT} />}
+          {!renaming && <PriorityMenu row={row} reveal="group-hover/head:opacity-100" onRename={() => setRenaming(true)} className={headFloats ? HEAD_MENU_FLOAT : undefined} />}
         </span>
         <span className="flex [@container(max-width:16rem)]:hidden">
           <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} />
@@ -372,6 +374,9 @@ export function MilestoneRow({ model, m, layout, defaultOpen = false, page = fal
   const writes = usePriorityWrites();
   const [open, setOpen] = useState(defaultOpen);
   const [renaming, setRenaming] = useState(false);
+  const marked = m.looksDone || m.correctionPending || (page && m.tier === "polish");
+  // The ⋯ and chevron float over the title's end only while the title ends the line: open, renaming or marked, they keep their room.
+  const floats = !open && !renaming && !marked;
   const toggle = () => setOpen((o) => !o);
   // Whether the row was open before a double-click's first click: the rename starts with the row exactly as it was.
   const openBeforeClick = useRef(open);
@@ -400,8 +405,9 @@ export function MilestoneRow({ model, m, layout, defaultOpen = false, page = fal
       >
         <MilestoneStateMark row={row} m={m} />
         {/* A phone keeps the title's width: its marks go on a line of their own under it. */}
-        {/* The title runs to the line's edge: on a mouse the ⋯ and chevron float over its end on hover, and the end fades under them. Open, they hold their room. */}
-        <span className={cn("flex min-w-0 flex-1", wide ? "items-center gap-2" : "flex-col items-start", !open && !renaming && (row.mine ? LINE_FADE : LINE_FADE_CHEVRON))}>
+        {/* The title runs to the line's edge: on a mouse the ⋯ and chevron float over its end on hover, and the end fades under them.
+            Open, or with a mark after the title (Looks done?, a pending correction), they keep their room, so nothing covers a mark. */}
+        <span className={cn("flex min-w-0 flex-1", wide ? "items-center gap-2" : "flex-col items-start", floats && (row.mine ? LINE_FADE : LINE_FADE_CHEVRON))}>
           <span className={cn("flex min-w-0 items-center gap-1", renaming && "w-full")}>
             {renaming ? (
               <MilestoneTitleInput title={step.title} onDone={(next) => { setRenaming(false); if (next) writes.renameStep(row.short_id, step.key, next); }} />
@@ -423,7 +429,7 @@ export function MilestoneRow({ model, m, layout, defaultOpen = false, page = fal
               </span>
             )}
           </span>
-          {(m.looksDone || m.correctionPending || (page && m.tier === "polish")) && (
+          {marked && (
             <span data-milestone-marks className="flex shrink-0 items-center gap-2">
               {page && m.tier === "polish" && <span data-polish className="text-mark text-sol-text-dim">Polish</span>}
               {m.looksDone && <LooksDone row={row} step={step} />}
@@ -431,7 +437,7 @@ export function MilestoneRow({ model, m, layout, defaultOpen = false, page = fal
             </span>
           )}
         </span>
-        <span data-line-tail className={cn("flex shrink-0 items-center gap-1", !open && LINE_TAIL_FLOAT)}>
+        <span data-line-tail className={cn("flex shrink-0 items-center gap-1", floats && LINE_TAIL_FLOAT)}>
           {row.mine && !renaming && <MilestoneMenu row={row} step={step} onRename={() => setRenaming(true)} reveal="group-hover/line:opacity-100" />}
           <ChevronRight aria-hidden data-line-chevron className={cn("size-3.5 shrink-0 text-sol-text-dim opacity-0 transition group-hover/line:opacity-100", open && "rotate-90 opacity-100")} />
         </span>
