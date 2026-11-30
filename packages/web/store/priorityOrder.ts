@@ -7,11 +7,12 @@
 // so the store and the panel share it without a cycle.
 import { priorityPositions, type PriorityRow } from "@codecast/shared/contracts/priorities";
 import { workspaceFeatureEnabled } from "@codecast/shared/contracts";
+import { isOpen } from "../lib/priorityFilters";
 import { activeWorkspaceKey, workspaceDisplayName, workspaceRefOf } from "../lib/workspaceScope";
 import { makeCollectionSig } from "./wakeSig";
 
 type PriorityLinked = { priority_id?: string | null; priority_step_key?: string | null };
-type RankedRow = Pick<PriorityRow, "_id" | "short_id" | "title" | "status" | "person_pos" | "ai_rank" | "last_active_at" | "user_id" | "workspace" | "steps">;
+type RankedRow = Pick<PriorityRow, "_id" | "short_id" | "title" | "status" | "person_pos" | "ai_rank" | "last_active_at" | "user_id" | "workspace" | "steps" | "mine" | "counts">;
 type Ranks = Map<string, number>;
 
 /** One of the viewer's active priorities with its rank, id and title, in any workspace they hold (convex priorityRanks.mine). */
@@ -50,9 +51,9 @@ export function sessionPriorityOf(s: PriorityLinked): { priorityId: string; step
   return s.priority_id ? { priorityId: s.priority_id, stepKey: s.priority_step_key ?? null } : null;
 }
 
-/** Every loaded priority's position among its owner's active ones (1 = first), by _id: the effective order the server's list reads too. */
+/** Every loaded open priority's position among its owner's open ones (1 = first), by _id, as /priorities numbers them (lib/priorities withLiveRanks): a completed one holds no rank. */
 export function priorityRanks(priorities: Record<string, RankedRow> | undefined): Ranks {
-  return priorityPositions(Object.values(priorities ?? {}), (r) => String(r._id));
+  return priorityPositions(Object.values(priorities ?? {}).filter(isOpen), (r) => String(r._id));
 }
 
 const stepOf = (row: RankedRow | undefined, stepKey: string | null) => {
@@ -66,7 +67,9 @@ const stepOf = (row: RankedRow | undefined, stepKey: string | null) => {
  * once, while those rows are fed (`activeRowsLive`: web feeds them in every
  * view, the phone only in its Priorities view); else, and for another
  * workspace, off `priorityRanks`, which holds only active priorities, so a
- * cached row never labels a card with a stale rank or a retired priority. Links are read from the
+ * cached row never labels a card with a stale rank or a retired priority.
+ * Ranks count open priorities only (priorityRanks), as /priorities does.
+ * Links are read from the
  * state's current session rows by id: a placed row can be an older copy kept
  * while nothing it draws changed.
  */
@@ -84,7 +87,10 @@ export function priorityPlaceReader(state: PriorityOrderState, { activeRowsLive 
     }
     const entry = state.priorityRanks?.[link.priorityId];
     if (!entry) return null;
-    return { rank: entry.rank, step: stepOf(row, link.stepKey), workspace: entry.workspace === active ? null : entry.workspace, shortId: entry.short_id, title: entry.title };
+    // The server's rank still counts completed priorities, so a live loaded row's rank wins (none once completed); an unloaded one keeps the server's number.
+    const rank = row && activeRowsLive && String(row.user_id) === viewer ? ranks.get(String(row._id)) : entry.rank;
+    if (rank == null) return null;
+    return { rank, step: stepOf(row, link.stepKey), workspace: entry.workspace === active ? null : entry.workspace, shortId: entry.short_id, title: entry.title };
   };
 }
 
@@ -168,7 +174,7 @@ export function walkPick<T extends { _id: string }>(order: readonly T[], current
 const EMPTY = {};
 const sessionPriorityLinkSig = makeCollectionSig((s: PriorityLinked) => (s.priority_id ? `${s.priority_id}:${s.priority_step_key ?? ""}` : null));
 const priorityRowsSig = makeCollectionSig((p: RankedRow) =>
-  `${p.user_id}:${p.workspace}:${p.status}:${p.person_pos ?? ""}:${p.ai_rank ?? ""}:${p.last_active_at}:${p.steps.map((st) => st.key).join(",")}:${p.short_id}:${p.title}`);
+  `${p.user_id}:${p.workspace}:${p.status}:${isOpen(p) ? 1 : 0}:${p.person_pos ?? ""}:${p.ai_rank ?? ""}:${p.last_active_at}:${p.steps.map((st) => st.key).join(",")}:${p.short_id}:${p.title}`);
 const priorityRankEntriesSig = makeCollectionSig((e: PriorityRankEntry) => `${e.workspace}:${e.rank}:${e.short_id}:${e.title}`);
 
 export function priorityOrderSig(s: PriorityOrderState): string {
