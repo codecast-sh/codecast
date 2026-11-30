@@ -65,10 +65,14 @@ export const MAX_HISTORY_DAYS = 30;
  * The most typed messages, and the most sessions, one history reads in all
  * (newest first). The viewer's own read takes at most half when teammates'
  * lanes share it (all of it otherwise); the teammates covered split the rest
- * evenly.
+ * evenly. Each message and session is a document, and Convex refuses a
+ * query past 4,096: these leave room for the priorities and the milestone
+ * reach (HISTORY_REACH_REFS) at the teammate cap (priorityReadBudget).
  */
-export const HISTORY_SENDS_CAP = 3_000;
+export const HISTORY_SENDS_CAP = 2_400;
 export const HISTORY_CONVERSATION_CAP = 500;
+/** The most milestone refs one history follows to the sessions a priority reaches (priorityHistory reachedSessions). A ref costs about two reads (a task and its plan, or a session lookup), so this keeps the reach well inside the room HISTORY_SENDS_CAP leaves under Convex's 4,096-document cap. */
+export const HISTORY_REACH_REFS = 100;
 /** Without --all or a status, a list leaves out what finished or went quiet longer ago than this. */
 const FINISHED_WINDOW_DAYS = 60;
 
@@ -227,7 +231,7 @@ export function linkedSessionState(c: Doc<"conversations">, now: number): Priori
 /** A plan as links read it: its facts, and the session it is bound to now. */
 type LinkPlan = PlanFacts & { current: string | null };
 
-type LinkReads = {
+export type LinkReads = {
   conv: (id: string) => Promise<Doc<"conversations"> | null>;
   /** A step's session ref (a short id), as the priority owner's own conversation. */
   ownedConv: (ref: string, owner: string) => Promise<Doc<"conversations"> | null>;
@@ -241,7 +245,7 @@ type LinkReads = {
 };
 
 /** The reads links make, each once per list call. A plan answers only when the viewer may read it. */
-function linkReads(ctx: Ctx, r: Reader): LinkReads {
+export function linkReads(ctx: Ctx, r: Reader): LinkReads {
   const memo = <T>(fn: (k: string) => Promise<T>) => {
     const seen = new Map<string, Promise<T>>();
     return (k: string) => {
@@ -303,6 +307,46 @@ function linkReads(ctx: Ctx, r: Reader): LinkReads {
 const planRef = ({ short_id, title, done, total, size }: PlanFacts): PriorityPlanRef => ({ short_id, title, done, total, size });
 
 /**
+ * The sessions each step reaches past the pass's mapping, handed to `add`: a
+ * step ref naming the session, one of the newest LINK_TASK_SESSIONS of a task
+ * the step names, or the current session of the step's own plan. Also the
+ * plans its tasks belong to (priorityDerive) and which steps' tasks are all
+ * done. linksFor draws these on a row; historyFor counts their typing. A
+ * session reached through a task or a plan comes as its id, unread, since a
+ * count needs only that.
+ */
+export async function stepReach(reads: LinkReads, p: Priority, steps: PriorityStep[], add: (key: string, c: Doc<"conversations"> | string | null, why: PriorityLinkWhy) => Promise<void>) {
+  const taskPlans = new Map<string, Array<string | null>>();
+  const tasksDone = new Map<string, boolean>();
+  for (const s of steps) {
+    const plans: Array<string | null> = [];
+    let allDone = true;
+    for (const ref of s.refs) {
+      if (ref.kind === "session") await add(s.key, await reads.ownedConv(ref.id, String(p.user_id)), "linked");
+      if (ref.kind !== "task") continue;
+      const task = await reads.task(ref.id);
+      allDone &&= task?.status === "done";
+      plans.push(task?.plan_id ? String(task.plan_id) : null);
+      for (const cid of (task?.conversation_ids ?? []).slice(-LINK_TASK_SESSIONS)) await add(s.key, String(cid), `via ${ref.id}`);
+    }
+    taskPlans.set(s.key, plans);
+    tasksDone.set(s.key, plans.length > 0 && allDone);
+  }
+  const facts = new Map<string, LinkPlan>();
+  for (const id of new Set([...taskPlans.values()].flat())) {
+    const f = id ? await reads.plan(id) : null;
+    if (f) facts.set(id!, f);
+  }
+  const attribution = attributePlans(steps.map((s) => ({ key: s.key, taskPlans: (taskPlans.get(s.key) ?? []).map((id) => (id && facts.has(id) ? id : null)) })), (id) => facts.get(id));
+  const current = (f: PlanFacts | null | undefined) => (f ? facts.get(f.id)?.current ?? null : null);
+  for (const s of steps) {
+    const bound = current(attribution.steps.get(s.key)?.plan);
+    if (bound) await add(s.key, bound, "via plan");
+  }
+  return { attribution, tasksDone };
+}
+
+/**
  * Each step's links as a list row carries them, and the priority's plan: the
  * sessions working it (the pass mapped it among the newest LINK_MAPPED_READ, a
  * step ref names it, it is one of the newest LINK_TASK_SESSIONS of a task of
@@ -317,8 +361,9 @@ const planRef = ({ short_id, title, done, total, size }: PlanFacts): PriorityPla
  */
 async function linksFor(r: Reader, reads: LinkReads, p: Priority, steps: PriorityStep[], now: number, full = true): Promise<{ links: PriorityMilestoneLinks[]; plan: PriorityPlanRef | null }> {
   const bySteps = new Map<string, Map<string, { c: Doc<"conversations">; why: PriorityLinkWhy[] }>>(steps.map((s) => [s.key, new Map()]));
-  const add = async (key: string, c: Doc<"conversations"> | null, why: PriorityLinkWhy) => {
+  const add = async (key: string, reached: Doc<"conversations"> | string | null, why: PriorityLinkWhy) => {
     const into = bySteps.get(key);
+    const c = typeof reached === "string" ? await reads.conv(reached) : reached;
     if (!c || !into || !(await reads.listed(c))) return;
     const id = String(c._id);
     const had = into.get(id);
@@ -328,35 +373,11 @@ async function linksFor(r: Reader, reads: LinkReads, p: Priority, steps: Priorit
   // The row's own read covers this window (listRead), so it slices that read rather than reading more.
   const mapped = full ? Math.max(LINK_MAPPED_READ, listRead(r.viewer, p)) : listRead(r.viewer, p);
   for (const c of (await r.sessionsOf(p, mapped)).slice(0, LINK_MAPPED_READ)) if (c.priority_step_key) await add(c.priority_step_key, c, "mapped");
-  const taskPlans = new Map<string, Array<string | null>>();
-  const tasksDone = new Map<string, boolean>();
-  for (const s of steps) {
-    const plans: Array<string | null> = [];
-    let allDone = true;
-    for (const ref of full ? s.refs : []) {
-      if (ref.kind === "session") await add(s.key, await reads.ownedConv(ref.id, String(p.user_id)), "linked");
-      if (ref.kind !== "task") continue;
-      const task = await reads.task(ref.id);
-      allDone &&= task?.status === "done";
-      plans.push(task?.plan_id ? String(task.plan_id) : null);
-      for (const cid of (task?.conversation_ids ?? []).slice(-LINK_TASK_SESSIONS)) await add(s.key, await reads.conv(String(cid)), `via ${ref.id}`);
-    }
-    taskPlans.set(s.key, plans);
-    tasksDone.set(s.key, plans.length > 0 && allDone);
-  }
+  const { attribution, tasksDone } = await stepReach(reads, p, full ? steps : steps.map((s) => ({ ...s, refs: [] })), add);
   const pending = await reads.pending(p);
-  const facts = new Map<string, LinkPlan>();
-  for (const id of new Set([...taskPlans.values()].flat())) {
-    const f = id ? await reads.plan(id) : null;
-    if (f) facts.set(id!, f);
-  }
-  const attribution = attributePlans(steps.map((s) => ({ key: s.key, taskPlans: (taskPlans.get(s.key) ?? []).map((id) => (id && facts.has(id) ? id : null)) })), (id) => facts.get(id));
-  const current = (f: PlanFacts | null | undefined) => (f ? facts.get(f.id)?.current ?? null : null);
   const links: PriorityMilestoneLinks[] = [];
   for (const s of steps) {
     const own = attribution.steps.get(s.key);
-    const bound = current(own?.plan);
-    if (bound) await add(s.key, await reads.conv(bound), "via plan");
     const sessions: PriorityLinkedSession[] = [];
     for (const { c, why } of bySteps.get(s.key)!.values()) {
       const mine = await reads.mine(c);
