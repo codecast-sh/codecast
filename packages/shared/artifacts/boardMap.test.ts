@@ -194,6 +194,45 @@ describe("map verb", () => {
       expect(overlap(elementBox(samvit), elementBox(after.get(a.key)!))).toBe(false);
     });
 
+    test("taking a person's words and adding a side in one redraw draws each line once", () => {
+      const { view, frame, find } = start();
+      const a = find("Side A");
+      const touched = board([...view.elements.filter((e) => e.key !== a.key), { ...a, text: "Side A (person)", by: "u:ashot" }]);
+      const { res, view: after } = run(touched, "map", ["--in", frame.key], "Q?\n  C1?\n    Side Z @samvit\n    Side A (person) @ashot\n    Side B @jasonbenn");
+      expect(after.elements.filter((e) => e.text === "Side Z")).toHaveLength(1);
+      expect(after.elements.filter((e) => e.text === "Side A (person)")).toHaveLength(1);
+      expect(res.status).not.toContain("kept a person's version");
+    });
+
+    const yesNo = "Q?\n  C1?\n    Yes\n    No\n  C2?\n    Yes\n    No";
+    test("the same words under two cruxes stay with their own crux", () => {
+      for (let i = 0; i < 20; i++) {
+        const { view } = run(board([]), "map", ["--at", "0,0"], yesNo);
+        const frame = view.elements.find((e) => e.kind === "frame")!;
+        const c2 = view.elements.find((e) => e.text === "C2?")!;
+        const yes2 = view.elements.find((e) => e.text === "Yes" && e.under === c2.key)!;
+        const touched = board([...view.elements.filter((e) => e.key !== yes2.key), { ...yes2, text: "Yes, clearly", by: "u:ashot" }]);
+        const { view: after } = run(touched, "map", ["--in", frame.key], yesNo);
+        // C2's arrow still runs to the person's sticky; C1 keeps its own "Yes".
+        expect(after.elements.find((e) => e.kind === "connector" && e.from === c2.key && e.to === yes2.key)).toBeDefined();
+        expect(after.elements.filter((e) => e.text === "Yes")).toHaveLength(1);
+      }
+    });
+
+    test("reordering cruxes keeps a person's arrow on the same crux's side", () => {
+      for (let i = 0; i < 20; i++) {
+        const { view } = run(board([]), "map", ["--at", "0,0"], yesNo);
+        const frame = view.elements.find((e) => e.kind === "frame")!;
+        const c2 = view.elements.find((e) => e.text === "C2?")!;
+        const yes2 = view.elements.find((e) => e.text === "Yes" && e.under === c2.key)!;
+        const withArrow = board([...view.elements,
+          { key: "el_note", kind: "sticky", rev: 1, by: "u:jason", x: -400, y: 0, w: 200, h: 160, text: "note" } as ArtifactElement,
+          { key: "el_arrow", kind: "connector", rev: 1, by: "u:jason", from: "el_note", to: yes2.key } as ArtifactElement]);
+        const { view: after } = run(withArrow, "map", ["--in", frame.key], "Q?\n  C2?\n    Yes\n    No\n  C1?\n    Yes\n    No");
+        expect(after.get(after.get("el_arrow")!.to as string)?.under).toBe(c2.key);
+      }
+    });
+
     test("a crux added ahead keeps a person's arrow on the crux it pointed at", () => {
       const { view, frame, find } = start();
       const c1 = find("C1?");
@@ -236,6 +275,12 @@ describe("map verb", () => {
         expect(b.x + b.w).toBeLessThanOrEqual(kept.x + kept.w);
       }
       expect(contains(elementBox(after.get(frame.key)!), elementBox(after.elements.find((e) => e.who === "a6")!))).toBe(true);
+      // The wrapped row stays clear of the Agreed block below.
+      const { view: withAgreed } = run(touched, "map", ["--in", frame.key], "Q?\n  C1?\n    Side A @a1 @a2 @a3 @a4 @a5 @a6\n    Side B @jasonbenn\nAgreed:\n  yes @a1");
+      const label = elementBox(withAgreed.elements.find((e) => e.text === "**Agreed**")!);
+      for (const f of withAgreed.elements.filter((e) => e.kind === "stamp" && e.y !== undefined && Number(e.y) < label.y + 40 && /^a\d$/.test(String(e.who)))) {
+        expect(Number(f.y) + 56 + 16).toBeLessThanOrEqual(label.y);
+      }
     });
   });
 
