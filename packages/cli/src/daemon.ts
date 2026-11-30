@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps } from "./pollMessage.js";
-import { ClaudeSdkBackend } from "./claudeSdk/backend.js";
+import { ClaudeSdkBackend, resumeLeavesSdkFolder } from "./claudeSdk/backend.js";
 import { chooseClaudeBackend, sdkBackendRefusal } from "./claudeSdk/select.js";
 import { stepTimer } from "./stepTimer.js";
 import { BackendSwitchHoldError, backendSwitchHeld, cancelBackendSwitch, switchClaudeBackend } from "./claudeSdk/switchBackend.js";
@@ -103,6 +103,7 @@ import {
 import { readInputIdleMs } from "./inputIdle.js";
 import { folderFetchGate } from "./folderFetchGate.js";
 import { execGitIn, getGitLocation, repoCheckoutRoot } from "./gitLocation.js";
+import { FolderDriftTracker, type DriftToolCall } from "./folderDrift.js";
 import { copyAgentAuthToRemoteAsync, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, currentBranch, listScalewayHosts, readPushableCredentialAsync, remoteHome, shq, type RemoteHost } from "./remote/session-move.js";
 import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, keptLoginNote, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush, primeGhToken } from "./remote/agentAuth.js";
 import { dialRemoteHost, dialsWithoutWaking, hostForDevice, noteDialError, reachableRemoteHost, reachableRemoteHosts, readHosts, sshReachable, toRemoteHost, type CloudHost } from "./browser/cloudHost.js";
@@ -8935,6 +8936,12 @@ async function executeRemoteCommand(
         // A Restart of a Claude SDK conversation resumes in its own host or fails. The tmux repair,
         // reconstitution and blank-pane paths below would put it in two backends at once, or bind
         // the conversation to a session no process runs. Forks and agent switches go on below.
+        // A folder move rebuilds it in the new folder instead: the binding would restart it in the old one.
+        if (conversationId && claudeSdkBackend?.owns(conversationId)
+          && resumeLeavesSdkFolder(claudeSdkBackend.specFor(conversationId)?.cwd, parsed.project_path, parsed.force_reconstitute === true)) {
+          log(`[claude-sdk] ${conversationId.slice(0, 12)} moved to ${parsed.project_path}: dropping its SDK binding to rebuild it there`);
+          await claudeSdkBackend.stop(conversationId, { forget: true }).catch((err) => log(`[claude-sdk] stop failed: ${err instanceof Error ? err.message : String(err)}`));
+        }
         if (conversationId && claudeSdkBackend?.owns(conversationId) && !parsed.fork && !parsed.switch_agent && !parsed.parent_session_id
           && (!parsed.agent_type || fromConvexAgentType(parsed.agent_type) === "claude")) {
           try {
@@ -12624,6 +12631,29 @@ function assertTranscriptReadGeneration(result: object, identity: ReturnType<typ
   }
 }
 
+// Per conversation since this daemon started: which repos its tool calls went to (folderDrift.ts).
+const folderDrift = new FolderDriftTracker(os.homedir());
+
+/**
+ * A main session's synced calls concentrated in a repo other than its own
+ * (ct-103570): report it, and the server nudges the agent when that repo
+ * belongs to another workspace. Never waits on the server.
+ */
+function noteFolderDrift(syncService: SyncService, sessionId: string, conversationId: string, ownDir: string, messages: Array<{ toolCalls?: DriftToolCall[] }>): void {
+  const repo = folderDrift.observe(conversationId, ownDir, messages.flatMap((m) => m.toolCalls ?? []));
+  if (!repo) return;
+  void (async () => {
+    try {
+      const location = await getGitLocation(repo);
+      const res = await syncService.reportFolderDrift({ session_id: sessionId, dir: repo, git_root: location?.root ?? repo, git_remote_url: location?.remoteUrl });
+      log(`[folder-drift] ${sessionId.slice(0, 8)} works in ${repo}: ${res.nudged ? "nudged" : res.reason ?? "not nudged"}`);
+    } catch (err) {
+      folderDrift.retryLater(conversationId, repo);
+      log(`[folder-drift] report for ${sessionId.slice(0, 8)} failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  })();
+}
+
 export async function processSessionFile(...args: Parameters<typeof processSessionFilePass>): Promise<void> {
   return runTranscriptPass(args[1], path.resolve(args[0]), () => processSessionFilePass(...args));
 }
@@ -13265,6 +13295,11 @@ async function processSessionFilePass(
     syncStats.sessionsActive.add(sessionId);
     // A subagent has no process of its own to register (isSubagentTranscriptPath).
     if (!subagentTranscript) tryRegisterSessionProcess(sessionId, "claude");
+    if (!subagentTranscript && conversationId) {
+      const dirName = path.basename(path.dirname(filePath));
+      const ownDir = pickProjectPath({ decodedSlugPath: (dirName ? decodeProjectDirName(dirName) : undefined) || projectPath, recordedCwd: metadata.cwd, home: process.env.HOME });
+      noteFolderDrift(syncService, sessionId, conversationId, ownDir ?? projectPath, messages);
+    }
 
     const askTc = messages.flatMap(m => m.toolCalls || []).find((tc: any) => tc.name === "AskUserQuestion");
     if (askTc && !pendingInteractivePrompts.has(sessionId)) {
@@ -14112,6 +14147,9 @@ async function processCodexSessionPass(
     syncStats.messagesSynced += messages.length;
     syncStats.sessionsActive.add(sessionId);
     tryRegisterSessionProcess(sessionId, "codex");
+    // Main sessions only: a native subagent works inside its parent.
+    const codexOwnDir = metadata.cwd ?? knownCwd;
+    if (conversationId && !nativeParentSessionId && codexOwnDir) noteFolderDrift(syncService, sessionId, conversationId, codexOwnDir, messages);
 
     if (conversationId) {
       await linkPendingNativeChildren(sessionId, conversationId, syncService, conversationCache);
