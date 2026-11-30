@@ -14033,7 +14033,10 @@ export async function enqueueKillAndResume(
   // requestId: the client's id for this restart (store restartSession).
   // It lands on the resume row, the one whose outcome IS the restart's, so the
   // row the click painted settles from it. A replayed request queues nothing.
-  opts: { forceReconstitute?: boolean; switchAgent?: boolean; model?: string; effort?: string; requestId?: string; cause?: string } = {},
+  // start: fields a row still waiting in the work queue starts with instead of
+  // its stored ones (a folder move's new folder). Only for that row: a
+  // restart of a running session ignores it.
+  opts: { forceReconstitute?: boolean; switchAgent?: boolean; model?: string; effort?: string; requestId?: string; cause?: string; start?: Record<string, unknown> } = {},
 ) {
   if (conv.register_only) throw new Error("codecast does not resume a registered session");
   if (opts.cause) noteWriteCause(ctx, opts.cause);
@@ -14048,7 +14051,7 @@ export async function enqueueKillAndResume(
   // with whatever agent, model or effort this restart carries.
   const queued = await startQueuedForResume(ctx, conv._id, {
     requestId: opts.requestId,
-    start: { agentType, ...(opts.model !== undefined ? { model: opts.model } : {}), ...(opts.effort !== undefined ? { effort: opts.effort } : {}) },
+    start: { agentType, ...(opts.model !== undefined ? { model: opts.model } : {}), ...(opts.effort !== undefined ? { effort: opts.effort } : {}), ...opts.start },
   });
   if (queued) return { deduplicated: false };
   const resumeArgs = {

@@ -123,7 +123,13 @@ export async function performFolderMove(
   await ctx.db.patch(conv._id, { project_path: target.dir, git_root: target.git_root, git_remote_url: target.git_remote_url });
   if (visibility) await patchConversationVisibility(ctx, conv, { ...visibility }, actor);
   const moved: Conv = (await ctx.db.get(conv._id))!;
-  const queued = await enqueueKillAndResume(ctx as any, moved.user_id, moved, { forceReconstitute: true, cause: "folder_move" });
+  const queued = await enqueueKillAndResume(ctx as any, moved.user_id, moved, {
+    forceReconstitute: true,
+    cause: "folder_move",
+    // A row still waiting in the work queue starts in the new folder (null
+    // clears a git root the new folder does not have).
+    start: { projectPath: target.dir, gitRoot: target.git_root ?? null },
+  });
   // A move right after another (a "Move it back" before the machine took the
   // first resume) joins the resume already queued, which names the old folder.
   if (queued.deduplicated) await repointQueuedResumes(ctx, moved, target.dir);

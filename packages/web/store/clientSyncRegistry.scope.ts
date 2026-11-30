@@ -197,6 +197,8 @@ export const DATA_SCOPE = {
   sessionCommands: "entity",
   managedSessions: "viewer",
   machineResources: "viewer",
+  workQueuePlaces: "viewer",
+  workQueue: "viewer",
   migrationCandidates: "viewer",
   migrationBatches: "viewer",
   moveRehearsals: "viewer",
