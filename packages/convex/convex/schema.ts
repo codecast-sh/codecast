@@ -4888,6 +4888,23 @@ export default defineSchema({
     .index("by_conversation_timestamp", ["conversation_id", "timestamp"])
     .searchIndex("search_text", { searchField: "text", filterFields: ["user_id"] }),
 
+  // One person's typed sends in one session on one UTC day, in quarter-hour
+  // slots: the user_sends rows of that person, session and day that are not
+  // an option pick, counted. The priority strip reads these rather than every
+  // send (lib/sessionSendDaily.ts). Written beside each user_sends row,
+  // deleted with the session, emptied by a send rebuild (sendBackfill) and
+  // rebuilt from user_sends by sessionSendBackfill.
+  session_send_daily: defineTable({
+    user_id: v.id("users"),
+    conversation_id: v.id("conversations"),
+    day_start: v.number(),
+    quarters: v.array(v.number()),
+    total: v.number(),
+    last_at: v.number(),
+  })
+    .index("by_user_day", ["user_id", "day_start"])
+    .index("by_conversation_user_day", ["conversation_id", "user_id", "day_start"]),
+
   // Per-day token and spend counters (the "Tokens" and "Spend" chart
   // metrics). One row per (user, team, UTC day), 24 UTC-hour buckets each;
   // spend is dollars at API list price. Never written by a transcript insert:

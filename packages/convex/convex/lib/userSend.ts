@@ -18,6 +18,7 @@ import { PIN_TURN_SLACK_MS } from "@codecast/shared/contracts/inboxPlacement";
 import { isStickyEligible, stickyPromptContent } from "../../../web/lib/stickyPrompt";
 import { commandExpansionName } from "../../../web/lib/conversationProcessor";
 import { isFlowPressMessage } from "../../../web/lib/line/flowMessages";
+import { countSessionSend } from "./sessionSendDaily";
 
 // Human-send detection + the per-day counters behind the "Typed" and "Words"
 // chart metrics. A send is a user-role message a person typed as their own
@@ -378,7 +379,8 @@ export function sendText(content: string): { text: string; clipped: boolean } {
 }
 
 // One user_sends row per message: a message the insert path sees twice is
-// still one send on the Prompts page.
+// still one send on the Prompts page. Counted into its session's day too
+// (lib/sessionSendDaily).
 async function logUserSend(ctx: { db: any }, send: Send, at: SendAt, message: Doc<"messages">, decision: SendDecision | undefined): Promise<void> {
   if (!message.content || message.is_encrypted) return;
   const existing = await ctx.db
@@ -394,6 +396,8 @@ async function logUserSend(ctx: { db: any }, send: Send, at: SendAt, message: Do
     ...sendText(message.content),
     ...(decision ? { decision } : {}),
   });
+  // An option pick is shown, not counted as typing.
+  if (!decision?.picked) await countSessionSend(ctx, { user_id: send.user_id, conversation_id: at.conversation_id, timestamp: at.timestamp });
 }
 
 export async function maybeRecordUserSend(
