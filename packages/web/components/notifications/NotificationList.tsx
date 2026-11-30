@@ -78,10 +78,10 @@ export function NotificationList({ notifications, unreadCount, onOpen, onContext
       </div>
 
       {entries.length > 0 && (
-        <div className="px-5 py-3 border-t border-sol-border">
+        <div className="border-t border-sol-border">
           <button
             onClick={onViewAll}
-            className="text-sm transition-colors w-full text-center text-sol-yellow hover:text-sol-yellow-bright"
+            className="px-5 py-3 text-sm transition-colors w-full text-center text-sol-yellow hover:text-sol-yellow-bright"
           >
             View all
           </button>
