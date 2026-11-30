@@ -18,11 +18,17 @@ import { entityIdArgs, useSyncCollection } from "./useSyncCollection";
 
 type DecisionLike = { team_id?: string | null; holder_key?: string | null } | undefined;
 const decisionOf = (s: any, id: string): DecisionLike => s.sessionDecisions[id] ?? s.decisionDetails[id]?.decision;
+const feedOpts = { select: handoffPartyRows };
+
+/** handoffParty answers one object (null when it refuses the caller); syncTable takes rows. */
+export function handoffPartyRows(party: unknown): unknown[] | null {
+  return party ? [party] : null;
+}
 
 export function useHandoffParty(decisionId: string): { people: AssigneeOption[]; roles: AssigneeOption[]; escalateTo: string[] } {
   const foreign = useInboxStore((s) => isForeignCard(s, decisionId));
   const team = useInboxStore((s) => String(decisionOf(s, decisionId)?.team_id ?? ""));
-  useSyncCollection("decisionHandoffParties", api.decisionHandoff.handoffParty, foreign ? entityIdArgs("decision_id", decisionId) : "skip");
+  useSyncCollection("decisionHandoffParties", api.decisionHandoff.handoffParty, foreign ? entityIdArgs("decision_id", decisionId) : "skip", feedOpts);
 
   // This workspace's card: what the store holds for the open workspace.
   const roster = useTeamRosterIdentity();
@@ -45,6 +51,8 @@ export function useHandoffParty(decisionId: string): { people: AssigneeOption[];
     }
     const teamRoles = Object.values(viewerRoles ?? {}).filter((r: any) => String(r.team_id ?? "") === team);
     const { people, roles } = rolesAndPeopleOptions(party?.people ?? [], teamRoles as any);
+    // The owner's one manager is a role: escalateCore passes it there first.
+    if (party?.escalate_role) return { people, roles, escalateTo: [`${party.escalate_role.name} @${party.escalate_role.handle}`] };
     return { people, roles, escalateTo: (party?.escalate_to ?? []).map((id: string) => people.find((p) => p.key === id)?.label ?? "a teammate") };
   }, [foreign, roster, orgRoles, holderKey, meId, orgTree, members, viewerRoles, team, party]);
 }

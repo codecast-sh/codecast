@@ -194,6 +194,29 @@ describe("handoff party", () => {
     expect(party?.escalate_to).toEqual([MGR]);
   });
 
+  test("an owner whose one manager is a role escalates to that role, as escalateCore does", async () => {
+    const { ctx, tables } = seed();
+    tables.org_roles.push({ _id: "org_roles_ops", team_id: TEAM, name: "Ops lead", handle: "ops", status: "active" });
+    tables.team_memberships.find((m) => m.user_id === HOST).managers = [{ kind: "role", role_id: "org_roles_ops" }];
+    await ask(ctx);
+    const party = await handoffPartyCore(ctx, HOST, String(tables.session_decisions[0]._id));
+    expect(party?.escalate_role).toEqual({ _id: "org_roles_ops", name: "Ops lead", handle: "ops" });
+  });
+
+  test("a pass is judged against the card's team, the one the picker lists", async () => {
+    const { ctx, tables } = seed();
+    await ask(ctx);
+    const OTHER = "teams_union" as any;
+    tables.teams.push({ _id: OTHER });
+    tables.users.push({ _id: "users_far", name: "Far" });
+    tables.team_memberships.push({ _id: "m6", user_id: "users_far", team_id: OTHER, role: "member" }, { _id: "m7", user_id: HOST, team_id: OTHER, role: "member" });
+    const row = tables.session_decisions[0];
+    row.team_id = OTHER; // a session in Acme working Union's task: the card is Union's
+    expect((await handoffPartyCore(ctx, HOST, String(row._id)))?.people.map((p) => p._id).sort()).toEqual([HOST, "users_far"].sort());
+    expect(await passCore(ctx, HOST, String(row._id), { kind: "user", id: MATE })).toEqual({ error: "Mate is not on this session's team" });
+    expect(await passCore(ctx, HOST, String(row._id), { kind: "user", id: "users_far" })).toEqual({ passed: true });
+  });
+
   test("someone outside the card's team reads nothing", async () => {
     const { ctx, tables } = seed();
     await ask(ctx);
