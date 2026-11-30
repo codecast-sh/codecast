@@ -164,33 +164,41 @@ export const repoName = (path: string): string =>
   path.split("/").filter(Boolean).pop() ?? path;
 
 /**
- * One entry per repo NAME. The same project checked out on two machines
+ * One entry per repo. The same project checked out on two machines
  * (~/src/codecast here, /Users/m1/work/codecast on m1) is one project, not two
  * — the machine picker decides which concrete path a session gets, and the
- * daemon remaps by repo name on whichever machine actually serves. Within a
- * name group, keep the current path if it's there, else the variant the routed
- * machine can open, else the highest-ranked one (input order is score order).
+ * daemon remaps by repo name on whichever machine actually serves. Folders that
+ * share a `repository` are one project too: sibling worktrees (~/code/sit-design
+ * beside ~/code/sit) fold into their repo. Within a group, keep the current path
+ * if it's there, else the variant the routed machine can open, else the highest-
+ * ranked one (input order is score order) — except that among differently named
+ * folders of one repository, the main checkout wins (the folder named for its
+ * repository; worktrees are named for their branch), else the most recently active.
  */
-export function dedupeProjectsByRepoName<T extends { path: string }>(
+export function dedupeProjectsByRepoName<T extends { path: string; repository?: string; lastActive?: number }>(
   projects: T[],
   routedDevice?: Pick<MachineCandidate, "local_project_roots"> | null,
   currentPath?: string | null,
 ): T[] {
-  const byName = new Map<string, T>();
-  const order: string[] = [];
+  const best: T[] = [];
+  const groupOf = new Map<string, number>();
   const rank = (p: T): number =>
     p.path === currentPath ? 2 : routedDevice && deviceSeesPath(routedDevice, p.path) ? 1 : 0;
+  const isMainCheckout = (p: T): number =>
+    Number(!!p.repository && repoName(p.path).toLowerCase() === repoName(p.repository).toLowerCase());
+  const beats = (p: T, prev: T): boolean => {
+    const byRank = rank(p) - rank(prev);
+    if (byRank || repoName(p.path) === repoName(prev.path)) return byRank > 0;
+    return (isMainCheckout(p) - isMainCheckout(prev) || (p.lastActive ?? 0) - (prev.lastActive ?? 0)) > 0;
+  };
   for (const p of projects) {
-    const name = repoName(p.path);
-    const prev = byName.get(name);
-    if (!prev) {
-      byName.set(name, p);
-      order.push(name);
-    } else if (rank(p) > rank(prev)) {
-      byName.set(name, p);
-    }
+    const keys = [`name:${repoName(p.path)}`, ...(p.repository ? [`repo:${p.repository}`] : [])];
+    const hit = keys.map((k) => groupOf.get(k)).find((i) => i !== undefined);
+    const group = hit ?? best.push(p) - 1;
+    for (const k of keys) if (!groupOf.has(k)) groupOf.set(k, group);
+    if (hit !== undefined && beats(p, best[hit])) best[hit] = p;
   }
-  return order.length === projects.length ? projects : order.map((n) => byName.get(n)!);
+  return best.length === projects.length ? projects : best;
 }
 
 export type MachineIntentOpts = {

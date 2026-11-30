@@ -210,7 +210,13 @@ export type ProjectPathOption = {
   repo?: boolean;
   /** Found by name somewhere under home, not in the folder the text browses. */
   found?: boolean;
+  /** A linked worktree: the checkout it was made from, which labels the row with its repo. */
+  checkout?: string;
 };
+
+// A disk folder as an option; a worktree carries the checkout it folds into.
+const diskOption = (d: DiskDir): ProjectPathOption =>
+  ({ path: d.path, disk: true, repo: d.repo, ...(d.checkout ? { checkout: d.checkout } : {}) });
 
 // The option list a project-path picker offers for a query: matching recents,
 // then folders found on disk in the directory the query browses (repos first),
@@ -257,7 +263,8 @@ export function buildProjectPathOptions(opts: {
   if (currentPath) shown.add(currentPath);
   const disk: ProjectPathOption[] = listed
     ? listing!.dirs
-        .filter((d) => !shown.has(d.path) && (!split!.prefix || matchesProjectQuery(d.path, split!.prefix)))
+        // A worktree folds into its checkout: it is offered only when the text names it.
+        .filter((d) => !shown.has(d.path) && (split!.prefix ? matchesProjectQuery(d.path, split!.prefix) : !d.checkout))
         // A name that STARTS with the prefix outranks a segment match
         // ("codex" before "claude-code" for "co"); repos outrank plain folders.
         .sort((a, b) => {
@@ -267,7 +274,7 @@ export function buildProjectPathOptions(opts: {
           return bp - ap || Number(b.repo) - Number(a.repo) || a.name.localeCompare(b.name);
         })
         .slice(0, diskLimit)
-        .map((d) => ({ path: d.path, disk: true, repo: d.repo }))
+        .map(diskOption)
     : [];
   for (const d of disk) shown.add(d.path);
 
@@ -286,7 +293,7 @@ export function buildProjectPathOptions(opts: {
     !explicit && found && prev && q.startsWith(prev)
       ? found.dirs
           .filter((d) => !shown.has(d.path) && matchesProjectQuery(d.path, q))
-          .map((d) => ({ path: d.path, disk: true, repo: d.repo, found: true }))
+          .map((d) => ({ ...diskOption(d), found: true }))
       : [];
   for (const d of elsewhere) shown.add(d.path);
   const existsElsewhere = !searching && !!found?.dirs.some((d) => d.name.toLowerCase() === q);
