@@ -3,7 +3,6 @@ import { artifactView, type VerbContext } from "./spec";
 import { foldOps, toElement, type ArtifactElement, type ElementState } from "./core";
 import { boardSpec, describeBoard } from "./board";
 import { cloneOps, parseCruxMap } from "./boardLayout";
-import { layoutOnly } from "./boardFrames";
 import { elementBox, contains, type Box } from "./boardGeometry";
 
 const TREE = `Commit to a launch date now, or launch once it demonstrably works?
@@ -236,10 +235,20 @@ describe("map verb", () => {
       }
     });
 
-    test("re-pointing a person's arrow keeps it theirs", () => {
-      expect(layoutOnly({ to: "el_x" })).toBe(true);
-      expect(layoutOnly({ from: "el_x", to: "el_y" })).toBe(true);
-      expect(layoutOnly({ to: "el_x", label: "why" })).toBe(false);
+    test("a person's side under a reworded crux stays in that crux's column, not another's", () => {
+      for (let i = 0; i < 20; i++) {
+        const { view } = run(board([]), "map", ["--at", "0,0"], yesNo);
+        const frame = view.elements.find((e) => e.kind === "frame")!;
+        const yes2 = view.elements.find((e) => e.text === "Yes" && e.under === "C2?")!;
+        const yes1 = view.elements.find((e) => e.text === "Yes" && e.under === "C1?")!;
+        const touched = board([...view.elements.filter((e) => e.key !== yes2.key), { ...yes2, color: "green", by: "u:ashot" }]);
+        const { view: after } = run(touched, "map", ["--in", frame.key], yesNo.replace("C2?", "C2 reworded?"));
+        const c1 = after.elements.find((e) => e.text === "C1?")!;
+        const c2 = after.elements.find((e) => e.text === "C2 reworded?")!;
+        // C1 keeps its own "Yes"; the person's recolored "Yes" goes with C2.
+        expect(after.elements.find((e) => e.kind === "connector" && e.from === c1.key && e.to === yes1.key)).toBeDefined();
+        expect(after.elements.find((e) => e.kind === "connector" && e.from === c2.key && e.to === yes2.key)).toBeDefined();
+      }
     });
 
     test("reordering cruxes keeps a person's arrow on the same crux's side", () => {
