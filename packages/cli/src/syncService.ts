@@ -366,16 +366,21 @@ function withoutDeliveryIds<T extends { delivery_ids?: unknown }>(message: T): O
 }
 
 export class SyncService {
-  /** Stores the snapshot; the answer names the sessions a person put at background priority on this machine. */
-  async reportMachineResources(snapshot: import("@codecast/shared/contracts").MachineResourceSnapshot): Promise<{ background_sessions?: string[]; unattended_sessions?: string[] } | undefined> {
+  /** Stores the snapshot; the answer names the sessions a person put at background priority on this machine, and (work_queue on) each local session's rank. */
+  async reportMachineResources(snapshot: import("@codecast/shared/contracts").MachineResourceSnapshot): Promise<{ accepted?: boolean; background_sessions?: string[]; unattended_sessions?: string[]; ranks?: Record<string, number> } | undefined> {
     try {
       return await this.mutate("machineResources:report" as any, { api_token: this.apiToken, snapshot }) as any;
     } catch (err) {
+      // Waiting asks are enrichment too, refused by a backend from before them: send the report without them.
+      if (snapshot.waitingJobs && /waitingJobs/.test(String(err))) {
+        const { waitingJobs: _jobs, ...bare } = snapshot;
+        return this.reportMachineResources(bare);
+      }
       // The governor level is enrichment: a backend deployed before it knew
       // the field rejects the whole report (closed validator), so send it bare.
       if (snapshot.sample.governor === undefined || !/governor/.test(String(err))) throw err;
       const { governor: _governor, ...sample } = snapshot.sample;
-      return await this.mutate("machineResources:report" as any, { api_token: this.apiToken, snapshot: { ...snapshot, sample } }) as any;
+      return this.reportMachineResources({ ...snapshot, sample });
     }
   }
 

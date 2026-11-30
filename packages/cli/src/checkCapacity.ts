@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { machineCap } from "./machineCaps.js";
 import { thisMachineTooSmall } from "./repoNeed.js";
 import { CheckFailure } from "./checkOutcome.js";
+import { WAITING_JOBS_LIMIT } from "@codecast/shared/contracts";
 import { isPidAlive } from "./workspace/chrome.js";
 import { admissionBudget, coldReservationBytes, expectedBytes, learnedSizes, machineMemoryProbe, memoryMarginBytes, underPressure, watcherCeilingBytes, budgetBytes, fitsBudget, fmtGb, holdBytes, percentile, procTable, readPeaks, reservationBytes, treeRssBytes, usablePeaks, type MachineMemory, type Peak, type ProcTable } from "./watcherMemory.js";
 import { checkHome, isWanted, launchdHolds, listWatchers, lockFor, logPath, logWatcherEvent, mainCheckoutOf, readWatchState, removeOwnState, sleep, watchDir, watcherDeath, watcherLabel, type CheckProject, type WatcherStarter, type WatchState } from "./check.js";
@@ -281,7 +282,7 @@ export function runningColdBuilds(live = listWatchers()): Array<number | null> {
 }
 
 // ---------------------------------------------------------------------------
-// The slot queue: asks that need a new watcher wait their turn, oldest first
+// The slot queue: asks that need a new watcher wait their turn, by rank, then oldest first
 // ---------------------------------------------------------------------------
 
 export const queueDir = (): string => path.join(checkHome(), "queue");
@@ -299,11 +300,55 @@ interface QueueTicket {
   root: string;
   project: string;
   at: number;
+  /** The session that asked (CODECAST_CONVERSATION_ID), whose rank orders the ticket. */
+  conversation?: string;
   file: string;
 }
 
-/** Live tickets, oldest first; a ticket whose asker died is cleared. */
-export function listQueue(): QueueTicket[] {
+/**
+ * Where the daemon keeps the work-queue rank of each session on this machine
+ * (convex machineResources.report's `ranks`, by conversation id).
+ */
+export const ranksPath = (): string => path.join(checkHome(), "ranks.json");
+/** Ranks older than this come from a daemon that stopped reporting: the queue goes back to oldest first. */
+export const RANKS_STALE_MS = 10 * 60_000;
+
+/** The ranks the daemon last wrote, or null when there are none, they are stale, or the file cannot be read. */
+export function readRanks(now = Date.now()): Map<string, number> | null {
+  try {
+    const f = JSON.parse(fs.readFileSync(ranksPath(), "utf-8")) as { at?: unknown; ranks?: unknown };
+    if (typeof f.at !== "number" || now - f.at > RANKS_STALE_MS || !f.ranks || typeof f.ranks !== "object") return null;
+    return new Map(Object.entries(f.ranks as Record<string, unknown>).filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1])));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The daemon's write after an accepted resource report: the ranks the server
+ * handed back, or none (the work_queue feature off, or a server that sends
+ * none), which puts the queue back to oldest first. Written whole and
+ * renamed into place, so an asker never reads half a file.
+ */
+export function writeRanks(ranks: Record<string, number> | undefined, now = Date.now()): void {
+  const file = ranksPath();
+  if (!ranks) {
+    fs.rmSync(file, { force: true });
+    return;
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ at: now, ranks }));
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * Live tickets in the order they are served: an asking session with a rank
+ * first, lower rank first, then by when each joined. With no ranks (none
+ * written, stale or unreadable) that is oldest first. A ticket whose asker
+ * died is cleared.
+ */
+export function listQueue(ranks: Map<string, number> | null = readRanks()): QueueTicket[] {
   const dir = queueDir();
   if (!fs.existsSync(dir)) return [];
   const out: QueueTicket[] = [];
@@ -315,7 +360,14 @@ export function listQueue(): QueueTicket[] {
       else fs.rmSync(file, { force: true });
     } catch {}
   }
-  return out.sort((a, b) => a.at - b.at || a.file.localeCompare(b.file));
+  const rankOf = (t: QueueTicket) => (t.conversation ? ranks?.get(t.conversation) : undefined) ?? Infinity;
+  // Two unranked tickets give Infinity - Infinity, NaN, which falls through to arrival.
+  return out.sort((a, b) => rankOf(a) - rankOf(b) || a.at - b.at || a.file.localeCompare(b.file));
+}
+
+/** The asks waiting here, in served order, as the machine's resource report carries them. */
+export function waitingJobs(): Array<{ kind: "typecheck"; project: string; conversationId?: string; at: number }> {
+  return listQueue().slice(0, WAITING_JOBS_LIMIT).map((t) => ({ kind: "typecheck", project: t.project.slice(0, 120), ...(t.conversation && t.conversation.length <= 64 ? { conversationId: t.conversation } : {}), at: t.at }));
 }
 
 /** How long a program keeps its place in the queue across asks that gave up and asked again. */
@@ -349,6 +401,8 @@ export async function startWhenSlotFrees(
     startNote?: string;
     /** A bun check run: it waits for a bun-run slot instead of a cold-build one. */
     bunRun?: boolean;
+    /** The asking session, whose rank orders its ticket; by default CODECAST_CONVERSATION_ID. */
+    conversation?: string;
   },
 ): Promise<boolean> {
   const project = target.name;
@@ -362,7 +416,8 @@ export async function startWhenSlotFrees(
   fs.mkdirSync(dir, { recursive: true });
   const at = queuePlace(dir);
   const file = path.join(queueDir(), `${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`);
-  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, root, project, at }));
+  const conversation = opts.conversation ?? (process.env.CODECAST_CONVERSATION_ID || undefined);
+  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, root, project, at, ...(conversation ? { conversation } : {}) }));
   let lastNote = "";
   let lastBehindCheck = 0;
   const coldCap = opts.bunRun ? bunRunCap() : coldBuildCap();
@@ -384,8 +439,8 @@ export async function startWhenSlotFrees(
           fs.rmSync(queuedAtPath(dir), { force: true });
           return false;
         }
-        const queue = listQueue();
-        const ahead = queue.findIndex((t) => t.file === file);
+        let queue = listQueue();
+        let ahead = queue.findIndex((t) => t.file === file);
         // A first pass starts only with a cold-build slot free; one behind the first in line also leaves the first's.
         // A bun run waits for a run slot and for memory as the machine has it now (bunRunFits), and stops nothing.
         const bunRoom = (): boolean => {
@@ -416,6 +471,10 @@ export async function startWhenSlotFrees(
         if (ahead === 0 || (ahead > 0 && fitsBehind())) {
           const releaseCapacity = await lockFor(path.join(checkHome(), "capacity.lock"), { describe: "cast check watcher start", waitMs: Math.min(60_000, left()) });
           try {
+            // The order again, under the lock every start takes: ranks.json may have changed since the read above, and
+            // two asks that each read themselves first in line must not both start as the first.
+            queue = listQueue();
+            ahead = queue.findIndex((t) => t.file === file);
             cap = capacity();
             // Under the lock, so two asks cannot both take the last cold-build slot. A running first pass is never
             // stopped for another: the ask waits for one to finish.
