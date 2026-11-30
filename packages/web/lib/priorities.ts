@@ -10,6 +10,7 @@ import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { composeLinkHref } from "./composeLink";
 import { lookup } from "./liveEntities";
 import { serverErrorText } from "./errorCause";
+import { isOpen } from "./priorityFilters";
 
 export type { PriorityRow };
 
@@ -72,18 +73,29 @@ const sameOwner = (a: PriorityRow, b: PriorityRow) => String(a.user_id) === Stri
 // (store/prioritiesSlice), in place. The server's push settles each one.
 
 /**
- * The viewer's rows with `rank` and `rank_source` read live from their places
+ * Every displayed rank, the one place the page, the pills and the phone read
+ * it: each owner's open priorities (lib/priorityFilters isOpen) numbered 1..n
+ * per workspace, so a completed one leaves no gap and holds no rank. The
+ * viewer's rows read `rank` and `rank_source` live from their places
  * (shared/contracts/priorities priorityPositions), not the server's
- * snapshot, so a move paints at once. A teammate's row keeps the server's
- * rank: their order over the priorities the viewer can read (1..n, no gaps),
- * which the viewer never moves. A row whose rank holds is the same row.
+ * snapshot, so a move paints at once. A teammate's row is renumbered in the
+ * server's order over their open rows (the viewer never moves it). A row
+ * whose rank holds is the same row.
  */
 export function withLiveRanks(rows: readonly PriorityRow[]): PriorityRow[] {
-  const positions = priorityPositions(rows.filter((r) => r.mine), (r) => String(r._id));
+  const positions = priorityPositions(rows.filter((r) => r.mine && isOpen(r)), (r) => String(r._id));
+  const theirs = new Map<string, PriorityRow[]>();
+  for (const r of rows) {
+    // A teammate's row the server gave no rank keeps none.
+    if (r.mine || !isOpen(r) || r.rank == null) continue;
+    const k = `${r.user_id}|${r.workspace}`;
+    theirs.set(k, [...(theirs.get(k) ?? []), r]);
+  }
+  for (const g of theirs.values()) byServerRank(g).forEach((r, i) => positions.set(String(r._id), i + 1));
   return rows.map((r) => {
-    if (!r.mine) return r;
     const rank = positions.get(String(r._id)) ?? null;
-    const rank_source = rankSourceOf(r);
+    // A teammate's row is not told who placed it.
+    const rank_source = r.mine ? rankSourceOf(r) : r.rank_source;
     if (rank === r.rank && rank_source === r.rank_source) return r;
     // The same object for the same row and rank, so a list keyed on row identity (the page's memoized rows) keeps it.
     const was = reranked.get(r);
@@ -97,6 +109,27 @@ const reranked = new WeakMap<PriorityRow, PriorityRow>();
 
 /** Where the person moves a priority: a position (1 = first), or one up or down. */
 export type PriorityMove = number | "up" | "down";
+
+/**
+ * A move as the person sees it (a displayed rank, or one up or down among
+ * the owner's open priorities, withLiveRanks) as the position among all the
+ * owner's active ones that the server and paintMove place by, where a
+ * completed priority still holds its place. The moved row lands just before
+ * the open one it is dropped on, or just after the last open one. A row the
+ * rows do not hold, or one not open, keeps the move as it is.
+ */
+export function storedMove(rows: readonly PriorityRow[], shortId: string, to: PriorityMove): PriorityMove {
+  const row = rows.find((r) => r.short_id === shortId);
+  if (!row || !isOpen(row)) return to;
+  const order = effectivePriorityOrder(rows.filter((r) => sameOwner(r, row)));
+  const open = order.filter(isOpen);
+  const at = open.indexOf(row) + 1;
+  const target = Math.max(1, Math.min(open.length, to === "up" ? at - 1 : to === "down" ? at + 1 : Math.round(to)));
+  const rest = order.filter((r) => r !== row);
+  const others = open.filter((r) => r !== row);
+  if (target === at) return order.indexOf(row) + 1;
+  return target <= others.length ? rest.indexOf(others[target - 1]) + 1 : rest.indexOf(others[others.length - 1]) + 2;
+}
 
 /** Places a priority as the server's move does (shared/contracts/priorities placePriority): its person_pos between its new neighbours'. */
 export function paintMove(rows: PriorityRow[], shortId: string, to: PriorityMove): void {
@@ -329,12 +362,15 @@ export function criticalCounts(steps: readonly PriorityStep[]): { critical_done:
   return { critical_done: critical.filter((s) => s.done).length, critical_total: critical.length };
 }
 
+/** A teammate's active priorities in the order the server numbered them (their rows carry no place on the scale). */
+function byServerRank(rows: PriorityRow[]): PriorityRow[] {
+  return rows.filter((r) => r.status === "active").sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || b.last_active_at - a.last_active_at);
+}
+
 export type OwnerGroup = { user_id: string; owner: string; mine: boolean; active: PriorityRow[]; past: PriorityRow[] };
 
 const PAST_ORDER: Partial<Record<PriorityStatus, number>> = { done: 0, quiet: 1, set_aside: 2 };
 
-/** A teammate's active priorities in the order the server numbered them (their rows carry no place on the scale). */
-const byServerRank = (rows: PriorityRow[]) => rows.filter((r) => r.status === "active").sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || b.last_active_at - a.last_active_at);
 
 /** One group per owner, the viewer's first, then by name: active in rank order, then done, quiet and set aside. */
 export function ownerGroups(rows: readonly PriorityRow[]): OwnerGroup[] {

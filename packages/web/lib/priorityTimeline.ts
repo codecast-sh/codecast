@@ -1,0 +1,138 @@
+// The Completed timeline under /priorities' sections, as a pure function both
+// apps draw (the phone's Metro bundle reads this file: relative imports
+// only). It holds every completed priority (lib/priorityFilters isCompleted)
+// the filters leave, across workspaces and people, newest first, grouped by
+// the viewer's local day, with the header's counts: this week (from Monday),
+// this month, and finishes per day over the last seven.
+import type { PriorityRow } from "./priorities";
+import { completedRows, noKinds, type KindsOf, type PriorityFilters } from "./priorityFilters";
+
+export type TimelineEntry = {
+  row: PriorityRow;
+  /** When it completed (completedAt). */
+  at: number;
+  /** Whole days from first seen to completed. */
+  days: number;
+  /** Its critical milestones, dropped ones aside. */
+  critical: number;
+};
+
+export type TimelineDay = {
+  /** The local day, `YYYY-MM-DD`. */
+  key: string;
+  /** "Today · Fri Nov 28", "Yesterday", "Tue Nov 25" ("Tue Nov 25, 2025" in another year). */
+  label: string;
+  entries: TimelineEntry[];
+};
+
+export type CompletedTimeline = {
+  /** Newest day first, each day's entries newest first. */
+  days: TimelineDay[];
+  /** Every entry drawn. */
+  count: number;
+  /** Completed since Monday, today included. */
+  thisWeek: number;
+  /** Completed this calendar month. */
+  thisMonth: number;
+  /** This month's name: "November". */
+  month: string;
+  /** Completions per local day, the last seven, oldest first and today last. */
+  last7: number[];
+};
+
+const DAY = 86_400_000;
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/**
+ * When a priority completed: a done one's done_at; otherwise the latest
+ * done_at among its critical milestones; else its last activity.
+ */
+export function completedAt(row: Pick<PriorityRow, "status" | "done_at" | "steps" | "last_active_at">): number {
+  if (row.status === "done" && row.done_at != null) return row.done_at;
+  let latest: number | null = null;
+  for (const s of row.steps) if (s.tier === "critical" && !s.dropped && s.done_at != null) latest = Math.max(latest ?? s.done_at, s.done_at);
+  return latest ?? row.last_active_at;
+}
+
+const formatters = new Map<string, Intl.DateTimeFormat>();
+/** The local day of `ts` in `tz` (the device's zone when absent), `YYYY-MM-DD`. */
+export function dayKeyIn(ts: number, tz?: string): string {
+  const k = tz ?? "";
+  let f = formatters.get(k);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "2-digit", day: "2-digit", ...(tz ? { timeZone: tz } : {}) });
+    formatters.set(k, f);
+  }
+  const parts = Object.fromEntries(f.formatToParts(ts).map((p) => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+/** A day key's calendar date, as UTC noon (day arithmetic on keys never meets a zone's clock change). */
+const keyDate = (key: string) => {
+  const [y, m, d] = key.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d, 12));
+};
+const shiftKey = (key: string, days: number) => new Date(keyDate(key).getTime() + days * DAY).toISOString().slice(0, 10);
+
+/** A day's heading, against today's key. */
+export function dayLabel(key: string, today: string): string {
+  const d = keyDate(key);
+  const date = `${WEEKDAYS[d.getUTCDay()]} ${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+  if (key === today) return `Today · ${date}`;
+  if (key === shiftKey(today, -1)) return "Yesterday";
+  return key.slice(0, 4) === today.slice(0, 4) ? date : `${date}, ${key.slice(0, 4)}`;
+}
+
+/** "under a day", "1 day", "6 days". */
+export function durationLabel(days: number): string {
+  return days < 1 ? "under a day" : days === 1 ? "1 day" : `${days} days`;
+}
+
+/** "1 critical milestone", "4 critical milestones". */
+export const criticalLabel = (n: number) => `${n} critical milestone${n === 1 ? "" : "s"}`;
+
+/**
+ * The timeline for these filters (every facet but status applies; a status
+ * filter shows it only when it names Completed, lib/priorityFilters
+ * completedRows). `now` and `tz` place each completion on a local day.
+ */
+export function completedTimeline(
+  rows: readonly PriorityRow[],
+  filters: PriorityFilters,
+  hidden: readonly string[],
+  kindsOf: KindsOf = noKinds,
+  now: number = Date.now(),
+  tz?: string,
+): CompletedTimeline {
+  const entries: Array<TimelineEntry & { key: string }> = completedRows(rows, filters, hidden, kindsOf).map((row) => {
+    const at = completedAt(row);
+    return {
+      row,
+      at,
+      key: dayKeyIn(at, tz),
+      days: Math.max(0, Math.floor((at - row.first_seen_at) / DAY)),
+      critical: row.steps.filter((s) => s.tier === "critical" && !s.dropped).length,
+    };
+  });
+  entries.sort((a, b) => b.at - a.at || a.row.title.localeCompare(b.row.title));
+  const today = dayKeyIn(now, tz);
+  const days: TimelineDay[] = [];
+  for (const { key, ...entry } of entries) {
+    const last = days[days.length - 1];
+    if (last?.key === key) last.entries.push(entry);
+    else days.push({ key, label: dayLabel(key, today), entries: [entry] });
+  }
+  const monday = shiftKey(today, -((keyDate(today).getUTCDay() + 6) % 7));
+  const week = Array.from({ length: 7 }, (_, i) => shiftKey(today, i - 6));
+  const perDay = new Map(days.map((d) => [d.key, d.entries.length]));
+  return {
+    days,
+    count: entries.length,
+    thisWeek: entries.filter((e) => e.key >= monday && e.key <= today).length,
+    thisMonth: entries.filter((e) => e.key.slice(0, 7) === today.slice(0, 7)).length,
+    month: MONTH_NAMES[keyDate(today).getUTCMonth()],
+    last7: week.map((k) => perDay.get(k) ?? 0),
+  };
+}
