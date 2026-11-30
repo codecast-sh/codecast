@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { OutputBundle } from "rollup";
+import type { Rolldown } from "vite";
 import { uiFontHref, uiFontPreloadTag } from "./uiFontPreload";
+
+type OutputBundle = Rolldown.OutputBundle;
 
 const asset = (fileName: string) => ({ type: "asset", fileName, name: fileName, source: "" });
 const bundle = (...names: string[]) => Object.fromEntries(names.map((n) => [n, asset(n)])) as unknown as OutputBundle;

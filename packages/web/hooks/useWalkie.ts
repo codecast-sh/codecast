@@ -28,7 +28,7 @@ import {
   type WalkieStatus,
 } from "../lib/calls/walkie";
 import { useInboxStore, useTrackedStore } from "../store/inboxStore";
-import { teamHasFeature } from "../lib/teamFeatures";
+import { callsAvailableIn } from "../lib/teamFeatures";
 import { PRESENCE_BUCKET_MS } from "@codecast/convex/convex/presenceState";
 import { describeRoom } from "../lib/calls/roomLabels";
 import { memberDisplayName } from "../lib/liveEntities";
@@ -85,13 +85,11 @@ subscribeWalkie(() => {
 });
 
 
-/** Calls are available at all: the deployment has LiveKit and the ACTIVE team
- *  has the feature on. Read from the store rather than the hook so the two
- *  reason functions below stay callable outside React, which is how the live
- *  bubble and every push-to-talk surface share one answer. */
+/** useCallsAvailable's answer, read from the store rather than the hook so
+ *  the two reason functions below stay callable outside React, which is how
+ *  the live bubble and every push-to-talk surface share one answer. */
 export function callsAvailableNow(): boolean {
-  const s = useInboxStore.getState() as any;
-  return !!s.callConfig?.enabled && teamHasFeature(s.teams, s.clientState?.ui?.active_team_id, "calls");
+  return callsAvailableIn(useInboxStore.getState() as any);
 }
 
 /**
@@ -348,8 +346,7 @@ export function usePushToTalk(
     // Whether calls are available at all is part of the same answer, and an
     // admin turning the feature off must reach the button without waiting for
     // an unrelated burst to refresh it.
-    (st: any) => !!st.callConfig?.enabled,
-    (st: any) => st.clientState?.ui?.active_team_id ?? "",
+    callsAvailableIn,
   ]);
   // A TOGGLE, NOT A HOLD. Click starts the talk, click stops it. Nothing on
   // this side is timed and nothing releases behind the person's back: the
@@ -622,7 +619,7 @@ export function otherJoinedLive(
  * room. It is the internal fact the engine needs; it is not a sentence about
  * another person.
  */
-export type SenderHearing = { state: "hears" | "away" | "busy"; text: string };
+export type SenderHearing = { state: "hears" | "unheard" | "away" | "busy"; text: string };
 
 export function senderHearing(
   roster: { user_id?: unknown }[],
@@ -638,6 +635,10 @@ export function senderHearing(
     status?: string | null;
     pref?: string | null;
     snoozed?: boolean;
+    /** Their heartbeat state (teams.getTeamMembers `presence_state`). No seat
+     *  says only that they are not listening; "away" is a claim about where
+     *  they are, and only their presence (or their own away status) makes it. */
+    presence?: string | null;
   },
 ): SenderHearing {
   const meId = String(me ?? "");
@@ -650,13 +651,15 @@ export function senderHearing(
       return otherId ? id === otherId : id !== meId;
     });
   if (seated) return { state: "hears", text: `${other.name} hears you` };
-  // Busy and away are the same outcome — a message instead of a voice — and
-  // two different sentences, because one of them is a person who chose it and
-  // the other is a person who is not there.
+  // Busy, away and unheard are the same outcome (a message instead of a
+  // voice) and three different sentences: a person who chose it, a person who
+  // is not there, and a person who is there but not in the room.
   const busy = other.status === "busy" || other.pref === "off" || !!other.snoozed;
-  return busy
-    ? { state: "busy", text: `${other.name} is busy, so they get the message` }
-    : { state: "away", text: `${other.name} is away, so they get the message` };
+  if (busy) return { state: "busy", text: `${other.name} is busy, so they get the message` };
+  const away = other.status === "away" || other.presence === "away" || other.presence === "offline";
+  return away
+    ? { state: "away", text: `${other.name} is away, so they get the message` }
+    : { state: "unheard", text: `${other.name} isn't listening live, so they get the message` };
 }
 
 /**
@@ -691,6 +694,7 @@ export function senderHearingFrom(
       status: member?.status,
       pref: member?.walkie_pref,
       snoozed: Number(member?.walkie_snoozed_until ?? 0) > now,
+      presence: member?.presence_state,
     },
   );
   return { ...out, otherId };

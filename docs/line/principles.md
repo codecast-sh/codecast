@@ -14,7 +14,7 @@ Server data a surface renders lives in the store, and the surface reads the stor
 
 Why: copies drift the moment two feeders or two readers disagree about which one is current, and each drift then needs its own reconciler. A surface that waits on the network when the answer is already local feels slow in a product built to feel instant.
 
-Evidence: 17 corrections across 17 sessions [PR-code-1]: codecast/6faa44cb, codecast/jx74z5d, codecast/c26c9845, codecast/jx75vha, vello/d4dab4d0, codecast/b795b31f, codecast/2f965f0d, codecast/ca8c862a, codecast/116ee3ec, codecast/62a49be8, codecast/7d29c234, codecast/733dcc00, codecast/f631eb0e, codecast/a59be96d, codecast/f923f784, codecast/ce8e5c04, codecast/65510658. Recorded in CLAUDE.md (Store: Local-first is the law).
+Evidence: 20 corrections across 20 sessions [PR-code-1]: codecast/6faa44cb, codecast/jx74z5d, codecast/c26c9845, codecast/jx75vha, vello/d4dab4d0, codecast/b795b31f, codecast/2f965f0d, codecast/ca8c862a, codecast/116ee3ec, codecast/62a49be8, codecast/7d29c234, codecast/733dcc00, codecast/f631eb0e, codecast/a59be96d, codecast/f923f784, codecast/ce8e5c04, codecast/65510658, codecast/bbb99905, codecast/9b78f630, codecast/073f2233. Recorded in CLAUDE.md (Store: Local-first is the law).
 
 ### CC-store-2 What a person does shows at once and is never lost
 
@@ -40,7 +40,7 @@ When a result keeps needing manual intervention or a workaround, change the syst
 
 Why: manual one-offs, silent spinners and fragile daemons push ongoing work and support back onto the owner.
 
-Evidence: 55 corrections across 48 sessions [PR-code-2]: codecast/446fdf0b, codecast/64995d35, codecast/9bb93b3f, codecast/fa0d609c, codecast/a13c6b2d, codecast/bc05fcae, codecast/906a0808, codecast/c760787a, codecast/1861a847, codecast/738de269, codecast/6d66a45e, codecast/0f33215d, codecast/204dc98c, codecast/c8c6771d, codecast/616fbff1, codecast/jx7162g, codecast/jx79098, codecast/jx7e9av, codecast/b7e8002b, codecast/jx73zke, codecast/c3f8856c, codecast/91cd1654, union-mobile-outreach/281e2ac7, bookmark/67e9d943, aurora/fc51b6ab, codecast/e6d9c003, codecast/0c1345c3, codecast/c35bef55, codecast/6fee4a65, codecast/ad386d76, codecast/ca17cd9c, codecast/a52e0a86, codecast/bb01e8f8, codecast/27e92264, codecast/d1c54572, codecast/8c983e64, codecast/262eb4b2, codecast/2de89e01, codecast/184842c5, codecast/ace992a7, codecast/90b055ca, codecast/75ad7b70, codecast/8c5048dc, codecast/c9d6048e, codecast/fb8238be, codecast/fc1d4250, codecast/f0a880ee, codecast/7b16546f.
+Evidence: 56 corrections across 49 sessions [PR-code-2]: codecast/446fdf0b, codecast/64995d35, codecast/9bb93b3f, codecast/fa0d609c, codecast/a13c6b2d, codecast/bc05fcae, codecast/906a0808, codecast/c760787a, codecast/1861a847, codecast/738de269, codecast/6d66a45e, codecast/0f33215d, codecast/204dc98c, codecast/c8c6771d, codecast/616fbff1, codecast/jx7162g, codecast/jx79098, codecast/jx7e9av, codecast/b7e8002b, codecast/jx73zke, codecast/c3f8856c, codecast/91cd1654, union-mobile-outreach/281e2ac7, bookmark/67e9d943, aurora/fc51b6ab, codecast/e6d9c003, codecast/0c1345c3, codecast/c35bef55, codecast/6fee4a65, codecast/ad386d76, codecast/ca17cd9c, codecast/a52e0a86, codecast/bb01e8f8, codecast/27e92264, codecast/d1c54572, codecast/8c983e64, codecast/262eb4b2, codecast/2de89e01, codecast/184842c5, codecast/ace992a7, codecast/90b055ca, codecast/75ad7b70, codecast/8c5048dc, codecast/c9d6048e, codecast/fb8238be, codecast/fc1d4250, codecast/f0a880ee, codecast/7b16546f, codecast/9f10f68d.
 
 ### CC-code-2 Cut load at its source
 
@@ -48,7 +48,7 @@ Many sessions share one machine, so work that contends for it is shared or batch
 
 Why: a copy of the same work per session put the machine into swap and stalled everything on it, and gates that ration duplicated work keep the waste while adding a new way to fail.
 
-Evidence: 3 corrections across 3 sessions: codecast/6d66a45e, codecast/1adfe699, codecast/1b910ce2. Recorded in CLAUDE.md (Typechecking; Store: One window syncs; Reading state in components).
+Evidence: 4 corrections across 4 sessions: codecast/6d66a45e, codecast/1adfe699, codecast/1b910ce2, codecast/2488bb2c. Recorded in CLAUDE.md (Typechecking; Store: One window syncs; Reading state in components).
 
 ## Shipping
 
@@ -66,7 +66,7 @@ Work happens in the main checkout, with no branch, pull request or worktree unle
 
 Why: mandatory overhead on every task and inherited gates slowed the owner's main-branch workflow and buried the board in noise.
 
-Evidence: 11 corrections across 8 sessions: codecast/b8189b1a, codecast/e277f266, codecast/30f7f14e, codecast/af185144, codecast/26a56b6e, codecast/jx7b0e1, codecast/jx780bb, codecast/5ae87b50. Recorded in CLAUDE.md (Working directory; Git history).
+Evidence: 14 corrections across 11 sessions: codecast/b8189b1a, codecast/e277f266, codecast/30f7f14e, codecast/af185144, codecast/26a56b6e, codecast/jx7b0e1, codecast/jx780bb, codecast/5ae87b50, codecast/c99d7064, codecast/bcbabf5f, codecast/054090d4. Recorded in CLAUDE.md (Working directory; Git history).
 
 ### CC-ship-3 Finish the work instead of filing it
 
@@ -84,7 +84,7 @@ Before changing or rebuilding something, list everything the current version doe
 
 Why: redesigns silently dropped features the owner relied on, and a broken tool that used to work is a release blocker.
 
-Evidence: 15 corrections across 12 sessions [PR-verify-2]: codecast/c26c9845, codecast/4b84ce1d, codecast/jx7evm9, codecast/91cd1654, codecast/a9c89211, codecast/0f83ee96, codecast/1ee27c51, codecast/378a9c20, codecast/fb8e21ef, codecast/c6f40e40, codecast/3f51d2f8, codecast/fa8d6b6a.
+Evidence: 18 corrections across 15 sessions [PR-verify-2]: codecast/c26c9845, codecast/4b84ce1d, codecast/jx7evm9, codecast/91cd1654, codecast/a9c89211, codecast/0f83ee96, codecast/1ee27c51, codecast/378a9c20, codecast/fb8e21ef, codecast/c6f40e40, codecast/3f51d2f8, codecast/fa8d6b6a, codecast/581cec6f, codecast/b6184991, codecast/a46aab69.
 
 ### CC-verify-2 A prompt change is proven on frozen moments
 
@@ -100,7 +100,7 @@ A green `cast check` or a passing test shows that code runs, not that the featur
 
 Why: the owner caught done claims that rested on scores and typechecks while the real outcome was absent.
 
-Evidence [PR-verify-2]: codecast/e2738e6f, codecast/790a2342, codecast/6daad809, codecast/0d9ef32a, codecast/888615d7.
+Evidence [PR-verify-2]: codecast/e2738e6f, codecast/790a2342, codecast/6daad809, codecast/0d9ef32a, codecast/888615d7, codecast/755cd934, codecast/581cec6f, codecast/a8b245ca, codecast/725d13c6, codecast/d705a0c6, codecast/ebce6af8, codecast/0e3c08b1, codecast/b75f8546, codecast/67aaee4b, codecast/82008f00, codecast/7865e28e.
 
 ## Design
 
@@ -110,7 +110,7 @@ Interactions never leave the user guessing or surprise them. Every action gets i
 
 Why: hidden actions, jumping layouts, silent states and unexpected view switches made features feel broken even when they worked.
 
-Evidence: 54 corrections across 44 sessions: codecast/5cd65a63, codecast/8a5da82a, codecast/356f3371, codecast/2622f9a4, codecast/f388ef97, codecast/d78076a5, codecast/7603dece, codecast/bae26244, codecast/357dc99a, codecast/d0e1b2a5, codecast/d1b0172a, codecast/fcfb7767, codecast/6b76b81e, codecast/57e10167, codecast/3d3a114d, codecast/ba3755d7, codecast/23b202ab, codecast/26856fb1, codecast/377c6024, codecast/9924c5e6, codecast/03d88c38, codecast/2912b750, union-mobile/96cc4996, union-mobile-outreach/afd41522, codecast/904f00f7, codecast/81cae024, codecast/9e5d1eb5, codecast/665f4c2a, codecast/ca4d8feb, codecast/edddcb88, codecast/8d8ff33a, codecast/0cc88547, codecast/422f463a, codecast/f241b445, codecast/ff004dc3, codecast/3353b41a, codecast/6b3bfe46, codecast/4a6c2b32, codecast/64bc358e, codecast/87dd1a90, codecast/51985f9d, codecast/03778d17, codecast/30ec3f89, codecast/efba3465.
+Evidence: 58 corrections across 48 sessions: codecast/5cd65a63, codecast/8a5da82a, codecast/356f3371, codecast/2622f9a4, codecast/f388ef97, codecast/d78076a5, codecast/7603dece, codecast/bae26244, codecast/357dc99a, codecast/d0e1b2a5, codecast/d1b0172a, codecast/fcfb7767, codecast/6b76b81e, codecast/57e10167, codecast/3d3a114d, codecast/ba3755d7, codecast/23b202ab, codecast/26856fb1, codecast/377c6024, codecast/9924c5e6, codecast/03d88c38, codecast/2912b750, union-mobile/96cc4996, union-mobile-outreach/afd41522, codecast/904f00f7, codecast/81cae024, codecast/9e5d1eb5, codecast/665f4c2a, codecast/ca4d8feb, codecast/edddcb88, codecast/8d8ff33a, codecast/0cc88547, codecast/422f463a, codecast/f241b445, codecast/ff004dc3, codecast/3353b41a, codecast/6b3bfe46, codecast/4a6c2b32, codecast/64bc358e, codecast/87dd1a90, codecast/51985f9d, codecast/03778d17, codecast/30ec3f89, codecast/efba3465, codecast/4d298911, codecast/3e224db6, codecast/563b5f06, codecast/0e3c08b1.
 
 ### CC-design-2 One scroller, content first
 
@@ -134,7 +134,7 @@ When a person acts on something from one surface (replies from a decision card, 
 
 Why: an action that makes its item vanish, leaves the old selection in place or strands the person in another view reads as broken, and they stop trusting that acting from a card or alert lands anywhere useful.
 
-Evidence [CC-design-1, CC-store-1]: 7 corrections across 7 sessions: codecast/55c400b3, codecast/7d29c234, codecast/76fe128d, codecast/39df5298, codecast/8e5223fc, codecast/8561dae2, codecast/c96a9c00.
+Evidence [CC-design-1, CC-store-1]: 9 corrections across 9 sessions: codecast/55c400b3, codecast/7d29c234, codecast/76fe128d, codecast/39df5298, codecast/8e5223fc, codecast/8561dae2, codecast/c96a9c00, codecast/1f3d41ae, codecast/88643666.
 
 ## Product
 
@@ -152,7 +152,7 @@ Every message and notification goes to exactly the audience it was addressed to,
 
 Why: a message that lands in the wrong room, arrives twice, names the wrong author or arrives silently makes people miss what matters, and then stop trusting the channel at all. An alert that never clears, or rings for work that was never theirs, teaches them to ignore every alert.
 
-Evidence: 30 corrections across 26 sessions: codecast/0f1ec09f, codecast/10f5a1df, codecast/148dc33b, codecast/44076792, codecast/6079b35f, codecast/8644250c, codecast/3dd04819, codecast/6f46e420, codecast/f53fa6df, codecast/3bf087ae, codecast/2e154d8a, codecast/1a972efd, codecast/24470faa, codecast/f9fc999c, codecast/09594a71, codecast/63452593, codecast/bd06ec0e, codecast/57c83dab, codecast/c8381c08, codecast/9547fac0, codecast/eb4f2e4c, codecast/2e72a830, codecast/ae1cca4f, codecast/7da2df3f, codecast/657bcf6b, codecast/792a92da.
+Evidence: 32 corrections across 28 sessions: codecast/0f1ec09f, codecast/10f5a1df, codecast/148dc33b, codecast/44076792, codecast/6079b35f, codecast/8644250c, codecast/3dd04819, codecast/6f46e420, codecast/f53fa6df, codecast/3bf087ae, codecast/2e154d8a, codecast/1a972efd, codecast/24470faa, codecast/f9fc999c, codecast/09594a71, codecast/63452593, codecast/bd06ec0e, codecast/57c83dab, codecast/c8381c08, codecast/9547fac0, codecast/eb4f2e4c, codecast/2e72a830, codecast/ae1cca4f, codecast/7da2df3f, codecast/657bcf6b, codecast/792a92da, codecast/c8e270fa, codecast/5e81ccfb.
 
 ## Agents
 
@@ -162,7 +162,7 @@ Keep the human's attention for what only they can do. Work an agent delegates or
 
 Why: every row in the needs-input queue costs attention, and inbox noise and needless wakes buried the few asks that mattered and wasted tokens.
 
-Evidence: 44 corrections across 35 sessions: codecast/75340f90, codecast/eb7cdbed, codecast/ac950a1e, codecast/2622f9a4, codecast/b8189b1a, codecast/fb8e21ef, codecast/jx7csbd, codecast/jx76e8h, codecast/jx7bs90, codecast/jx7as3d, codecast/700edf11, codecast/jx7er8q, codecast/7064c786, codecast/c397f70d, codecast/ab9f99a3, codecast/jx72nyf, codecast/jx7ey9r, union-mobile/bb47b784, -Users-ashot-src/c71b7cc8, -Users-ashot-src/421e971d, union-mobile-outreach-backend/d98a708c, codecast/10c015f6, codecast/378a9c20, codecast/88b135ad, codecast/32ae8b13, codecast/0f3d4676, codecast/7bf7bf94, codecast/f596c8b0, codecast/e6536ab5, codecast/4a7919d2, codecast/abe1ff02, codecast/c97da9d2, codecast/66f03e62, codecast/35ee3cae, codecast/1ff45808.
+Evidence: 46 corrections across 37 sessions: codecast/75340f90, codecast/eb7cdbed, codecast/ac950a1e, codecast/2622f9a4, codecast/b8189b1a, codecast/fb8e21ef, codecast/jx7csbd, codecast/jx76e8h, codecast/jx7bs90, codecast/jx7as3d, codecast/700edf11, codecast/jx7er8q, codecast/7064c786, codecast/c397f70d, codecast/ab9f99a3, codecast/jx72nyf, codecast/jx7ey9r, union-mobile/bb47b784, -Users-ashot-src/c71b7cc8, -Users-ashot-src/421e971d, union-mobile-outreach-backend/d98a708c, codecast/10c015f6, codecast/378a9c20, codecast/88b135ad, codecast/32ae8b13, codecast/0f3d4676, codecast/7bf7bf94, codecast/f596c8b0, codecast/e6536ab5, codecast/4a7919d2, codecast/abe1ff02, codecast/c97da9d2, codecast/66f03e62, codecast/35ee3cae, codecast/1ff45808, codecast/d39fd226, codecast/5366d46b.
 
 ### CC-agents-2 A decision card carries its own context
 
@@ -170,7 +170,7 @@ Before a direction that is costly to undo (a schema, a protocol, a migration), t
 
 Why: cards with bare ids and buried asks could not be decided without opening the session, which defeats the queue, and directions nobody examined wasted the build.
 
-Evidence [PR-agents-3]: codecast/894d8984, codecast/a5d62c59, codecast/30f7f14e, codecast/fb8e21ef, codecast/jx7fk24, codecast/7f143785, codecast/717f2b8e, codecast/378a9c20, codecast/45e09d37, codecast/aded396f, codecast/d4517ec3, codecast/84ba71e9, codecast/13a8a115, codecast/4ef5e6aa, codecast/cc3323ac.
+Evidence [PR-agents-3]: codecast/894d8984, codecast/a5d62c59, codecast/30f7f14e, codecast/fb8e21ef, codecast/jx7fk24, codecast/7f143785, codecast/717f2b8e, codecast/378a9c20, codecast/45e09d37, codecast/aded396f, codecast/d4517ec3, codecast/84ba71e9, codecast/13a8a115, codecast/4ef5e6aa, codecast/cc3323ac, codecast/34712397, codecast/2f3dc8ff, codecast/ff821044, codecast/34f45474.
 
 ### CC-agents-3 Strongest model decides, briefed in full
 
@@ -211,3 +211,11 @@ An agent with something a person in front of it needs says it without waiting to
 Why: agents that stayed silent or described instead of showing left the people they were meant to help without the answer that was one message away.
 
 Evidence: 4 corrections across 4 sessions: codecast/b986aae9, codecast/fb8e21ef, codecast/f3a3d81e, codecast/98f0e645. The same ask about huddle agents a week earlier is ct-70894.
+
+### CC-agents-8 An explanation names the session behind it
+
+When an agent explains why something looks or behaves the way it does, or what changed it, it names the session that made the change and the message or decision where that was settled, linked by short id, after tracing it through `cast blame`, the commit's session trailer or `cast search`. A cause given without its source leaves the person unable to read the reasoning, ask that session, or judge whether the change was meant.
+
+Why: people kept following an agent's account of a change with a request to find the session that made it, which the agent could have traced itself.
+
+Evidence: 9 corrections across 9 sessions: codecast/98a27e2c, codecast/b6184991, codecast/d2c99128, codecast/83744b5e, codecast/0862a687, codecast/872256e7, codecast/10f22bde, codecast/341235d4, codecast/1128c72e.
