@@ -161,3 +161,30 @@ test("a joining Scribe shows as a joining agent chip, and its remove gives the c
   await r.unmount();
   scribeLive = undefined;
 });
+
+// ct-103961: Scribe works the board and never answers in the thread, so a
+// room whose only agent is the call's Scribe (known by its route's role, not
+// its name) promises no one hears a typed line, on either surface.
+test("a room whose only agent is the call's Scribe does not promise that anyone hears a typed line", async () => {
+  const now = Date.now();
+  useInboxStore.setState({
+    currentUser: { _id: "u-me" },
+    liveRooms: [],
+    sessions: { conv_scribe: { _id: "conv_scribe", title: "conv_scribe", agent_type: "claude_code", agent_status: "idle", updated_at: now, last_heartbeat: now } },
+    teams: [{ _id: "team1", name: "Team", features: {} }],
+  } as any);
+  const routes = [{ kind: "session", target: "conv_scribe", mode: "live", added_by: "u-me", role: "scribe", face: false }];
+  scribeLive = { transcript_id: "t1", team_id: "team1", routes, scribe_claim: null };
+  for (const surface of ["stage", "page"] as const) {
+    const r = await render(
+      <RoomThread roomKey={ROOM} call={call({ routes, team_id: "team1" })} rows={[]} liveTranscriptId="t1" surface={surface} seated />,
+    );
+    // The room really has Scribe in it: its chip shows.
+    expect([...r.container.querySelectorAll(".rt-chip")].some((c) => c.textContent?.includes("Scribe"))).toBe(true);
+    const placeholder = r.container.querySelector("textarea")?.getAttribute("placeholder") ?? "";
+    expect(placeholder).not.toBe("");
+    expect(placeholder).not.toMatch(/hears? you/);
+    await r.unmount();
+  }
+  scribeLive = undefined;
+});
