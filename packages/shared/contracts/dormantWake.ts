@@ -55,10 +55,14 @@ export type DormantWake<T extends DormantTriggerRow = DormantTriggerRow> =
   | { kind: "parked" }
   /** The agent declared dormant and named a wake nothing here can see (another
    *  session's reply, a blocker, mail). It returns to the person at `back`. */
-  | { kind: "claim"; what: string | null; back: number };
+  | { kind: "claim"; what: string | null; back: number }
+  /** Waiting in the work queue (start_queue_key): the queue's drain starts it
+   *  when a machine has room. `place` is its place (1 = next), when known. */
+  | { kind: "queued"; place: number | null };
 
 export interface DormantWakeSession {
   agent_status?: string | null;
+  start_queue_key?: number | null;
   updated_at?: number;
   user_rest?: string | null;
   inbox_snoozed_until?: number | null;
@@ -117,6 +121,7 @@ export function dormantWakeOf<T extends DormantTriggerRow>(
   triggers: T[],
   watches: DormantWatch[],
   now: number,
+  queuePlace: number | null = null,
 ): DormantWake<T> {
   if (session.user_rest === "dormant") return { kind: "parked" };
   if (session.inbox_snoozed_until && session.inbox_snoozed_until > now) return { kind: "snoozed", at: session.inbox_snoozed_until };
@@ -135,15 +140,17 @@ export function dormantWakeOf<T extends DormantTriggerRow>(
     const first = open[0];
     return { kind: "background", count: open.length, what: (first.description || first.command || "").trim() };
   }
-  return sleepingWakeOf(session, triggers, now);
+  return sleepingWakeOf(session, triggers, now, queuePlace);
 }
 
 type ParkWake = Extract<DormantWake<never>, { kind: "run" | "run_unreported" | "blocker" | "wait" | "unconfirmed" }>;
-export type SleepingWake<T extends DormantTriggerRow> = Extract<DormantWake<T>, { kind: "trigger" | "trigger_unloaded" | "claim" }> | ParkWake;
+export type SleepingWake<T extends DormantTriggerRow> = Extract<DormantWake<T>, { kind: "trigger" | "trigger_unloaded" | "claim" | "queued" }> | ParkWake;
 
-/** The wake of a row with no work of its own running: a trigger, a server-seen
- *  park, or the agent's unverified claim. */
-export function sleepingWakeOf<T extends DormantTriggerRow>(session: DormantWakeSession, triggers: T[], now: number): SleepingWake<T> {
+/** The wake of a row with no work of its own running: its start in the work
+ *  queue (`queuePlace` from the queue's places), a trigger, a server-seen park,
+ *  or the agent's unverified claim. */
+export function sleepingWakeOf<T extends DormantTriggerRow>(session: DormantWakeSession, triggers: T[], now: number, queuePlace: number | null = null): SleepingWake<T> {
+  if (session.start_queue_key != null) return { kind: "queued", place: queuePlace };
   const armed = triggers.filter(isArmedTrigger);
   const next = soonest(armed);
   if (next) return { kind: "trigger", row: next, others: armed.length - 1 };
