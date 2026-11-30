@@ -23,7 +23,7 @@ export function StartLinkNotice({ conversationId }: { conversationId: string }) 
     return [priority, workspace, row?._visibility ?? "", row?._team === "team" ? "1" : "", row?.git_root || row?.project_path || "", activeTeamIdOf(st) ?? ""].join("\u0001");
   });
   const [priority, workspace, picked, team, path, activeTeam] = sig.split("\u0001");
-  // The same args as the visibility picker's (NewSessionVisibilityPicker): one subscription.
+  // The same args as the sharing menu's (NewSessionSharing): one subscription.
   const destination = useQueryNoThrow(api.sessionVisibilityPreview.creationTeam, priority ? { path: path || undefined, priority } : "skip").data as StartDestination;
   if (!priority || isConvexId(conversationId)) return null;
   const forecast = startLinkForecast(workspace || undefined, destination, { visibility: picked || undefined, team: !!team });
