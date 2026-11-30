@@ -141,7 +141,8 @@ const CAST_DATA = String.raw`(function () {
     var gates = new URLSearchParams(endpoint.split("?")[1] || "");
     var frag = new URLSearchParams(location.hash.replace(/^#/, ""));
     var a = { slug: slug };
-    [["k", gates.get("k")], ["e", gates.get("e")], ["m", gates.get("m")], ["owner_key", frag.get("o")], ["edit_key", frag.get("ed")], ["identity_token", frag.get("i")]]
+    // The page's bar takes the sign-in token off the address and leaves it on the window.
+    [["k", gates.get("k")], ["e", gates.get("e")], ["m", gates.get("m")], ["owner_key", frag.get("o")], ["edit_key", frag.get("ed")], ["identity_token", frag.get("i") || window.__cc_identity]]
       .forEach(function (p) { if (p[1]) a[p[0]] = p[1]; });
     for (var key in extra) if (extra[key] !== undefined) a[key] = extra[key];
     return a;
@@ -536,3 +537,7 @@ const CAST_DATA = String.raw`(function () {
 })();`;
 
 export const CAST_DATA_JS = CAST_DATA + "\n";
+
+/** Where the page's bar (artifactPages.ts) leaves the viewer's sign-in token
+ *  once it takes it off the address; presented() above reads it by this name. */
+export const PAGE_IDENTITY_GLOBAL = "__cc_identity";

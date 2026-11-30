@@ -22,7 +22,7 @@ import { useNativeBrowserPane } from "../hooks/useNativeBrowserPane";
 import { copyToClipboard } from "../lib/utils";
 import { isDesktop } from "../lib/desktop";
 import { openBrowserPane } from "../lib/stage";
-import { pageEmbedSrc, pageFrameSrc, pageShareUrl } from "../lib/publishedPageUrls";
+import { pageEmbedSrc, pageFrameSrc, pageOpenUrl, pageShareUrl } from "../lib/publishedPageUrls";
 import { claudeArtifactUrl, entityRoute } from "../lib/entityLinks";
 import { FeatureUpsell } from "./agentFeatures/FeatureUpsell";
 import { ClaudeIcon } from "./BrandIcons";
@@ -311,7 +311,7 @@ export function PublishedPageActions({ slug, title, notes }: {
       <Tool label="Open beside your work" onClick={() => openBrowserPane({ kind: "url", url: pageFrameSrc(slug) })}>
         <Columns2 className="h-3.5 w-3.5" />
       </Tool>
-      <Tool label="Open in a new tab" onClick={() => window.open(pageShareUrl(slug), "_blank", "noopener,noreferrer")}>
+      <Tool label="Open in a new tab" onClick={() => window.open(pageOpenUrl(slug), "_blank", "noopener,noreferrer")}>
         <ArrowUpRight className="h-3.5 w-3.5" />
       </Tool>
       <Tool label={INSTALL_AS_APP} onClick={installApp.install}>
@@ -649,7 +649,7 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
       <span className="not-prose my-3 flex max-w-md flex-col gap-1 rounded-md border border-dashed border-sol-border bg-sol-bg-alt px-3 py-2 text-xs" data-page-embed-note={locked ? "locked" : "missing"}>
         <span className="text-sol-text-dim">{locked ? "Protected page: open it to enter its password" : "Published page unavailable"}</span>
         <a
-          href={pageShareUrl(slug)}
+          href={pageOpenUrl(slug)}
           target="_blank"
           rel="noopener noreferrer"
           className="break-all modern:font-mono text-sol-text-dim hover:text-sol-blue"
@@ -665,7 +665,7 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
   return (
     <FramelessPage
       title={title}
-      href={pageShareUrl(slug)}
+      href={pageOpenUrl(slug)}
       caption={fill ? undefined : caption}
       height={fill ? "100%" : frameHeight}
       stageRef={stageRef}
@@ -740,7 +740,7 @@ export function PublishedPagePill({ slug, href, label }: { slug: string; href: s
       icon={<PageFavicon />}
       text={label || meta?.title || "published page"}
       title={meta?.title || href}
-      href={href}
+      href={pageOpenUrl(slug, href)}
       hoverClass="hover:border-sol-violet/50"
       pane={{ url: pageFrameSrc(slug) }}
     />

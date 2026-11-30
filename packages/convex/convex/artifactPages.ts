@@ -21,6 +21,7 @@ import { MD_THEME_CSS } from "./artifactMarkdown";
 import { PAGE_AGENT_LABELS, PAGE_AGENT_PICKUP_MS, PAGE_HOSTED_JS } from "@codecast/shared/contracts";
 import { PAGE_GATE_SIGNAL } from "@codecast/shared/render";
 import { PAGE_VIEWS_CSS, PAGE_VIEWS_JS } from "./lib/pageViews";
+import { PAGE_IDENTITY_GLOBAL } from "./lib/castData";
 import { iconSvg, logoSvg, pageShell, topRow } from "./artifactPageShell";
 export { escAttr, escHtml };
 
@@ -516,10 +517,25 @@ ${PAGE_VIEWS_CSS}
   var ownerKey=frag.get("o")||"";
   var editKey=frag.get("ed")||"";
   var gateEmail=frag.get("em")||"";
-  // Signed-in commenter identity, minted by codecast.sh/pages/auth and carried
-  // back here in the fragment (the sandbox's opaque origin has no storage that
-  // survives navigation, so the fragment IS the session).
+  // Signed-in commenter identity, minted by codecast.sh/pages/auth and handed
+  // over in the fragment. It comes off the address at once, so an address
+  // copied from the bar never signs its reader in as this person. The sandbox's
+  // opaque origin keeps nothing across a reload (no storage, and Chrome drops
+  // its history state), so a reload is signed out again; links this page makes
+  // to itself carry the identity on (navHash). The page's live data client
+  // (lib/castData.ts, cast.state) reads it from the window once it is gone.
   var idTok=frag.get("i")||"";
+  if(idTok)window.${PAGE_IDENTITY_GLOBAL}=idTok;
+  // Unsent drafts carried across that sign-in hop (signinUrl), taken only
+  // with the identity the hop minted: a link holding drafts alone is not
+  // a sign-in coming back, and fills nobody's comment box.
+  var carried=[];
+  if(idTok&&frag.has("dr")){try{var cd=JSON.parse(frag.get("dr")||"");if(Array.isArray(cd))carried=cd;}catch(e){}}
+  if(frag.has("i")||frag.has("dr")){
+    frag.delete("i");frag.delete("dr");
+    try{var fs=frag.toString();history.replaceState(history.state,"",location.pathname+location.search+(fs?"#"+fs:""));}catch(e){}
+  }
+  var navHash=function(){var h=new URLSearchParams(location.hash.replace(/^#/,""));if(idTok)h.set("i",idTok);var s=h.toString();return s?"#"+s:"";};
   // The viewing gates this document cleared, in the query string the origin
   // validated before serving us. Echoed back on every write so the mutation
   // re-checks them: it is reachable without going through this page.
@@ -794,11 +810,12 @@ ${PAGE_VIEWS_CSS}
   if(idTok){
     api("/cli/artifacts/identity",{slug:CC.slug,token:idTok}).then(function(r){
       meLoaded=true;
-      if(r&&!r.error&&r.name){me=r;}else{idTok="";}
+      if(r&&!r.error&&r.name){me=r;}else{idTok="";carried=[];}
       // Drafts begun before we knew who this is take the owner's default.
       if(steerRole()==="owner")drafts.forEach(function(d){if(!d.agentSet)d.agent=true;});
+      restoreCarried();
       if(typeof renderC==="function"&&cpanel&&!cpanel.hidden)renderC();
-    },function(){meLoaded=true;});
+    },function(){meLoaded=true;restoreCarried();});
   }
   // Who may send comments to the page's agent: the owner (the #o= key, or the
   // owning account) and verified teammates who can see the page. The server
@@ -807,7 +824,17 @@ ${PAGE_VIEWS_CSS}
   var signinUrl=function(){
     var origin="https://codecast.sh";
     try{origin=new URL(CC.shareUrl).origin;}catch(e){}
-    var back=location.href;try{var bu=new URL(back);keepGates(bu.searchParams);back=bu.href;}catch(e){}return origin+"/pages/auth?slug="+encodeURIComponent(CC.slug)+"&back="+encodeURIComponent(back);
+    var back=location.pathname+location.search;try{var bu=new URL(location.href);keepGates(bu.searchParams);bu.hash="";back=bu.href;}catch(e){}
+    // Signing in leaves this document, and drafts live only in it. They and
+    // this address's fragment (#o and #ed keys) ride in the relay's fragment,
+    // out of its query and so out of request logs, and the relay hands them
+    // back in the page's. A reader who must sign in with Google or GitHub
+    // first carries them through that redirect too.
+    var rf=new URLSearchParams(location.hash.replace(/^#/,""));
+    var keep=drafts.filter(function(d){return d.text.trim();}).map(function(d){return {text:d.text,anchor:d.anchor};});
+    if(keep.length)rf.set("dr",JSON.stringify(keep));
+    var rs=rf.toString();
+    return origin+"/pages/auth?slug="+encodeURIComponent(CC.slug)+"&back="+encodeURIComponent(back)+(rs?"#"+rs:"");
   };
   var avatarNode=function(x){
     if(x&&x.avatar){var im=document.createElement("img");im.className="__cc_av";im.src=x.avatar;im.alt="";im.referrerPolicy="no-referrer";return im;}
@@ -821,7 +848,7 @@ ${PAGE_VIEWS_CSS}
   // WHERE tokens live: the query string. If gated bundle assets ever move
   // tokens into the path (e.g. /_k/<tok>/ under a base href), both must
   // change in the same commit or in-page nav strands unlocked viewers.
-  var keepHash=location.hash||"";
+  var keepHash=navHash();
   var keepGates=function(q){if(gateK)q.set("k",gateK);if(gateE)q.set("e",gateE);if(gateM)q.set("m",gateM);if(CC.live)q.set("live","1");};// the tokens read at load: a page that rewrote its query string still links past the gate
   var withQ=function(extra){var q=new URLSearchParams(location.search);var out=new URLSearchParams();
     ["m","k","e","live","view"].forEach(function(p){var val=q.get(p);if(val)out.set(p,val);});
@@ -1286,6 +1313,8 @@ ${PAGE_VIEWS_JS}
       head.appendChild(mh);
     }else if(meLoaded){
       var sa=document.createElement("a");sa.className="__cc_signin";sa.href=signinUrl();
+      // Drafts typed since this header drew go too: the address is built at the click.
+      sa.addEventListener("click",function(){sa.href=signinUrl();});
       sa.textContent="Sign in";sa.title="Comment with your codecast profile \\u2014 hops to codecast.sh and comes right back";
       head.appendChild(sa);
     }
@@ -1542,6 +1571,18 @@ ${PAGE_VIEWS_JS}
       }
     });
   }
+  // Drafts back from sign-in: in the list again, with the discussion open on
+  // them, once the identity they came with has loaded. Nothing proves the
+  // viewer wrote them (a crafted sign-in link can carry any), so none starts
+  // out going to the page's agent: the owner turns that on per draft.
+  var restoreCarried=function(){
+    var back=carried;carried=[];
+    if(!cpanel)return;
+    back.forEach(function(c){
+      if(c&&typeof c.text==="string"&&c.text.trim())drafts.push({id:"d"+(++dSeq),text:c.text,anchor:c.anchor&&typeof c.anchor==="object"?c.anchor:null,agent:false,agentSet:true});
+    });
+    if(drafts.length){renderPins();openC(drafts.length-1);syncSend();}
+  };
   // --- manage sheet (owner key only) ---
   var mgr=document.getElementById("__cc_mgr");
   var mgrPw=false;

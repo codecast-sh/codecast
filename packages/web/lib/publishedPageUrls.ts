@@ -1,5 +1,7 @@
 import { pageEmbedUrl, pageServingOrigin } from "@codecast/shared/contracts";
+import { pageShareUrl } from "@codecast/shared/entities";
 import { CONVEX_URL } from "./convexUrl";
+import { hasStoredAuthToken } from "./localAuth";
 import { DOCS_SHOTS, DOCS_SHOTS_PAGES_ORIGIN } from "./docsShots/flag";
 
 // The three URLs a published page (`cast publish`) has, in one place so the
@@ -28,8 +30,24 @@ export function pageMetaUrl(slug: string): string {
   return `${pagesOrigin()}/cli/a/${slug}?meta=1`;
 }
 
-// The public share page: what "open in full" and "copy link" hand out.
+// The public share page: what "copy link" hands out.
 export { pageShareUrl } from "@codecast/shared/entities";
+
+// What "open" goes to. A page runs sandboxed on its own origin and cannot see
+// this app's sign-in, so a signed-in person opens it through the comment
+// sign-in relay (app/artifacts/auth), which lands on the page already knowing
+// who they are. The relay keeps `href`'s query, and its fragment (a manage
+// key can ride there) travels in the relay's own fragment, never a query a
+// server logs. go=1 sends anyone the relay cannot sign in (a reader the link
+// was copied to) straight to the page. A guest, and the desktop app (whose
+// links open in the system browser, signed in or not), open the page directly.
+export function pageOpenUrl(slug: string, href = pageShareUrl(slug)): string {
+  if (typeof window === "undefined" || window.__CODECAST_ELECTRON__ || !hasStoredAuthToken()) return href;
+  const back = new URL(href, window.location.origin);
+  const hash = back.hash;
+  back.hash = "";
+  return `${window.location.origin}/pages/auth?slug=${encodeURIComponent(slug)}&back=${encodeURIComponent(back.href)}&go=1${hash}`;
+}
 
 // The capture `cast publish` took, keyed by version so a republish busts
 // the browser cache. The endpoint refuses gated pages.

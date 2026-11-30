@@ -25,7 +25,7 @@ import { PageFavicon, PublishedPageEmbed } from "../PublishedPageEmbed";
 import { KeyCap } from "../KeyCap";
 import { usePageInfoRow } from "../../hooks/usePageInfo";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
-import { pageShareUrl } from "../../lib/publishedPageUrls";
+import { pageOpenUrl } from "../../lib/publishedPageUrls";
 import { PAGE_ESCAPE_MESSAGE } from "../../../shared/render/pageTheme";
 import { colorToken, shapeFill, stickyFill, tint } from "./boardColors";
 import type { BoardEl } from "./boardTypes";
@@ -382,7 +382,7 @@ const PageView = memo(function PageView({ el, pageLive, onPageLive }: { el: Boar
         ) : !controlled ? (
           <button type="button" data-page-action className="board-page-act" onClick={() => setLive(true)}>Interact</button>
         ) : null}
-        <a data-page-action className="board-page-act" href={pageShareUrl(slug)} target="_blank" rel="noopener noreferrer" title="Open in a new tab" aria-label="Open in a new tab">
+        <a data-page-action className="board-page-act" href={pageOpenUrl(slug)} target="_blank" rel="noopener noreferrer" title="Open in a new tab" aria-label="Open in a new tab">
           <ArrowUpRight size={15} strokeWidth={1.75} />
         </a>
       </div>

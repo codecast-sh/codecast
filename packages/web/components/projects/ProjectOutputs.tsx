@@ -13,7 +13,7 @@ import { EntityIdPill } from "../EntityIdPill";
 import { ImageGalleryProvider, useImageGallery } from "../ImageGallery";
 import { accentSoft, accentVar, shepherdStyle } from "../../lib/externalEvents";
 import { formatTimeAgo } from "../../lib/messageNavigator";
-import { pageShareUrl } from "../../lib/publishedPageUrls";
+import { pageOpenUrl } from "../../lib/publishedPageUrls";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { cn } from "../../lib/utils";
 
@@ -180,7 +180,7 @@ function ProjectOutputsContent({ projectId }: { projectId: string }) {
         <section data-outputs-section="pages">
           <SectionHead icon={PanelsTopLeft} label="Pages" count={pages.length} />
           <ul className="-mx-3">
-            {pages.map((p) => <PlainRow key={p.id} href={pageShareUrl(p.slug)} external icon={PanelsTopLeft} title={p.title} meta={`v${p.version}`} session={p.session} task={p.task} at={p.updated_at} now={now} data={{ "data-output-page": p.slug }} />)}
+            {pages.map((p) => <PlainRow key={p.id} href={pageOpenUrl(p.slug)} external icon={PanelsTopLeft} title={p.title} meta={`v${p.version}`} session={p.session} task={p.task} at={p.updated_at} now={now} data={{ "data-output-page": p.slug }} />)}
           </ul>
         </section>
       )}
