@@ -6,7 +6,7 @@ import { verifyApiToken } from "./apiTokens";
 import { accessStampFor, authorizedFor } from "./lib/accessKeys";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { rankSourceOf } from "@codecast/shared/contracts/priorities";
-import { FEATURE, TEAMMATE_SESSIONS, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
+import { FEATURE, REF_JUDGE_BUDGET, TEAMMATE_SESSIONS, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { activeGroup, positionOf, positionsOf } from "./lib/priorityGroup";
 import { passTiming } from "./priorityPassSweep";
 import { isSessionOwner } from "./sessionOwners";
@@ -481,7 +481,7 @@ export async function visiblePriorities(ctx: Ctx, r: Reader, workspace: string |
  * before done, quiet and set aside, each in rank order.
  */
 export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?: string; status?: PriorityStatus; all?: boolean }): Promise<PriorityList> {
-  const r = await readerFor(ctx, viewer);
+  const r = await readerFor(ctx, viewer, { refBudget: REF_JUDGE_BUDGET });
   const { rows, own_truncated, teammates_truncated } = await visiblePriorities(ctx, r, args.workspace, args.status, !!args.all);
   const people = await owners(ctx, rows);
   // The viewer's own positions come from their whole group, as positionOf, the pin line and a move read them. A teammate's are numbered 1..n in the owner's order over the rows this list judged readable for that owner and workspace, so numbering reads nothing more (positionOf says when a page's number differs).
@@ -503,15 +503,19 @@ export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?:
   const byRank = (a: Priority, b: Priority) => at(a) - at(b) || a.workspace.localeCompare(b.workspace) || String(a.user_id).localeCompare(String(b.user_id));
   const linkedOf = (own: boolean, most: number) => rows.filter((p) => isOwner(viewer, p) === own && p.status === "active").sort(byRank).slice(0, most).map((p) => String(p._id));
   const fullLinks = new Set([...linkedOf(true, OWN_LINKED), ...linkedOf(false, TEAMMATE_LINKED)]);
+  // Steps judged in rank order (every #1, then each #2), so the ref budget (REF_JUDGE_BUDGET) runs out on the lowest-ranked teammates' priorities.
+  const stepsOf = new Map<string, PriorityStep[]>();
+  for (const p of [...rows].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || byRank(a, b))) stepsOf.set(String(p._id), await r.stepsFor(p));
   const out: PriorityRow[] = [];
   const reads = linkReads(ctx, r);
   const now = Date.now();
   for (const p of rows) {
-    const steps = await r.stepsFor(p);
+    const steps = stepsOf.get(String(p._id))!;
     // Links on every active priority, a teammate's too: the rows whose milestones show a state. Full `links` for OWN_LINKED of the viewer's own and TEAMMATE_LINKED teammates' (the read cap); the rest `mapped_links`, so a client never takes them for full ones.
     const full = fullLinks.has(String(p._id));
     const linked = p.status === "active" ? await linksFor(r, reads, p, steps, now, full) : null;
     const row = rowFor(viewer, p, ownerOf(people, p), positions.get(String(p._id)) ?? null, steps, await mappedSessions(r, p, listRead(viewer, p)), await correctionPending(ctx, viewer, p), LIST_SESSIONS);
+    if (r.stepsCut(p)) row.milestones_cut = true;
     out.push(!linked ? row : full ? { ...row, ...linked } : { ...row, mapped_links: linked.links });
   }
   return { priorities: out, own_truncated, teammates_truncated, ...(args.workspace ? await passTiming(ctx, viewer, args.workspace, Date.now()) : { behind_by_ms: null, next_pass_at: null }) };

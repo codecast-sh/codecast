@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { dedupeProjectsByRepoName, defaultMachineId, listedMachines, pathOnMyMachines, resolveMachineSelection, resolveScopedProjects, type MachineCandidate } from "./machinePicker";
+import { dedupeProjectsByRepoName, defaultMachineId, listedMachines, pathOnMyMachines, projectCheckoutOn, projectOfPath, repoName, resolveMachineSelection, strandedMoveTarget, type MachineCandidate } from "./machinePicker";
 
 const dev = (id: string, over: Partial<MachineCandidate> = {}): MachineCandidate => ({
   device_id: id,
@@ -151,20 +151,17 @@ describe("dedupeProjectsByRepoName", () => {
     expect(out.map((o) => o.path)).toEqual(["/Users/me/src/codecast", "/Users/me/src/app"]);
   });
 
-  it("keeps the variant the routed machine can open", () => {
-    const m1 = dev("m1", { local_project_roots: ["/Users/m1/work/codecast"] });
-    const out = dedupeProjectsByRepoName([p("/Users/me/src/codecast"), p("/Users/m1/work/codecast")], m1);
-    expect(out.map((o) => o.path)).toEqual(["/Users/m1/work/codecast"]);
+  it("keeps every machine's variant in checkouts, so the list is the same for any machine", () => {
+    const out = dedupeProjectsByRepoName([p("/Users/me/src/codecast"), p("/Users/m1/work/codecast")]);
+    expect(out).toEqual([{ path: "/Users/me/src/codecast", checkouts: ["/Users/me/src/codecast", "/Users/m1/work/codecast"] }]);
   });
 
-  it("keeps the current path over the routed machine's variant", () => {
-    const m1 = dev("m1", { local_project_roots: ["/Users/m1/work/codecast"] });
+  it("keeps the current path as the row's path", () => {
     const out = dedupeProjectsByRepoName(
       [p("/Users/me/src/codecast"), p("/Users/m1/work/codecast")],
-      m1,
-      "/Users/me/src/codecast",
+      "/Users/m1/work/codecast",
     );
-    expect(out.map((o) => o.path)).toEqual(["/Users/me/src/codecast"]);
+    expect(out.map((o) => o.path)).toEqual(["/Users/m1/work/codecast"]);
   });
 
   it("preserves rank order: the group stays where its best-ranked variant first appeared", () => {
@@ -294,40 +291,30 @@ describe("resolveMachineSelection — a transient empty roster", () => {
   });
 });
 
-describe("resolveScopedProjects (folder-chip flicker)", () => {
-  const union = [
-    { path: "/Users/me/src/codecast" },
-    { path: "/Users/me/src/union-mobile" },
-    { path: "/Users/m1/work/elsewhere" },
-  ];
-  const mac = { local_project_roots: ["/Users/me/src"] };
+describe("projectOfPath", () => {
+  it("carries the same-named listed project's checkouts, and is null with no folder", () => {
+    const list = [{ path: "/Users/me/src/app", checkouts: ["/Users/me/src/app", "/Users/m1/work/app"] }];
+    expect(projectOfPath("/Users/m1/work/app", list)).toEqual({ path: "/Users/m1/work/app", checkouts: ["/Users/me/src/app", "/Users/me/src/app", "/Users/m1/work/app"] });
+    expect(projectOfPath("/Users/me/src/other", list)).toEqual({ path: "/Users/me/src/other", checkouts: undefined });
+    expect(projectOfPath("  ", list)).toBeNull();
+  });
+});
 
-  it("narrows the union to the routed machine while the scoped query is in flight", () => {
-    expect(resolveScopedProjects({
-      scopedDeviceId: "mac", scoped: undefined, cached: undefined, union, routedDevice: mac,
-    }).map((p) => p.path)).toEqual(["/Users/me/src/codecast", "/Users/me/src/union-mobile"]);
+describe("projectCheckoutOn", () => {
+  const project = { path: "/Users/me/src/codecast", checkouts: ["/Users/me/src/codecast", "/Users/m1/work/codecast"] };
+
+  it("names the variant the machine holds", () => {
+    expect(projectCheckoutOn(dev("me", { local_project_roots: ["/Users/me/src/codecast"] }), project)).toBe("/Users/me/src/codecast");
+    expect(projectCheckoutOn(dev("m1", { local_project_roots: ["/Users/m1/work/codecast"] }), project)).toBe("/Users/m1/work/codecast");
   });
 
-  it("prefers the live scoped answer, then that machine's cache", () => {
-    const scoped = [{ path: "/Users/me/src/only-scoped" }];
-    const cached = [{ path: "/Users/me/src/only-cached" }];
-    expect(resolveScopedProjects({ scopedDeviceId: "mac", scoped, cached, union, routedDevice: mac })).toBe(scoped);
-    expect(resolveScopedProjects({ scopedDeviceId: "mac", scoped: undefined, cached, union, routedDevice: mac })).toBe(cached);
+  it("finds a same-named project folder of the machine", () => {
+    expect(projectCheckoutOn(dev("box", { local_project_roots: ["/home/ubuntu/work/codecast"] }), project)).toBe("/home/ubuntu/work/codecast");
   });
 
-  it("shows nothing rather than a foreign path when the roster hasn't loaded", () => {
-    expect(resolveScopedProjects({
-      scopedDeviceId: "mac", scoped: undefined, cached: undefined, union, routedDevice: null,
-    })).toEqual([]);
-    expect(resolveScopedProjects({
-      scopedDeviceId: "mac", scoped: undefined, cached: undefined, union, routedDevice: { local_project_roots: [] },
-    })).toEqual([]);
-  });
-
-  it("uses the whole union when nothing is scoped", () => {
-    expect(resolveScopedProjects({
-      scopedDeviceId: null, scoped: undefined, cached: undefined, union, routedDevice: mac,
-    })).toBe(union);
+  it("is null for a machine without it and undefined for one reporting nothing", () => {
+    expect(projectCheckoutOn(dev("x", { local_project_roots: ["/Users/x/src/other"] }), project)).toBeNull();
+    expect(projectCheckoutOn(dev("y"), project)).toBeUndefined();
   });
 });
 
@@ -368,5 +355,51 @@ describe("defaultMachineId with a machine reserved for one job", () => {
 
   it("keeps a conversation it already owns", () => {
     expect(defaultMachineId([line, offload], { projectPath: path, ownerDeviceId: "line-4" })).toBe("line-4");
+  });
+});
+
+// A laptop went dark with a person's message queued for its session
+// (jx778vh, Nov 26): the note on the message offers the move sd-213 leaves to a click.
+describe("strandedMoveTarget", () => {
+  const dev = (id: string, o: Partial<MachineCandidate> = {}): MachineCandidate =>
+    ({ device_id: id, is_remote: false, online: true, last_seen: 1_000, platform: "darwin", local_project_roots: [], ...o });
+  const dead = dev("second-mac", { online: false, last_seen: 0 });
+
+  it("offers nothing while the owner is online", () => {
+    expect(strandedMoveTarget([dev("owner"), dev("main")], { ownerDeviceId: "owner", localDeviceId: "main" })).toBeNull();
+  });
+
+  it("offers nothing for a cloud host, which boots when work waits", () => {
+    const host = dev("host", { is_remote: true, platform: "linux", online: false });
+    expect(strandedMoveTarget([host, dev("main")], { ownerDeviceId: "host", localDeviceId: "main" })).toBeNull();
+  });
+
+  it("prefers the machine this window runs on", () => {
+    const got = strandedMoveTarget([dead, dev("other", { last_seen: 9_000 }), dev("main")], { ownerDeviceId: "second-mac", localDeviceId: "main" });
+    expect(got?.device_id).toBe("main");
+  });
+
+  it("then a machine holding the checkout, then the latest heartbeat", () => {
+    const roster = [dead, dev("fresh", { last_seen: 9_000 }), dev("holds", { local_project_roots: ["/Users/a/src/codecast"] })];
+    expect(strandedMoveTarget(roster, { ownerDeviceId: "second-mac", localDeviceId: null, projectPath: "/Users/a/src/codecast" })?.device_id).toBe("holds");
+    expect(strandedMoveTarget(roster, { ownerDeviceId: "second-mac", localDeviceId: null })?.device_id).toBe("fresh");
+  });
+
+  it("never offers a remote, an offline machine or a reserved one", () => {
+    const roster = [dead, dev("remote", { is_remote: true, platform: "linux" }), dev("asleep", { online: false }), dev("line", { reserved_for: "Union line" })];
+    expect(strandedMoveTarget(roster, { ownerDeviceId: "second-mac", localDeviceId: null })).toBeNull();
+  });
+});
+
+describe("repoName", () => {
+  it("is the last path segment", () => {
+    expect(repoName("/Users/a/src/codecast")).toBe("codecast");
+    expect(repoName("/Users/a/src/codecast/")).toBe("codecast");
+  });
+
+  // Sessions do run at the filesystem root. The new-session picker printed it
+  // as "unknown" in its question and as a chip with no name.
+  it("names the filesystem root, which has no segment", () => {
+    expect(repoName("/")).toBe("/");
   });
 });

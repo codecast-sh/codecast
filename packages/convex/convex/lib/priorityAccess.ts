@@ -41,6 +41,18 @@ export const ACCESS_SESSIONS_WIDE = 50;
  * hidden (failing closed), and every other verdict is as without it.
  */
 export const ACCESS_WIDEN_BUDGET = 800;
+/**
+ * The most milestone refs (sessions, tasks, pull requests) a list judges for
+ * teammates' priorities (Reader.stepsFor), each costing a read or two.
+ * Teammates' milestones each naming many sessions took a list past Convex's
+ * read cap (19k calls on a Union-shaped list); once it is spent a ref counts
+ * as not shown (failing closed), so a milestone known only from sessions is
+ * hidden, and its row says so (milestones_cut). listFor judges
+ * in rank order (every #1, then each #2), so the budget runs out on the
+ * lowest-ranked. Only a list sets it: one priority's page, its header and a
+ * Start judge every ref.
+ */
+export const REF_JUDGE_BUDGET = 400;
 /** The windows a judgment reads in turn, `first` before them (each goes on from the last: Reader.sessionsOf). */
 const accessWindows = (first: number): number[] => {
   const out = [first];
@@ -98,9 +110,11 @@ export type Reader = {
   canRead: (p: Priority, narrow?: boolean) => Promise<boolean>;
   /** The priority's steps as the viewer may see them (stepsFor). */
   stepsFor: (p: Priority) => Promise<PriorityStep[]>;
+  /** A ref budget (readerFor `refBudget`) ran out on this priority's steps, so some of its milestones went unjudged. */
+  stepsCut: (p: Priority) => boolean;
 };
 
-export async function readerFor(ctx: Ctx, viewer: Id<"users">): Promise<Reader> {
+export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget?: number } = {}): Promise<Reader> {
   const held = await heldKeysFor(ctx, viewer);
   const vis = sessionVisibility(ctx);
   const reads = new Map<string, { n: number; rows: Promise<Doc<"conversations">[]> }>();
@@ -162,9 +176,23 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">): Promise<Reader> 
 
   // A step ref shown to a teammate: a session listed to them, a task they can read, a pull request or commit in a repository of the team's.
   const shown = new Map<string, Promise<boolean>>();
+  const repositories = new Map<string, Promise<boolean>>();
+  let refsLeft = opts.refBudget ?? Infinity;
+  let refused = 0;
+  const cutIds = new Set<string>();
+  const repoOf = (ref: PriorityRef) => ref.id.split(ref.kind === "pr" ? "#" : "@")[0];
   const refShown = (ref: PriorityRef, teamId: string | null, owner: string) => {
     const key = `${ref.kind}:${ref.id}:${owner}`;
     if (!shown.has(key)) {
+      // A pull request or commit in a repository already answered reads nothing, so it spends nothing.
+      const free = (ref.kind === "pr" || ref.kind === "commit") && repositories.has(`${teamId}|${repoOf(ref)}`);
+      if (!free) {
+        if (refsLeft <= 0) {
+          refused++;
+          return Promise.resolve(false);
+        }
+        refsLeft--;
+      }
       shown.set(key, (async () => {
         if (ref.kind === "session") {
           // The priority owner's own conversation; the ref was stored unshared then (storedSessionId), so oldest first.
@@ -175,12 +203,19 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">): Promise<Reader> 
           const task = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
           return !!task && authorizedFor(await accessStampFor(ctx, "tasks", task), String(viewer), held);
         }
-        const repository = ref.id.split(ref.kind === "pr" ? "#" : "@")[0];
+        const repository = repoOf(ref);
         if (!teamId || !repository) return false;
-        for (const table of ["pull_requests", "commits"]) {
-          if (await ctx.db.query(table).withIndex("by_team_repository", (q: any) => q.eq("team_id", teamId).eq("repository", repository)).first()) return true;
+        // One answer per repository: a milestone's pull requests and commits mostly share one.
+        const repoKey = `${teamId}|${repository}`;
+        if (!repositories.has(repoKey)) {
+          repositories.set(repoKey, (async () => {
+            for (const table of ["pull_requests", "commits"]) {
+              if (await ctx.db.query(table).withIndex("by_team_repository", (q: any) => q.eq("team_id", teamId).eq("repository", repository)).first()) return true;
+            }
+            return false;
+          })());
         }
-        return false;
+        return await repositories.get(repoKey)!;
       })());
     }
     return shown.get(key)!;
@@ -196,6 +231,7 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">): Promise<Reader> 
     const ws = parseWorkspaceKey(p.workspace);
     const teamId = ws?.type === "team" ? String(ws.teamId) : null;
     const out: PriorityStep[] = [];
+    const refusedBefore = refused;
     for (const step of p.steps) {
       if (step.dropped) continue;
       const refs: PriorityRef[] = [];
@@ -203,7 +239,8 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">): Promise<Reader> 
       if (!refs.length && step.refs.length && step.refs.every((ref) => ref.kind === "session")) continue;
       out.push({ ...step, refs });
     }
+    if (refused > refusedBefore) cutIds.add(String(p._id));
     return out;
   };
-  return { viewer, held, vis, sessionsOf, listed, canRead, stepsFor };
+  return { viewer, held, vis, sessionsOf, listed, canRead, stepsFor, stepsCut: (p) => cutIds.has(String(p._id)) };
 }
