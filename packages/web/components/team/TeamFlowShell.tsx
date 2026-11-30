@@ -33,6 +33,11 @@ interface TeamFlowShellProps {
   onContinue?: () => void;
   continueLabel?: string;
   continueDisabled?: boolean;
+  /**
+   * When set, a disabled Continue still answers a press: it stays dimmed and
+   * runs this instead of advancing (e.g. focus the field still missing).
+   */
+  onBlockedContinue?: () => void;
   /** When set, Continue submits this form, so Enter inside its inputs advances. */
   formId?: string;
   /** Enter anywhere outside a text field or button runs onContinue. */
@@ -72,6 +77,7 @@ export function TeamFlowShell({
   onContinue,
   continueLabel = "Continue",
   continueDisabled,
+  onBlockedContinue,
   formId,
   enterAdvances,
   onStepSelect,
@@ -143,6 +149,7 @@ export function TeamFlowShell({
 
   const accent = crest.color ? `var(--sol-${crest.color})` : undefined;
   const style = accent ? ({ "--team-flow-accent": accent } as CSSProperties) : undefined;
+  const blockedPress = !!continueDisabled && !!onBlockedContinue;
   // The keycap is a promise that Enter works, so it hides while the action
   // is disabled.
   const showEnterHint = (enterAdvances || !!formId) && !continueDisabled;
@@ -285,9 +292,10 @@ export function TeamFlowShell({
             <button
               type={formId ? "submit" : "button"}
               form={formId}
-              onClick={formId ? undefined : onContinue}
-              disabled={continueDisabled}
-              className="tf-primary inline-flex items-center gap-2 h-9 px-4 rounded-md text-sm font-medium disabled:opacity-50 disabled:pointer-events-none"
+              onClick={blockedPress ? (e) => { e.preventDefault(); onBlockedContinue?.(); } : formId ? undefined : onContinue}
+              disabled={continueDisabled && !blockedPress}
+              aria-disabled={blockedPress || undefined}
+              className="tf-primary inline-flex items-center gap-2 h-9 px-4 rounded-md text-sm font-medium disabled:opacity-50 disabled:pointer-events-none aria-disabled:opacity-50"
             >
               {continueLabel}
               {showEnterHint && <span className="tf-key-hint"><KeyCap size="xs">↵</KeyCap></span>}

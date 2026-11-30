@@ -128,6 +128,7 @@ export function SetupFlow({ mode }: { mode: SetupFlowMode }) {
   const agents = useAgentFeatureChoice();
   const features = useSetupFeatures(teamId);
 
+  const nameRef = useRef<HTMLInputElement>(null);
   const trimmed = name.trim();
   const nameValid = trimmed.length > 0 && trimmed.length <= NAME_MAX;
   const nearNameLimit = trimmed.length >= NAME_MAX - 10;
@@ -293,6 +294,7 @@ export function SetupFlow({ mode }: { mode: SetupFlowMode }) {
         formId={NAME_FORM_ID}
         continueLabel={created ? "Save and continue" : "Create team"}
         continueDisabled={!nameValid || !user}
+        onBlockedContinue={nameValid ? undefined : () => nameRef.current?.focus()}
       >
         <form id={NAME_FORM_ID} onSubmit={create} className="space-y-6">
           {welcome && !created && <DomainTeams />}
@@ -313,6 +315,7 @@ export function SetupFlow({ mode }: { mode: SetupFlowMode }) {
             </div>
             <Input
               id="teamName"
+              ref={nameRef}
               value={name}
               onChange={(e) => { setName(e.target.value); if (createError) setCreateError(""); }}
               placeholder="Acme Robotics"
