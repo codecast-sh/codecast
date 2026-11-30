@@ -7,7 +7,8 @@ import { toast } from "sonner";
 import { isForeignSession } from "../lib/liveEntities";
 import { resolvePaletteTarget } from "../lib/paletteTarget";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useRef } from "react";
+import { useEventListener } from "../hooks/useEventListener";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useOpenSession } from "../hooks/useOpenSession";
 import { goBackInTrail } from "../hooks/useNavTrail";
@@ -167,11 +168,7 @@ export function useGlobalShortcutActions() {
   // (walkPick), so they visit every row in order; a click anywhere, or opening
   // some other session, ends the streak and the next press starts at the top.
   const jumpStreak = useRef<string | null>(null);
-  useEffect(() => {
-    const end = () => { jumpStreak.current = null; };
-    window.addEventListener("pointerdown", end, true);
-    return () => window.removeEventListener("pointerdown", end, true);
-  }, []);
+  useEventListener("pointerdown", () => { jumpStreak.current = null; }, undefined, { capture: true });
   const jumpTo = useCallback((...walks: InboxWalk[]) => {
     const store = useInboxStore.getState();
     const current = store.currentSessionId;
