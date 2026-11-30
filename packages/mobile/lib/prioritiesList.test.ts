@@ -158,11 +158,14 @@ describe('an open milestone', () => {
     expect(milestonesByState(m.milestones).map((x) => `${x.key}:${x.state.kind}`)).toEqual(['s2:needs_you', 's3:dormant', 's4:start', 'p1:start', 's1:done', 'p2:done']);
   });
 
-  it("a session's row draws the mark its inbox draws (Done's check, the stash tray, an error) while the milestone reads it as idle", () => {
+  it("a session's row draws the mark its inbox draws (Done's check, the stash tray, an error), and the milestone its best in the rail's order", () => {
     const r = row({ links: [link('s1'), link('s2', [session('f', 'idle'), session('t', 'idle'), session('e', 'idle')]), link('s3'), link('s4'), link('p1'), link('p2')] });
     const drawn: Record<string, any> = { 'conv-f': 'done', 'conv-t': 'stashed', 'conv-e': 'error' };
     const m = buildModels([r], undefined, (id) => (drawn[id] ? { mark: drawn[id], asks: false, target: id } : undefined), lastDays(10, NOW))[0].milestones.find((x) => x.key === 's2')!;
-    expect(m.state.kind).toBe('idle');
+    expect(milestoneMark(m)).toEqual({ kind: 'quiet', status: 'error', label: 'Error' });
+    // Its change on its way out: the rocket, as the inbox draws it.
+    const ship = buildModels([r], undefined, (id) => (id === 'conv-f' ? { mark: 'shipping' as const, asks: false, target: id } : undefined), lastDays(10, NOW))[0].milestones.find((x) => x.key === 's2')!;
+    expect(milestoneMark(ship)).toEqual({ kind: 'quiet', status: 'shipping', label: 'Shipping' });
     const rows = Object.fromEntries(connectedOf(m).live.map((x) => [x.short_id, [x.state, sessionRowMark(x)]]));
     expect(rows).toEqual({ f: ['idle', 'done'], t: ['idle', 'stashed'], e: ['idle', 'error'] });
     // Not drawn: the row draws its own state.
@@ -486,7 +489,7 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
       Person: ['You 2', 'Ashot 2'],
       Workspace: ['Codecast ✓ 3', 'Union ✓ 1'],
       Status: ['Active 4', 'Done 1', 'Set aside 0', 'Quiet 0'],
-      Milestones: ['Needs you 0', 'Working 2', 'Sleeping 2', 'Idle 0', 'Nobody on it 3'],
+      Milestones: ['Needs you 0', 'Error 0', 'Working 2', 'Shipping 0', 'Finished 0', 'Sleeping 2', 'Idle 0', 'Nobody on it 3'],
       More: ['Open critical milestones 3', 'Has a plan 1'],
     });
   });

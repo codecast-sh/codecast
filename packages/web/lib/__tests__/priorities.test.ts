@@ -25,10 +25,11 @@ describe("buildModels: each milestone's state", () => {
     // Where the inbox counts it as needing you, whatever its glyph: an error in Needs You asks too.
     expect(model({}, [sess("dormant")], () => ({ mark: "needs_you", asks: true, target: "c-dormant" })).kind).toBe("needs_you");
     expect(model({}, [sess("dormant")], () => ({ mark: "error", asks: true, target: "c-dormant" })).kind).toBe("needs_you");
-    // Not counted there: a hosted stop's error, a done check read as idle.
-    expect(model({}, [sess("dormant")], () => ({ mark: "error", asks: false, target: "c-dormant" })).kind).toBe("idle");
-    expect(model({}, [sess("dormant")], () => ({ mark: "done", asks: false, target: "c-dormant" })).kind).toBe("idle");
-    // A stashed session is nobody on it: the owner's milestone offers a New session. A done one's results wait to be read: idle.
+    // Not counted there, the inbox's own mark stands: a hosted stop's error, a done check, a change on its way out.
+    expect(model({}, [sess("dormant")], () => ({ mark: "error", asks: false, target: "c-dormant" })).kind).toBe("error");
+    expect(model({}, [sess("dormant")], () => ({ mark: "done", asks: false, target: "c-dormant" })).kind).toBe("finished");
+    expect(model({}, [sess("dormant")], () => ({ mark: "shipping", asks: false, target: "c-dormant" })).kind).toBe("shipping");
+    // A stashed session is nobody on it: the owner's milestone offers a New session.
     expect(model({}, [sess("dormant")], () => ({ mark: "stashed", asks: false, target: "c-dormant" })).kind).toBe("start");
     expect(model({ mine: false }, [sess("dormant")], () => ({ mark: "stashed", asks: false, target: "c-dormant" })).kind).toBe("start");
     expect(model({}, []).kind).toBe("start");
@@ -43,6 +44,14 @@ describe("buildModels: each milestone's state", () => {
     expect(model({}, [sess("needs_you")], () => ({ mark: "needs_you", asks: false, target: "c-needs_you" })).kind).toBe("dormant");
     // Not drawn by the inbox, the viewer's own needs_you reads idle, never asleep.
     expect(model({}, [sess("needs_you")]).kind).toBe("idle");
+  });
+  test("a milestone takes its sessions' best mark in the rail's order: shipping over a done or idle sibling, under working", () => {
+    const marks: Record<string, string> = { "c-idle": "idle", "c-dormant": "done", "c-working": "working", "c-shipping": "shipping" };
+    const live = (id: string) => ({ mark: marks[id], asks: false, target: id });
+    expect(model({}, [sess("idle"), sess("dormant"), sess("shipping")], live)).toMatchObject({ kind: "shipping", session: { conversation_id: "c-shipping" } });
+    expect(model({}, [sess("shipping"), sess("working")], live).kind).toBe("working");
+    // Checked off, it reads done whatever its sessions do, as long as none asks.
+    expect(model({ steps: [step("s1", "critical", true)] }, [sess("shipping")], live).kind).toBe("done");
   });
 });
 

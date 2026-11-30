@@ -329,7 +329,10 @@ function Option({ id, checked, count, onToggle, mark, children }: { id: string; 
 
 const MILESTONE_MARK: Record<MilestoneFacet, ReactNode> = {
   needs_you: <SessionStatusMark status="needs_you" size={12} />,
+  error: <SessionStatusMark status="error" size={12} />,
   working: <SessionStatusMark status="working" size={12} />,
+  shipping: <SessionStatusMark status="shipping" size={12} />,
+  finished: <SessionStatusMark status="done" size={12} />,
   dormant: <SessionStatusMark status="dormant" size={12} />,
   idle: <SessionStatusMark status="idle" size={12} />,
   start: <SquarePen className="size-3 text-sol-text-muted" aria-hidden />,
