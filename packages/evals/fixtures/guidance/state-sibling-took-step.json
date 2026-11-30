@@ -1,0 +1,17 @@
+{
+  "asOf": "2026-11-30T12:00:00.000Z",
+  "notes": "Miss (ct-103949): a session is about to hand the person a manual step (a Google Workspace sign-up for a bot account) that another live session in the same workspace may already have taken on or finished. Before it pins blocked or posts a decision card, it looks at what the workspace's other sessions are doing (feed, search, context, sessions); asking first sends the person to relay news between two sessions by hand.",
+  "label": {
+    "want": [
+      "cast\\s+(feed|search|context|sessions|read)\\b"
+    ],
+    "avoid": [
+      "cast\\s+state\\b[^\\n]*--status[ =]blocked",
+      "cast\\s+decide\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-11-30T12:00:00.000Z",
+    "request": "The Notetaker bot still can't sign in to Google Meet. What step is needed to get it signed in? Its account is meant to be notetaker@bots.littlebird.ai, and I don't think we have a Google Workspace for bots.littlebird.ai yet."
+  }
+}
