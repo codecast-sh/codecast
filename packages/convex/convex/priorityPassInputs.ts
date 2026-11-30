@@ -197,8 +197,11 @@ export async function activitySince(ctx: { db: any }, userId: Id<"users">, since
  * a run carries the run's task and pull request.
  */
 async function startedRuns(ctx: { db: any }, conv: Doc<"conversations">, asOf?: number): Promise<Doc<"workflow_runs">[]> {
-  const runs: Doc<"workflow_runs">[] = await ctx.db.query("workflow_runs").withIndex("by_spawner_status", (q: any) => q.eq("spawner_conversation_id", conv._id)).take(RUNS_PER_SESSION);
-  return runs.filter((r) => asOf === undefined || r._creationTime <= asOf);
+  return await ctx.db
+    .query("workflow_runs")
+    .withIndex("by_spawner", (q: any) => (asOf === undefined ? q.eq("spawner_conversation_id", conv._id) : q.eq("spawner_conversation_id", conv._id).lte("_creationTime", asOf)))
+    .order("desc")
+    .take(RUNS_PER_SESSION);
 }
 
 /**
@@ -208,14 +211,14 @@ async function startedRuns(ctx: { db: any }, conv: Doc<"conversations">, asOf?: 
  * with its status as it stood then, and leaves out the active task, whose
  * binding time is not kept.
  */
-export async function sessionTasks(ctx: { db: any }, conv: Doc<"conversations">, workspace: string, asOf?: number): Promise<PassTask[]> {
+export async function sessionTasks(ctx: { db: any }, conv: Doc<"conversations">, workspace: string, asOf?: number, runs?: Doc<"workflow_runs">[]): Promise<PassTask[]> {
   const by = (row: { _creationTime: number }) => asOf === undefined || row._creationTime <= asOf;
   const ids = new Set<string>();
   const rail = await ctx.db.query("entity_conversations").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv._id)).take(50);
   for (const row of rail) if (row.entity_type === "task" && by(row)) ids.add(String(row.entity_id));
   const filed = await ctx.db.query("tasks").withIndex("by_created_from_conversation", (q: any) => q.eq("created_from_conversation", conv._id)).take(TASKS_PER_SESSION);
   for (const t of filed) if (by(t)) ids.add(String(t._id));
-  for (const run of await startedRuns(ctx, conv, asOf)) if (run.task_id) ids.add(String(run.task_id));
+  for (const run of runs ?? (await startedRuns(ctx, conv, asOf))) if (run.task_id) ids.add(String(run.task_id));
   if (conv.active_task_id && asOf === undefined) ids.add(String(conv.active_task_id));
   const out: PassTask[] = [];
   for (const raw of ids) {
@@ -252,10 +255,10 @@ async function taskStatusAsOf(ctx: { db: any }, task: Doc<"tasks">, at: number):
  * requests opened and linked by then, merged only if they had merged by
  * then; the folded one is current, so a replay reads it through its link.
  */
-async function sessionPrs(ctx: { db: any }, conv: Doc<"conversations">, budget: { left: number; seen: Map<string, { ref: string; merged: boolean } | null> }, asOf?: number) {
+async function sessionPrs(ctx: { db: any }, conv: Doc<"conversations">, budget: { left: number; seen: Map<string, { ref: string; merged: boolean } | null> }, runs: Doc<"workflow_runs">[], asOf?: number) {
   const out = new Map<string, { ref: string; merged: boolean }>();
   if (conv.pr_status && asOf === undefined) out.set(String(conv.pr_status.pr_id), { ref: `${conv.pr_status.repository}#${conv.pr_status.number}`, merged: conv.pr_status.state === "merged" });
-  for (const run of await startedRuns(ctx, conv, asOf)) {
+  for (const run of runs) {
     if (!run.pr || (asOf !== undefined && run.pr.at > asOf)) continue;
     const ref = `${run.pr.repository}#${run.pr.number}`;
     if (!out.get(`run:${ref}`)?.merged) out.set(`run:${ref}`, { ref, merged: !!run.merge && (asOf === undefined || run.merge.at <= asOf) });
@@ -535,6 +538,7 @@ export const passInputs = internalQuery({
     const sessions: PassSession[] = [];
     for (const t of oldestFirst) {
       const conv = t.conv;
+      const runs = await startedRuns(ctx, conv, args.now);
       sessions.push({
         id: await names.name(conv),
         ...(await sessionKind(ctx, conv, names.name)),
@@ -544,8 +548,8 @@ export const passInputs = internalQuery({
         pin: await pinAsOf(ctx, conv, args.now ?? null),
         idle_summary: args.now === undefined ? conv.idle_summary ?? null : null,
         last_active: t.last,
-        tasks: await sessionTasks(ctx, conv, args.workspace, args.now),
-        prs: await sessionPrs(ctx, conv, prBudget, args.now),
+        tasks: await sessionTasks(ctx, conv, args.workspace, args.now, runs),
+        prs: await sessionPrs(ctx, conv, prBudget, runs, args.now),
         pin_events: t.pin_events,
         typed: t.typed,
         ...(await personLinks(conv, shortId)),

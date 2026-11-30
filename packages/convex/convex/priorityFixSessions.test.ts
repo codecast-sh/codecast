@@ -90,6 +90,21 @@ describe("the pass", () => {
     expect(input.sessions).toHaveLength(1);
     expect(input.sessions[0]).toMatchObject({ id: "jx7design", tasks: [{ short_id: "ct-1", status: "in_progress" }], prs: [{ ref: "acme/app#9", merged: true }] });
   });
+
+  test("a session that started more than ten runs hands the pass its newest, whatever their status", async () => {
+    const w = await fixWorld();
+    await w.t.run(async (ctx) => {
+      const sample = (await ctx.db.get((await ctx.db.get((await ctx.db.get(w.changeStation))!.parent_conversation_id!))!.workflow_run_id!))!;
+      for (let i = 0; i < 12; i++) await ctx.db.insert("workflow_runs", { user_id: w.ana, workflow_id: sample.workflow_id, workspace: w.team, status: "completed", node_statuses: [], created_at: 1, updated_at: 1, spawner_conversation_id: w.design } as any);
+      await ctx.db.insert("workflow_runs", {
+        user_id: w.ana, workflow_id: sample.workflow_id, task_id: sample.task_id, workspace: w.team, status: "running", node_statuses: [], created_at: 1, updated_at: 1, spawner_conversation_id: w.design,
+        pr: { repository: "acme/app", number: 11, first_head_sha: "a", head_sha: "b", at: w.now - 2 * H },
+      } as any);
+    });
+    await touch(w, [w.design]);
+    const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
+    expect(input.sessions[0]).toMatchObject({ id: "jx7design", tasks: [{ short_id: "ct-1" }], prs: [{ ref: "acme/app#11", merged: false }] });
+  });
 });
 
 describe("the classifier", () => {
