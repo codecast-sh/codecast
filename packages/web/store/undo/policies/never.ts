@@ -26,6 +26,7 @@ const PRIORITY = never("priority control: a rank, tier or set aside becomes the 
 // stamps its own done_at, so the generic guard would read every undo as changed since.
 const PRIORITY_DONE = never("priority done: a check-off records its own undo (lib/priorityWrites), whose verbs (undoStepDone, undoDone) put back what it replaced; recording the action too would undo it twice");
 const LOCAL_ECHO = never("local echo: the store's copy of a send or an answer, which the server's reply settles");
+const QUEUE_ORDER = never("work queue order: a drag is put back by another drag; the server has no verb to restore a prior place");
 
 export const NEVER_UNDO_POLICY: UndoPolicy = {
   // Navigation
@@ -348,6 +349,8 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   startResourceOffload: MACHINE,
   cancelResourceOffload: MACHINE,
   retryMigrationBatch: MACHINE,
+  moveQueuedStart: QUEUE_ORDER,
+  startQueuedNow: MACHINE,
   requestMoveRehearsals: MACHINE,
   setSessionBackground: MACHINE,
   markBlockedReviveRequested: MACHINE,
