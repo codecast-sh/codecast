@@ -8,7 +8,6 @@ import schema from "./schema";
 import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
 import { moveDirection } from "./lib/folderMove";
-import { finalizeAnswer } from "./sessionDecisions";
 
 setDefaultTimeout(30_000);
 
@@ -56,12 +55,14 @@ async function world() {
     t.mutation(api.folderMove.reportFolderDrift, { api_token: token, session_id: sessionId, dir, git_root: dir });
   const move = (session: string, dir: string, token = JASON) =>
     t.mutation(api.folderMove.moveToFolder, { api_token: token, session, dir, git_root: dir });
-  const answer = (decision: any, index: number, token = JASON) =>
+  /** A person's click on the web or the phone, signed in (sessionDecisions.resolve). */
+  const answer = (decision: any, index: number, user: any = ids.jason) =>
+    t.withIdentity({ subject: `${user}|session` }).mutation(api.sessionDecisions.resolve, { decision_id: decision, status: "answered", answer_index: index });
+  const dismiss = (decision: any, user: any) =>
+    t.withIdentity({ subject: `${user}|session` }).mutation(api.sessionDecisions.resolve, { decision_id: decision, status: "dismissed" });
+  /** `cast decide answer` through an API token, with no session id. */
+  const cliAnswer = (decision: any, index: number, token = JASON) =>
     t.mutation(api.sessionDecisions.answer, { api_token: token, decision_id: String(decision), answer_index: index });
-  const dismiss = (decision: any, by: any) => t.run(async (ctx) => {
-    const r = await ctx.db.get(decision);
-    return finalizeAnswer(ctx as any, r as any, { status: "dismissed" }, { kind: "user", id: String(by), user_id: by }, { deliver: false });
-  });
   /** Run the scheduled functions named `module:fn` not run yet, until none are left. */
   const ran = new Set<string>();
   const runScheduled = async (name: string) => {
@@ -75,7 +76,7 @@ async function world() {
       }
     }
   };
-  return { t, ids, conv, row, pending, commands, drift, move, answer, dismiss, runScheduled };
+  return { t, ids, conv, row, pending, commands, drift, move, answer, dismiss, cliAnswer, runScheduled };
 }
 
 const VIS = ["team_id", "is_private", "auto_shared", "team_visibility"] as const;
@@ -170,8 +171,7 @@ describe("moveToFolder: narrowing moves now and offers it back", () => {
     const id = await w.conv({ team_visibility: "summary" });
     const before = visOf(await w.row(id));
     const res = await w.move("jx00001", SIT_REPO);
-    const out = await w.answer(res.card.id, 1);
-    expect(out.error).toBeUndefined();
+    await w.answer(res.card.id, 1);
     const r = await w.row(id);
     expect(r.project_path).toBe(UNION_REPO);
     expect(visOf(r)).toEqual(before);
@@ -263,8 +263,8 @@ describe("moveToFolder: widening waits on the owner's card", () => {
     const card = await w.row(res.card.id);
     expect(card.options[0].description).toBe(`continues in ${LAB_REPO}; Lab sees the whole session and Union no longer does`);
     const before = await w.row(id);
-    const out = await w.answer(res.card.id, 0, ANA);
-    expect(out.error).toMatch(/Only the session's owner/);
+    await expect(w.answer(res.card.id, 0, w.ids.ana)).rejects.toThrow(/Only the session's owner/);
+    expect((await w.cliAnswer(res.card.id, 0, ANA)).error).toMatch(/Only the session's owner/);
     await expect(w.dismiss(res.card.id, w.ids.ana)).rejects.toThrow(/Only the session's owner/);
     let r = await w.row(id);
     expect(r.project_path).toBe(UNION_REPO);
@@ -272,10 +272,37 @@ describe("moveToFolder: widening waits on the owner's card", () => {
     expect(await w.commands(id)).toHaveLength(0);
     expect((await w.row(res.card.id)).status).toBe("pending");
 
-    expect((await w.answer(res.card.id, 0)).error).toBeUndefined();
+    await w.answer(res.card.id, 0);
     r = await w.row(id);
     expect(r.project_path).toBe(LAB_REPO);
     expect(String(r.team_id)).toBe(String(w.ids.lab));
+  });
+
+  test("the moved session's own `cast decide answer` can't share it: the card stays pending", async () => {
+    const w = await world();
+    const id = await w.conv({ project_path: SIT_REPO, git_root: SIT_REPO, team_id: undefined, is_private: true, auto_shared: undefined });
+    const res = await w.move("jx00001", UNION_REPO);
+    expect((await w.cliAnswer(res.card.id, 0)).error).toMatch(/Only the session's owner/);
+    expect((await w.row(res.card.id)).status).toBe("pending");
+    const r = await w.row(id);
+    expect(r.project_path).toBe(SIT_REPO);
+    expect(r.is_private).toBe(true);
+    expect(r.folder_move).toMatchObject({ kind: "widen" });
+  });
+
+  test("out of team A into team B, A stops seeing the workers too", async () => {
+    const w = await world();
+    const parent = await w.conv();
+    const worker = await w.conv({ spawned_by_conversation_id: parent });
+    const workersSubagent = await w.conv({ is_subagent: true, parent_conversation_id: worker });
+    const res = await w.move("jx00001", LAB_REPO);
+    await w.answer(res.card.id, 0);
+    await w.runScheduled("folderMove:hideChildren");
+    expect(String((await w.row(parent)).team_id)).toBe(String(w.ids.lab));
+    for (const id of [worker, workersSubagent]) {
+      expect(visOf(await w.row(id))).toEqual({ team_id: undefined, is_private: "true", auto_shared: undefined, team_visibility: undefined });
+      expect(await w.commands(id)).toHaveLength(0);
+    }
   });
 
   test("a widening never shares a child, a locked-private one included", async () => {
