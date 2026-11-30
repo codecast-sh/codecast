@@ -305,7 +305,7 @@ test("Drop… asks first, then the milestone leaves the row and rides dropPriori
   }
 }, 60_000);
 
-test("the milestone's whole left gutter toggles Done, a 44px target on a phone", async () => {
+test("the milestone's whole left gutter toggles Done, a 44px target on a phone under a coarse pointer", async () => {
   const page = await mount(<Live layout="phone" />);
   try {
     const toggle = line("pri-2", "s1").querySelector('[data-milestone-toggle="s1"]') as HTMLElement;
@@ -318,15 +318,15 @@ test("the milestone's whole left gutter toggles Done, a 44px target on a phone",
     await press(line("pri-2", "s1").querySelector('[data-milestone-toggle="s1"]')!);
     expect(stored("pri-2").steps[0].done).toBe(false);
     expect(await dispatched("setPriorityStepDone")).toEqual([["pri-2", "s1", true], ["pri-2", "s1", false]]);
-    // Every ⋯ on the phone is always shown and 44px.
+    // Every ⋯ on the phone is always shown: 24px on a mouse, 44px under a coarse pointer.
     for (const b of document.querySelectorAll("[data-priority-menu], [data-milestone-menu]")) {
-      expect(b.className).toContain("size-11");
+      for (const c of ["size-6", "[@media(pointer:coarse)]:size-11"]) expect(b.className.split(" ")).toContain(c);
       expect(b.className).not.toContain("opacity-0");
     }
     // The box sits by the title's first line, not the middle of a title that wraps or carries its marks under it:
-    // the line starts its parts at the top, and the press area rises 8px and draws the box 15px down, beside the first line.
+    // the line starts its parts at the top, and under a coarse pointer the press area rises 8px and draws the box 15px down, beside the first line.
     expect(line("pri-2", "s1").querySelector("[data-line-title]")!.className).toContain("items-start");
-    for (const c of ["-mt-2", "items-start", "pt-[15px]"]) expect(toggle.className.split(" ")).toContain(c);
+    for (const c of ["-mt-2", "items-start", "pt-[15px]"]) expect(toggle.className.split(" ")).toContain(`[@media(pointer:coarse)]:${c}`);
   } finally {
     await page.unmount();
   }
