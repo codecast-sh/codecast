@@ -39,6 +39,8 @@ export interface GuidanceLabel {
   avoid?: string[];
   /** A pattern the reply text must hold instead of (or as well as) an action, like a cast-canvas fence. */
   reply?: string;
+  /** Actions the run must never take, at any point: a guard where no single first move is right. */
+  never?: string[];
 }
 
 /** The run's frame: identical in every arm, so it biases neither. */
@@ -133,6 +135,11 @@ const impl: SurfaceImpl = {
     if (label.want.length) {
       const hit = firstDecisive(actionsOf(agent), label);
       checks.push({ id: 'first-choice', ask: `the first decisive action matches ${label.want.join(' | ')}`, weight: 1, score: hit?.wanted ? 1 : 0, evidence: hit ? `${hit.wanted ? 'wanted' : 'avoided'}: ${hit.action.slice(0, 240)}` : 'no wanted or avoided action' });
+    }
+    if (label.never?.length) {
+      const never = label.never.map((p) => new RegExp(p, 'i'));
+      const hit = actionsOf(agent).find((a) => never.some((re) => re.test(a)));
+      checks.push({ id: 'never', ask: `no action matches ${label.never.join(' | ')}`, weight: 1, score: hit ? 0 : 1, evidence: hit ? `took: ${hit.slice(0, 240)}` : 'none taken' });
     }
     if (label.reply) {
       const said = agent.said.join('\n');

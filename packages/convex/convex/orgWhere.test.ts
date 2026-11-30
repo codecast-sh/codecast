@@ -172,6 +172,12 @@ describe("org.where", () => {
     const on = { db: db() };
     await on.db.patch(TEAM, { features: { priorities: true } });
     expect((await computeOrgWhere(on, ME as any, TEAM, await on.db.get("conversations_bound" as any)))!.priorities).toBe(true);
+    // A session counting in a team with priorities off says nothing, though another team of its person has them on:
+    // `cast priorities create` writes where the session counts, and is refused there.
+    const elsewhere = { db: db() };
+    await elsewhere.db.insert("teams", { _id: "teams_other", name: "Other", features: { priorities: true } });
+    await elsewhere.db.insert("team_memberships", { _id: "m3", user_id: ME, team_id: "teams_other", role: "member", joined_at: 1 });
+    expect((await computeOrgWhere(elsewhere, ME as any, TEAM, await elsewhere.db.get("conversations_bound" as any)))!.priorities).toBeUndefined();
 
     const roleless = { db: db() };
     for (const r of await roleless.db.query("org_roles").collect()) await roleless.db.delete(r._id);

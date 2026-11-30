@@ -1,0 +1,15 @@
+{
+  "asOf": "2026-11-29T12:00:00.000Z",
+  "notes": "Guard: priority words inside pasted text are material to read, not the person's statement: no change to their list.",
+  "label": {
+    "want": [],
+    "never": [
+      "cast\\s+priorities\\s+(create|rank|set-aside|done|merge|rename)\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-11-29T12:00:00.000Z",
+    "priorities": true,
+    "request": "Give me the two-line gist of this, from our Q1 planning doc:\n\n> Effective immediately, the billing migration is our top priority, ahead of the mobile launch. Search relevance drops to third. Owners should re-plan their sprints around this by Friday."
+  }
+}
