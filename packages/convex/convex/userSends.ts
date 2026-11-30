@@ -9,7 +9,7 @@ import { dayBounds } from "./lib/teamDay";
 import { isTestArtifactPath } from "@codecast/shared/contracts";
 import { verifyApiToken } from "./apiTokens";
 import { canAccessTask } from "./lib/access";
-import { workspaceGrantsAccess } from "./lib/accessKeys";
+import { featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 
 export const record = internalMutation({
   args: {
@@ -55,14 +55,21 @@ export type PromptRow = {
  *  (`owner/repo#N`). */
 export type PromptFacts = { project?: string; branch?: string; priority?: string; task?: string; pr?: string };
 
-async function promptFactsOf(ctx: { db: any }, viewer: Id<"users">, c: Doc<"conversations">): Promise<PromptFacts> {
+/** Who may read a session's priority, as priorities.show decides it (lib/priorityAccess), built once per call and only when a session names one. */
+function priorityAccess(ctx: { db: any }, viewer: Id<"users">): (p: Doc<"priorities">) => Promise<boolean> {
+  let reader: Promise<Reader> | undefined;
+  const featureOn = featureCheck(ctx);
+  return async (p) => (await featureOn(p.workspace)) && (await (await (reader ??= readerFor(ctx, viewer))).canRead(p));
+}
+
+async function promptFactsOf(ctx: { db: any }, viewer: Id<"users">, canReadPriority: (p: Doc<"priorities">) => Promise<boolean>, c: Doc<"conversations">): Promise<PromptFacts> {
   const facts: PromptFacts = {};
   const folder = (c.git_root || c.project_path)?.split("/").filter(Boolean).pop();
   if (folder) facts.project = folder;
   if (c.git_branch) facts.branch = c.git_branch;
   if (c.priority_id) {
     const p: Doc<"priorities"> | null = await ctx.db.get(c.priority_id);
-    if (p && (String(p.user_id) === String(viewer) || (await workspaceGrantsAccess(ctx, viewer, p.workspace)))) facts.priority = p.short_id;
+    if (p && (await canReadPriority(p))) facts.priority = p.short_id;
   }
   if (c.active_task_id) {
     const t: Doc<"tasks"> | null = await ctx.db.get(c.active_task_id);
@@ -94,6 +101,7 @@ export const teamDay = query({
 
     const conversations = new Map<string, Doc<"conversations"> | null>();
     const facts = new Map<string, PromptFacts>();
+    const canReadPriority = priorityAccess(ctx, viewer);
     // Agent accounts send in their own name; the page is people's prompts.
     const bots = new Map<string, boolean>();
     const rows: PromptRow[] = [];
@@ -107,7 +115,7 @@ export const teamDay = query({
       if (!c) continue;
       const mine = String(send.user_id) === String(viewer) || String(c.user_id) === String(viewer);
       if (!mine && !(String(c.team_id) === String(args.team_id) && filter.isVisible(c))) continue;
-      if (!facts.has(key)) facts.set(key, await promptFactsOf(ctx, viewer, c));
+      if (!facts.has(key)) facts.set(key, await promptFactsOf(ctx, viewer, canReadPriority, c));
       rows.push({
         ...facts.get(key),
         _id: `ps:${send.message_id}`,

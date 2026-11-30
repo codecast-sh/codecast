@@ -3,7 +3,8 @@
 // decision answers), Sort (columns, then prompts), and on the right the Show
 // chips, which pick the facts each run of prompts names. A second line lists
 // each filter that is on, with Clear all.
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useRef, useState, type ReactNode } from "react";
+import { useMountEffect } from "../../hooks/useMountEffect";
 import { ArrowUpDown, Check, Filter, Search, X } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -155,13 +156,14 @@ function Option({ id, checked, count, onToggle, mark, children }: { id: string; 
 
 /** The search box: its text is its own, and the columns filter on it a beat behind, so a keystroke renders only the box. Escape clears it, then leaves it. */
 const SearchBox = memo(function SearchBox({ onSearch }: { onSearch: (q: string) => void }) {
-  const [text, setText] = useState("");
-  const latest = useRef(onSearch);
-  latest.current = onSearch;
-  useEffect(() => {
-    const t = setTimeout(() => latest.current(text), 150);
-    return () => clearTimeout(t);
-  }, [text]);
+  const [text, setTextNow] = useState("");
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useMountEffect(() => () => clearTimeout(timer.current));
+  const setText = (q: string) => {
+    setTextNow(q);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => onSearch(q), 150);
+  };
   return (
     <span className="relative flex w-56 min-w-0 shrink items-center">
       <Search className="pointer-events-none absolute left-2 size-3.5 text-sol-text-dim" aria-hidden />

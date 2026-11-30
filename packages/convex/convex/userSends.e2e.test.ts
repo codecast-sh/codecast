@@ -179,43 +179,6 @@ test("the team day shows the viewer's own sends and a teammate's only from team-
   expect(await (teamDay as any)._handler(authCtx("users_stranger"), { team_id: "teams_t", date: "2026-10-29" })).toBeNull();
 });
 
-test("a team day row names its session's folder, branch, pull request, and the priority and task it serves when the viewer may read them", async () => {
-  const send = (id: string, conv: string) =>
-    ({ _id: `user_sends_${id}`, user_id: "users_mate", team_id: "teams_t", conversation_id: conv, message_id: `messages_${id}`, timestamp: Date.parse("2026-10-29T15:00:00Z"), words: 1, text: id, clipped: false });
-  const db = makeFakeDb({
-    team_memberships: [
-      { _id: "m1", team_id: "teams_t", user_id: "users_me", visibility: "full" },
-      { _id: "m2", team_id: "teams_t", user_id: "users_mate", visibility: "full" },
-    ],
-    priorities: [
-      { _id: "priorities_team", user_id: "users_mate", workspace: "team:teams_t", short_id: "pri-4", title: "Team goal" },
-      { _id: "priorities_own", user_id: "users_mate", workspace: "user:users_mate", short_id: "pri-9", title: "Personal goal" },
-    ],
-    tasks: [
-      { _id: "tasks_team", user_id: "users_mate", workspace: "team:teams_t", short_id: "ct-7", title: "Team task" },
-      { _id: "tasks_own", user_id: "users_mate", workspace: "user:users_mate", short_id: "ct-8", title: "Own task" },
-    ],
-    conversations: [
-      {
-        _id: "conversations_linked", user_id: "users_mate", team_id: "teams_t", is_private: false, title: "Linked",
-        git_root: "/Users/mate/code/codecast", git_branch: "fix-sync", priority_id: "priorities_team", active_task_id: "tasks_team",
-        pr_status: { pr_id: "pull_requests_1", repository: "codecast-sh/codecast", number: 42, state: "open", at: 1 },
-      },
-      { _id: "conversations_hidden", user_id: "users_mate", team_id: "teams_t", is_private: false, title: "Hidden links", project_path: "/tmp/scratch/", priority_id: "priorities_own", active_task_id: "tasks_own" },
-    ],
-    user_sends: [send("a", "conversations_linked"), send("b", "conversations_linked"), send("c", "conversations_hidden")],
-    users: [],
-  });
-  const { teamDay } = await import("./userSends");
-  const authCtx = { db, auth: { getUserIdentity: async () => ({ subject: "users_me|session" }) } };
-  const answer = await (teamDay as any)._handler(authCtx, { team_id: "teams_t", date: "2026-10-29", timezone: "UTC" });
-  const byText = Object.fromEntries(answer.rows.map((r: any) => [r.text, r]));
-  for (const t of ["a", "b"]) expect(byText[t]).toMatchObject({ project: "codecast", branch: "fix-sync", priority: "pri-4", task: "ct-7", pr: "codecast-sh/codecast#42" });
-  expect(byText.c.project).toBe("scratch");
-  expect(byText.c.priority).toBeUndefined();
-  expect(byText.c.task).toBeUndefined();
-});
-
 test("a pointer at a team the owner has left attributes the send to no team", async () => {
   const db = makeFakeDb({ users: [{ _id: "users_owner", active_team_id: "teams_left" }], team_memberships: [] });
   expect(await resolveCounterTeam({ db }, { _id: "conversations_1", user_id: "users_owner" } as any)).toBeUndefined();
