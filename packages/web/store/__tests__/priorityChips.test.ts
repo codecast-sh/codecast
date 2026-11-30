@@ -11,7 +11,7 @@ const ME = "user_me";
 const row = (id: string, priority_id?: string, extra: Partial<InboxSession> = {}): InboxSession =>
   ({ _id: id.padEnd(32, "x"), session_id: id, updated_at: 1, project_path: "/Users/me/src/app", git_root: "/Users/me/src/app", priority_id, ...extra }) as InboxSession;
 const priority = (id: string, rank: number, workspace = "team:t1", user_id = ME) =>
-  ({ _id: id, status: "active", ai_rank: rank, person_pos: null, workspace, last_active_at: 0, user_id, steps: [] });
+  ({ _id: id, status: "active", ai_rank: rank, person_pos: null, workspace, last_active_at: 0, user_id, steps: [], mine: user_id === ME, counts: { critical_done: 0, critical_total: 0 } });
 
 // Ranks 1..12 in the active workspace, the viewer's #1 in another workspace, one a teammate's.
 const priorities: Record<string, ReturnType<typeof priority>> = {};

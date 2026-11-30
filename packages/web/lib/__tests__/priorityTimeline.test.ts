@@ -27,7 +27,13 @@ function row(over: Partial<PriorityRow> & { user_id?: string }): PriorityRow {
     rank_source: "ai", status_set_by: "pass", serves: null, steps: [], counts: { critical_done: 0, critical_total: 0 },
     workspace: "team:codecast", owner: user_id === ME ? "Jason" : user_id, owner_image: null, mine: user_id === ME, first_seen_at: 0, last_active_at: 0,
     done_at: null, session_count: 0, session_count_more: false, sessions: [], correction_pending: false, ...over, user_id,
+    // The server's counts: every non-dropped critical step, hidden ones included.
+    counts: over.counts ?? countsOf(over.steps ?? []),
   };
+}
+function countsOf(steps: PriorityRow["steps"]) {
+  const critical = steps.filter((s) => s.tier === "critical" && !s.dropped);
+  return { critical_done: critical.filter((s) => s.done).length, critical_total: critical.length };
 }
 type StepOver = { tier?: "critical" | "polish"; done?: boolean; done_at?: number; dropped?: boolean };
 const step = (key: string, o: StepOver = {}) => ({ key, title: key, tier: o.tier ?? "critical", tier_set_by: "pass" as const, refs: [], done: o.done ?? false, ...(o.done_at != null ? { done_at: o.done_at } : {}), ...(o.dropped ? { dropped: true } : {}) });

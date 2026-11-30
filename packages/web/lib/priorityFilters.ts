@@ -58,22 +58,28 @@ export const hasFilters = (f: PriorityFilters): boolean =>
 export const openCritical = (row: Pick<PriorityRow, "steps">): number =>
   row.steps.reduce((n, s) => n + (s.tier === "critical" && !s.done && !s.dropped ? 1 : 0), 0);
 
+type CompletionRow = Pick<PriorityRow, "status" | "steps" | "mine" | "counts">;
+
 /**
  * Finished: done, or active with a critical path and every critical milestone
- * on it done. Read off the steps, as openCritical is, so a check-off moves the
- * priority into the timeline (and an uncheck back into its ranked list) on
- * the same paint.
+ * on it done. The viewer's own rows are read off the steps, as openCritical
+ * is, so a check-off moves the priority into the timeline (and an uncheck
+ * back into its ranked list) on the same paint. A teammate's steps are
+ * redacted (a milestone whose sessions the viewer cannot see is left out), so
+ * theirs are read off the server's counts, which cover every step.
  */
-export function isCompleted(row: Pick<PriorityRow, "status" | "steps">): boolean {
+export function isCompleted(row: CompletionRow): boolean {
   if (row.status === "done") return true;
-  return row.status === "active" && row.steps.some((s) => s.tier === "critical" && !s.dropped) && openCritical(row) === 0;
+  if (row.status !== "active") return false;
+  if (!row.mine) return row.counts.critical_total > 0 && row.counts.critical_done === row.counts.critical_total;
+  return row.steps.some((s) => s.tier === "critical" && !s.dropped) && openCritical(row) === 0;
 }
 
 /** Active and not completed: what holds a rank and lists in the sections. */
-export const isOpen = (row: Pick<PriorityRow, "status" | "steps">): boolean => row.status === "active" && !isCompleted(row);
+export const isOpen = (row: CompletionRow): boolean => row.status === "active" && !isCompleted(row);
 
 /** The status option a row answers to; merged rows to none. */
-export function statusOf(row: Pick<PriorityRow, "status" | "steps">): StatusFacet | null {
+export function statusOf(row: CompletionRow): StatusFacet | null {
   if (row.status === "merged") return null;
   if (isCompleted(row)) return "completed";
   return row.status === "done" ? "completed" : row.status;

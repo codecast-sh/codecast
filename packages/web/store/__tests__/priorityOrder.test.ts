@@ -36,6 +36,7 @@ const session = (id: string, extra: Partial<InboxSession> = {}): InboxSession =>
 // A rank here is the pass's slot (ai_rank); null is a priority set aside, which has none.
 const priority = (id: string, rank: number | null, steps: string[], user_id = ME) => ({
   _id: id, short_id: `pri-${id}`, title: `${id} title`, status: rank == null ? "set_aside" : "active", ai_rank: rank, person_pos: null, workspace: "team:team_p", last_active_at: 0, user_id,
+  mine: user_id === ME, counts: { critical_done: 0, critical_total: 0 },
   steps: steps.map((key) => ({ key })),
 });
 const priorities = {
