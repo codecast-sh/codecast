@@ -16,8 +16,8 @@ import {
   type BucketItem,
 } from "../store/inboxStore";
 import { clickBucketChip, clickProjectChip } from "../store/chipFilterClicks";
-import { axisKeyShowsCount, projectAxisLabel, projectAxisNoun, workProjectIdOfChipKey, workspaceChipName } from "../store/workProjects";
-import { useRosterMachines } from "./DeviceBadge";
+import { axisKeyShowsCount, projectAxisNoun, workProjectIdOfChipKey } from "../store/workProjects";
+import { useProjectAxisLabel } from "../hooks/useProjectAxisLabel";
 import { useRouter } from "next/navigation";
 import { getLabelColor } from "../lib/labelColors";
 import { OWNS_MODIFIER_CLICK } from "../lib/openIntent";
@@ -93,18 +93,13 @@ export function RailFilterMenu({
     st => st.extraBucketFilters,
     st => st.activeProjectPath,
     st => st.extraProjectFilters,
-    // Workspace names (`ws:` keys): the viewer's teams, and who "Personal" is.
-    st => st.teams,
-    st => st.currentUser?._id,
   ]);
-  const machines = useRosterMachines();
   const labels = useMemo(() => sortLabels(s.buckets), [s.buckets]);
   const router = useRouter();
   // The project axis holds Codecast projects (`pj:` keys, shown by their
-  // title, store/workProjects), folders (where a session ran) and machines
+  // title, store/workProjects), folders (where a session ran), machines
   // (`mc:` keys, shown by the device's name) and workspaces (`ws:` keys).
-  const viewerId = s.currentUser?._id ? String(s.currentUser._id) : null;
-  const chipLabel = (name: string) => projectAxisLabel(name, s.projects, (id) => machines.get(id), (k) => workspaceChipName(k, s.teams, viewerId, useInboxStore.getState().sessions));
+  const chipLabel = useProjectAxisLabel();
   const workProjects = useMemo(() => projectCounts.filter(([name]) => workProjectIdOfChipKey(name)), [projectCounts]);
   const folders = useMemo(() => projectCounts.filter(([name]) => !workProjectIdOfChipKey(name)), [projectCounts]);
   const labelFilters = useMemo(

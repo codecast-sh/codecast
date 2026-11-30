@@ -17,8 +17,8 @@ import {
   type BucketItem,
 } from "../store/inboxStore";
 import { clickBucketChip, clickProjectChip } from "../store/chipFilterClicks";
-import { axisKeyShowsCount, projectAxisLabel, projectAxisNoun, workProjectIdOfChipKey, workspaceChipName } from "../store/workProjects";
-import { useRosterMachines } from "./DeviceBadge";
+import { axisKeyShowsCount, projectAxisNoun, workProjectIdOfChipKey } from "../store/workProjects";
+import { useProjectAxisLabel } from "../hooks/useProjectAxisLabel";
 import { ProjectAxisPopoverSections } from "./ProjectAxisPopoverSections";
 import type { FolderActivity } from "../lib/railFolderFilter";
 import { priorityMenuRows } from "../store/priorityChips";
@@ -92,17 +92,10 @@ export function LabelChipsRow({
     st => st.extraBucketFilters,
     st => st.activeProjectPath,
     st => st.extraProjectFilters,
-    // Workspace names (`ws:` keys): the viewer's teams, and who "Personal" is.
-    st => st.teams,
-    st => st.currentUser?._id,
   ]);
-  const machines = useRosterMachines();
   const visibleBuckets = useMemo(() => sortLabels(s.buckets), [s.buckets]);
   const router = useRouter();
-  // A project-axis chip is a project (`pj:` key, shown by its title), a machine
-  // (`mc:` key, shown by the device's name), a workspace (`ws:` key) or a folder.
-  const viewerId = s.currentUser?._id ? String(s.currentUser._id) : null;
-  const chipLabel = (name: string) => projectAxisLabel(name, s.projects, (id) => machines.get(id), (k) => workspaceChipName(k, s.teams, viewerId, useInboxStore.getState().sessions));
+  const chipLabel = useProjectAxisLabel();
   const workProjects = useMemo(() => projectCounts.filter(([name]) => workProjectIdOfChipKey(name)), [projectCounts]);
   const folders = useMemo(() => projectCounts.filter(([name]) => !workProjectIdOfChipKey(name)), [projectCounts]);
   // Each filter axis as a list (head chip + shift-added terms) — every chip
