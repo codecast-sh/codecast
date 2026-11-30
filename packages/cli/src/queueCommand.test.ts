@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { renderQueueReport, withQueuePositions, type QueueReport } from "./queueCommand.js";
+import { expect, spyOn, test } from "bun:test";
+import { renderQueueReport, runQueueCommand, serverStartQueue, withQueuePositions, type QueueReport } from "./queueCommand.js";
 
 const caps = { per_session: 10, per_machine: 2 };
 const now = 10 * 60_000;
@@ -59,4 +59,29 @@ test("the start queue lists each waiting session's place, rank and wait", () => 
   expect(text).toContain("1st  jx7aaaa  rank 2, waiting 4m  ship the queue");
   expect(text).toContain("2nd  jx7bbbb  no priority, waiting 1m  tidy");
   expect(renderQueueReport({ ...base, start_queue: { rows: [] } }, now)).toContain("Waiting to start  nothing waiting");
+});
+
+test("with the work queue off, or no answer from the server, the report has no start queue section or json key", async () => {
+  const rows = [{ id: "jx7aaaa111", short_id: "jx7aaaa", title: "t", place: 1, rank: null, queued_at: now }];
+  expect(await serverStartQueue(async () => ({ on: true, rows }))).toEqual({ rows });
+  expect(await serverStartQueue(async () => ({ on: false, rows: [] }))).toBeUndefined();
+  // An older server answers without `on`; a failed call throws.
+  expect(await serverStartQueue(async () => ({ rows: [] }))).toBeUndefined();
+  expect(await serverStartQueue(async () => { throw new Error("offline"); })).toBeUndefined();
+  const local = () => ({ check: { cap: 6, running: [], waiting: [] }, interactive_jobs: { cap: 8, running: [], waiting: [] }, slots: [] });
+  const printed = async (json: boolean, startQueue: () => Promise<QueueReport["start_queue"]>) => {
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await runQueueCommand({ json }, { local, workers: async () => ({ error: "offline" }), startQueue });
+      return String(log.mock.calls[0]![0]);
+    } finally {
+      log.mockRestore();
+    }
+  };
+  const off = () => serverStartQueue(async () => ({ on: false, rows: [] }));
+  expect(await printed(false, off)).not.toContain("Waiting to start");
+  expect("start_queue" in JSON.parse(await printed(true, off))).toBe(false);
+  const on = () => serverStartQueue(async () => ({ on: true, rows }));
+  expect(await printed(false, on)).toContain("Waiting to start  1 waiting");
+  expect(JSON.parse(await printed(true, on)).start_queue).toEqual({ rows });
 });
