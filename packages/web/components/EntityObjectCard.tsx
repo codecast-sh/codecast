@@ -556,6 +556,7 @@ export function ObjectCardFrame({
   flatBody,
   snippet,
   detail,
+  copyRef,
 }: {
   accent: Accent;
   count: number;
@@ -589,6 +590,8 @@ export function ObjectCardFrame({
   snippet?: React.ReactNode;
   /** The full inline browse — what expanding reveals. */
   detail: React.ReactNode;
+  /** What a copy of the whole card takes (lib/copyRefs): its reference, never its text. */
+  copyRef?: string;
 }) {
   const detailId = useId();
   const [expanded, setExpanded] = useState(false);
@@ -661,6 +664,7 @@ export function ObjectCardFrame({
       // the chevron say the card is open, so expanding never recolors it.
       className={`entity-card group/card relative min-w-0 cursor-pointer select-text overflow-hidden rounded-md border bg-sol-card ${expanded ? accent.borderOpen : accent.border} ${accent.borderHover} text-left transition-colors focus-visible:outline-none focus-visible:ring-1 ${accent.ring}`}
       data-entity-card={kind}
+      data-copy-ref={copyRef}
     >
       {/* A flat card renders as its own surface — no header strip; the
           open/expand controls float over the top-right corner on hover.
@@ -774,6 +778,7 @@ function ProposalEntityCard({ rawId, entity, served, count, href }: { rawId: str
       hideOpen={onScreen}
       kind="proposal"
       footerId={entity?.short_id ?? rawId}
+      copyRef={entity?.short_id ?? rawId}
       resolved={!!entity}
       served={served}
       header={{
@@ -863,6 +868,7 @@ export function EntityObjectCard({ refId, count, unresolved }: {
       onOpen={isSession ? openObject : undefined}
       openLabel={openLabel}
       footerId={(isRepoObject ? repoObjectRefOf(type, entity) : null) ?? (type === "call" ? rawId : entity?.short_id) ?? rawId}
+      copyRef={refId}
       resolved={!!entity}
       served={served}
       // A session reads as its inbox card — flat, no header strip.
