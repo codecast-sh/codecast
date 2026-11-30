@@ -6,7 +6,8 @@ describe("scribeInstructions", () => {
   test("a group huddle keeps the group half and drops the solo half", () => {
     const text = scribeInstructions({ solo: false });
     expect(text).toStartWith("You are the board scribe for this conversation.");
-    expect(text).toContain("- **Group:** attribute every stance.");
+    expect(text).toContain("- **Group:** the board shows what the room thinks, not who said each thing.");
+    expect(text).toContain("cast board map <doc>");
     expect(text).not.toContain("- **Solo:**");
     expect(text).toContain("## Pace");
   });
@@ -15,6 +16,7 @@ describe("scribeInstructions", () => {
     const text = scribeInstructions({ solo: true });
     expect(text).toContain("- **Solo:** the person is thinking, not negotiating.");
     expect(text).not.toContain("- **Group:**");
+    expect(text).not.toContain("crux map (redraw");
   });
 
   test("the call id stands in for <call> only when it is known", () => {

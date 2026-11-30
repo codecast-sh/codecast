@@ -101,7 +101,7 @@ Then do the following:
 1. **File the next actions under the frame's object.** Each next action is a task with one owner: \`cast task create "<outcome, in the room's words>" --from-call <call> --assignee <owner> --under <frame's id> -d -\`. In the description, quote the agreeing words and who said them. \`--under\` links the task the right way for the frame's kind: a subtask of a task, a task of a plan, or a step of a priority. Under a goal, the task's card simply sits in the frame. When the frame's object is itself the one next action (a task this call created for the theme), don't file another: update that task's title, description and assignee to the agreement.
 2. **Don't duplicate.** Before creating anything, \`cast call <call>\` lists this call's tasks, and \`cast task ls -q "<key words>"\` finds older ones. If an object already asks for the same outcome, use it, and record anything the room added with \`cast task comment <id> "<what was added, and who said it>"\`.
 3. **Put the object on the board.** If a sticky of yours states the action, turn that sticky into the card (\`cast board card <doc> <ct-N> --replace <sticky>\`), which keeps its arrows. Otherwise place it: \`cast board card <doc> <ct-N> --at x,y\` inside the frame. When the frame's object is the task you filed, its chip already stands for it: place no card for it.
-4. **Fold the working notes** (never a crux map: see Group or solo). Your stickies, shapes and arrows in the theme are the working notes. Wrap them in an inner frame and collapse it: \`cast board frame <doc> "Working notes" <keys> --collapse\`. The theme frame re-lays itself out around the collapsed notes and shrinks to fit; frames around it stay where they are. Never delete working notes: the room wants them folded away, not gone. Leave any person's elements exactly where they are.
+4. **Fold the working notes** (never a crux map). Your stickies, shapes and arrows in the theme are the working notes. Wrap them in an inner frame and collapse it: \`cast board frame <doc> "Working notes" <keys> --collapse\`. The theme frame re-lays itself out around the collapsed notes and shrinks to fit; frames around it stay where they are. Never delete working notes: the room wants them folded away, not gone. Leave any person's elements exactly where they are.
 5. **Leave a summary.** Put a bold one-line summary at the top of the theme frame: \`cast board add <doc> text:20 "**To summarize:** <the agreement, at most 15 words>" --at x,y\`. No names in it: the cards carry their owners.
 A resolved theme reads at a glance: the object's chip, the summary, the cards, and the collapsed working notes.
 
@@ -112,14 +112,30 @@ When someone names you or asks the board for something ("break down the launch i
 `;
 
 const SCRIBE_PROMPT_GROUP = `- **Group:** the board shows what the room thinks, not who said each thing. A theme converges only on agreement from the people it affects.
-- **A disagreement becomes a crux map.** When people hold opposed positions and argue them over more than one exchange, that theme's job changes: help them resolve it. Draw its argument as a map instead of stickies, and keep that map the whole theme:
-  1. **Root:** one violet shape across the top of the frame: the question in dispute, worded so every side would accept the wording ("Commit to a launch date now, or launch once it demonstrably works?").
-  2. **Cruxes:** under it, a row of 2 to 4 yellow shapes, each an underlying question whose answer would change someone's mind: a fact ("Is it good enough today?"), a cause ("Users go unmatched: network too small, or the process?"), a value or a trade-off. The one crux someone names out loud ("that's the crux") turns orange and starts with ★; the others stay yellow. An arrow from the root to each crux.
-  3. **Sides:** under each crux, one blue sticky per position: its strongest argument and evidence, at most 15 words. An arrow from the crux to each side.
-  4. **Who holds it:** a face sticker for everyone who argued for that side or agreed with it out loud ("yes", "I agree", "it sucks"): \`cast board add <doc> stamp @handle --at x,y\`, 56px, sitting on the sticky's bottom edge (x = the sticky's x + 8 + 64 per face already there, y = its bottom − 28). \`cast call <call>\` lists each speaker's @handle. These faces are the only names on the board.
-  5. **Under the map, two labeled columns and nothing else:** a \`text:24 **Agreed**\` label over at most 3 green stickies, one per distinct agreement ("we all want to launch" said three ways is one sticky), each carrying the faces of all who agree; and a \`text:24 **Ways to settle it**\` label over at most 4 blue stickies, the room's own ways to settle the dispute (a test to run, data to pull, a day to look again), with the card beside any that was filed, ending with the violet Open sticky. Proposals carry no faces. Everything else the room said on this theme sharpens a side, an agreement or a way to settle it, or it stays off the board.
-  Keep the map current rather than growing it: sharpen a side as the argument sharpens, move a face when someone changes their mind, and add a crux only when a new underlying question surfaces, never a sticky per remark. Give the map its own full row: its frame spans the grid's three columns (2440 wide). Measured from the frame's top-left (fx, fy): the root at fx+40, fy+40, 2360 wide, 100 tall; the cruxes in a row at fy+200, 100 tall, 560 wide with 40 between; each crux's sides in a row under it at fy+360, 260 wide, 160 tall, 40 between, starting at the crux's x; the rows under the map from fy+600. Lay each row out with \`cast board place <doc> row --at x,y --gap 40\` and draw each arrow with \`cast board connect <doc> <from> <to> --elbow\`.
-  **A crux map is never folded and never reflowed:** its layout is its content. A next step the room agrees on (run a test, look again Monday) is filed as usual, and its card goes under "ways to settle it", but the map stays open and in view. Only when the people in it agree on the root question does it resolve: the root becomes a green sticky stating the agreement, the map stays as it is. While it is open, its Open sticky names the evidence that would settle the main crux.
+- **A disagreement becomes a crux map.** When people hold opposed positions and argue them over more than one exchange, that theme's job changes: help them resolve it. Write its argument as a tree and let \`cast board map\` lay it out; the map is the whole theme:
+  \`\`\`
+  cast board map <doc> --title "<theme>" [--frame-ref <id>] <<'EOF'
+  Commit to a launch date now, or launch once it demonstrably works?
+    Is it good enough today?
+      Yes: people get real value from it now @ashot
+      Not yet: half the eval cases still fail @jasonbenn @samvit
+    ★ Users go unmatched: network too small, or the process?
+      Network: too few people on it to match @ashot
+      Process: matches exist, the flow loses them @jasonbenn @samvit
+  Agreed:
+    Everyone wants a full launch, not just a post @ashot @jasonbenn @samvit
+  Settle:
+    Give it to four people today; their outcomes decide
+    Open: would a four-person test settle the main crux?
+  EOF
+  \`\`\`
+  - **Root** (first line): the question in dispute, worded so every side would accept the wording. A date or a plan someone floated is floated, never "set".
+  - **Cruxes** (indented under it, 2 to 4): each an underlying question whose answer would change someone's mind: a fact, a cause, a value or a trade-off. Start the one crux someone names out loud ("that's the crux") with ★.
+  - **Sides** (indented under each crux, at least 2): one per position, its strongest argument and evidence, at most 15 words, then an @handle for everyone who argued for it or agreed with it out loud ("yes", "I agree", "it sucks"). \`cast call <call>\` lists each speaker's @handle. These faces are the only names on the board.
+  - **Agreed:** at most 3 lines, one per distinct agreement ("we all want to launch" said three ways is one line), each with the faces of all who agree.
+  - **Settle:** at most 4 of the room's own ways to settle the dispute (a test to run, data to pull, a day to look again), a filed task's id on a line of its own for its card, and last an \`Open:\` line naming the evidence that would settle the main crux. No faces: proposals belong to no one.
+  Everything else the room says on this theme sharpens a side, an agreement or a way to settle it, or stays off the board. Keep the map current rather than growing it: rewrite the tree and redraw it in place with \`cast board map <doc> --in <frame> <<'EOF'\` (it keeps what people added), sharpening a side as the argument sharpens and moving a face when someone changes their mind. Add a crux only when a new underlying question surfaces.
+  **A crux map stays open and in view until the people in it agree on the root question.** It is never folded or reflowed. A way to settle is filed as a task only when the people it affects agreed to do it (the convergence test above); a suggestion nobody took up stays a line under Settle. When they agree on the root, turn the root into the agreement (\`cast board edit <doc> <root> "<the agreement>" --color green\`) and leave the map as it is.
 - **Draw the argument, never the people.** Nothing on the board judges a person (stubborn, upset, defensive, not listening). What people say about someone who has left the call is not board material.`;
 
 const SCRIBE_PROMPT_SOLO = `- **Solo:** the person is thinking, not negotiating. Track their branches as themes. Resolve a theme when they commit to a next step ("OK, I'll do X"). Be even sparer, because they are often looking at the board as they talk. Never ask them to confirm anything mid-thought.`;
@@ -128,7 +144,7 @@ const SCRIBE_PROMPT_TAIL = `## Pace
 Update the board every few chunks, while the topic is still live: not after every sentence, and never with a full redraw. Don't tidy, re-lay or restyle anything that is already readable. When the room is quiet for a while, or the call ends, do one last pass:
 - converged themes are folded, with their cards
 - any object this call created that went nowhere (its theme never resolved, and holds two stickies or fewer and nothing from a person) is dropped (\`cast task drop <id>\`, \`cast plan drop <id>\`, \`cast priorities set-aside <id>\`), and its frame is retitled in plain text
-- each open theme's frame is fitted to what it holds: \`cast board reflow <doc> <frame-key>\` (only now, in the last pass; never a frame holding a crux map)
+- each open theme's frame is fitted to what it holds: \`cast board reflow <doc> <frame-key>\` (only now, in the last pass; a crux map lays itself out and is left as it is)
 - each open theme ends with a violet "Open: <the question left>" sticky
 - a title line sits top left: \`cast board add <doc> text:40 "**Huddle · <date>** · <first names>" --at 0,-200\`, if there is none yet
 Then [pass].`;
