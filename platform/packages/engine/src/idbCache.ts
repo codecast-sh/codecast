@@ -5,7 +5,7 @@ import { deriveRegistryMaps, type RegistryMaps } from "./registry";
 import { SHARD_KEYS, SHARD_PENDING_KEY, diffRows, hasRow, emptySharded, isSharded, lockOf, lockRowId, shardify, type Sharded } from "./shards";
 import type { OutboxEnqueueOptions, OutboxEntry, PlatformConfig } from "./types";
 import { pendingForStructuredClone } from "./syncProtocol";
-import { keptOutboxStamp, mintOutboxStamp } from "./stampClock";
+import { OUTBOX_STAMP_KEY, OUTBOX_STAMP_STORE, stampOutboxRow } from "./stampClock";
 import {
   DEFAULT_EXCLUDE_TOMBSTONE_TTL_MS,
   adoptShardPending,
@@ -58,7 +58,10 @@ export function createIdbCache(
   // the connection stays open, so an indexed read of the empty table steps over
   // every dead entry since boot (476 ms in a day-old codecast tab, 3 ms by
   // primary key). loadOutbox sorts the few live rows in memory.
-  const stores: Record<string, string> = { meta: "key", dispatchOutbox: "id" };
+  // Beside it, one row holding the highest stamp stored (stampOutboxRow), so
+  // a new row is stamped without reading every row. A new store: an app picks
+  // it up with its next dbVersion bump, and until then every enqueue scans.
+  const stores: Record<string, string> = { meta: "key", dispatchOutbox: "id", [OUTBOX_STAMP_STORE]: "key" };
   for (const key of maps.collectionStoreKeys) stores[key] = maps.collectionIndexes[key] ?? "_id";
   for (const [name, detail] of Object.entries(detailTables)) {
     stores[name] = `${detail.keyField}, latestTimestamp`;
@@ -81,6 +84,16 @@ export function createIdbCache(
   );
   const metaTable = (db as any).meta as Dexie.Table<{ key: string; value: any }, string>;
   const outboxTable = (db as any).dispatchOutbox as Dexie.Table<OutboxEntry, string>;
+  // Whether the open database has the stamp store: one opened at an older
+  // dbVersion lacks it until the app bumps the version, and a transaction
+  // naming a store the database lacks fails, so such a page keeps the scan.
+  const hasStampStore = (): boolean => {
+    try {
+      return db.isOpen() && db.backendDB().objectStoreNames.contains(OUTBOX_STAMP_STORE);
+    } catch {
+      return false;
+    }
+  };
   const metaKeys = new Set<string>(maps.metaStoreKeys);
 
   let hydrating = false;
@@ -519,14 +532,19 @@ export function createIdbCache(
     if (!canWrite()) return Promise.resolve();
     const stored = hooks.storableOutbox ? hooks.storableOutbox(entry) : entry;
     if (!stored) return Promise.resolve();
-    return db.transaction("rw", outboxTable, async () => {
+    const stampTable = hasStampStore() ? db.table(OUTBOX_STAMP_STORE) : null;
+    return db.transaction("rw", stampTable ? [outboxTable, stampTable] : [outboxTable], async () => {
       if (await outboxTable.get(stored.id)) {
         await outboxTable.put(stored);
         return stored.ts;
       }
-      const stamps: number[] = [];
-      await outboxTable.each((row) => { stamps.push(row.ts); });
-      const ts = opts?.keepStamp ? keptOutboxStamp(stored.ts, stamps) : mintOutboxStamp(stored.ts, Math.max(-Infinity, ...stamps));
+      const ts = await stampOutboxRow({
+        stamps: async () => { const stamps: number[] = []; await outboxTable.each((row) => { stamps.push(row.ts); }); return stamps; },
+        high: stampTable ? {
+          read: async () => (await stampTable.get(OUTBOX_STAMP_KEY))?.ts,
+          write: async (high) => { await stampTable.put({ key: OUTBOX_STAMP_KEY, ts: high }); },
+        } : null,
+      }, stored.ts, !!opts?.keepStamp);
       await outboxTable.put(ts === stored.ts ? stored : { ...stored, ts });
       return ts;
     });

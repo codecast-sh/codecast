@@ -161,9 +161,16 @@ export type OutboxEntry = {
   // Outbox ids this row must not overtake (an undo after the write it
   // reverses). A drain holds the row while one of them is still undelivered.
   after?: string[];
+  /** The rows in `after` this row writes back whole (an undo's reversal, or a newer write of every cell an in-flight
+   *  send wrote): it overtakes them, so a page that adopts the outbox drops them rather than replaying their older
+   *  values over this row's (soak 104189: an adopter re-sent an overtaken s.n=1 over the newer s.n=2). */
+  overtakes?: string[];
   /** The server acknowledged this send; the row only waits to be removed.
    *  Recorded on disk before the removal, so no page sends it again (F36). */
   acked?: true;
+  /** When this row's send first left (a live send or a drain's re-send). A row with it went out at least once, so a newer
+   *  write of its cells does not wait behind it; a row without it may never have been sent and still holds such a write. */
+  sentAt?: number;
   /** Cells this row writes as a same-value (forced) edit: no lock covers them, so no ack refuses their replay; every page drops them behind a newer write of the cell (RC23, mid 473). */
   forced?: string[];
 };
@@ -634,6 +641,14 @@ export type PlatformConfig = {
    * per-viewer hide from the call).
    */
   patchOnlyActions?: Iterable<string>;
+  /** A user action's write of the value a server-confirmed row already shows, with nothing pending on the cell, is sent
+   *  as a forced cell (RC30, rule (b), soak 104427): the user's later explicit write wins, as on main, over another
+   *  device's change the page has not seen yet. false keeps it a no-op (the RC22 fallback). Replays never force. */
+  forceSameValueWrites?: boolean;
+  /** Actions whose whole effect is that a row exists again (an undo's restore of a deleted row): like
+   *  dedupedCreateActions, a row of one never sent is retired once a server push shows its row (rule (iii), RC30).
+   *  Every other never-sent row is sent, whatever another writer landed (400470). */
+  restoreActions?: Iterable<string>;
   /**
    * Create actions the server deduplicates (a client key or a command
    * receipt): a re-sent one is answered with the row it made and writes

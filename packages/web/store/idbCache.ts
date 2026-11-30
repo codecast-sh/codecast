@@ -14,7 +14,7 @@ import {
 import { createCoalescedWriter, deleteAllowed, diffCollection, diffPatchedRows, durableDeletes, hasSnapshotDrops, patchedIds } from "./idbCollectionDiff";
 import { partitionSessionRetention, COLLECTION_RETENTION, expireExcludeTombstones, persistedMessageTail } from "./cacheRetention";
 // A loaded row shows the value of the field lock held on it (engine F31).
-import { keptOutboxStamp, mintOutboxStamp, overlayHeldLocks, pendingForStructuredClone, type OutboxEnqueueOptions } from "@platform/engine";
+import { OUTBOX_STAMP_KEY, OUTBOX_STAMP_STORE, overlayHeldLocks, stampOutboxRow, pendingForStructuredClone, type OutboxEnqueueOptions } from "@platform/engine";
 import { authPrincipal } from "../lib/authPrincipal";
 import { storableActionArgs } from "../lib/tabSafePath";
 import { DOCS_SHOTS } from "../lib/docsShots/flag";
@@ -55,7 +55,7 @@ export const PERSISTENCE_AVAILABLE = typeof window !== "undefined" && !DOCS_SHOT
 // declared schema against what is actually on disk (adds tables and indexes,
 // drops removed tables) rather than replaying a version ladder — so the old
 // twelve-step ladder that restated the whole schema per step is gone.
-export const CACHE_SCHEMA_VERSION = 121;
+export const CACHE_SCHEMA_VERSION = 122;
 export const CACHE_SCHEMA_SIGNATURE =
   "accountPool:_id|agentChains:_id, name|agentDefinitions:_id, name|agentTaskRuns:_id, task_id|agentTasks:_id|anchorSpaces:_id|anchors:_id|artifacts:_id|bucketAssignments:_id|buckets:_id|callDetails:_id|callList:_id|capabilityBindings:_id|capabilityState:_id|changeEditions:_id, team_id, repository, scope, date|changeLive:_id, team_id, repository, surface|changeStories:_id, team_id, repository, date, area|changeStorySessions:_id, team_id, story_id|changeWorks:_id, team_id, kind|chatAuthors:_id|chatChannels:_id|chatMessages:_id, channel_id, thread_root_id|chatReactions:_id, message_id|chatReads:_id, channel_id|chatSlackLinks:_id, chat_channel_id, team_id|chatSlackPeople:_id, team_id, codecast_user_id|checkouts:_id, workspace|codeComments:_id, pull_request_id, repository, file_path, created_at|comments:_id|commits:_id|composerSuggestions:_id|conversationPages:_id|dataResults:_id, doc_id|decisionComments:_id, decision_id, created_at|decisionDetails:_id|decisionStacks:_id|decisionThreads:_id|deployDetails:_id|deployLines:_id|deployProductions:_id, workspace|deployReach:_id|deployTargets:_id, workspace|docDetails:_id|docs:_id|envStandings:_id|expectationsOverview:_id|externalEvents:_id, team_id, conversation_id, pr_id, task_id, repository, created_at|flowMaps:_id|foreignTriggers:_id|guestSuggestions:_id, conversation_id|handledDecisions:_id|harnessChanges:_id|initiativeUpdates:_id, initiative_id|initiatives:_id, short_id|issueSyncSources:_id, project_id|lineCards:_id, project_id|lineDeploys:_id, project_id|lineDispatch:_id|lineGraphEditability:_id|lineGraphVersions:_id, workflow_id|lineLabels:_id, run_id|lineOccurrences:_id, project_id|lineReviews:_id|lineStages:_id|lineTimeline:_id, at|lineTries:_id, project_id|liveElements:_id, doc_id|liveFlows:_id, team_id|liveHeads:_id|liveVersions:_id, doc_id|machineResources:_id|managedSessions:_id|meetingBotSettings:_id|meetingBots:_id|meetingCalendarEvents:_id|messageFeed:_id, timestamp|modObjects:_id|modState:_id|mods:_id|mySends:_id, timestamp|notifications:_id|opsAppCalls:_id, source_id|opsApps:_id|opsCiRuns:_id|opsEvents:_id|opsGroups:_id, source_id|opsReplayTallies:_id|opsReplayTimelines:_id|opsReplays:_id|opsSamples:_id, group_id|opsSources:_id|opsWatchSeries:_id|opsWatches:_id|orgLog:_id|orgLogRows:_id, batch|orgPersonDetails:_id|orgProposalChanges:_id, proposal_id|orgProposals:_id|orgTemplateInstances:_id|pageEmbeds:_id|pageThreads:_id|pendingPermissions:_id, conversation_id|permissionRules:_id|pipelines:_id, workspace|planDetails:_id|plans:_id|prGuides:_id|priorities:_id, workspace|priorityDetails:_id|priorityRanks:_id|projectExpectations:_id|projectOutputs:_id|projectTeammateSources:_id|projectUpdates:_id, project_id|projects:_id|pullRequestDetails:_id|pullRequestSessions:_id, conversation_id|pullRequests:_id|quoteDrafts:_id, conversation_id, client_id|repoBrowse:_id, scope, repository|repoBrowseAccess:_id, scope, repository|repoFlows:_id, root, repository|repoIcons:_id, workspace|runGraphs:_id|savedViews:_id|secretHistory:_id|secrets:_id, name|sessionCommands:_id|sessionDecisions:_id|sessionFlows:_id, graph_hash|sessionGoals:_id|sessionIndex:_id|sessionNotify:_id|sessionOwners:_id|sessionReads:_id, conversation_id|sessions:_id|settingsData:_id|shipTargets:_id|shippingRuns:_id, workspace|shippingShippers:_id, workspace|sideAnswers:_id, conversation_id|signals:_id|stationInputs:_id|taskComments:_id|taskEvidence:_id|tasks:_id|teamDeploys:_id, workspace|teamKitItems:_id|teamPrompts:_id, team_id, date|threadInbox:_id, kind, team_id, channel_id, conversation_id, task_id|trialCards:_id, project_id|trialProjects:_id|trialRuns:_id, project_id|trialSpend:_id|viewerRoles:_id|weeklyCards:_id|workflowRuns:_id, workflow_id|workflows:_id";
 
@@ -77,6 +77,10 @@ const SYSTEM_TABLES = {
   // this empty table took 476ms in a day-old tab (3ms by primary key) and
   // pinned the desktop app's browser process. loadOutbox sorts the few live rows.
   dispatchOutbox: "id",
+  // One row: the highest stamp an outbox row was stored under, read and
+  // written in the enqueue's transaction so a new row is stamped without
+  // reading every outbox row (stampOutboxRow, F39).
+  [OUTBOX_STAMP_STORE]: "key",
 } as const;
 
 /** Stable serialization of the derived collection schema (sorted). */
@@ -92,6 +96,7 @@ class CacheDB extends Dexie {
   conversationMessages!: Dexie.Table<{ convId: string; messages: any[]; latestTimestamp: number; pagination: any }, string>;
   conversationUserMessages!: Dexie.Table<{ convId: string; userMessages: any[] }, string>;
   dispatchOutbox!: Dexie.Table<OutboxEntry, string>;
+  dispatchOutboxStamp!: Dexie.Table<{ key: string; ts: number }, string>;
 
   constructor() {
     super("codecast-store");
@@ -771,23 +776,40 @@ export function enqueueDispatch(entry: OutboxEntry, opts?: OutboxEnqueueOptions)
   if (!persistenceOwned() || DOCS_SHOTS) return Promise.resolve();
   // The engine hands over the args as the caller passed them; a tab address in them is stored in its safe form (lib/tabSafePath).
   // A row new to the outbox is stamped inside this transaction, past every row
-  // already there, so two windows' writes never share a stamp (engine F39); a
+  // already there, so two windows' writes never share a stamp (engine F39),
+  // from the stamp row beside the outbox rather than a read of every row; a
   // row put again keeps its stamp, on disk or, after a failed put, off it
   // (keptOutboxStamp, engine soak 138). The engine adopts the stamp returned.
   // The whole transaction retries past a transient IndexedDB TimeoutError
   // (ct-75824), and the retry is a put again too.
   const stored = { ...entry, args: storableActionArgs(entry.action, entry.args) };
-  return retryOutboxPut((attempt) => db.transaction("rw", db.dispatchOutbox, async () => {
+  // A database opened without the stamp store (a schema number that already
+  // meant another schema on this origin) keeps the scan: a transaction naming
+  // a store the database lacks fails.
+  const stampTable = hasStampStore() ? db.dispatchOutboxStamp : null;
+  return retryOutboxPut((attempt) => db.transaction("rw", stampTable ? [db.dispatchOutbox, stampTable] : [db.dispatchOutbox], async () => {
     if (await db.dispatchOutbox.get(stored.id)) {
       await db.dispatchOutbox.put(stored);
       return stored.ts;
     }
-    const stamps: number[] = [];
-    await db.dispatchOutbox.each((row: OutboxEntry) => { stamps.push(row.ts); });
-    const ts = opts?.keepStamp || attempt > 0 ? keptOutboxStamp(stored.ts, stamps) : mintOutboxStamp(stored.ts, Math.max(-Infinity, ...stamps));
+    const ts = await stampOutboxRow({
+      stamps: async () => { const stamps: number[] = []; await db.dispatchOutbox.each((row: OutboxEntry) => { stamps.push(row.ts); }); return stamps; },
+      high: stampTable ? {
+        read: async () => (await stampTable.get(OUTBOX_STAMP_KEY))?.ts,
+        write: async (high) => { await stampTable.put({ key: OUTBOX_STAMP_KEY, ts: high }); },
+      } : null,
+    }, stored.ts, !!opts?.keepStamp || attempt > 0);
     await db.dispatchOutbox.put(ts === stored.ts ? stored : { ...stored, ts });
     return ts;
   }));
+}
+
+function hasStampStore(): boolean {
+  try {
+    return db.isOpen() && db.backendDB().objectStoreNames.contains(OUTBOX_STAMP_STORE);
+  } catch {
+    return false;
+  }
 }
 
 export function removeDispatch(id: string): Promise<void> {

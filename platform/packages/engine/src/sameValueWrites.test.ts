@@ -22,8 +22,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // A page reads the outbox at boot; its edits wait for that read here.
 const booted = async <T,>(p: T): Promise<T> => { await sleep(5); return p; };
 
-function page(seed?: ReadonlyMap<string, OutboxEntry>, opts: { dispatch?: boolean } = {}) {
-  const platform = createLocalFirstStore<any>(CONFIG, () => ({
+function page(seed?: ReadonlyMap<string, OutboxEntry>, opts: { dispatch?: boolean; force?: boolean } = {}) {
+  const platform = createLocalFirstStore<any>(opts.force === false ? { ...CONFIG, forceSameValueWrites: false } : CONFIG, () => ({
     items: {},
     pending: {},
     retitle: action(function (this: any, id: string, title: string) { this.items[id].title = title; }),
@@ -43,14 +43,34 @@ function page(seed?: ReadonlyMap<string, OutboxEntry>, opts: { dispatch?: boolea
 }
 
 describe("a same-value edit (RC22 same-value intent)", () => {
-  it("of a row the server has pushed, with nothing pending on the cell, is a no-op", async () => {
+  // Rule (b) (jx70wn8, RC30; soak 104427): the user wrote the value again, so it is their intent even where the page
+  // shows the server's word. It goes out as a forced cell, which plants no lock, so the user's later write wins over
+  // another device's change the page has not seen yet, as it does on main.
+  it("of a row the server has pushed, with nothing pending on the cell, is sent as a forced cell and plants no lock", async () => {
     const { store, sent } = await booted(page());
+    store.getState().push([{ _id: A, title: "x", updated_at: 1 }]);
+    store.getState().retitle(A, "x");
+    await sleep(10);
+    expect(sent.filter((s) => s.title !== undefined)).toEqual([{ action: "retitle", title: "x" }]);
+    expect(store.getState().pending[KEY]).toBeUndefined();
+  });
+
+  it("with forceSameValueWrites false (the RC22 fallback), of a row the server has pushed is a no-op", async () => {
+    const { store, sent } = await booted(page(undefined, { force: false }));
     store.getState().push([{ _id: A, title: "x", updated_at: 1 }]);
     store.getState().retitle(A, "x");
     await sleep(10);
     // The action still goes out (its call), carrying no write of the cell.
     expect(sent.filter((s) => s.title !== undefined)).toEqual([]);
     expect(store.getState().pending[KEY]).toBeUndefined();
+  });
+
+  it("of a row the action creates is never forced: a create's fields go out as its row, not as forced cells", async () => {
+    const { store, outbox } = await booted(page(undefined, { dispatch: false }));
+    store.getState().replace("n".repeat(32), "x");
+    await sleep(10);
+    const row = [...outbox.values()][0]!;
+    expect(row.forced ?? []).toEqual([]);
   });
 
   it("of a row shown only from the cache (no push since boot) is sent", async () => {
@@ -90,7 +110,9 @@ describe("a same-value edit (RC22 same-value intent)", () => {
     await sleep(10);
     store.getState().retitle(A, "x");
     await sleep(10);
-    expect(sent.filter((s) => s.title !== undefined).length).toBe(1);
+    // Confirmed now, and still the user's write: sent again as a forced cell (rule (b)).
+    expect(sent.filter((s) => s.title !== undefined).length).toBe(2);
+    expect(store.getState().pending[KEY]).toBeUndefined();
   });
 
   it("of a cell an undelivered row on disk writes (an earlier page's, registered by a drain) is sent", async () => {
