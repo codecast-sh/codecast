@@ -126,6 +126,7 @@ import { CommitHoverContent, PullRequestHoverContent, RepoObjectUnknownHoverCont
 import { deployLook } from "../lib/deploys/deployLook";
 import { deployPillSuffix, isRollback, runRefKey } from "../lib/deploys/deployPill";
 import { pillCopyRef } from "../lib/copyRefs";
+import { publicUrl } from "@codecast/shared/entities";
 
 export { SessionHoverContent };
 
@@ -857,6 +858,7 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
     // text, or the `owner/repo#N` reference, and the page it opens offers the
     // GitHub link when the row is missing.
     const repoObject = entityRef.type === "pr" || entityRef.type === "commit";
+    const to = repoObject ? repoObjectDeepHref(href) ?? undefined : entityRef.to;
     return (
       <EntityIdPill
         type={entityRef.type}
@@ -864,7 +866,9 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
         mention={mention}
         certain={repoObject}
         label={repoObject && text && text !== href ? text : undefined}
-        to={repoObject ? repoObjectDeepHref(href) ?? undefined : entityRef.to}
+        to={to}
+        // A link that carries a share token or a place inside the object copies whole.
+        copyAs={to ? publicUrl(href) : undefined}
       />
     );
   }
@@ -1057,6 +1061,7 @@ export function EntityIdPill({
   certain = false,
   label: labelProp,
   to,
+  copyAs,
   wide = false,
   bare = false,
   undimmed = false,
@@ -1085,6 +1090,8 @@ export function EntityIdPill({
    *  object (a pull request's file view, a line in it) rather than the
    *  object itself. */
   to?: string;
+  /** What a copy of the pill takes, when its own reference would lose something (lib/copyRefs). */
+  copyAs?: string;
   /** The pill without the state it says on the line ("not live yet"): a surface whose row already says where the
    *  object stands (a Deploys queue). Its hover card still says it. */
   bare?: boolean;
@@ -1364,7 +1371,7 @@ export function EntityIdPill({
           onMouseLeave={closeSoon}
           data-reveal-open={revealOpen ? "" : undefined}
           // A copy takes the reference, not the title (lib/copyRefs).
-          data-copy-ref={pillCopyRef(rawRef, type, (entity as { short_id?: string } | null)?.short_id)}
+          data-copy-ref={copyAs ?? pillCopyRef(rawRef, type, (entity as { short_id?: string } | null)?.short_id)}
           className={`not-prose entity-ref${compact ? " entity-ref-compact" : ""}${canReveal ? " entity-ref--split" : ""}${flows ? " entity-ref--flow" : " whitespace-normal inline-flex items-center gap-[0.2em] leading-none"} px-[0.2em] rounded-[0.2em] text-[1em] font-medium ${revealOpen ? "underline" : "no-underline"} ${colors}${settled ? " opacity-60" : ""}${wide ? " min-w-0 max-w-full" : saysState ? (canReveal ? " max-w-[calc(100%-1.3em)]" : " max-w-full") : ""} transition-colors cursor-pointer align-baseline hover:underline decoration-current/40 underline-offset-2`}
           aria-label={linkLabel}
         >
