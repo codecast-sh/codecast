@@ -97,7 +97,7 @@ import { patchCommentWithRevision } from "./commentViewWrites";
 import { getComment } from "./commentStore";
 import type { CommentId } from "./lib/conversationCommentRows";
 import { canAccessConversation, canAccessProject, canAccessTask, requireTeamMembership } from "./lib/access";
-import { patchConversationVisibility } from "./lib/conversationVisibility";
+import { moveConversationToWorkspace, patchConversationVisibility } from "./lib/conversationVisibility";
 import { enqueueConfigCommand } from "./users";
 import { patchConversationThroughFavoriteView } from "./favoriteViewWrites";
 import { startShipCore } from "./ship";
@@ -1786,7 +1786,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     // Also rewrites linked work items' stored access key.
     await patchConversationVisibility(ctx, conv, updates);
   },
-
+  moveSessionToWorkspace: (ctx, userId, [convId, teamId]: [string, string | null]) => moveConversationToWorkspace(ctx, userId, convId, teamId),
   // "Anyone with the link" on (a client-minted token) or off (null). share_token
   // is not a dispatchable field, so this is its only web write path.
   setShareLink: async (ctx, userId, [convId, token]: [string, string | null]) => {

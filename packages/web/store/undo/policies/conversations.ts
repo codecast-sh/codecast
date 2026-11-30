@@ -110,4 +110,55 @@ export function undoWidens(ctx: UndoCtx): boolean {
   });
 }
 
+// ── Move to workspace ────────────────────────────────────────────────────────
+
+const WORKSPACE_FIELDS = ["is_private", "team_id", "team_visibility"] as const;
+
+/** The team a row was shared with before the gesture, or null for Personal. */
+function priorWorkspace(ctx: UndoCtx, id: string): string | null {
+  const team = priorOf(ctx, id, "team_id");
+  return priorOf(ctx, id, "is_private") === false && team ? String(team) : null;
+}
+
+function nowWorkspace(ctx: UndoCtx, id: string): string | null {
+  const row = rowNow(ctx, id);
+  return row?.is_private === false && row?.team_id ? String(row.team_id) : null;
+}
+
+// Back to the workspace it came from, and to the team level it had there: a
+// move into Personal locks it private, so a summary or full level comes back
+// through setTeamVisibility after the move.
+export function restoreWorkspace(ctx: UndoCtx): Invocation[] {
+  return convIds(ctx, WORKSPACE_FIELDS).flatMap((id) => {
+    const team = priorWorkspace(ctx, id);
+    const level = priorOf(ctx, id, "team_visibility");
+    return [
+      call("moveSessionToWorkspace", id, team),
+      ...(team && (level === "summary" || level === "full") ? [call("setTeamVisibility", id, level)] : []),
+    ];
+  });
+}
+
+// A move to Personal locks the session private and leaves its team_id alone on
+// the server, so an undo back to Personal writes no team_id here either: a
+// restored team_id would hold a lock the server's echo never meets.
+export const spellWorkspace = (all: CellChange[], ctx?: UndoCtx): CellChange[] =>
+  spellPrivacy(all, ctx).filter((c) => !(c.field === "team_id" && ctx && priorWorkspace(ctx, c.id) === null));
+
+// Undoing a move shows the session to a team that the move took it away from:
+// offered from the toast and the timeline, never on a blind ⌘Z.
+export const workspaceUndoWidens = (ctx: UndoCtx): boolean =>
+  convIds(ctx, WORKSPACE_FIELDS).some((id) => {
+    const prior = priorWorkspace(ctx, id);
+    return prior !== null && prior !== nowWorkspace(ctx, id);
+  });
+
+/** "Personal" or the team's name, from the store the gesture ran against. */
+export function workspaceNameIn(state: any, teamId: unknown): string {
+  if (teamId == null) return "Personal";
+  const teams = state?.teams;
+  const list: any[] = Array.isArray(teams) ? teams : Object.values(teams ?? {});
+  return list.find((t) => String(t?._id) === String(teamId))?.name ?? "a team";
+}
+
 export const visibilityName = (v: unknown) => (v === "full" ? "full" : v === "summary" ? "summary" : "default");
