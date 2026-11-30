@@ -2907,7 +2907,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                     Sending queued ({queuedMessages.length})...
                   </span>
                 ) : agentStatus === "idle" ? (
-                  "\u00A0"
+                  null
                 ) : isThinking ? (
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-sol-violet/50 animate-pulse" />
@@ -2937,7 +2937,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                     <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
                     {hostedConversation ? "Sending…" : "Resuming session..."}
                   </span>
-                ) : isInactive ? "Session idle — message to resume" : "\u00A0"}
+                ) : isInactive ? "Session idle — message to resume" : null}
       // A hosted conversation has no Claude Code permission mode to cycle: its
       // status line owns the whole meta row.
       metaEnd={<>

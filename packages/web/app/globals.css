@@ -7962,7 +7962,8 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 @media (min-width: 640px) {
   .modern-style [data-cc-composer-stack="dock"] { --cc-col-px: 16px; }
 }
-.modern-style [data-cc-composer-frame="dock"] { padding-bottom: 32px; }
+/* Room under the field for the status line, only while there is one. */
+.modern-style [data-cc-composer-frame="dock"][data-cc-composer-status] { padding-bottom: 32px; }
 .modern-style [data-cc-composer-stack="dock"] > :is(form, [data-cc-composer-meta]) {
   max-width: var(--conv-col-w, 56rem);
 }
