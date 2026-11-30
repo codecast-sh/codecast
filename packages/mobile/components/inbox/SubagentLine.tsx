@@ -1,6 +1,6 @@
-// The folded subagents line at the foot of an inbox row, the phone twin of
-// web's CardSubagentsLine: a mark and a count per state, most urgent first, no
-// words. A count opens the newest subagent in that state.
+// The subagents line at the foot of an inbox row, standing in on the phone for
+// web's short rows (CardSubagentRows): a mark and a count per state, most
+// urgent first, no words. A count opens the newest subagent in that state.
 import { StyleSheet, Pressable, View as RNView } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import type { SubagentStateGroup } from '@codecast/web/lib/subagentRows';

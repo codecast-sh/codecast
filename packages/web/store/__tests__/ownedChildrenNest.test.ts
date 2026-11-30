@@ -230,7 +230,7 @@ describe("keyboard order from an open owned child in a grouped view", () => {
       bucketAssignments: {},
       buckets: {},
       currentUser: { _id: ME },
-      clientState: { ui: { inbox_view_mode: "grouped", subagent_rows: "folded", inbox_show_old: true } },
+      clientState: { ui: { inbox_view_mode: "grouped", subagent_rows: "rows", inbox_show_old: true } },
     }).map((s) => s._id);
   };
 

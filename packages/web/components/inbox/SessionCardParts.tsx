@@ -9,8 +9,7 @@ import { isClosedSession, isHostedAgentType } from "@codecast/shared/contracts";
 import { cleanTitle } from "../../lib/conversationProcessor";
 import type { InboxSession, SubagentRow } from "../../store/inboxStore";
 import { SESSION_STATUS } from "../../lib/sessionStatus";
-import { subagentStateGroups } from "../../lib/subagentRows";
-import { SchedChildArrow } from "../TriggerRow";
+import { capSubagentRows, subagentStateGroups } from "../../lib/subagentRows";
 import { SessionStatusMark } from "./SessionStatusMark";
 import { AuthErrorBadge } from "../AuthErrorBadge";
 import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
@@ -578,47 +577,22 @@ export function CardWorkersLine({
   );
 }
 
-/** Folded: under a card, one line of its subagents' states, a mark and a
- *  count each, most urgent first and no words. A count opens the newest
- *  subagent in that state. Nothing when the filter kept none. */
-export function CardSubagentsLine({ rows, onOpen }: {
-  rows: readonly SubagentRow[];
-  onOpen: (session: InboxSession, e?: React.MouseEvent) => void;
-}) {
-  if (rows.length === 0) return null;
-  return (
-    <div data-card-bar data-sv-subagents-line={rows.length} className="flex w-full items-center gap-1.5 pl-2 pr-3 py-[3px] text-meta leading-tight tabular-nums text-sol-text-muted">
-      <SchedChildArrow slot label="Subagents" markId="inbox.subagents" className="text-sol-violet/70" />
-      <span className="flex items-center gap-2.5">
-      {subagentStateGroups(rows).map((g) => {
-        const words = `${g.count} ${g.count === 1 ? "subagent" : "subagents"} ${SESSION_STATUS[g.status].word.toLowerCase()}`;
-        return (
-          <button key={g.status} type="button" data-sv-subagents-state={g.status} title={`${words}; open the newest`} aria-label={words}
-            {...KEEP_DRAG_OFF_CARD}
-            onClick={(e) => { e.stopPropagation(); onOpen(g.newest, e); }}
-            className="inline-flex items-center gap-1 rounded hover:text-sol-text">
-            <SessionStatusMark status={g.status} size={9} />{g.count}
-          </button>
-        );
-      })}
-      </span>
-    </div>
-  );
-}
-
-/** Compact: under a card, one short row per subagent (its state's mark, its
- *  title), marks under the card's own status mark and titles on its title's
- *  edge. The mark says the state; the word is in the tooltip. A row
- *  opens that subagent; the open one is highlighted. */
+/** Under a card, one short row per subagent (its state's mark, its title),
+ *  marks under the card's own status mark and titles on its title's edge.
+ *  The mark says the state; the word is in the tooltip. A row opens that
+ *  subagent; the open one is highlighted. Past the cap, the rest fold into
+ *  one line of a mark and a count per state, each opening the newest of
+ *  those in that state. */
 export function CardSubagentRows({ rows, activeSessionId, onOpen }: {
   rows: readonly SubagentRow[];
   activeSessionId: string | null | undefined;
   onOpen: (session: InboxSession, e?: React.MouseEvent) => void;
 }) {
   if (rows.length === 0) return null;
+  const { shown, rest } = capSubagentRows(rows, activeSessionId);
   return (
     <div data-card-bar data-sv-subagent-rows={rows.length} className="py-[2px]">
-      {rows.map(({ session, status }) => {
+      {shown.map(({ session, status }) => {
         const meta = SESSION_STATUS[status];
         const active = String(session._id) === activeSessionId;
         return (
@@ -632,6 +606,24 @@ export function CardSubagentRows({ rows, activeSessionId, onOpen }: {
           </button>
         );
       })}
+      {rest.length > 0 && (
+        <div data-sv-subagent-overflow={rest.length} className="flex w-full min-h-[24px] items-center gap-2 pl-2 pr-3 text-meta leading-tight tabular-nums text-sol-text-muted">
+          <span aria-hidden className="flex w-5 shrink-0 justify-center">+</span>
+          <span className="flex items-center gap-1">
+            {subagentStateGroups(rest).map((g) => {
+              const words = `${g.count} more ${g.count === 1 ? "subagent" : "subagents"} ${SESSION_STATUS[g.status].word.toLowerCase()}`;
+              return (
+                <button key={g.status} type="button" data-sv-subagents-state={g.status} title={`${words}; open the newest`} aria-label={words}
+                  {...KEEP_DRAG_OFF_CARD}
+                  onClick={(e) => { e.stopPropagation(); onOpen(g.newest, e); }}
+                  className="inline-flex items-center gap-1 rounded px-1 hover:bg-sol-text/[0.04] hover:text-sol-text [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-3">
+                  <SessionStatusMark status={g.status} size={9} />{g.count}
+                </button>
+              );
+            })}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

@@ -7,10 +7,11 @@ import { subagentStateGroups, type SubagentStateGroup } from '@codecast/web/lib/
 import { standingRoleIdOf } from '@codecast/web/lib/sessionIdentity';
 import { subagentRowsOf, type InboxSession, type SubagentFilter, type SubagentRowsMode } from '@codecast/web/store/inboxStore';
 
-/** Whether cards draw the folded line. Folded and Compact rows draw it. Full
- *  rows list subagents as rows of their own in the flat views (Updated,
- *  Created); the grouped view and the lenses nest none on the phone, so there
- *  Full keeps the line rather than show less than Folded. Hidden draws nothing. */
+/** Whether cards draw the line. Rows draw it: the phone has no short rows
+ *  and keeps the line in their place. Full rows list subagents as rows of
+ *  their own in the flat views (Updated, Created); the grouped view and the
+ *  lenses nest none on the phone, so there Full keeps the line rather than
+ *  show nothing. Hidden draws nothing. */
 export function drawsSubagentLine(mode: SubagentRowsMode, flatView: boolean): boolean {
   if (mode === 'hidden') return false;
   return !(mode === 'full' && flatView);
@@ -19,7 +20,7 @@ export function drawsSubagentLine(mode: SubagentRowsMode, flatView: boolean): bo
 const groupsSig = (groups: readonly SubagentStateGroup[]) =>
   groups.map((g) => `${g.status}:${g.count}:${g.newest._id}`).join('|');
 
-/** Each card's folded line: its subagents and the workers waiting on the
+/** Each card's line: its subagents and the workers waiting on the
  *  person, one group per state the filter keeps, most urgent first, leaving
  *  out `omitId` (the open one, when it is a row of its own). Only parents
  *  with a line are in the map, never a role lead's card. A parent's array

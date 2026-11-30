@@ -5,7 +5,7 @@ import type { SubagentStateGroup } from '@codecast/web/lib/subagentRows';
 import { drawsSubagentLine, subagentLines } from '@/lib/subagentLine';
 
 /** How the inbox's cards show their subagents, as the rail's view menu set it
- *  (the phone has no menu and follows it), each card's folded line
+ *  (the phone has no menu and follows it), each card's line
  *  (lib/subagentLine), or none at all, and the section counts the cards
  *  drawn (Full rows take the filtered-out nested rows off, as web does). The
  *  previous map rides along so an unchanged line keeps its array and the
