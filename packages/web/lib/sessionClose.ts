@@ -9,7 +9,7 @@
 // server gathers the same facts from its database (convex lib/closeAside).
 // Imports by relative path only: the phone bundles this file (Metro maps `@/`
 // to mobile).
-import { closeInFlightReason, isLoopFresh, openTasksVouchForWaiting, rowHeartbeatAliveAt, type InFlightFacts, type LoopState } from "@codecast/shared/contracts";
+import { closeInFlightReason, isLoopFresh, openTasksHoldingClose, openTasksVouchForWaiting, rowHeartbeatAliveAt, type InFlightFacts, type LoopState, type OpenTaskReport } from "@codecast/shared/contracts";
 import { cascadeTakesDownRow, type HoldFacts } from "@codecast/shared/contracts/closeCascade";
 import { closeFactsFrom, closeInFlightOf, nestedInFlightFrom, type CloseFacts, type NestedInFlight } from "@codecast/shared/contracts/closeKind";
 import { isBlockedConversation, isCurrentBlock, nestParentIdOf } from "@codecast/convex/convex/ccAccountsShared";
@@ -34,6 +34,9 @@ export type CloseRow = Parameters<typeof sessionLiveAt>[0] & {
   inbox_killed_at?: number | null;
   subagent_slot?: string | null;
   parked_wake_kind?: string | null;
+  open_tasks?: OpenTaskReport[] | null;
+  thread_state_status?: string | null;
+  thread_state_at?: number | null;
 };
 
 const runLiveOf = (row: CloseRow) =>
@@ -49,7 +52,7 @@ export function inFlightFactsOfRow(row: CloseRow, now: number, pendingSend = fal
     inProcessRun: runLiveOf(row) && row.workflow_run_kind === "workflow",
     turnLive: sessionLiveAt(row, now),
     awaitingInput: !!row.awaiting_input,
-    openBackgroundWork: openTasksVouchForWaiting(row.open_tasks_at, row.open_tasks?.length ?? 0, rowHeartbeatAliveAt(row, now)),
+    openBackgroundWork: openTasksVouchForWaiting(row.open_tasks_at, openTasksHoldingClose(row.open_tasks, row).length, rowHeartbeatAliveAt(row, now)),
     fleetQueued: row.subagent_slot === "queued",
     // The pre-close row: a close is the dismissal isBlockedConversation would exclude.
     limitParked: isBlockedConversation({
