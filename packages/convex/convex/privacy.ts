@@ -639,6 +639,23 @@ export function inheritedChildPrivacy(
 //   2. else re-resolve from the owner's directory mappings (the creation rule),
 //   3. else fall back to the owner's active/default team.
 // team_id is only omitted if the owner belongs to no team at all.
+// The patch "Move to workspace" writes when the owner names a team: shared
+// with exactly that team. auto_shared comes off, so a later path restamp reads
+// it as the owner's own choice and leaves it (buildPathRestampUpdate). A
+// private lock gives way to the team's default level; a summary or full level
+// the owner set travels with the session.
+export function buildMoveToTeamUpdate(
+  conversation: { team_visibility?: string },
+  teamId: Id<"teams">,
+): { is_private: false; team_id: Id<"teams">; auto_shared: undefined; team_visibility?: undefined } {
+  return {
+    is_private: false,
+    team_id: teamId,
+    auto_shared: undefined,
+    ...(conversation.team_visibility === "private" ? { team_visibility: undefined } : {}),
+  };
+}
+
 export async function buildShareUpdate(
   ctx: DbCtx,
   conversation: { team_id?: Id<"teams">; git_root?: string; project_path?: string; git_remote_url?: string },

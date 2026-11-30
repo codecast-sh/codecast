@@ -38,7 +38,7 @@ import type { DeviceSnippetChange, ProviderKeyCommand } from "@codecast/shared/c
 import { upsertBinding } from "./capabilityBindings";
 import { Id } from "./_generated/dataModel";
 import { checkRateLimit } from "./rateLimit";
-import { resolveTeamForPath, buildShareUpdate, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
+import { resolveTeamForPath, buildMoveToTeamUpdate, buildShareUpdate, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
 import { applyMembershipVisibilityChange } from "./teams";
 import { isTeamVisibilityLevel } from "./teamVisibility";
 import { resumeConversationSession } from "./daemonCommandUtils";
@@ -91,7 +91,7 @@ import { RECEIPT_OWNS_SERVER_WRITE, hasReceiptCommandId, receiptCommandId, recei
 import { deleteRecordingRun } from "./callRecordings";
 import { addSessionTeamOwnerRow, isSessionOwner, setSessionOwnerRows } from "./sessionOwners";
 import { canUseTeamSessions } from "./lib/teamFeatureGuard";
-import { VIEWER_TRIAGE_FIELDS, isTeamOwnedConversation, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
+import { TEAM_SESSION_STAYS_SHARED, VIEWER_TRIAGE_FIELDS, isTeamOwnedConversation, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
 import { hideConversationForViewer, unhideConversationForViewer } from "./inboxHides";
 import { patchCommentWithRevision } from "./commentViewWrites";
 import { getComment } from "./commentStore";
@@ -1785,6 +1785,27 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       : await buildShareUpdate(ctx, conv, userId);
     // Also rewrites linked work items' stored access key.
     await patchConversationVisibility(ctx, conv, updates);
+  },
+
+  // The session menu's "Move to workspace" (inboxStore moveSessionToWorkspace):
+  // a team id shares the session with exactly that team, null makes it
+  // Personal. The owner's choice, whatever folder the session runs in.
+  moveSessionToWorkspace: async (ctx, userId, [convId, teamId]: [string, string | null]) => {
+    const id = ctx.db.normalizeId("conversations", convId);
+    const conv = id ? await ctx.db.get(id) : null;
+    if (!conv) throw new Error("Conversation not found");
+    if (conv.user_id.toString() !== userId.toString()) throw new Error("Unauthorized");
+    if (teamId === null) {
+      await refuseHidingTeamSession(ctx as any, conv._id, { is_private: true });
+      await patchConversationVisibility(ctx, conv, PRIVATE_LOCK);
+      return;
+    }
+    const team = ctx.db.normalizeId("teams", teamId);
+    if (!team || !(await isTeamMember(ctx as any, userId, team))) throw new Error("Not a member of this team");
+    if (conv.team_id && conv.team_id !== team && (await isTeamOwnedConversation(ctx as any, conv._id, conv))) {
+      throw new Error(TEAM_SESSION_STAYS_SHARED);
+    }
+    await patchConversationVisibility(ctx, conv, buildMoveToTeamUpdate(conv, team));
   },
 
   // "Anyone with the link" on (a client-minted token) or off (null). share_token

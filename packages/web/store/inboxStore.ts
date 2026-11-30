@@ -6923,6 +6923,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   applyUndoPatches: (patches: Record<string, Record<string, Record<string, any>>>) => void;
   toggleFavorite: (id: string) => void;
   setPrivacy: (id: string, isPrivate: boolean) => void;
+  /** "Move to workspace": share the session with exactly this team, or make it Personal (null). Owner only. */
+  moveSessionToWorkspace: (id: string, teamId: string | null) => void;
   /** "Anyone with the link" on (a freshly minted token) or off (null). */
   setShareLink: (id: string, token: string | null) => void;
   /** Let anonymous viewers of the share link suggest messages for this session. */
@@ -12497,6 +12499,23 @@ const inboxStoreConfig = (set: any, get: any) => ({
     patchConversationRows(this, id, (c) => {
       c.is_private = isPrivate;
       if (isPrivate) c.team_visibility = "private";
+    });
+  }),
+
+  // The session menu's "Move to workspace". Same split as setPrivacy: the draft
+  // shows the move now, dispatch moveSessionToWorkspace writes it (owner and
+  // membership checked there). A private lock gives way to the team's default
+  // level; a summary or full level travels with the session.
+  moveSessionToWorkspace: action(function (this: Draft, id: string, teamId: string | null) {
+    patchConversationRows(this, id, (c) => {
+      if (teamId === null) {
+        c.is_private = true;
+        c.team_visibility = "private";
+        return;
+      }
+      c.is_private = false;
+      c.team_id = teamId;
+      if (c.team_visibility === "private") c.team_visibility = undefined;
     });
   }),
 
