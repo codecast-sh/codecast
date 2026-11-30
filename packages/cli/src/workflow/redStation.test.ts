@@ -42,9 +42,10 @@ describe("line red station", () => {
     commit(other, "other.txt", msg, msg);
     git(other, "push", "-q", "origin", "main");
   };
+  let category = "prompt";
   const context = (): Record<string, string> => ({
     worktree: "line-ct-1", branch: "codecast/line-ct-1", default_branch: "main", task_id: "ct-1",
-    category: "prompt", run_dir: runDir, "line.commands.prove": PROVE,
+    category, run_dir: runDir, "line.commands.prove": PROVE,
   });
   const env = () => ({ ...process.env, ...gitEnv, ...lineCommandEnv(context()), PATH: `${bin}:${process.env.PATH}` });
   // The prove hand runs the command itself from the worktree, as prove.md tells it to.
@@ -59,6 +60,7 @@ describe("line red station", () => {
   const bases = () => fs.readFileSync(path.join(runDir, "bases"), "utf-8").trim().split("\n");
 
   beforeEach(() => {
+    category = "prompt";
     root = fs.mkdtempSync(path.join(os.tmpdir(), "cast-red-station-"));
     origin = path.join(root, "origin.git");
     box = path.join(root, "box");
@@ -120,5 +122,113 @@ exit 0
     expect(r.stdout).toBe("");
     expect(git(box, "rev-parse", "--abbrev-ref", "HEAD")).toBe(before);
     expect(fs.existsSync(path.join(runDir, "bases"))).toBe(false);
+  });
+
+  // A code cause: red runs the prove hand's repro.sh on the base carrying exactly the commits the hand marked
+  // `Line-Proof: <task>`. The app answers "bug" on the base and "fixed" once fixed; tests/existing.sh is a test file
+  // the base already has, and repro.sh copies the copy it ran into the run's files, so a test can see what red ran.
+  describe("a code cause", () => {
+    const EXISTING = "set -e\ntest -f app.txt\n";
+    const CASE = "grep -q fixed app.txt\n";
+    const write = (file: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(work, file)), { recursive: true });
+      fs.writeFileSync(path.join(work, file), text);
+      git(work, "add", file);
+    };
+    const proofCommit = (msg: string) => git(work, "commit", "-qm", msg, "-m", "Line-Proof: ct-1");
+    const fixCommit = (msg: string) => git(work, "commit", "-qm", msg);
+    const repro = (...tests: string[]) => fs.writeFileSync(path.join(runDir, "repro.sh"),
+      `cp tests/existing.sh "${runDir}/ran-existing.sh"\n${tests.map((t) => `bash ${t}`).join(" && ")}\n`);
+    const ran = () => fs.readFileSync(path.join(runDir, "ran-existing.sh"), "utf-8");
+    const back = () => {
+      expect(git(work, "rev-parse", "--abbrev-ref", "HEAD")).toBe("codecast/line-ct-1");
+      expect(git(work, "status", "--porcelain")).toBe("");
+    };
+
+    beforeEach(() => {
+      category = "code";
+      write("app.txt", "bug\n");
+      write("tests/existing.sh", EXISTING);
+      fixCommit("the app and its tests");
+      git(work, "push", "-q", "origin", "codecast/line-ct-1:main");
+      git(box, "fetch", "-q", "origin");
+    });
+
+    test("a proof in a new test file is carried onto the base and shows the miss", () => {
+      write("tests/new.sh", CASE);
+      proofCommit("test(ct-1): the app says fixed");
+      repro("tests/new.sh");
+      expect(red()).toMatchObject({ red: true, why: "repro.sh fails" });
+      back();
+    });
+
+    test("a proof added to a test file the base already has is carried as its own change and shows the miss", () => {
+      write("tests/existing.sh", EXISTING + CASE);
+      proofCommit("test(ct-1): a case in the existing test");
+      repro("tests/existing.sh");
+      expect(red()).toMatchObject({ red: true });
+      expect(ran()).toBe(EXISTING + CASE);
+      back();
+    });
+
+    test("a rerun carries both rounds' proofs and none of the earlier round's fix, even its hunk in the proof's file", () => {
+      write("tests/existing.sh", EXISTING + CASE);
+      proofCommit("test(ct-1): round one's proof");
+      write("app.txt", "fixed\n");
+      write("tests/existing.sh", "# the fix touched this file too\n" + EXISTING + CASE);
+      fixCommit("fix(ct-1): round one's fix");
+      write("tests/new.sh", CASE);
+      proofCommit("test(ct-1): round two's proof");
+      repro("tests/existing.sh", "tests/new.sh");
+      expect(red()).toMatchObject({ red: true });
+      expect(ran()).toBe(EXISTING + CASE);
+      back();
+      // The fix, left out of the check, is still on the branch: the same repro passes there.
+      expect(spawnSync("bash", [path.join(runDir, "repro.sh")], { cwd: work }).status).toBe(0);
+    });
+
+    // Runs started before prove marked its commits, and a prove that forgets: on the bare base a new-file proof is
+    // missing and its test fails for that, so red names the missing trailer and runs nothing.
+    test("an unmarked proof in a new file is named as unmarked, not shown red for being missing", () => {
+      write("tests/new.sh", CASE);
+      fixCommit("test(ct-1): a proof without its trailer");
+      repro("tests/new.sh");
+      const answer = red();
+      expect(answer).toMatchObject({ red: false });
+      expect(answer.why).toContain("Line-Proof: ct-1");
+      expect(fs.existsSync(path.join(runDir, "ran-existing.sh"))).toBe(false);
+      back();
+    });
+
+    test("a rerun whose proof is unmarked is named the same way, with the fix left alone", () => {
+      write("tests/existing.sh", EXISTING + CASE);
+      fixCommit("test(ct-1): a proof without its trailer");
+      write("app.txt", "fixed\n");
+      fixCommit("fix(ct-1): round one's fix");
+      repro("tests/existing.sh");
+      expect(red().why).toContain("Line-Proof: ct-1");
+      expect(fs.existsSync(path.join(runDir, "ran-existing.sh"))).toBe(false);
+      back();
+    });
+
+    test("a first round whose proof lives only in the run's files runs on the branch, which is the base", () => {
+      fs.writeFileSync(path.join(runDir, "repro.sh"), `cp tests/existing.sh "${runDir}/ran-existing.sh"\ngrep -q fixed app.txt\n`);
+      expect(red()).toMatchObject({ red: true, why: "repro.sh fails" });
+      back();
+    });
+
+    test("a proof that only applies on top of the fix is named as such, not run", () => {
+      write("app.txt", "fixed\n");
+      write("tests/existing.sh", "# the fix touched this file too\n" + EXISTING);
+      fixCommit("fix(ct-1): round one's fix");
+      write("tests/existing.sh", "# the fix touched this file too, and the proof edits that line\n" + EXISTING + CASE);
+      proofCommit("test(ct-1): a proof leaning on the fix");
+      repro("tests/existing.sh");
+      const answer = red();
+      expect(answer).toMatchObject({ red: false });
+      expect(answer.why).toContain("do not apply to the base");
+      expect(answer.why).toContain("tests/existing.sh");
+      back();
+    });
   });
 });

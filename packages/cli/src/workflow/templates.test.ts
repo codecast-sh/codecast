@@ -513,9 +513,9 @@ describe("line.cast station scripts", () => {
     fs.writeFileSync(path.join(repo, "sum.sh"), "echo 3\n");
     git("add", "."); git("commit", "-qm", "base"); git("branch", "-M", "main");
     git("checkout", "-qb", "codecast/line-ct-1");
-    // Round one: prove commits a new test; the builder fixes the code it checks.
+    // Round one: prove commits a new test, marked as the proof; the builder fixes the code it checks.
     fs.writeFileSync(path.join(repo, "sum.test.sh"), '[ "$(bash sum.sh)" = 4 ] || { echo "expected 4, got $(bash sum.sh)"; exit 1; }\n');
-    git("add", "."); git("commit", "-qm", "test");
+    git("add", "."); git("commit", "-qm", "test", "-m", "Line-Proof: ct-1");
     fs.writeFileSync(path.join(repo, "sum.sh"), "echo 4\n");
     git("commit", "-qam", "fix");
     fs.mkdirSync(runDir(), { recursive: true });
