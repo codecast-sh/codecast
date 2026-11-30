@@ -11,6 +11,15 @@
 export const COPY_REF_ATTR = "data-copy-ref";
 const CHIP = `[${COPY_REF_ATTR}]`;
 
+/** What an object pill copies as. The reference as written when it names a
+ *  part of the object (`rp-3@1:23`, `cl-4:10-20`, `op-9#2` all start with the
+ *  short id); otherwise the object's short id, which also turns a GitHub run
+ *  number into its deploy. A doc has no short id and keeps its `doc:`. */
+export function pillCopyRef(rawRef: string, type: string | null | undefined, shortId?: string): string {
+  if (type === "doc") return /^doc:/i.test(rawRef) ? rawRef : `doc:${rawRef}`;
+  return shortId && !rawRef.toLowerCase().startsWith(shortId.toLowerCase()) ? shortId : rawRef;
+}
+
 /** The selection's contents with each chip replaced by its reference, or null
  *  when no chip is in it (the browser's own copy is right then). */
 export function cloneWithRefs(range: Range): DocumentFragment | null {
@@ -18,9 +27,8 @@ export function cloneWithRefs(range: Range): DocumentFragment | null {
   const inside = (start.nodeType === 1 ? (start as Element) : start.parentElement)?.closest(CHIP);
   const frag = document.createDocumentFragment();
   // Inside one chip: the whole chip is copied as its reference; a passage of a
-  // card's body stays the words picked.
-  if (inside) {
-    if (range.toString().trim() !== (inside.textContent ?? "").trim()) return null;
+  // card's body stays the words picked, with the pills in it swapped below.
+  if (inside && range.toString().trim() === (inside.textContent ?? "").trim()) {
     frag.append(inside.getAttribute(COPY_REF_ATTR) ?? "");
     return frag;
   }

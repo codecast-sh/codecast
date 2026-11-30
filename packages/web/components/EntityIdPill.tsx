@@ -125,6 +125,7 @@ import { accentVar } from "../lib/externalEvents";
 import { CommitHoverContent, PullRequestHoverContent, RepoObjectUnknownHoverContent } from "./RepoObjectHoverContent";
 import { deployLook } from "../lib/deploys/deployLook";
 import { deployPillSuffix, isRollback, runRefKey } from "../lib/deploys/deployPill";
+import { pillCopyRef } from "../lib/copyRefs";
 
 export { SessionHoverContent };
 
@@ -1363,7 +1364,7 @@ export function EntityIdPill({
           onMouseLeave={closeSoon}
           data-reveal-open={revealOpen ? "" : undefined}
           // A copy takes the reference, not the title (lib/copyRefs).
-          data-copy-ref={(entity as { short_id?: string } | null)?.short_id ?? rawRef}
+          data-copy-ref={pillCopyRef(rawRef, type, (entity as { short_id?: string } | null)?.short_id)}
           className={`not-prose entity-ref${compact ? " entity-ref-compact" : ""}${canReveal ? " entity-ref--split" : ""}${flows ? " entity-ref--flow" : " whitespace-normal inline-flex items-center gap-[0.2em] leading-none"} px-[0.2em] rounded-[0.2em] text-[1em] font-medium ${revealOpen ? "underline" : "no-underline"} ${colors}${settled ? " opacity-60" : ""}${wide ? " min-w-0 max-w-full" : saysState ? (canReveal ? " max-w-[calc(100%-1.3em)]" : " max-w-full") : ""} transition-colors cursor-pointer align-baseline hover:underline decoration-current/40 underline-offset-2`}
           aria-label={linkLabel}
         >
