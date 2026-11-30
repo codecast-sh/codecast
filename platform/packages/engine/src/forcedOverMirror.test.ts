@@ -14,15 +14,19 @@ import type { PlatformConfig } from "./types";
 
 function hub() {
   const ports: Array<{ deliver: (m: ReplicationMessage) => void }> = [];
+  const blocked = new Set<ReplicationChannel>();
   return {
+    // A blocked channel's posts reach nobody (its window's writes never reach the host).
+    block(ch: ReplicationChannel, on: boolean) { if (on) blocked.add(ch); else blocked.delete(ch); },
     channel(): ReplicationChannel {
       const subs = new Set<(m: ReplicationMessage) => void>();
       const port = { deliver: (m: ReplicationMessage) => queueMicrotask(() => subs.forEach((cb) => cb(m))) };
       ports.push(port);
-      return {
-        post: (m) => { for (const p of ports) if (p !== port) p.deliver(m); },
+      const ch: ReplicationChannel = {
+        post: (m) => { if (blocked.has(ch)) return; for (const p of ports) if (p !== port) p.deliver(m); },
         onMessage: (cb) => { subs.add(cb); return () => subs.delete(cb); },
       };
+      return ch;
     },
   };
 }
@@ -39,7 +43,7 @@ const CONFIG: PlatformConfig = {
   patchOnlyActions: ["rename"],
 };
 
-function makeStore() {
+function makeStore(retryDelays: number[] = []) {
   const built = createLocalFirstStore(CONFIG, () => ({
     sessions: {} as Record<string, any>,
     pending: {} as Record<string, any>,
@@ -48,7 +52,7 @@ function makeStore() {
     _applyReplication: sync(function (this: any, updates: any[]) {
       for (const u of updates) if (u.upserts?.length) built.syncEngine.syncTable(this, u.key, u.upserts, { isDelta: true, force: true });
     }),
-  }), { retryDelays: [], lockManager: null });
+  }), { retryDelays, lockManager: null });
   return built;
 }
 
@@ -56,7 +60,7 @@ const SID = "k".repeat(32);
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 const st = (s: any) => s.useStore.getState() as any;
 
-function pair() {
+function pair(followerRetryDelays: number[] = []) {
   const h = hub();
   const H = makeStore();
   const host = createReplicationHost({
@@ -67,18 +71,19 @@ function pair() {
   st(H)._setIDBWrite((p: any[], s: any, meta: any) => host.tee(p, s, meta));
   const hostFails: Array<(e: any) => void> = [];
   st(H)._setDispatch(() => new Promise((_res, rej) => { hostFails.push(rej); }));
-  const F = makeStore();
+  const F = makeStore(followerRetryDelays);
   const outbox = new Map<string, any>();
   st(F)._setOutbox(async (e: any) => { outbox.set(e.id, e); }, async (id: string) => { outbox.delete(id); }, async () => [...outbox.values()],
     async (id: string, edit: (e: any) => any) => { const cur = outbox.get(id); const next = cur && edit(structuredClone(cur)); if (next) outbox.set(id, next); });
+  const fch = h.channel();
   const follower = createReplicationFollower({
-    selfId: "w1", channel: h.channel(), replicatedKeys: ["sessions"], isCollectionKey: (k) => k === "sessions",
+    selfId: "w1", channel: fch, replicatedKeys: ["sessions"], isCollectionKey: (k) => k === "sessions",
     applyUpdates: (u) => st(F)._applyReplication(u), getState: () => st(F), helloRetryMs: 5,
     onOwnEcho: (u) => st(F)._noteOwnEcho(u),
     onPeerWrite: (u) => st(F)._notePeerWrite(u, false),
   });
   st(F)._setActionTee((n: string, p: any[], s: any, meta: any) => follower.mutTee(n, p, s, meta));
-  return { H, F, outbox, hostFails };
+  return { H, F, outbox, hostFails, hub: h, fch };
 }
 
 describe("a host's same-value write over its mirror of a follower's unsent write (RC30b 366)", () => {
@@ -114,5 +119,42 @@ describe("a host's same-value write over its mirror of a follower's unsent write
     await tick();
     expect(st(H).sessions[SID].title).toBe("x");
     expect(st(F).sessions[SID].title).toBe("x");
+  });
+});
+
+// RC32 soak outbox@fresh-default 100760: a follower's send of one value (w) failed for a moment, and while it waited
+// to retry the follower wrote the cell back (x), held behind w. The host then wrote x's value with no lock (a no-op
+// over its mirror of x). Still in flight, w was not trimmed on disk, and the host's unlocked cell registered no
+// writer, so w's retry went out with its value after the host's: the server ended on w's value. An unlocked peer
+// cell now owns the cell in rows of another value, so w's retry is trimmed and only x's value goes out.
+describe("a host's unlocked same-value cell over a follower's send waiting to retry (RC32 soak 100760)", () => {
+  it("takes the retrying send of the other value off the wire", async () => {
+    const { H, F, hostFails } = pair([80]);
+    st(H).feed([{ _id: SID, title: "s", updated_at: 1 }]);
+    st(F).feed([{ _id: SID, title: "s", updated_at: 1 }]);
+    await tick();
+    // Every attempt the follower makes; its first one fails for a moment and the send waits to retry.
+    const sent: string[] = [];
+    st(F)._setDispatch(async (_a: string, _args: any, grouped: any) => {
+      sent.push(grouped?.sessions?.[SID]?.title);
+      if (sent.length === 1) throw new Error("Your request timed out");
+      return {};
+    });
+    st(F).rename(SID, "y");
+    await tick();
+    expect(sent).toEqual(["y"]);
+    // Written while "y" waits to retry: held behind it.
+    st(F).rename(SID, "x");
+    await tick();
+    expect(sent).toEqual(["y"]);
+    expect(st(H).pending[`sessions:${SID}:title`]).toMatchObject({ value: "x", mirror: true });
+    // The host's user writes "x" again over its mirror: a cell with no lock, and the host's send goes out.
+    st(H).rename(SID, "x");
+    await tick();
+    expect(hostFails.length).toBe(1);
+    // The retry of "y" would land after the host's "x": it is trimmed, and only "x" goes out.
+    await tick(150);
+    if (process.env.DBG) console.log("SENT", JSON.stringify(sent));
+    expect(sent.slice(1)).toEqual(["x"]);
   });
 });

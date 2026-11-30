@@ -895,6 +895,13 @@ export function releaseActionFieldLocks(
   return { pending: pending ?? current, slices, rows, ...(shardPending ? { shardPending } : {}) };
 }
 
+// One cell's value in grouped patches (table -> id -> fields), as JSON; undefined when the patches do not write it.
+function cellJSON(p: Record<string, Record<string, any>> | undefined, cell: string): string | undefined {
+  const [t, id, f] = cell.split("\u0000");
+  const r = p?.[t]?.[id];
+  return r && Object.prototype.hasOwnProperty.call(r, f) ? JSON.stringify(r[f] ?? null) : undefined;
+}
+
 // Whether two grouped patches (table -> id -> fields) write one cell (table\u0000id\u0000field) to the same value.
 function sameCellValue(a: Record<string, Record<string, any>> | undefined, b: Record<string, Record<string, any>> | undefined, cell: string): boolean {
   const [t, id, f] = cell.split("\u0000");
@@ -1335,7 +1342,9 @@ export function mutativeMiddleware(
     // `elem`: wrote the cell only by element. `peer`: a relayed peer write of
     // an array, which may have been one element of it (this window cannot
     // know), so it supersedes no write of the array.
-    type CellWriter = { ts: number; local: boolean; after?: readonly string[]; id?: string; elem?: true; peer?: true };
+    // `same`: a peer's unlocked cell (a same-value edit) and its value, as JSON: it owns the cell only in rows of
+    // another value; a row restating its value keeps the cell (254; RC32 soak 100760, 100436).
+    type CellWriter = { ts: number; local: boolean; after?: readonly string[]; id?: string; elem?: true; peer?: true; same?: string };
     // One order every window shares: the outbox stamp. Stamps follow the
     // replication stream (a write made after seeing another is stamped after
     // it), and this page's rows stamped no later than a row it finds on disk
@@ -1360,8 +1369,8 @@ export function mutativeMiddleware(
     };
     const cellWriters = new Map<string, CellWriter[]>();
     // `elems`: the cells it wrote only by element (elementCellsOf), which it does not own.
-    const noteWriter = (ts: number, cells: ReadonlySet<string>, after?: readonly string[], local = true, id?: string, elems?: ReadonlySet<string>, peer = false) => {
-      const writer: CellWriter = { ts, local, ...(after?.length ? { after } : {}), ...(id !== undefined ? { id } : {}), ...(peer ? { peer: true as const } : {}) };
+    const noteWriter = (ts: number, cells: ReadonlySet<string>, after?: readonly string[], local = true, id?: string, elems?: ReadonlySet<string>, peer = false, same?: string) => {
+      const writer: CellWriter = { ts, local, ...(after?.length ? { after } : {}), ...(id !== undefined ? { id } : {}), ...(peer ? { peer: true as const } : {}), ...(same !== undefined ? { same } : {}) };
       const elemWriter: CellWriter = { ...writer, elem: true };
       for (const c of cells) {
         const list = cellWriters.get(c) ?? [];
@@ -1388,7 +1397,7 @@ export function mutativeMiddleware(
       // here: it makes no older locked write of that value stale (RC30b 366).
       // A forced cell of another value still does (outbox1 35).
       const mine = knownRows.get(id)?.patches;
-      const restates = (w: CellWriter, c: string) => w.id !== undefined && w.id !== id && !!forcedOf.get(w.id)?.has(c) && sameCellValue(mine, knownRows.get(w.id)?.patches, c);
+      const restates = (w: CellWriter, c: string) => (w.same !== undefined ? cellJSON(mine, c) === w.same : w.id !== undefined && w.id !== id && !!forcedOf.get(w.id)?.has(c) && sameCellValue(mine, knownRows.get(w.id)?.patches, c));
       for (const c of cells) if (cellWriters.get(c)?.some((w) => isLater(w, me) && !heldBehind(w) && !w.elem && !w.peer && !restates(w, c))) out.add(c);
       return out;
     };
@@ -2480,9 +2489,10 @@ export function mutativeMiddleware(
       // supersedes and every row earlier pages left (including ones this
       // window has not read yet), earlier than this page's unplaced sends.
       // A cell the peer wrote with no lock (a forced or no-op same-value edit)
-      // takes no write of this window's off the wire: it owns nothing here
-      // (254's rule at send; RC30b 366).
-      for (const [cell, at] of placeOf) if (cell !== rowCellOf(cell) && !unlockedCells.has(cell)) noteWriter(at, new Set([cell]), undefined, true, undefined, undefined, Array.isArray(valueOf.get(cell)));
+      // owns the cell only in rows of another value: a row restating its value
+      // keeps the cell and goes out (254's rule at send; RC30b 366), and an
+      // older row of another value is taken off the wire (RC32 100760).
+      for (const [cell, at] of placeOf) if (cell !== rowCellOf(cell)) noteWriter(at, new Set([cell]), undefined, true, undefined, undefined, Array.isArray(valueOf.get(cell)), unlockedCells.has(cell) ? JSON.stringify(valueOf.get(cell) ?? null) : undefined);
       // A lock an earlier page planted on a cell the peer wrote is older than
       // the peer's write, whether or not this window has read that page's row
       // yet: it yields, so the peer's value shows.
