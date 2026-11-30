@@ -3771,6 +3771,13 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   retryMigrationBatch: async (ctx, _userId, [batch_id]: [string]) => {
     return ctx.runMutation!(api.sessionMigrations.retryFailed, { batch_id });
   },
+  // The work queue on /resources (workQueue.ts): a drag, and Start now.
+  moveQueuedStart: async (ctx, _userId, [id, before_id]: [string, string | null]) => {
+    return ctx.runMutation!(api.workQueue.move, { id: id as Id<"conversations">, before_id: before_id as Id<"conversations"> | null });
+  },
+  startQueuedNow: async (ctx, _userId, [id]: [string]) => {
+    return ctx.runMutation!(api.workQueue.startNow, { id: id as Id<"conversations"> });
+  },
   // A live flow's switch (liveFlows.ts). Dispatch runs only as the signed-in
   // person, so an agent's API token never reaches it.
   setLiveFlowOn: async (ctx, userId, [id, on]: [string, boolean]) => {

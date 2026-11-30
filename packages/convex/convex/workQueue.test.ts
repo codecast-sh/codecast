@@ -612,3 +612,26 @@ describe("a restart, repair or resume of a queued row starts it and never resume
     expect((await w.row(a)).start_queue_key).toBeDefined();
   });
 });
+
+describe("a folder move of a queued row", () => {
+  test("starts it once, in the new folder, on the machine that holds it", async () => {
+    const w = await world({ machines: [{ id: "mac", roots: ["/repo"], free: 2 * GB }, { id: "mini", roots: ["/other"], free: 2 * GB }] });
+    const a = await w.conv("a");
+    await w.start(a);
+    const { performFolderMove } = await import("./lib/folderMove");
+    await w.t.run(async (ctx) => { await performFolderMove(ctx as any, (await ctx.db.get(a))!, { dir: "/other/app", git_root: "/other" }, null, w.user); });
+    expect(await w.starts()).toEqual([{ conversation: a, device: "mini" }]);
+    expect((await w.startArgs())[0].project_path).toBe("/other/app");
+    const cmds = await w.t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect()).map((c: any) => c.command));
+    expect(cmds).toEqual(["start_session"]);
+    expect((await w.row(a)).start_queue_key).toBeUndefined();
+  });
+
+  test("a restart without a new folder keeps the stored one (an isolated start's own path)", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const a = await w.conv("a");
+    await w.start(a, { projectPath: "/repo/.codecast/worktrees/w1", isolated: true });
+    await w.asUser.mutation(api.conversations.restartSession, { conversation_id: a });
+    expect((await w.startArgs())[0].project_path).toBe("/repo/.codecast/worktrees/w1");
+  });
+});
