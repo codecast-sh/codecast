@@ -74,7 +74,7 @@ const DENSE_BUDGET = 3_500;
  * TEAMMATE_PRIORITIES_CAP light priorities in each (one listed session, no
  * milestones), as recently active as Ada's of the same rank.
  */
-async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates = 0) {
+async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates = 0, plans = false) {
   const t = convexTest(schema, allModules);
   const ids = await t.run(async (ctx: any) => {
     const ada = await ctx.db.insert("users", { name: "Ada" });
@@ -93,17 +93,26 @@ async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates = 0) {
         started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active", ...fields,
       });
     };
-    // Four milestones, each naming a task with two sessions, and five mapped sessions.
+    // Four milestones, each naming a task with two sessions, and five mapped sessions. With `plans`, each task is
+    // its milestone's plan's, whose current session is a third, and a fifth milestone names a session directly.
     const priority = async (owner: Id<"users">, team: Id<"teams">, rank: number) => {
       const ws = `team:${team}`;
       const steps = [];
       for (let s = 1; s <= 4; s++) {
         const short_id = `ct-${n++}`;
+        const plan = plans ? await ctx.db.insert("plans", {
+          user_id: owner, team_id: team, workspace: ws, short_id: `pl-${n++}`, title: "plan", goal: "g", status: "active",
+          current_session_id: await conv(owner, team), created_at: NOW, updated_at: NOW,
+        }) : undefined;
         await ctx.db.insert("tasks", {
-          user_id: owner, team_id: team, workspace: ws, short_id, title: short_id, status: "open",
+          user_id: owner, team_id: team, workspace: ws, short_id, title: short_id, status: "open", ...(plan ? { plan_id: plan } : {}),
           conversation_ids: [await conv(owner, team), await conv(owner, team)], created_at: NOW, updated_at: NOW,
         });
         steps.push({ key: `s${s}`, title: `Milestone ${s}`, tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: short_id }], done: false });
+      }
+      if (plans) {
+        const named = await ctx.db.get(await conv(owner, team));
+        steps.push({ key: "s5", title: "Milestone 5", tier: "critical", tier_set_by: "pass", refs: [{ kind: "session", id: named.short_id }], done: false });
       }
       const p = await ctx.db.insert("priorities", {
         user_id: owner, workspace: ws, short_id: `pri-${n++}`, title: "p", summary: "", status: "active", ai_rank: rank, steps,
@@ -731,17 +740,19 @@ test("teammates whose milestones each name many sessions spend one ref budget: t
 });
 
 test("a history at the teammate cap, of one workspace or every one, follows milestone links within its ref budget and stays under the read cap with typing at the caps", async () => {
-  const { t, ada, bea, history } = await world(TEAMMATE_PRIORITIES_CAP);
+  // Every milestone's task in a plan and a milestone naming a session: each ref reads its task and plan, or a lookup.
+  const { t, ada, bea, history } = await world(TEAMMATE_PRIORITIES_CAP, ["Acme", "Beta"], 0, true);
   const quiet = await history();
   console.log(`priority history, no typing: ${quiet.calls} db calls, ${quiet.docs} documents`);
   expect(quiet.docs).toBeLessThan(DOCS_BUDGET);
   // No typing, no lanes: nothing marks a priority the reach left out.
   expect(quiet.out.lanes).toEqual([]);
 
-  // Bea and Ada each type the most a history reads of one person beside teammates, over the most sessions it reads.
+  // Bea and Ada each type the most a history reads of one person beside teammates, over the most sessions it reads,
+  // their first-made sessions first: Bea's are her top-ranked priorities', the ones reach follows first.
   await t.run(async (ctx: any) => {
     for (const user of [bea, ada]) {
-      const convs = (await ctx.db.query("conversations").collect()).filter((c: any) => String(c.user_id) === String(user)).slice(-HISTORY_CONVERSATION_CAP / 2);
+      const convs = (await ctx.db.query("conversations").collect()).filter((c: any) => String(c.user_id) === String(user)).slice(0, HISTORY_CONVERSATION_CAP / 2);
       for (let i = 0; i < HISTORY_SENDS_CAP / 2; i++) {
         const c = convs[i % convs.length];
         const message = await ctx.db.insert("messages", { conversation_id: c._id, role: "user", content: "x", timestamp: NOW - i * 1_000 });
@@ -749,15 +760,28 @@ test("a history at the teammate cap, of one workspace or every one, follows mile
       }
     }
   });
+  // Bea's #1 holds 5 sessions and reaches 13 more: its tasks' 8, its plans' 4 current ones and the one a milestone names.
+  const top = await t.run(async (ctx: any) => {
+    const p = (await ctx.db.query("priorities").collect()).find((x: any) => String(x.user_id) === String(bea) && x.ai_rank === 1);
+    const held = (await ctx.db.query("conversations").collect()).filter((c: any) => String(c.priority_id) === String(p._id)).map((c: any) => String(c._id));
+    const reached: string[] = [];
+    for (const ref of p.steps.flatMap((s: any) => s.refs)) {
+      if (ref.kind === "session") reached.push(String((await ctx.db.query("conversations").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first())._id));
+      const task = ref.kind === "task" ? await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first() : null;
+      if (task) reached.push(...task.conversation_ids.map(String), String((await ctx.db.get(task.plan_id)).current_session_id));
+    }
+    const typed = (await ctx.db.query("user_sends").collect()).filter((x: any) => String(x.user_id) === String(bea));
+    const typedIn = (ids: string[]) => typed.filter((x: any) => ids.includes(String(x.conversation_id))).length;
+    return { short_id: p.short_id, reached: reached.length, held: typedIn(held), all: typedIn([...held, ...reached]) };
+  });
+  expect(top.reached).toBe(13);
+  expect(top.all).toBeGreaterThan(top.held);
   // The CLI reads one workspace; web and phone read every workspace.
   const ws = await t.run(async (ctx: any) => (await ctx.db.query("priorities").collect()).find((p: any) => String(p.user_id) === String(bea)).workspace);
   for (const workspace of [ws, undefined]) {
     const busy = await history(workspace);
     console.log(`priority history ${workspace ? "of one workspace" : "of every workspace"}, typing at the caps: ${busy.calls} db calls, ${busy.docs} documents`);
     expect(busy.docs).toBeLessThan(DOCS_CAP);
-    // Every session Bea typed in is one of her priorities': mapped, or a session of a task a milestone names, which only reach counts.
-    const own = busy.out.lanes.filter((l: any) => !l.owner);
-    expect(own.find((l: any) => l.key === "unassigned")?.total ?? 0).toBe(0);
-    expect(own.reduce((n: number, l: any) => n + l.total, 0)).toBe(HISTORY_SENDS_CAP / 2);
+    expect(busy.out.lanes.find((l: any) => l.key === top.short_id)?.total).toBe(top.all);
   }
 });

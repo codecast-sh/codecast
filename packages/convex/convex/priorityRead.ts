@@ -71,8 +71,8 @@ export const MAX_HISTORY_DAYS = 30;
  */
 export const HISTORY_SENDS_CAP = 2_400;
 export const HISTORY_CONVERSATION_CAP = 500;
-/** The most milestone refs one history follows to the sessions a priority reaches (priorityHistory reachedSessions): each reads a task and its newest sessions, so this keeps the reach to about a fifth of Convex's 4,096-document cap. */
-export const HISTORY_REACH_REFS = 200;
+/** The most milestone refs one history follows to the sessions a priority reaches (priorityHistory reachedSessions). A ref costs about two reads (a task and its plan, or a session lookup), so this keeps the reach well inside the room HISTORY_SENDS_CAP leaves under Convex's 4,096-document cap. */
+export const HISTORY_REACH_REFS = 100;
 /** Without --all or a status, a list leaves out what finished or went quiet longer ago than this. */
 const FINISHED_WINDOW_DAYS = 60;
 
