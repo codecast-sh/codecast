@@ -37,7 +37,8 @@ export default function ArtifactAuthPage() {
       return;
     }
     if (!isAuthenticated) {
-      const returnPath = `/pages/auth?${searchParams.toString()}`;
+      // The fragment (a page's unsent drafts) comes along: it is all the page keeps of them.
+      const returnPath = `/pages/auth?${searchParams.toString()}${window.location.hash}`;
       router.push(`/login?return_to=${encodeURIComponent(returnPath)}`);
       return;
     }
@@ -67,6 +68,9 @@ export default function ArtifactAuthPage() {
         const qs = search.toString();
         const frag = new URLSearchParams(hash.replace(/^#/, ""));
         frag.set("i", res.token);
+        // The page's unsent drafts ride in this relay's own fragment, which no server sees.
+        const drafts = new URLSearchParams(window.location.hash.replace(/^#/, "")).get("dr");
+        if (drafts) frag.set("dr", drafts);
         window.location.replace(`${window.location.origin}/a/${slug}${qs ? `?${qs}` : ""}#${frag.toString()}`);
       } catch {
         setError("Could not sign you in to this page.");

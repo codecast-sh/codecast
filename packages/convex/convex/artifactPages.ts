@@ -516,19 +516,23 @@ ${PAGE_VIEWS_CSS}
   var ownerKey=frag.get("o")||"";
   var editKey=frag.get("ed")||"";
   var gateEmail=frag.get("em")||"";
-  // Signed-in commenter identity, minted by codecast.sh/pages/auth and carried
-  // back here in the fragment (the sandbox's opaque origin has no storage that
-  // survives navigation, so the fragment IS the session).
+  // Signed-in commenter identity, minted by codecast.sh/pages/auth and handed
+  // over in the fragment. It comes off the address at once, so an address
+  // copied from the bar never signs its reader in as this person. The sandbox's
+  // opaque origin keeps nothing across a reload (no storage, and Chrome drops
+  // its history state), so a reload is signed out again; links this page makes
+  // to itself carry the identity on (navHash).
   var idTok=frag.get("i")||"";
-  // Unsent drafts carried across that sign-in hop (signinUrl puts them in the
-  // return address's fragment). Restored once the comment panel exists, and
-  // taken out of the address now so a reload or a copied link never repeats them.
+  // Unsent drafts carried across that sign-in hop (signinUrl), taken only
+  // with the identity the hop minted: a link holding drafts alone is not
+  // a sign-in coming back, and fills nobody's comment box.
   var carried=[];
-  if(frag.has("dr")){
-    try{var cd=JSON.parse(frag.get("dr")||"");if(Array.isArray(cd))carried=cd;}catch(e){}
-    frag.delete("dr");
+  if(idTok&&frag.has("dr")){try{var cd=JSON.parse(frag.get("dr")||"");if(Array.isArray(cd))carried=cd;}catch(e){}}
+  if(frag.has("i")||frag.has("dr")){
+    frag.delete("i");frag.delete("dr");
     try{var fs=frag.toString();history.replaceState(history.state,"",location.pathname+location.search+(fs?"#"+fs:""));}catch(e){}
   }
+  var navHash=function(){var h=new URLSearchParams(location.hash.replace(/^#/,""));if(idTok)h.set("i",idTok);var s=h.toString();return s?"#"+s:"";};
   // The viewing gates this document cleared, in the query string the origin
   // validated before serving us. Echoed back on every write so the mutation
   // re-checks them: it is reachable without going through this page.
@@ -803,11 +807,12 @@ ${PAGE_VIEWS_CSS}
   if(idTok){
     api("/cli/artifacts/identity",{slug:CC.slug,token:idTok}).then(function(r){
       meLoaded=true;
-      if(r&&!r.error&&r.name){me=r;}else{idTok="";}
+      if(r&&!r.error&&r.name){me=r;}else{idTok="";carried=[];}
       // Drafts begun before we knew who this is take the owner's default.
       if(steerRole()==="owner")drafts.forEach(function(d){if(!d.agentSet)d.agent=true;});
+      restoreCarried();
       if(typeof renderC==="function"&&cpanel&&!cpanel.hidden)renderC();
-    },function(){meLoaded=true;});
+    },function(){meLoaded=true;restoreCarried();});
   }
   // Who may send comments to the page's agent: the owner (the #o= key, or the
   // owning account) and verified teammates who can see the page. The server
@@ -816,12 +821,13 @@ ${PAGE_VIEWS_CSS}
   var signinUrl=function(){
     var origin="https://codecast.sh";
     try{origin=new URL(CC.shareUrl).origin;}catch(e){}
-    var back=location.href;try{var bu=new URL(back);keepGates(bu.searchParams);
-      // Signing in leaves this document, and drafts live only in it: the relay
-      // hands the fragment back, so they ride there and come back restored.
-      var keep=drafts.filter(function(d){return d.text.trim();}).map(function(d){return {text:d.text,anchor:d.anchor};});
-      if(keep.length){var bf=new URLSearchParams(bu.hash.replace(/^#/,""));bf.set("dr",JSON.stringify(keep));bu.hash=bf.toString();}
-      back=bu.href;}catch(e){}return origin+"/pages/auth?slug="+encodeURIComponent(CC.slug)+"&back="+encodeURIComponent(back);
+    var back=location.href;try{var bu=new URL(back);keepGates(bu.searchParams);back=bu.href;}catch(e){}
+    // Signing in leaves this document, and drafts live only in it. They ride
+    // in the relay's own fragment, which no server sees, and the relay hands
+    // them back in the page's.
+    var keep=drafts.filter(function(d){return d.text.trim();}).map(function(d){return {text:d.text,anchor:d.anchor};});
+    return origin+"/pages/auth?slug="+encodeURIComponent(CC.slug)+"&back="+encodeURIComponent(back)
+      +(keep.length?"#dr="+encodeURIComponent(JSON.stringify(keep)):"");
   };
   var avatarNode=function(x){
     if(x&&x.avatar){var im=document.createElement("img");im.className="__cc_av";im.src=x.avatar;im.alt="";im.referrerPolicy="no-referrer";return im;}
@@ -835,7 +841,7 @@ ${PAGE_VIEWS_CSS}
   // WHERE tokens live: the query string. If gated bundle assets ever move
   // tokens into the path (e.g. /_k/<tok>/ under a base href), both must
   // change in the same commit or in-page nav strands unlocked viewers.
-  var keepHash=location.hash||"";
+  var keepHash=navHash();
   var keepGates=function(q){if(gateK)q.set("k",gateK);if(gateE)q.set("e",gateE);if(gateM)q.set("m",gateM);if(CC.live)q.set("live","1");};// the tokens read at load: a page that rewrote its query string still links past the gate
   var withQ=function(extra){var q=new URLSearchParams(location.search);var out=new URLSearchParams();
     ["m","k","e","live","view"].forEach(function(p){var val=q.get(p);if(val)out.set(p,val);});
@@ -1558,13 +1564,17 @@ ${PAGE_VIEWS_JS}
       }
     });
   }
-  // Drafts back from sign-in: in the list again, with the discussion open on them.
-  if(carried.length&&cpanel){
-    carried.forEach(function(c){
+  // Drafts back from sign-in: in the list again, with the discussion open on
+  // them, once the identity they came with has loaded (so an owner's take the
+  // owner's send-to-agent default, as freshly typed ones do).
+  var restoreCarried=function(){
+    var back=carried;carried=[];
+    if(!cpanel)return;
+    back.forEach(function(c){
       if(c&&typeof c.text==="string"&&c.text.trim())drafts.push({id:"d"+(++dSeq),text:c.text,anchor:c.anchor&&typeof c.anchor==="object"?c.anchor:null,agent:steerRole()==="owner"});
     });
     if(drafts.length){renderPins();openC(drafts.length-1);syncSend();}
-  }
+  };
   // --- manage sheet (owner key only) ---
   var mgr=document.getElementById("__cc_mgr");
   var mgrPw=false;

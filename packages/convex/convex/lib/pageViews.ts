@@ -34,10 +34,11 @@ export const PAGE_VIEWS_JS = `
   var viewOfId=function(id){var tv=threadViews(),v=curView;saved.forEach(function(c){if(c.id===id)v=viewOfIn(c,tv);});return v;};
   var savedHere=function(){var tv=threadViews();return saved.filter(function(c){return viewOfIn(c,tv)===curView;});};
   // The same page at another view, every other param (gate tokens, live,
-  // theme) kept. c names the thread to open there; without it any c goes.
+  // theme) and the signed-in identity kept. c names the thread to open there;
+  // without it any c goes.
   var viewUrl=function(v,c){var q=new URLSearchParams(location.search);keepGates(q);
     if(v)q.set("view",v);else q.delete("view");if(c)q.set("c",c);else q.delete("c");
-    var s=q.toString();return location.pathname+(s?"?"+s:"")+location.hash;};
+    var s=q.toString();return location.pathname+(s?"?"+s:"")+navHash();};
   // The deep link is handled: take c off the address, the page's view as it wrote it.
   var dropC=function(){var q=new URLSearchParams(location.search);if(!q.has("c"))return;q.delete("c");
     var s=q.toString();history.replaceState(history.state,"",location.pathname+(s?"?"+s:"")+location.hash);};
