@@ -523,7 +523,7 @@ export function placeInboxRow(input: InboxPlacementInput): InboxPlacement {
   // the ask surfaces again.
   else if (input.asking && !input.killed && !input.userRest) bucket = "questions";
   else if (input.pinned) bucket = "pinned";
-  else if (input.messageCount === 0) bucket = "new";
+  else if (input.messageCount === 0 && !input.startQueued) bucket = "new"; // a queued row files as dormant, its card in every window
   // A wait an agent owner answers is the agent's, not the person's: it files
   // as working, where the card says "With <owner>". The work state keeps
   // saying what the session waits on. The person's own filing still wins.

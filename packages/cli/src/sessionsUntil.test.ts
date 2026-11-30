@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseUntilStates, settleRows, untilReached, SETTLED_STATES } from "./sessionsUntil";
+import { feedToSessions, parseUntilStates, settleRows, untilReached, SETTLED_STATES } from "./sessionsUntil";
 
 // Agents waited on workers with `cast sessions <id> -w --json | tail`, which
 // never returns (10 minute tool timeouts), or with sleep loops. --until exits
@@ -80,5 +80,13 @@ describe("a worker waiting in the work queue", () => {
     expect(untilReached(settled, { a: { state: "done", queued: false } }, true)).toBe(true);
     // A queued worker that is killed has nothing more to report.
     expect(settleRows([{ id: "jx7aaaa1", work_state: "idle", is_killed: true, start_queued: true }], watched, new Set(), settled).map((e) => e.to)).toEqual(["killed"]);
+  });
+
+  test("the team form (--team, -g, -m) keeps waiting too: the feed's rows carry the queue flag", () => {
+    const feed = (queued: boolean, work_state: string) => ({ conversations: [{ id: "jx7aaaa1", work_state, start_queued: queued }] });
+    const watched = new Set(["jx7aaaa1"]);
+    const settled = parseUntilStates("settled");
+    expect(settleRows(feedToSessions(feed(true, "dormant")).sessions, watched, new Set(), settled)).toEqual([]);
+    expect(settleRows(feedToSessions(feed(false, "done")).sessions, watched, new Set(), settled).map((e) => e.to)).toEqual(["done"]);
   });
 });

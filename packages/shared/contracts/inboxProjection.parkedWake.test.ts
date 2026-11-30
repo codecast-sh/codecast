@@ -349,4 +349,12 @@ describe("placeProjectableRow — a session waiting in the work queue", () => {
     expect(placeProjectableRow({ ...queued, start_queue_key: null } as any, false, EPOCH).work_state).toBe("idle");
     expect(placeProjectableRow({ ...queued, inbox_killed_at: EPOCH - 1 } as any, false, EPOCH).work_state).toBe("idle");
   });
+
+  // A "new" row is drawn only where it was just started, so a queued row filed
+  // there lost its card in every other window, and a `cast spawn` never had one.
+  test("files a queued 0-message row in the dormant section, not new; the same row unqueued is new", () => {
+    const blank = row("q", { message_count: 0, agent_status: "starting", updated_at: EPOCH - 60_000 });
+    expect(placeProjectableRow({ ...blank, start_queue_key: 42 } as any, false, EPOCH)).toEqual({ bucket: "dormant", work_state: "dormant" });
+    expect(placeProjectableRow(blank as any, false, EPOCH).bucket).toBe("new");
+  });
 });
