@@ -3,7 +3,7 @@ import Link from "next/link";
 import { Activity, EyeOff, SearchX } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
-import { useInboxStore, useTrackedStore, sessionsWakeSig, isSessionHidden } from "../../store/inboxStore";
+import { useInboxStore, useTrackedStore, sessionsWakeSig, isSessionHidden, isForeignRow } from "../../store/inboxStore";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
@@ -127,7 +127,8 @@ function TeamActivity({ state, fallbackTeamId }: { state: ActivityViewState; fal
 function PersonalActivity({ state, hasTeam }: { state: ActivityViewState; hasTeam: boolean }) {
   // Woken by structural changes only, never by a heartbeat; the coarse clock
   // refreshes what time moves (the row's time, liveness).
-  const st = useTrackedStore([(x) => sessionsWakeSig(x.sessions)]);
+  const st = useTrackedStore([(x) => sessionsWakeSig(x.sessions), (x) => x.currentUser?._id]);
+  const meId = st.currentUser?._id;
   const coarseNow = useCoarseNow(15_000);
   const dir = state.view.dir;
   const [cap, setCap] = useState(PERSONAL_FIRST);
@@ -136,6 +137,9 @@ function PersonalActivity({ state, hasTeam }: { state: ActivityViewState; hasTea
     const out: Conversation[] = [];
     for (const s of Object.values(st.sessions)) {
       if (!s || s.is_subagent || isSessionHidden(s)) continue;
+      // The cache also holds teammates' sessions (team mode, deep links,
+      // search): the same rule the inbox's "mine" scope applies keeps them out.
+      if (isForeignRow(s, meId)) continue;
       if (leaf) {
         const path = s.git_root || s.project_path;
         if (!path || !path.split("/").filter(Boolean).includes(leaf)) continue;
@@ -145,7 +149,7 @@ function PersonalActivity({ state, hasTeam }: { state: ActivityViewState; hasTea
     return out.sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
     // coarseNow: re-read on the coarse clock for the time-driven fields.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [st.sessions, dir, coarseNow]);
+  }, [st.sessions, meId, dir, coarseNow]);
   const rows = useMemo(() => all.slice(0, cap), [all, cap]);
   const loadOlder = useCallback(() => setCap((c) => c + PERSONAL_STEP), []);
   return (
