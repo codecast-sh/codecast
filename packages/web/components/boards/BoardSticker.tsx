@@ -6,6 +6,8 @@ import { teamMembersOf } from "../../lib/activeTeam";
 import { memberAvatarUrl, memberDisplayName } from "../../lib/liveEntities";
 import { AvatarImg } from "../../lib/avatarCache";
 import { RoleFace } from "../org/RoleFace";
+import { windowOrgTree } from "../../store/orgSlice";
+import type { BoardPerson } from "./boardExport";
 import type { BoardEl } from "./boardTypes";
 
 type Who = { kind: "person"; name: string; image?: string } | { kind: "role"; name: string } | { kind: "unknown"; name: string };
@@ -15,9 +17,19 @@ type Who = { kind: "person"; name: string; image?: string } | { kind: "role"; na
 function whoOf(s: any, handle: string): Who {
   const member = matchHandle(teamMembersOf(s), handle);
   if (member && !member.is_bot) return { kind: "person", name: memberDisplayName(member, handle).split(/\s+/)[0], image: memberAvatarUrl(member) };
-  const role = (s.orgTree?.roles as { handle: string; name?: string; given_name?: string }[] | undefined)?.find((r) => r.handle === handle);
+  const role = (windowOrgTree(s)?.roles as { handle: string; name?: string; given_name?: string }[] | undefined)?.find((r) => r.handle === handle);
   if (role) return { kind: "role", name: role.given_name || role.name || handle };
   return { kind: "unknown", name: handle };
+}
+
+/** The faces an export draws for these handles: each person's photo and first name (a role's name; its face is drawn live only). */
+export function stickerPeople(s: any, handles: Iterable<string>): Record<string, BoardPerson> {
+  const out: Record<string, BoardPerson> = {};
+  for (const h of handles) {
+    const w = whoOf(s, h);
+    out[h] = { name: w.name, ...(w.kind === "person" && w.image ? { image: w.image } : {}) };
+  }
+  return out;
 }
 
 /** A face sticker (`stamp @handle`): the person's photo or the role's face in a circle, their name under it. */

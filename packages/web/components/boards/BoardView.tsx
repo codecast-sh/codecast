@@ -203,7 +203,9 @@ export default function BoardView({ doc, live, selection: selectionIn, setSelect
     const { boardSvg } = await import("./boardExport");
     const root = cam.rootRef.current;
     if (!root) throw new Error("the board is not on screen");
-    return boardSvg({ ...exportRef.current, root, only: selection });
+    const { stickerPeople } = await import("./BoardSticker");
+    const handles = exportRef.current.elements.flatMap((e) => (e.kind === "stamp" && typeof e.who === "string" ? [e.who] : []));
+    return boardSvg({ ...exportRef.current, root, only: selection, people: stickerPeople(useInboxStore.getState(), handles) });
   };
   useMountEffect(() => {
     setExports([

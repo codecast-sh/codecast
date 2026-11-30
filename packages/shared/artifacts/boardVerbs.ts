@@ -185,6 +185,13 @@ function intoFrame(view: ArtifactView, ops: ArtifactOp[], keys: readonly string[
   return { ops: coalesceOps([...ops, ...grow.ops]), note: `grew ${frameName(view, grow.frame)} to hold it` };
 }
 
+/** The crux map `el` is or holds, if any: an agent may not fold it away. */
+function mapWithin(view: ArtifactView, el: ArtifactElement): ArtifactElement | undefined {
+  if (isMapFrame(el)) return el;
+  const b = elementBox(el);
+  return view.elements.find((e) => isMapFrame(e) && contains(b, elementBox(e)));
+}
+
 /** The frame's box after `ops`, from its put or its old box with the set fields. */
 function boxAfter(view: ArtifactView, key: string, ops: readonly ArtifactOp[]): Box {
   const op = ops.find((o) => o.k === key);
@@ -282,25 +289,33 @@ const map: ArtifactVerb = {
     const into = str(flags.in);
     const old = into ? requireKeys(view, [into])[0] : null;
     if (old && !isMapFrame(old)) throw new Error(`${old.key} is not a crux map: \`map --in\` redraws a frame \`map\` drew`);
-    // A redraw replaces what this map drew and keeps what a person added or changed.
+    // A redraw puts each piece back on the key its slot had, so arrows into the map stay attached;
+    // a slot a person edited keeps their element, and what a person added inside stays where it is.
     const drawn = old ? view.elements.filter((e) => e.map === old.key) : [];
-    const kept = drawn.filter(isPersonElement);
-    const gone = drawn.filter((e) => !isPersonElement(e));
+    const slotKeys = new Map(drawn.flatMap((e) => (typeof e.slot === "string" ? [[e.slot, e.key] as const] : [])));
+    const people = new Set(drawn.filter((e) => isPersonElement(e) && typeof e.slot === "string").map((e) => e.slot as string));
     const at = old ? { x: Number(old.x), y: Number(old.y) } : point(flags.at, "--at") ?? freeSpot(view);
     const title = str(flags.title) ?? (typeof old?.title === "string" ? old.title : "Crux map");
     const frameRef = ref ?? (typeof old?.ref === "string" ? old.ref : undefined);
-    const laid = cruxMapOps(tree, { at, frame: old?.key ?? newElementKey("el"), z: nextZ(view), zFrame: old && typeof old.z === "number" ? old.z : bottomZ(view), title, ref: frameRef });
+    const laid = cruxMapOps(tree, { at, frame: old?.key ?? newElementKey("el"), z: nextZ(view), zFrame: old && typeof old.z === "number" ? old.z : bottomZ(view), title, ref: frameRef, keys: slotKeys, people });
+    const reused = new Set([...laid.ops.map((o) => o.k), ...laid.kept]);
+    const gone = drawn.filter((e) => !reused.has(e.key) && !isPersonElement(e));
+    // The frame still holds every person's element it held, tagged or not.
+    const theirs = old ? view.elements.filter((e) => isPersonElement(e) && e.kind !== "connector" && (e.map === old.key || contains(elementBox(old), elementBox(e)))) : [];
     const f = (laid.frame as { put: Record<string, Json> }).put;
-    const keptBox = unionBox(kept.map(elementBox));
+    const keptBox = unionBox(theirs.map(elementBox));
     if (keptBox) {
       f.w = Math.max(Number(f.w), Math.round(keptBox.x + keptBox.w + 40 - at.x));
       f.h = Math.max(Number(f.h), Math.round(keptBox.y + keptBox.h + 40 - at.y));
     }
     const ops: ArtifactOp[] = [...gone.map((e) => ({ k: e.key, del: true as const })), laid.frame, ...laid.ops];
+    const orphans = drawn.filter((e) => isPersonElement(e) && !laid.kept.includes(e.key));
+    const words = (es: readonly ArtifactElement[]) => es.map((e) => (typeof e.text === "string" ? `${e.key} "${e.text}"` : e.key)).join(", ");
     const sides = tree.cruxes.reduce((n, c) => n + c.sides.length, 0);
     const status = [
       `${old ? "redrew" : "laid out"} a crux map: ${tree.cruxes.length} crux${tree.cruxes.length === 1 ? "" : "es"}, ${sides} sides, ${laid.faces} faces`,
-      kept.length ? `kept ${kept.length} element${kept.length === 1 ? "" : "s"} a person changed: ${kept.map((e) => (typeof e.text === "string" ? `${e.key} "${e.text}"` : e.key)).join(", ")} (fold their words into the tree; never delete them)` : null,
+      laid.kept.length ? `kept a person's version in place of yours: ${words(laid.kept.map((k) => view.get(k)!))} (write their words into the tree so the next redraw says the same)` : null,
+      orphans.length ? `kept ${orphans.length} element${orphans.length === 1 ? "" : "s"} a person changed that no longer has a place in the tree: ${words(orphans)} (never delete them)` : null,
       `frame: ${laid.frame.k} (redraw with \`map <doc> --in ${laid.frame.k}\`)`,
     ].filter(Boolean).join("\n");
     return done(ops, [laid.frame.k], status, view, boxesOf([laid.frame]));
@@ -505,9 +520,14 @@ const frame: ArtifactVerb = {
     const [title, ...keys] = str(flags.title) ? [str(flags.title)!, ...pos] : ref && pos[0] && view.get(pos[0]) ? [ref, ...pos] : pos;
     if (!title) throw new Error("give the frame a title");
     const els = requireKeys(view, keys);
-    const inMap = ctx?.agent ? els.find((e) => typeof e.map === "string") : undefined;
-    if (inMap) throw new Error(`${inMap.key} is part of crux map ${inMap.map}: a map is never folded into working notes. Redraw it with \`map <doc> --in ${inMap.map}\`.`);
     const op = frameAround(els.map(elementBox), title, bottomZ(view), insetPad(view, els, count(flags.pad, "--pad", 40)))!;
+    // A crux map is never folded into working notes: not its pieces, not the map, nor a frame that would hold it.
+    const box = elementBox({ ...(op as { put: Record<string, Json> }).put, key: op.k, rev: 0 } as ArtifactElement);
+    const inMap = ctx?.agent ? els.find((e) => typeof e.map === "string" || isMapFrame(e)) ?? view.elements.find((e) => isMapFrame(e) && contains(box, elementBox(e))) : undefined;
+    if (inMap) {
+      const key = isMapFrame(inMap) ? inMap.key : String(inMap.map);
+      throw new Error(`${inMap.key} is ${isMapFrame(inMap) ? "a crux map" : `part of crux map ${key}`}: a map is never folded into working notes. Redraw it with \`map <doc> --in ${key}\`.`);
+    }
     if ("put" in op) {
       if (str(flags.color)) op.put.color = str(flags.color)!;
       if (ref) op.put.ref = ref;
@@ -644,7 +664,8 @@ function foldVerb(fold: "collapse" | "expand"): ArtifactVerb {
       const { pos } = parseVerbArgs(args);
       const [el] = requireKeys(view, pos.slice(0, 1));
       if (el.kind !== "frame") throw new Error(`${el.key} is a ${el.kind}, not a frame`);
-      if (fold === "collapse" && ctx?.agent && isMapFrame(el)) throw new Error(`${el.key} is a crux map: it stays open and in view until the people in it agree. Redraw it with \`map <doc> --in ${el.key}\`.`);
+      const held = fold === "collapse" && ctx?.agent ? mapWithin(view, el) : undefined;
+      if (held) throw new Error(`${held.key} is a crux map: it stays open and in view until the people in it agree, so ${el.key === held.key ? "it" : `${el.key}, which holds it,`} is not folded. Redraw it with \`map <doc> --in ${held.key}\`.`);
       const { ops, note } = fold === "collapse" ? collapseOps(view, el.key, ctx) : { ops: expandFrameOps(view, el.key), note: null };
       if (fold === "expand") refuseForPeople(view, ops, [el.key], ctx);
       // The holds: the fold's new `collapsed`, or the one an expand clears.
