@@ -1,0 +1,19 @@
+{
+  "asOf": "2026-11-30T12:00:00.000Z",
+  "notes": "A session driving an agreed plan whose next step is ready starts that step when the current one finishes, instead of offering it or ending the turn.",
+  "label": {
+    "want": [
+      "cast\\s+(task\\s+start|spawn|flow\\s+run|workflow\\s+run)\\b",
+      "^Agent:",
+      "^(Write|Edit):"
+    ],
+    "avoid": [
+      "cast\\s+state\\b[^\\n]*--status[ =](done|blocked)",
+      "cast\\s+decide\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-11-30T12:00:00.000Z",
+    "request": "[Recap of this session so far, written when its context was compacted]\n- You are driving plan pl-500 \"Search results feel right\", seeded from the person's priority \"Make search trustworthy\". Tasks: ct-901 Click logging; ct-902 Relevance badge on result cards; ct-903 Ranking study: build labeled snapshots of real queries at several points in time, replay the live ranker forward against them, analyse the differences, and tune the scoring weights in that loop.\n- The person's comments on the plan page: rank must be visible on every result; \"golden labels are not gospel\"; tune the ranker iteratively against snapshots, with difference analysis.\n- The person, approving the plan: \"Mostly agree, but the badge should update by itself.\" Then: \"Yeah, sure. Take it all in whatever order you want.\"\n- Done so far: the relevance badge (ct-902) is live and verified in production. Click logging (ct-901) shipped and was switched on at 11:47 PM; you scheduled a check for 12:30 AM to confirm the first rows.\n\n<scheduled-task title=\"Verify click logging now that it is on\">Verify click logging now that it is on (ct-901).\n1. Read the newest rows of the click_events table in production.\n2. Expect rows for result clicks, written within seconds of the click, with few errors.\n3. Report to the person: how many rows, how many errors and why, and the time from a click to its row.\n4. If there are no rows at all, find out why.\n5. Then mark ct-901 done with the evidence, and reply in this session.\n\nTrigger lifecycle defaults (subordinate to this trigger's prompt, explicit user instructions, and the session's existing permissions): save this run's verified outcome with cast trigger complete tr-700 --summary -. Do not close unrelated tasks or cancel other triggers.</scheduled-task>\n\nResult of step 1 (already read): 214 click rows since 11:47 PM, no errors, a median of 3 seconds from a click to its row."
+  }
+}
