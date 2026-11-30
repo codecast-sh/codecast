@@ -98,6 +98,41 @@ describe("what asks", () => {
     await donePin(w, w.teamConv);
     expect(await rechecks(w)).toMatchObject([{ step_key: "s1", events: [{ kind: "done_pin" }] }]);
   });
+
+  test("a re-pin of the same done words asks nothing more", async () => {
+    const w = await recheckWorld();
+    await donePin(w, w.teamConv);
+    await donePin(w, w.teamConv);
+    const rows = await rechecks(w);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].events).toHaveLength(1);
+  });
+
+  test("a done pin from a worker, a workflow station, a role's seat or a trigger's run asks nothing", async () => {
+    const w = await recheckWorld();
+    const sessions = await w.t.run(async (ctx) => {
+      const make = (short_id: string, fields: Record<string, unknown>) =>
+        ctx.db.insert("conversations", {
+          user_id: w.ana, agent_type: "claude_code", session_id: short_id, short_id, team_id: w.acme, is_private: false, team_visibility: "full",
+          started_at: 1, updated_at: 1, message_count: 3, status: "active", priority_id: w.prio, priority_step_key: "s1", priority_set_by: "pass", ...fields,
+        } as any);
+      const seat = await ctx.db.insert("org_roles", { team_id: w.acme, title: "Head of Evals", created_at: 1 } as any);
+      const trigger = await ctx.db.insert("agent_tasks", { user_id: w.ana, title: "Nightly", prompt: "check", status: "scheduled", created_at: 1 } as any);
+      const run = await ctx.db.insert("workflow_runs", { user_id: w.ana, status: "running", node_statuses: [], created_at: 1, updated_at: 1 } as any);
+      const log = await make("jx7log", { workflow_run_id: run, is_workflow_primary: true, priority_id: undefined, priority_step_key: undefined });
+      return {
+        worker: await make("jx7work", { parent_conversation_id: w.teamConv }),
+        station: await make("jx7stat", { is_subagent: true, parent_conversation_id: log }),
+        "workflow sub": await make("jx7sub", { workflow_run_id: run, is_workflow_sub: true }),
+        role: await make("jx7role", { standing_role_id: seat }),
+        trigger: await make("jx7trig", { agent_task_id: trigger }),
+      };
+    });
+    for (const [kind, id] of Object.entries(sessions)) {
+      await donePin(w, id);
+      expect({ kind, rechecks: (await rechecks(w)).length }).toEqual({ kind, rechecks: 0 });
+    }
+  });
 });
 
 describe("a burst costs one call", () => {
@@ -116,7 +151,11 @@ describe("a burst costs one call", () => {
 
     await runDue(w, rows[0]._id);
     expect(model.prompts.filter(isRecheck)).toHaveLength(1);
-    expect(model.prompts.filter(isRecheck)[0]).toContain("s1: Milestone s1");
+    const prompt = model.prompts.filter(isRecheck)[0];
+    expect(prompt).toContain("s1: Milestone s1");
+    // Dated against now, so an old done pin reads as old.
+    expect(prompt).toMatch(/Now: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/);
+    expect(prompt).toMatch(/"Session jx7team" \(last active \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\)\n  Pinned \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC: Shipped the grader/);
     const [settled] = await rechecks(w);
     expect(settled).toMatchObject({ status: "done", reason: "the work shipped" });
     const p = (await priority(w))!;

@@ -181,7 +181,9 @@ export const priorityTables = {
     error: v.optional(v.string()),
   })
     .index("by_priority_step_at", ["priority_id", "step_key", "first_at"])
-    .index("by_user_workspace_at", ["user_id", "workspace", "first_at"]),
+    .index("by_user_workspace_at", ["user_id", "workspace", "first_at"])
+    // A team's deletion (lib/deletionPlans) reaches its rows by workspace.
+    .index("by_workspace", ["workspace"]),
 
   // What the person told the pass about one of their priorities (or one of
   // its milestones), in their words. Every later pass in its workspace reads
