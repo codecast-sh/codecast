@@ -30,7 +30,8 @@ import { TeamVisibilityControl } from "../../../components/settings/TeamVisibili
 import Link from "next/link";
 import { SharePanel, ShareTrigger, type ShareChoice, type ShareCurrent } from "../../../components/settings/SharePanel";
 import { SharingAgentCard } from "../../../components/settings/SharingAgentCard";
-import { NotListedFolders, foldDiskDirs, worktreeLine } from "../../../components/settings/NotListedFolders";
+import { NotListedFolders } from "../../../components/settings/NotListedFolders";
+import { foldDiskDirs, worktreeLine } from "../../../lib/notListedFolders";
 import { CloudAgentSyncConnect, CloudAgentSyncNote } from "../../../components/cloudAgents";
 import { isFolderSyncing, planSyncChange, type SyncChange, type SyncSettings } from "@codecast/shared/team/syncPlan";
 import { useShareSummaries } from "../../../hooks/useShareSummaries";
