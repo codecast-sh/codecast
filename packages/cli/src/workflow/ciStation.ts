@@ -583,9 +583,10 @@ class Station {
   /**
    * A digest of the CI paths the pull request touches, each as the head's tree holds it (its mode and blob sha, or
    * absent when the change removed it), or null when the tree could not be read whole: what a person approves when
-   * they let a CI edit merge. A mode-only change keeps the blob sha, so the mode counts too. Strict on purpose: the
-   * person approved the edit in its context, so any change to such a file (main's edits a rebase brings in, a step
-   * moved to another job) asks again. `files` holds each path's own digest, so a second card can name what changed.
+   * they let a CI edit merge. A mode-only change keeps the blob sha, so the mode counts too. Whole files on purpose: an
+   * edit that keeps its lines but moves them (a step into another job) changes the digest. Main's edits a recorded
+   * rebase brings in change it too; Verdicts carries the approval across those by the rebase chain, not the digest.
+   * `files` holds each path's own digest, so a second card can name what changed.
    */
   private ciEdit(ciFiles: string[], head: string): { digest: string; files: Record<string, string> } | null {
     const r = this.call(["api", `repos/${this.repo}/git/trees/${head}?recursive=1`, "--jq", `(if .truncated then "truncated" else empty end), (.tree[] | select(.type != "tree") | "\\(.mode) \\(.sha) \\(.path)")`]);
