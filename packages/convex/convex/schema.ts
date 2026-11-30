@@ -66,6 +66,7 @@ import { liveFlowTables } from "./liveFlowsSchema";
 import { flowMapTables } from "./flowMapSchema";
 import { sessionFlowTables } from "./sessionFlowsSchema";
 import { priorityTables } from "./prioritiesSchema";
+import { folderMoveFields, folderTables } from "./foldersSchema";
 import { landedChangeTables } from "./landedChangesSchema";
 import { slackTables } from "./slackSchema";
 import { callRoomTables } from "./callRoomSchema";
@@ -147,6 +148,7 @@ export default defineSchema({
   // own module so the capability functions and their tests share one source;
   // spread here because a deploy only ships what this file names.
   ...capabilityTables,
+  ...folderTables,
   ...teamKitTables,
   ...machineResourceTables,
   ...teamHostTables,
@@ -724,32 +726,6 @@ export default defineSchema({
     computed_at: v.number(),
     refresh_started_at: v.optional(v.number()),
   }).index("by_user_path", ["user_id", "path"]),
-
-  directory_team_mappings: defineTable({
-    user_id: v.id("users"),
-    path_prefix: v.string(),
-    // The team a share rule sends sessions to. Absent on a "never share"
-    // rule, which has no team: it exists to keep its folder out of every
-    // share, the repository rule included (privacy.ts matchDirectoryMapping).
-    team_id: v.optional(v.id("teams")),
-    auto_share: v.boolean(),
-    // A lock the owner wrote by hand: sessions in this folder are never
-    // shared by any rule. Beats a repository rule from another checkout.
-    private: v.optional(v.boolean()),
-    // Sessions started before this instant stay private. Absent means every
-    // session in the directory is shared, past included. A new mapping is
-    // stamped with its creation time unless the member includes the past.
-    share_since: v.optional(v.number()),
-    // The repository the mapped checkout is a clone of (repositoryKeyOfRemote),
-    // stamped from the sessions recorded there. Sessions in any other clone
-    // or linked worktree of it resolve to this mapping when no path rule
-    // covers them (privacy.ts matchDirectoryMapping).
-    repository: v.optional(v.string()),
-    created_at: v.number(),
-  })
-    .index("by_user_id", ["user_id"])
-    .index("by_user_team", ["user_id", "team_id"])
-    .index("by_team_id", ["team_id"]),
 
   // The SET of team members who OWN a session — the humans whose inboxes it
   // appears in and who receive its notifications. A session has zero or more
@@ -1512,31 +1488,7 @@ export default defineSchema({
       decision_id: v.optional(v.id("session_decisions")),
       escalation_id: v.optional(v.id("session_decisions")),
     })),
-    // The one notice that told the session's agent its work sits in a repo
-    // another workspace owns (folderMove.reportFolderDrift). Set once, ever.
-    folder_nudge: v.optional(v.object({ dir: v.string(), at: v.number() })),
-    // A folder move waiting on, or offered back by, its card (folderMove.ts):
-    // "narrow" moved already and its card offers the move back with the exact
-    // old visibility; "widen" moved nothing and its card asks first. Cleared
-    // when the card is answered or dismissed.
-    folder_move: v.optional(v.object({
-      card_id: v.id("session_decisions"),
-      kind: v.union(v.literal("narrow"), v.literal("widen")),
-      from_dir: v.string(),
-      from_git_root: v.optional(v.string()),
-      from_git_remote_url: v.optional(v.string()),
-      from_visibility: v.object({
-        team_id: v.optional(v.id("teams")),
-        is_private: v.optional(v.boolean()),
-        auto_shared: v.optional(v.boolean()),
-        team_visibility: v.optional(v.union(v.literal("summary"), v.literal("full"), v.literal("private"))),
-      }),
-      to_dir: v.string(),
-      to_git_root: v.optional(v.string()),
-      to_git_remote_url: v.optional(v.string()),
-      to_team_id: v.optional(v.id("teams")),
-      at: v.number(),
-    })),
+    ...folderMoveFields,
     // The pull request this session shepherds, folded for the inbox card and
     // the thread state panel. Single writer: prShepherd.refreshConversationPrStatus.
     // state mirrors pull_requests.shepherd_state.

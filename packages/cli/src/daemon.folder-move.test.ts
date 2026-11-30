@@ -6,7 +6,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { resumeLeavesSdkFolder } from "./claudeSdk/backend";
+import { ClaudeSdkBackend, resumeLeavesSdkFolder, type ClaudeSdkBackendDeps } from "./claudeSdk/backend";
+import { strictStub } from "./test-helpers/strictStub";
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sdk-move-")));
 const oldDir = path.join(tmp, "team-app");
@@ -30,20 +31,42 @@ describe("resumeLeavesSdkFolder", () => {
   });
 });
 
-describe("resume_session in the daemon", () => {
-  const src = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
-  const resume = src.slice(src.indexOf('case "resume_session": {'));
+describe("ClaudeSdkBackend.ownsIn", () => {
+  const SID = "0b5e2a4c-7d1f-4c3a-9e8b-2f6d1a9c4e70";
+  // A backend that loads one saved binding in oldDir, as a daemon restart would; only `log` may be called.
+  const backendWithBinding = () => {
+    const hostDir = fs.mkdtempSync(path.join(tmp, "hosts-"));
+    fs.writeFileSync(path.join(hostDir, "conversations.json"), JSON.stringify({ conv1: { sessionId: SID, hostId: SID, spec: { cwd: oldDir } } }));
+    return new ClaudeSdkBackend(strictStub<ClaudeSdkBackendDeps>("sdk deps", { log: () => {} }), hostDir, { noLaunchd: true });
+  };
 
-  test("a move forgets the SDK binding before the SDK fast path can restart it in the old folder", () => {
-    const check = resume.indexOf("resumeLeavesSdkFolder(claudeSdkBackend.specFor(conversationId)?.cwd, parsed.project_path, parsed.force_reconstitute === true)");
-    const fastPath = resume.indexOf("const client = await claudeSdkBackend.ensure(conversationId, { userInitiated: true });");
-    expect(check).toBeGreaterThan(-1);
-    expect(fastPath).toBeGreaterThan(check);
-    expect(resume.slice(check, fastPath)).toContain("claudeSdkBackend.stop(conversationId, { forget: true })");
+  test("a plain restart, or a rebuild in the same folder, keeps it on the SDK", async () => {
+    const backend = backendWithBinding();
+    expect(await backend.ownsIn("conv1", newDir, false)).toBe(true);
+    expect(await backend.ownsIn("conv1", path.join(tmp, "link"), true)).toBe(true);
+    expect(backend.owns("conv1")).toBe(true);
+  });
+
+  test("a rebuild into another folder drops the binding, so the resume rebuilds it there", async () => {
+    const backend = backendWithBinding();
+    expect(await backend.ownsIn("conv1", newDir, true)).toBe(false);
+    expect(backend.owns("conv1")).toBe(false);
+  });
+
+  test("a conversation it doesn't own stays not owned", async () => {
+    expect(await backendWithBinding().ownsIn("conv2", newDir, true)).toBe(false);
+  });
+});
+
+describe("the daemon's hooks", () => {
+  const src = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
+
+  test("the resume's SDK fast path asks ownsIn with the resume's folder", () => {
+    expect(src).toContain("claudeSdkBackend && await claudeSdkBackend.ownsIn(conversationId, parsed.project_path, parsed.force_reconstitute === true)");
   });
 
   test("drift is noted for main Claude and Codex sessions only", () => {
-    expect(src).toContain("if (!subagentTranscript && conversationId) noteFolderDrift(syncService, sessionId, conversationId, projectPath, messages);");
-    expect(src).toMatch(/if \(conversationId && !nativeParentSessionId && codexOwnDir\) noteFolderDrift\(/);
+    expect(src).toContain("if (!subagentTranscript) { tryRegisterSessionProcess(sessionId, \"claude\"); if (conversationId) syncService.noteFolderDrift(");
+    expect(src).toContain("if (conversationId && !nativeParentSessionId) syncService.noteFolderDrift(");
   });
 });

@@ -181,6 +181,19 @@ export class ClaudeSdkBackend {
     return this.bindings.has(conversationId) || this.starting.has(conversationId);
   }
 
+  /**
+   * Does a resume still run on the SDK? A forced rebuild into another folder
+   * (a folder move, ct-103570) drops the binding first, so the session is
+   * rebuilt there instead of restarting from the binding in the old folder.
+   */
+  async ownsIn(conversationId: string, projectPath: unknown, forceReconstitute: boolean): Promise<boolean> {
+    if (!this.owns(conversationId)) return false;
+    if (!resumeLeavesSdkFolder(this.specFor(conversationId)?.cwd, projectPath, forceReconstitute)) return true;
+    this.deps.log(`[claude-sdk] ${conversationId.slice(0, 12)} moved to ${String(projectPath)}: dropping its SDK binding to rebuild it there`);
+    await this.stop(conversationId, { forget: true }).catch((err) => this.deps.log(`[claude-sdk] stop failed: ${err instanceof Error ? err.message : String(err)}`));
+    return false;
+  }
+
   /** The conversation an SDK session belongs to. */
   conversationForSession(sessionId: string): string | undefined {
     for (const [conv, b] of this.bindings) if (b.sessionId === sessionId) return conv;
