@@ -356,3 +356,17 @@ test("the route shows the feature-off landing while no workspace has Priorities 
     await shown.unmount();
   }
 }, 60_000);
+
+test("a teammate's priority whose milestones the list cut says so and links to its page, which has them all", async () => {
+  const cut = row(41, "A cut priority", 2, [step("s1", "The milestone it kept", "critical")], { mine: false, user_id: "someone-else", owner: "Sam Teammate", person_pos: null, rank_source: null, links: [], milestones_cut: true });
+  const whole = row(42, "A whole priority", 1, [step("s1", "Every milestone", "critical")], { mine: false, user_id: "someone-else", owner: "Sam Teammate", person_pos: null, rank_source: null, links: [] });
+  const page = await mount(view({ rows: [whole, cut] }));
+  try {
+    const link = block(page.container, "pri-41").querySelector("[data-milestones-cut]") as HTMLAnchorElement;
+    expect(link.textContent).toBe("More milestones on its page");
+    expect(link.getAttribute("href")).toBe("/priorities/pri-41");
+    expect(block(page.container, "pri-42").querySelector("[data-milestones-cut]")).toBeNull();
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);

@@ -352,6 +352,12 @@ const PriorityBlock = memo(function PriorityBlock({ model, days, todayIndex, pea
       {!compact && (
         <RNView style={styles.milestones}>
           <Milestones model={model} now={now} lookups={lookups} own={own} dim={dim} />
+          {/* The list judged only part of this teammate's milestones (it reads only so many); the priority's screen has them all. */}
+          {row.milestones_cut && (
+            <TouchableOpacity style={styles.cut} onPress={openPriority} accessibilityRole="link" testID={`priorities-cut-${row.short_id}`}>
+              <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.dim}>More milestones on its screen</RNText>
+            </TouchableOpacity>
+          )}
         </RNView>
       )}
     </RNView>
@@ -359,6 +365,7 @@ const PriorityBlock = memo(function PriorityBlock({ model, days, todayIndex, pea
 });
 
 const styles = themedStyles((Theme) => StyleSheet.create({
+  cut: { minHeight: 44, justifyContent: 'center' },
   content: { paddingHorizontal: Spacing.lg, paddingTop: Spacing.sm, paddingBottom: 48 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 10, backgroundColor: Theme.bg, padding: Spacing.xxl },
   centerText: { fontSize: 14, color: Theme.textMuted, textAlign: 'center' },

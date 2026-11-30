@@ -133,6 +133,8 @@ export type PriorityRow = {
   status_set_by: PrioritySetBy;
   serves: string | null;
   steps: PriorityStep[];
+  /** A list ran out of its ref budget (convex REF_JUDGE_BUDGET) on this teammate priority: some milestones are left out here; its page shows them all. */
+  milestones_cut?: boolean;
   counts: { critical_done: number; critical_total: number };
   workspace: string;
   user_id: string;

@@ -10,7 +10,7 @@ import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { OWN_LINKED, TEAMMATE_ALL_CAP, TEAMMATE_LINKED, TEAMMATE_PRIORITIES_CAP, TEAMMATE_TOTAL_CAP, listFor, showFor } from "./priorityRead";
 import { sessionPriorityReader } from "./lib/sessionPriority";
-import { ACCESS_SESSIONS_READ, ACCESS_SESSIONS_WIDE, ACCESS_WIDEN_BUDGET } from "./lib/priorityAccess";
+import { ACCESS_SESSIONS_READ, ACCESS_SESSIONS_WIDE, ACCESS_WIDEN_BUDGET, REF_JUDGE_BUDGET } from "./lib/priorityAccess";
 import type { Id } from "./_generated/dataModel";
 
 setDefaultTimeout(180_000);
@@ -657,4 +657,68 @@ test("the viewer's own full links go round the workspaces by rank: every workspa
   }
   expect(Math.max(...full.map((r: any) => r.rank))).toBe(deepest);
   expect(full.filter((r: any) => r.rank === deepest)).toHaveLength(OWN_LINKED - 3 * (deepest - 1));
+});
+
+test("teammates whose milestones each name many sessions spend one ref budget: the list stays under the read cap, top-ranked priorities first", async () => {
+  // Union on 2026-11-29: teammates' priorities with a dozen milestones of six sessions each took the list past 4,096 reads.
+  const t = convexTest(schema, allModules);
+  const bea = await t.run(async (ctx: any) => {
+    const bea = await ctx.db.insert("users", { name: "Bea" });
+    let n = 0;
+    for (const name of ["Acme", "Beta"]) {
+      const team = await ctx.db.insert("teams", { name, created_at: NOW, features: { priorities: true } });
+      await ctx.db.insert("team_memberships", { user_id: bea, team_id: team, role: "member", joined_at: 1 });
+      for (let m = 0; m < 3; m++) {
+        const mate = await ctx.db.insert("users", { name: `Mate ${name} ${m}` });
+        await ctx.db.insert("team_memberships", { user_id: mate, team_id: team, role: "member", joined_at: 1 });
+        for (let rank = 1; rank <= 25; rank++) {
+          const steps = [];
+          for (let s = 1; s <= 12; s++) {
+            const refs = [];
+            for (let k = 0; k < 6; k++) {
+              const sid = `jx7r${n++}`;
+              await ctx.db.insert("conversations", {
+                user_id: mate, team_id: team, agent_type: "claude_code", session_id: sid, short_id: sid, title: sid,
+                started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active",
+              });
+              refs.push({ kind: "session", id: sid });
+            }
+            steps.push({ key: `s${s}`, title: `Milestone ${s}`, tier: s <= 3 ? "critical" : "polish", tier_set_by: "pass", refs, done: false });
+          }
+          const p = await ctx.db.insert("priorities", {
+            user_id: mate, workspace: `team:${team}`, short_id: `pri-${n++}`, title: "p", summary: "", status: "active", ai_rank: rank, steps,
+            first_seen_at: NOW, last_active_at: NOW - rank, pass_at: NOW, created_at: NOW, updated_at: NOW,
+          });
+          const sid = `jx7m${n++}`;
+          await ctx.db.insert("conversations", {
+            user_id: mate, team_id: team, agent_type: "claude_code", session_id: sid, short_id: sid, title: sid, priority_id: p,
+            started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active",
+          });
+        }
+      }
+    }
+    return bea;
+  });
+  const { list, calls, docs } = await t.run(async (ctx: any) => {
+    const counted = counting(ctx);
+    const list = await listFor(counted.ctx, bea, {});
+    return { list, calls: counted.calls(), docs: counted.docs() };
+  });
+  console.log(`priority list over ref-heavy teammates: ${calls} db calls, ${docs} documents for ${list.priorities.length} rows`);
+  expect(calls).toBeLessThan(DOCS_CAP);
+  expect(docs).toBeLessThan(DOCS_CAP);
+  expect(list.priorities).toHaveLength(2 * TEAMMATE_PRIORITIES_CAP);
+  // The budget goes to every teammate's #1 first: 400 refs judge five whole #1s (72 refs each) and part of the sixth, and no #2.
+  const firsts = list.priorities.filter((r: any) => r.rank === 1);
+  expect(firsts.length).toBe(6);
+  expect(firsts.filter((r: any) => r.steps.length === 12 && r.steps.every((s: any) => s.refs.length === 6))).toHaveLength(Math.floor(REF_JUDGE_BUDGET / 72));
+  expect(list.priorities.filter((r: any) => r.rank > 1 && r.steps.length > 0)).toHaveLength(0);
+  // Past the budget a milestone known only from sessions is hidden, never shown unjudged, and its row says it was cut.
+  for (const r of list.priorities) for (const s of r.steps) expect(s.refs.length).toBeGreaterThan(0);
+  const whole = (r: any) => r.steps.length === 12 && r.steps.every((s: any) => s.refs.length === 6);
+  for (const r of list.priorities) expect(!!r.milestones_cut).toBe(!whole(r));
+  // One priority's page judges every ref: a #2 the list cut shows all its milestones there.
+  const second = list.priorities.find((r: any) => r.rank === 2);
+  const page: any = await t.run((ctx: any) => showFor(ctx, bea, second.short_id));
+  expect(page.steps.map((s: any) => s.refs.length)).toEqual(Array(12).fill(6));
 });
