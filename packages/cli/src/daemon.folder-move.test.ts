@@ -43,7 +43,7 @@ describe("resume_session in the daemon", () => {
   });
 
   test("drift is noted for main Claude and Codex sessions only", () => {
-    expect(src).toContain("if (!subagentTranscript && conversationId) {\n      const dirName = path.basename(path.dirname(filePath));");
+    expect(src).toContain("if (!subagentTranscript && conversationId) noteFolderDrift(syncService, sessionId, conversationId, projectPath, messages);");
     expect(src).toMatch(/if \(conversationId && !nativeParentSessionId && codexOwnDir\) noteFolderDrift\(/);
   });
 });

@@ -10,7 +10,7 @@
  *                                                 on this device)
  *   cast migrate move [session] --dir <path>      move a session into another folder, and
  *                                                 so its workspace (convex folderMove.ts)
- *   cast migrate ls                              recent batches
+ *   cast migrate ls                               recent batches
  *   cast migrate show <batch>                     one batch, row by row
  *   cast migrate cancel <batch>                   cancel its queued rows
  *   cast migrate retry <batch>                    re-queue its failed rows
@@ -91,26 +91,31 @@ export function printRehearsal(r: MoveRehearsal, title: string): void {
 }
 
 /**
- * `move`'s arguments: exactly one of --to/--dir, the session defaulting to
- * the one this shell runs in, and a --dir that is a folder on this machine
- * (resolved absolute, `~/` expanded).
+ * `move`'s arguments: exactly one of --to/--dir. --to names its session;
+ * --dir defaults to the session this shell runs in, takes no --take, and must
+ * be a folder on this machine (`~/` expanded, symlinks resolved, so another
+ * spelling of the session's own folder is refused as that folder).
  */
 export function moveArgs(
   session: string | undefined,
-  opts: { to?: string; dir?: string },
+  opts: { to?: string; dir?: string; take?: boolean },
   cwd: string,
   env: NodeJS.ProcessEnv = process.env,
 ): { session: string; to: string } | { session: string; dir: string } | { error: string } {
   if (!!opts.to === !!opts.dir) return { error: "name exactly one destination: --to <device> or --dir <path>" };
+  if (opts.to) return session ? { session, to: opts.to } : { error: "name the session to move to --to (its short id)" };
+  if (opts.take) return { error: "--take moves a session onto another account's machine; it goes with --to, not --dir" };
   const ref = session || sessionIdFromEnv(env);
   if (!ref) return { error: "name the session to move (its short id): this shell is not inside a session" };
-  if (opts.to) return { session: ref, to: opts.to };
   const raw = opts.dir!;
   const home = env.HOME || os.homedir();
-  const dir = path.resolve(cwd, raw === "~" ? home : raw.startsWith("~/") ? path.join(home, raw.slice(2)) : raw);
-  let isDir = false;
-  try { isDir = fs.statSync(dir).isDirectory(); } catch {}
-  if (!isDir) return { error: `${dir}: no folder there` };
+  let dir = path.resolve(cwd, raw === "~" ? home : raw.startsWith("~/") ? path.join(home, raw.slice(2)) : raw);
+  try {
+    dir = fs.realpathSync(dir);
+    if (!fs.statSync(dir).isDirectory()) return { error: `${dir}: no folder there` };
+  } catch {
+    return { error: `${dir}: no folder there` };
+  }
   return { session: ref, dir };
 }
 
@@ -126,7 +131,7 @@ async function moveToFolder(session: string, dir: string, json: boolean): Promis
     process.exit(1);
   }
   if (json) { console.log(JSON.stringify(res, null, 2)); return; }
-  const card = res.card ? ` (card ${res.card.short_id ?? res.card.id})` : "";
+  const card = res.card ? ` (${res.card.short_id ?? res.card.id})` : "";
   if (res.moved) {
     console.log(`moved to ${res.dir}, in ${res.workspace}: the agent restarts there${res.card ? `; the card${card} offers to move it back` : ""}`);
   } else {
