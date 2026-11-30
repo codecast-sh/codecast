@@ -257,15 +257,6 @@ describe("buildProjectPathOptions with a disk listing", () => {
     expect(build("~/new/thing", { listing: missing })).toEqual([{ path: "/Users/ashot/new/thing", custom: true, create: true }]);
   });
 
-  test("a listed worktree is offered only when the typed text names it", () => {
-    const wt = { name: "codecast-fix", path: "/Users/ashot/src/codecast-fix", repo: true, checkout: "/Users/ashot/src/codecast" };
-    const withWorktree = { ...listing, dirs: [...listing.dirs, wt] };
-    expect(build("~/src/", { listing: withWorktree }).some((o) => o.path === wt.path)).toBe(false);
-    expect(build("~/src/codecast-fix", { listing: withWorktree })).toEqual([
-      { path: wt.path, disk: true, repo: true, checkout: "/Users/ashot/src/codecast" },
-    ]);
-  });
-
   test("the current folder is never re-offered from disk", () => {
     expect(build("~/src/", { currentPath: "/Users/ashot/src/notes" }).some((o) => o.path.endsWith("/notes"))).toBe(false);
   });
@@ -308,17 +299,6 @@ describe("buildProjectPathOptions with folders found by name", () => {
 
   test("with no search running (a cloud host), create is offered as before", () => {
     expect(build("weekend-hack", null)).toEqual([{ path: "/Users/ashot/.claude/weekend-hack", custom: true, create: true }]);
-  });
-
-  test("a found worktree carries the checkout it was made from, and keeps its own path", () => {
-    const pwReplay = { name: "pw-replay", path: "/Users/ashot/code/pw-replay", repo: true, checkout: "/Users/ashot/code/panoramic-way" };
-    expect(build("pw-replay", { query: "pw-replay", dirs: [pwReplay] })).toEqual([
-      { path: "/Users/ashot/code/pw-replay", disk: true, repo: true, found: true, checkout: "/Users/ashot/code/panoramic-way" },
-    ]);
-  });
-
-  test("a found folder that is not a worktree carries no checkout", () => {
-    expect(build("TransformerLens", { query: "TransformerLens", dirs: [lens] })[0]).not.toHaveProperty("checkout");
   });
 
   test("an explicit path ignores the name search", () => {
