@@ -11,7 +11,7 @@
 // share every gesture: include, exclude, shift-add, history.
 
 import { sessionProjectId, type SessionProjectRow } from "@codecast/shared/contracts/sessionProject";
-import { deviceDisplayName, type DeviceNameSource } from "@codecast/shared/contracts";
+import { deviceDisplayName, teamVisibleConvTeam, type DeviceNameSource } from "@codecast/shared/contracts";
 import { makeCollectionSig } from "./wakeSig";
 
 export const WORK_PROJECT_CHIP_PREFIX = "pj:";
@@ -43,13 +43,15 @@ export function priorityTopNOfChipKey(key: string | null | undefined): number | 
 // And the workspace a session routes to (`ws:team:<id>`, or `ws:user:<id>`
 // for one routed to no team): "mine" spans every workspace the viewer is in,
 // so "only Union" or "everything but personal" is the same gesture again.
-// Keyed off team_id, which is routing (which inbox a row flows to); conversations
-// carry no `workspace` access key by design. A session in no team is its
-// owner's (a session a teammate started and handed to you is in your personal
-// workspace), else its creator's.
+// Keyed off the team the session is visible to (teamVisibleConvTeam, the rule
+// "Move to workspace" writes and reads): a private session keeps its team_id
+// as routing, but sits in Personal. Conversations carry no `workspace` access
+// key by design. A session in no team is its owner's (a session a teammate
+// started and handed to you is in your personal workspace), else its creator's.
 export const WORKSPACE_CHIP_PREFIX = "ws:";
-export function workspaceChipKeyOf(s: { team_id?: string | null; user_id?: string | null; owner_user_id?: string | null }): string | null {
-  if (s.team_id) return `${WORKSPACE_CHIP_PREFIX}team:${s.team_id}`;
+export function workspaceChipKeyOf(s: { team_id?: string | null; is_private?: boolean; team_visibility?: string | null; user_id?: string | null; owner_user_id?: string | null }): string | null {
+  const team = teamVisibleConvTeam({ team_id: s.team_id, is_private: s.is_private, team_visibility: s.team_visibility ?? undefined });
+  if (team) return `${WORKSPACE_CHIP_PREFIX}team:${team}`;
   const person = s.owner_user_id || s.user_id;
   return person ? `${WORKSPACE_CHIP_PREFIX}user:${person}` : null;
 }

@@ -3755,6 +3755,8 @@ export function sessionStructuralSig(s: InboxSession): string {
     s.git_branch || "",
     s.worktree_branch || "",
     s.owner_device_id || "",
+    // The workspace chip filters on it; it moves only on "Move to workspace" or a share.
+    workspaceChipKeyOf(s) || "",
     s.cloud_placement || "",
     s.cloud_workspace || "",
     s.cloud_seed?.base || "",
@@ -6044,7 +6046,7 @@ export function passesFilterTerms(terms: readonly BucketFilterTerm[] | undefined
  *  `pj:<id>` for the project it works in, `mc:<device>` for the machine
  *  that runs it, `ws:<workspace>` for the workspace it routes to, and `pr:<n>`
  *  for each Top N its priority falls in (store/workProjects). */
-export function projectAxisKeys(s: Pick<InboxSession, "_id" | "git_root" | "project_path" | "owner_device_id" | "team_id" | "user_id" | "owner_user_id">, projectOf?: (sessionId: string) => string | null, priorityRankOf?: PriorityRankOf): string[] {
+export function projectAxisKeys(s: Pick<InboxSession, "_id" | "git_root" | "project_path" | "owner_device_id" | "team_id" | "is_private" | "team_visibility" | "user_id" | "owner_user_id">, projectOf?: (sessionId: string) => string | null, priorityRankOf?: PriorityRankOf): string[] {
   const keys = [getProjectName(s.git_root, s.project_path)];
   const project = projectOf?.(s._id);
   if (project) keys.push(workProjectChipKey(project));

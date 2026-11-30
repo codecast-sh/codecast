@@ -10,6 +10,10 @@ describe("sessionWorkspaceOf", () => {
   it("is the team a session is shared with, else Personal", () => {
     expect(sessionWorkspaceOf({ is_private: false, team_id: LIB })).toBe(LIB);
     expect(sessionWorkspaceOf({ is_private: true, team_id: LIB })).toBeNull();
+    expect(sessionWorkspaceOf({ is_private: true, team_visibility: "private", team_id: LIB })).toBeNull();
+    // The server's rule: an unset is_private is shared, and a private session at a summary level still shows in its team.
+    expect(sessionWorkspaceOf({ team_id: LIB })).toBe(LIB);
+    expect(sessionWorkspaceOf({ is_private: true, team_visibility: "summary", team_id: LIB })).toBe(LIB);
     expect(sessionWorkspaceOf({ is_private: false })).toBeNull();
     expect(sessionWorkspaceOf({})).toBeNull();
   });

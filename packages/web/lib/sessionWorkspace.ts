@@ -2,15 +2,18 @@
 // move it. Pure, with no `@/` imports, so the phone's long-press sheet
 // draws the same choices as the web's right-click submenu.
 import { isConvexId } from "@codecast/shared/entities";
+import { teamVisibleConvTeam } from "@codecast/shared/contracts/managedPolicy";
 
 export type WorkspaceChoice = { teamId: string | null; name: string; current: boolean };
 
-type SessionRow = { user_id?: unknown; is_private?: boolean; team_id?: unknown; team_session?: boolean };
+type SessionRow = { user_id?: unknown; is_private?: boolean; team_id?: unknown; team_visibility?: string | null; team_session?: boolean };
 type TeamRow = { _id?: unknown; name?: string } | null | undefined;
 
-/** The team a session is shared with, or null when it is Personal (private, or shared with no team). */
+/** The team a session is shared with, or null when it is Personal. The server's rule
+ *  (teamVisibleConvTeam): a private session keeps its team_id as routing only. */
 export function sessionWorkspaceOf(row: SessionRow): string | null {
-  return row.is_private === false && row.team_id ? String(row.team_id) : null;
+  const team = teamVisibleConvTeam({ ...row, team_visibility: row.team_visibility ?? undefined });
+  return team ? String(team) : null;
 }
 
 /**
