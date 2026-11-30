@@ -135,6 +135,25 @@ describe("the drain", () => {
     expect(row.priority).toEqual({ id: "pri-2", title: "pri-2", rank: 2 });
   });
 
+  test("a worker under a teammate's session ranks by their priority but shows no chip the viewer may not read", async () => {
+    const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
+    const parent = await w.t.run(async (ctx) => {
+      const bea = await ctx.db.insert("users", { name: "Bea" } as any);
+      const theirs = await ctx.db.insert("priorities", {
+        user_id: bea, workspace: `user:${bea}`, short_id: "pri-bea", title: "Bea's secret", summary: "", status: "active", ai_rank: 1,
+        steps: [], first_seen_at: w.now, last_active_at: w.now, pass_at: w.now,
+      } as any);
+      return ctx.db.insert("conversations", {
+        user_id: bea, agent_type: "claude_code", session_id: "s-bea", title: "bea", started_at: w.now, updated_at: w.now, message_count: 0, status: "active", is_private: true, priority_id: theirs,
+      } as any);
+    });
+    const worker = await w.conv("worker", { parent_conversation_id: parent, is_subagent: true });
+    await w.start(worker);
+    const row = (await w.asUser.query(api.workQueue.list, {})).rows.find((r: any) => r.id === String(worker));
+    expect(row.rank).toBe(1);
+    expect(row.priority).toBeNull();
+  });
+
   test("a pinned row goes only to its machine, and a row nobody has room for is skipped while the rest drain", async () => {
     const w = await world({ machines: [{ id: "mac", free: 2 * GB }, { id: "mini", free: 2 * GB }] });
     const pinned = await w.conv("pinned");
@@ -497,15 +516,32 @@ describe("a start asked for a row still in the queue", () => {
   });
 });
 
+describe("a web composer create", () => {
+  test("a machine picked in the composer pins the row; the picker's untouched default does not", async () => {
+    const w = await world({ machines: [{ id: "a", free: 2 * GB }, { id: "b", free: 40 * GB }] });
+    const create = (extra: Record<string, unknown>) => w.asUser.mutation(api.dispatch.dispatch, { action: "createSession", args: [{ agent_type: "claude_code", project_path: "/repo", git_root: "/repo", target_device_id: "a", ...extra }] }) as Promise<Id<"conversations">>;
+    const picked = await create({ target_picked: true });
+    expect((await w.row(picked)).start_queue.device).toBe("a");
+    expect(await w.starts()).toEqual([]);
+    const unpicked = await create({ target_picked: false });
+    expect(await w.starts()).toEqual([{ conversation: unpicked, device: "b" }]);
+    // An open tab on the older client sends no target_picked: its machine stays a pin, as before.
+    const older = await create({});
+    expect((await w.row(older)).start_queue.device).toBe("a");
+  });
+});
+
 describe("rank follows the priority until a drag", () => {
   test("a milestone's Start is linked before the start queues, so the rank is there when it does", async () => {
     const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
     await w.priority("pri-1", 1, `user:${w.user}`);
     await w.priority("pri-2", 2, `user:${w.user}`);
-    const id = await w.asUser.mutation(api.dispatch.dispatch, { action: "createSession", args: [{ agent_type: "claude_code", project_path: "/repo", git_root: "/repo", priority: "pri-2" }] });
+    // As the web composer sends it: the picker's machine, untouched.
+    const id = await w.asUser.mutation(api.dispatch.dispatch, { action: "createSession", args: [{ agent_type: "claude_code", project_path: "/repo", git_root: "/repo", priority: "pri-2", target_device_id: "mac", target_picked: false }] });
     const r = await w.row(id as Id<"conversations">);
     expect(r.priority_id).toBeDefined();
     expect(r.start_queue.rank).toBe(2);
+    expect(r.start_queue.device).toBeNull();
   });
 
   test("a priority linked after the row queued re-ranks it; a dragged row keeps its place", async () => {
