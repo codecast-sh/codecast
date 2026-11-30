@@ -27,6 +27,10 @@ export type ChangePullRequest = {
   checks?: ReadonlyArray<{ name: string; status: string; conclusion?: string | null; event?: string }>;
   review_decision?: string;
   mergeable_state?: string;
+  /** GitHub's mergeable: false says the branch conflicts before mergeable_state settles on "dirty". */
+  mergeable?: boolean | null;
+  /** The compare API's count of base commits the head lacks; GitHub reports "blocked", not "behind", while a review is missing. */
+  behind_by?: number;
   /** GitHub's auto-merge, when someone turned it on: the pull request lands itself once its requirements pass. */
   auto_merge?: unknown;
   linked_session_ids?: ReadonlyArray<string>;
@@ -57,8 +61,10 @@ function prLand(pr: ChangePullRequest): ChangeFacts["land"] {
   if (isMerged(pr)) return { state: "landed", how: "merged", sha: pr.merge_commit_sha ?? null, at: pr.merged_at ?? null };
   if (pr.state !== "open") return null;
   const state = lower(pr.mergeable_state);
-  if (state === "dirty") return { state: "conflict" };
-  if (state === "behind") return { state: "behind" };
+  // Read as the server's foldShepherdState reads them (session.pr_status), so
+  // the session list and the transcript pill say the same thing (ct-103840).
+  if (pr.mergeable === false || state === "dirty") return { state: "conflict" };
+  if ((pr.behind_by ?? 0) > 0 || state === "behind") return { state: "behind" };
   return null;
 }
 
