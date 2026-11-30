@@ -447,14 +447,14 @@ describe("cast spawn", () => {
     expect(await w.starts()).toHaveLength(1);
   });
 
-  test("a default-device spawn that waits is pinned nowhere, and Start now still sends it to the default", async () => {
+  test("a default-device spawn that waits is pinned nowhere, and Start now sends it to the freest eligible machine", async () => {
     const w = await world({ machines: [{ id: "jb-m5-max", free: 2 * GB }, { id: "mini", free: 6 * GB }] });
     await w.t.run((ctx) => ctx.db.insert("client_state", { user_id: w.user, ui: { default_device: "jb-m5-max" } } as any));
     const res = await w.t.mutation(api.spawn.createSessionFromCli, { api_token: TOKEN, prompt: "go", agent_type: "claude_code", project_path: "/repo", git_root: "/repo" });
     expect(res.start_queue_place).toBe(1);
     expect((await w.row(res.conversation_id)).start_queue.device).toBeNull();
-    expect((await w.t.mutation(api.workQueue.startNow, { api_token: TOKEN, id: res.conversation_id })).device).toBe("jb-m5-max");
-    expect(await w.starts()).toEqual([{ conversation: res.conversation_id, device: "jb-m5-max" }]);
+    expect((await w.t.mutation(api.workQueue.startNow, { api_token: TOKEN, id: res.conversation_id })).device).toBe("mini");
+    expect(await w.starts()).toEqual([{ conversation: res.conversation_id, device: "mini" }]);
   });
 });
 
