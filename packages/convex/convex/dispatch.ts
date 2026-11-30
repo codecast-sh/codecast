@@ -29,6 +29,7 @@ import { performSetDeviceDirectLinks } from "./peerLinks";
 import { performSetDeviceAppearance, type DeviceAppearanceChange } from "./deviceAppearance";
 import { performSetDeviceReservation } from "./deviceReservation";
 import { enqueueStartSession, performRemoveDevices, performSetDeviceShares, performSetDeviceSnippet, performRequestDeviceUpdate, performSetProviderKey } from "./devices";
+import { killUnlessQueued } from "./workQueue";
 import { performJoinTeamHost, performRemoveTeamHostMember, performRenameTeamHost, performUnregisterTeamHost } from "./teamHosts";
 import { performSetAccountDevices, performSetAccountShares } from "./accountPool";
 import { cancelBot, requestBot } from "./meetingBots";
@@ -1178,16 +1179,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       git_root: path,
     });
     const now = Date.now();
-    // A row still waiting in the work queue has no runtime to kill; an
-    // untargeted kill left pending could land after its start.
-    if (conv.start_queue_key === undefined) {
-      await ctx.db.insert("daemon_commands", {
-        user_id: userId,
-        command: "kill_session" as const,
-        args: JSON.stringify({ conversation_id: convId, cause: "web:switchProject" }),
-        created_at: now,
-      });
-    }
+    await killUnlessQueued(ctx, userId, conv, "web:switchProject", now);
     const daemonType = fromConvexAgentType(conv.agent_type);
     await enqueueStartSession(ctx, userId, {
       conversationId: convId as Id<"conversations">,
@@ -1522,7 +1514,6 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       projectPath: resolvedProjectPath || resolvedGitRoot,
       gitRoot: resolvedGitRoot,
       createdAt: now,
-      // A brand-new session: it may wait in the work queue (workQueue.ts).
       queueable: true,
       // The human behind the create: lets the chokepoint upgrade a dropdown
       // pick of the runner's own cloud host to placement (mobile has no cloud
@@ -3772,12 +3763,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     return ctx.runMutation!(api.sessionMigrations.retryFailed, { batch_id });
   },
   // The work queue on /resources (workQueue.ts): a drag, and Start now.
-  moveQueuedStart: async (ctx, _userId, [id, before_id]: [string, string | null]) => {
-    return ctx.runMutation!(api.workQueue.move, { id: id as Id<"conversations">, before_id: before_id as Id<"conversations"> | null });
-  },
-  startQueuedNow: async (ctx, _userId, [id]: [string]) => {
-    return ctx.runMutation!(api.workQueue.startNow, { id: id as Id<"conversations"> });
-  },
+  moveQueuedStart: async (ctx, _userId, [id, before_id]: [string, string | null]) => ctx.runMutation!(api.workQueue.move, { id: id as Id<"conversations">, before_id: before_id as Id<"conversations"> | null }),
+  startQueuedNow: async (ctx, _userId, [id]: [string]) => ctx.runMutation!(api.workQueue.startNow, { id: id as Id<"conversations"> }),
   // A live flow's switch (liveFlows.ts). Dispatch runs only as the signed-in
   // person, so an agent's API token never reaches it.
   setLiveFlowOn: async (ctx, userId, [id, on]: [string, boolean]) => {

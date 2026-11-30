@@ -2702,6 +2702,8 @@ export const getConversationWithMeta = query({
       // turned off on another device would otherwise stay "on" in an open tab.
       share_token: (conversationLight as any).share_token ?? null,
       guest_suggestions: (conversationLight as any).guest_suggestions ?? null,
+      // Unset once it leaves the work queue: the composer's heal reads it.
+      start_queue_key: (conversationLight as any).start_queue_key ?? null,
       // The same for the header's git line: a field can be unset (a cloud
       // agent's branch its provider no longer names, a local stamp cleared).
       git_branch: (conversationLight as any).git_branch ?? null,
