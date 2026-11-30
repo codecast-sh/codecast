@@ -468,16 +468,18 @@ export const RoomThread = memo(function RoomThread({
   // in a monospace theme), and a placeholder that wraps looks like a two line
   // draft: the promise that an agent hears a typed line is kept short there,
   // with a short name. The page has room to say "the room" and name the agent.
+  // Scribe never answers here, so the promise names only agents that reply.
+  const listeners = agents.filter((a) => a.target !== scribeTarget);
   const placeholder =
     surface === "stage"
-      ? agents.length === 1
-        ? `Message · ${clip(agents[0].name, 12)} hears you`
-        : agents.length > 1
+      ? listeners.length === 1
+        ? `Message · ${clip(listeners[0].name, 12)} hears you`
+        : listeners.length > 1
           ? "Message · the agents hear you"
           : "Message the room"
-      : agents.length === 1
-        ? `Message the room · ${clip(agents[0].name, 22)} hears you`
-        : agents.length > 1
+      : listeners.length === 1
+        ? `Message the room · ${clip(listeners[0].name, 22)} hears you`
+        : listeners.length > 1
           ? "Message the room · the agents hear you"
           : "Message the room";
 
