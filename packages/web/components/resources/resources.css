@@ -50,3 +50,11 @@
   .res-filter { max-width: 16rem; }
   .res-selbar { width: auto; margin-left: auto; }
 }
+
+/* The work queue's room column on a machine row (components/resources/WorkQueue
+   MachineRoom): only where CPU and memory still fit on one line beside it. */
+.res-room { display: none; }
+@container res-list (min-width: 900px) {
+  .res-machine.res-machine-q { grid-template-columns: minmax(0, 14rem) 1fr 1fr auto auto; }
+  .res-room { display: flex; }
+}
