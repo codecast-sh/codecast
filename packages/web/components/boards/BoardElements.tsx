@@ -30,6 +30,7 @@ import { PAGE_ESCAPE_MESSAGE } from "../../../shared/render/pageTheme";
 import { colorToken, shapeFill, stickyFill, tint } from "./boardColors";
 import type { BoardEl } from "./boardTypes";
 import { FrameTitle, FrameTools } from "./BoardFrameParts";
+import { BoardSticker } from "./BoardSticker";
 import { BoardFrameContext } from "../../lib/boards/frameContext";
 
 export type EditProps = {
@@ -297,6 +298,13 @@ const ImageView = memo(function ImageView({ el }: { el: BoardEl }) {
 
 const StampView = memo(function StampView({ el }: { el: BoardEl }) {
   const b = elementBox(el);
+  if (typeof el.who === "string") {
+    return (
+      <div data-key={el.key} className="board-el board-stamp board-sticker" style={boxStyle(el)}>
+        <BoardSticker el={el} />
+      </div>
+    );
+  }
   const art = boardArtFor(el.emoji);
   return (
     <div data-key={el.key} className="board-el board-stamp" style={boxStyle(el, { fontSize: b.w * 0.78 })}>

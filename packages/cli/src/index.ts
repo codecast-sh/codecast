@@ -11005,6 +11005,15 @@ program
       return;
     }
     const callUrl = (anchor?: Parameters<typeof callAnchorHref>[1]) => `${CODECAST_BASE_URL}${callAnchorHref(callPathRef(call), anchor)}`;
+    // Each speaker's @handle from the call's team roster (a guest has none), so an agent can name them on a board or in chat.
+    const handles = new Map<string, string>();
+    if (call.team_id && (call.participants || []).length) {
+      try {
+        const { people } = await cliPost("/cli/chat/people", { team_id: call.team_id });
+        for (const p of people || []) if (p.handle) handles.set(String(p._id), p.handle);
+      } catch {}
+    }
+    call.participants = (call.participants || []).map((p: any) => (handles.has(p.id) ? { ...p, handle: handles.get(p.id) } : p));
     if (options.json) {
       // The share link's token is the whole secret of the public page, and
       // this output lands in a session transcript that can be read more
@@ -11033,7 +11042,7 @@ program
     console.log(`${c.bold}${callTitle(call)}${c.reset} ${live ? `${c.green}LIVE${c.reset}` : c.dim + fmtCallDuration(call) + c.reset}`);
     console.log(`${c.dim}${handle} · ${fmtCallWhen(call.started_at)}${c.reset}`);
     console.log(`${c.dim}${callUrl()}${c.reset}`);
-    const who = (call.participants || []).map((p: any) => p.name).join(", ");
+    const who = (call.participants || []).map((p: any) => (p.handle ? `${p.name} @${p.handle}` : p.name)).join(", ");
     if (who) console.log(`${c.dim}speakers:${c.reset} ${who}`);
     // People from outside the team who were let in, spoken or not. Each name
     // carries its "(guest)" mark for the places that list everyone together;

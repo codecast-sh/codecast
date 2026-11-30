@@ -68,6 +68,11 @@ export function foldedCount(el: ArtifactElement, get: (key: string) => ArtifactE
   }).length;
 }
 
+/** A frame `map` laid out (a crux map): its layout is its content, so nothing re-lays it; it moves whole. */
+export function isMapFrame(el: ArtifactElement | undefined): boolean {
+  return el?.kind === "frame" && el.layout === "map";
+}
+
 export function frameRef(el: ArtifactElement): string | null {
   return typeof el.ref === "string" && el.ref ? el.ref : null;
 }
@@ -306,7 +311,7 @@ class FrameLayout {
 
   /** Lay out a frame's children (text rows first, then a wrapping row flow, both in reading order) and size it to fit. Returns its box before, or null when nothing changed. */
   reflow(n: Node): Box | null {
-    if (this.collapsedOf(n.key) || n.kids.length === 0) return null;
+    if (this.collapsedOf(n.key) || n.kids.length === 0 || isMapFrame(n.el)) return null;
     const before = { ...n.box };
     const ordered = readingSort(n.kids);
     const texts = ordered.filter((k) => k.el.kind === "text");

@@ -121,9 +121,17 @@ const views = [{ name: 'board', only: undefined as string[] | undefined }, ...pr
 })];
 
 const byKey = new Map(els.map((e) => [e.key, e as any]));
+// Faces for `stamp @handle` stickers, inlined: the export's own loader needs a real page's FileReader.
+const people: Record<string, { name: string; image?: string; art?: string }> = argOf('people') ? JSON.parse(readFileSync(resolve(argOf('people')!), 'utf8')) : {};
+for (const p of Object.values(people)) {
+  if (!p.image || p.image.startsWith('data:')) continue;
+  const r = await fetch(p.image);
+  const type = r.headers.get('content-type') ?? '';
+  p.image = type.startsWith('image/') ? `data:${type};base64,${Buffer.from(await r.arrayBuffer()).toString('base64')}` : undefined;
+}
 const root = document.getElementById('root')!;
 for (const v of views) {
-  const raw = await boardSvg({ elements: els as any, byKey, root, only: v.only });
+  const raw = await boardSvg({ elements: els as any, byKey, root, only: v.only, people });
   // Every color the export could not resolve without a stylesheet, resolved; a white page behind it.
   const svg = raw
     .replace(/(fill|stroke|stop-color|color)="([^"]*(?:var\(|color-mix\()[^"]*)"/g, (_, attr: string, val: string) => `${attr}="${resolveColor(val.replaceAll('&quot;', '"'))}"`)
