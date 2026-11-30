@@ -252,25 +252,27 @@ describe("computeVisualOrder in the Priorities view", () => {
     expect(walked).not.toContain("wka");
   });
 
-  it("Ctrl+I in the Priorities view walks on from the open session, wrapping; other views keep the first row", () => {
+  it("Ctrl+I walks on from the open session during a streak of presses, and starts at the top otherwise", () => {
     const walked = computeVisualOrder(state("priorities"), { walk: "needsYou" });
     const id = (t: string) => walked.find((s) => tag(s) === t)!._id;
-    const pick = (current: string | null, walkOn = true) => {
-      const s = walkPick(walked, current, walkOn);
+    const pick = (current: string | null, walking: boolean) => {
+      const s = walkPick(walked, current, walking);
       return s ? tag(s) : null;
     };
-    // Nothing open, or an open session outside the walk: the first row.
-    expect(pick(null)).toBe("a1");
-    expect(pick(cid("wka"))).toBe("a1");
-    // From a row in the walk: the next one, each press on down the order.
-    expect(pick(id("a1"))).toBe("a2");
-    expect(pick(id("a2"))).toBe("anostep");
-    // From the last row: back to the first.
-    expect(pick(walked.at(-1)!._id)).toBe("a1");
-    // Every other view keeps today's rule: the first row, wherever you are.
+    // A streak: each press goes on from the session the last one opened, wrapping.
+    expect(pick(id("a1"), true)).toBe("a2");
+    expect(pick(id("a2"), true)).toBe("anostep");
+    expect(pick(walked.at(-1)!._id, true)).toBe("a1");
+    // The open session left the walk (it was answered): the top.
+    expect(pick(cid("wka"), true)).toBe("a1");
+    // A fresh press (after a click, or nothing open): the top, wherever you are.
+    expect(pick(null, false)).toBe("a1");
     expect(pick(id("a2"), false)).toBe("a1");
+    // ...but never the open session itself: from the top row, the one after it.
+    expect(pick(id("a1"), false)).toBe("a2");
     // A walk holding only the open session gives nothing, so Ctrl+I falls through to Done.
     expect(walkPick([walked[0]], walked[0]._id, true)).toBeUndefined();
+    expect(walkPick([walked[0]], walked[0]._id, false)).toBeUndefined();
   });
 
   it("Ctrl+I never lands on a Couldn't finish row first, however it ranks", () => {
