@@ -23,6 +23,7 @@ import { usePriorityModel } from "../../hooks/usePriorityModels";
 import { useSidebarFocusId } from "../../hooks/useSidebarFocusId";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useInboxStore } from "../../store/inboxStore";
+import { sessionPriorityOf } from "../../store/priorityOrder";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useSearchParams } from "next/navigation";
 import { Mark } from "../Mark";
@@ -87,7 +88,10 @@ function PriorityBody({ row }: { row: PriorityView }) {
   const model = usePriorityModel(row, history, days, "sidebar", useSidebarFocusId());
   // A session can be listed under several milestones (its own, and those whose tasks it touched): the link lights it
   // in its own milestone (the conversation's priority_step_key) when that one lists it, else wherever it is listed.
-  const ownStep = useInboxStore((s) => (focusSession ? (s.sessions?.[focusSession] as { priority_step_key?: string | null } | undefined)?.priority_step_key ?? null : null));
+  const ownStep = useInboxStore((s) => {
+    const conv = focusSession ? s.sessions?.[focusSession] : undefined;
+    return (conv && sessionPriorityOf(conv)?.stepKey) ?? null;
+  });
   const focusStep = ownStep && model.milestones.some((m) => m.key === ownStep && m.sessions.some((x) => x.conversation_id === focusSession)) ? ownStep : null;
   // The priority's plan shows once, above the milestones; a milestone lists only a plan of its own (Connected).
   const plan = model.plan;

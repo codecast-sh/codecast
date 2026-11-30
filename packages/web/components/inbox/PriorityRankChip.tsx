@@ -69,10 +69,10 @@ export function PriorityRankChip({ rank, sessionId, neutral = false, workspaceMa
       className="inline-flex min-w-[4.5rem] shrink-[5]"
       onClick={(e) => e.stopPropagation()}
     >
-      <HoverCard card={<ChipCard shortId={rank.shortId} />} className="w-80 overflow-hidden" triggerClassName="inline-flex min-w-0 max-w-full" disabled={touch}>
+      <HoverCard card={<ChipCard shortId={rank.shortId} session={sessionId} />} className="w-80 overflow-hidden" triggerClassName="inline-flex min-w-0 max-w-full" disabled={touch}>
         {chip}
       </HoverCard>
-      {touch && sheet && <ChipSheet shortId={rank.shortId} onClose={() => setSheet(false)} />}
+      {touch && sheet && <ChipSheet shortId={rank.shortId} session={sessionId} onClose={() => setSheet(false)} />}
     </span>
   );
 }
@@ -82,12 +82,13 @@ function usePriorityRow(shortId: string): PriorityRow | null {
   return (useEntityResolution(shortId, "priority").entity as PriorityRow | null) ?? null;
 }
 
-function ChipCard({ shortId }: { shortId: string }) {
+// The card and the sheet open the page at the chip's session, as the chip itself does.
+function ChipCard({ shortId, session }: { shortId: string; session?: string }) {
   const row = usePriorityRow(shortId);
-  return row ? <PriorityCard row={row} /> : <div className="p-3 text-meta text-sol-text-dim">Loading {shortId}…</div>;
+  return row ? <PriorityCard row={row} session={session} /> : <div className="p-3 text-meta text-sol-text-dim">Loading {shortId}…</div>;
 }
 
-function ChipSheet({ shortId, onClose }: { shortId: string; onClose: () => void }) {
+function ChipSheet({ shortId, session, onClose }: { shortId: string; session?: string; onClose: () => void }) {
   const row = usePriorityRow(shortId);
-  return row ? <PrioritySheet row={row} open onOpenChange={(open) => { if (!open) onClose(); }} /> : null;
+  return row ? <PrioritySheet row={row} open session={session} onOpenChange={(open) => { if (!open) onClose(); }} /> : null;
 }

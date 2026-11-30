@@ -29,6 +29,7 @@ const { useInboxStore } = await import("../../store/inboxStore");
 const { EntityIdPill } = await import("../EntityIdPill");
 const { EntityObjectCard } = await import("../EntityObjectCard");
 const { default: PriorityPage } = await import("./PriorityPage");
+const { PriorityRankChip } = await import("../inbox/PriorityRankChip");
 const { lastDays } = await import("../../lib/priorityList");
 
 const HOUR = 3_600_000;
@@ -220,6 +221,23 @@ test("on a touch screen a tap opens the same card as a bottom sheet, and does no
   }
 });
 
+test("a card's priority chip, tapped, opens the sheet whose Open lands on that card's session; Share still sends the priority's own page", async () => {
+  coarse(true);
+  const page = await inRouter(<PriorityRankChip rank={{ rank: 1, workspace: null, shortId: "pri-60", title: "Priorities for Union" }} sessionId={fixtureId("chipped")} />);
+  try {
+    const chip = page.container.querySelector("[data-priority-chip]") as HTMLElement;
+    expect(chip.getAttribute("href")).toBe(`/priorities/pri-60?session=${fixtureId("chipped")}`);
+    await act(async () => {
+      chip.dispatchEvent(new (window as any).MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    });
+    await page.waitFor(() => !!document.querySelector("[data-priority-sheet] [data-priority-open]"), 2000);
+    expect(document.querySelector("[data-priority-sheet] [data-priority-open]")?.getAttribute("href")).toBe(`/priorities/pri-60?session=${fixtureId("chipped")}`);
+  } finally {
+    await page.unmount();
+    coarse(false);
+  }
+});
+
 test("pri-N alone on its line is the card its pill opens", async () => {
   const page = await inRouter(<EntityObjectCard refId="pri-60" count={1} />);
   try {
@@ -326,7 +344,7 @@ test("the page opened at a session (a card's priority chip) highlights that sess
     }
     // The store knows its own milestone: only that row is lit.
     seen.length = 0;
-    useInboxStore.getState().syncRecord("sessions", fixtureId("chipped"), { _id: fixtureId("chipped"), title: "Priority page cleanup", priority_step_key: "s3" } as any);
+    useInboxStore.getState().syncRecord("sessions", fixtureId("chipped"), { _id: fixtureId("chipped"), title: "Priority page cleanup", priority_id: DETAIL._id, priority_step_key: "s3" } as any);
     at = await inRouter(<PriorityPage id="pri-60" />, `/priorities/pri-60?session=${fixtureId("chipped")}`);
     try {
       await at.waitFor(() => !!at.container.querySelector("[data-session-row]"));

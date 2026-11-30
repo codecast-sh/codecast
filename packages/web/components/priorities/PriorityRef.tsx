@@ -66,8 +66,12 @@ export function OwnerFace({ row, size = "1.1em", className }: { row: PriorityRow
 /** The open critical milestones a card lists, at most. */
 const CARD_MILESTONES = 3;
 
-/** The card a reference opens: whose it is and its rank (face, badge, title), its plan, its open milestones and their states, then pri-N, Share and Open. `tall`: 44px rows and buttons, for a finger. */
-export function PriorityCard({ row, onOpen, tall }: { row: PriorityRow; onOpen?: () => void; tall?: boolean }) {
+/**
+ * The card a reference opens: whose it is and its rank (face, badge, title), its plan, its open milestones and their
+ * states, then pri-N, Share and Open. `tall`: 44px rows and buttons, for a finger. `session`: Open lands on that
+ * session's row, highlighted (a card's priority chip); Share still sends the priority's own page.
+ */
+export function PriorityCard({ row, onOpen, tall, session }: { row: PriorityRow; onOpen?: () => void; tall?: boolean; session?: string }) {
   const model = usePriorityModel(row, undefined, undefined, "sidebar", useSidebarFocusId());
   // The open critical milestones, and any milestone that needs you whatever its tier (lib/priorityList's rule).
   const open = model.milestones.filter((m) => m.state.kind === "needs_you" || (m.tier === "critical" && !m.done));
@@ -100,7 +104,7 @@ export function PriorityCard({ row, onOpen, tall }: { row: PriorityRow; onOpen?:
         <button type="button" data-priority-share onClick={() => { void navigator.clipboard?.writeText(publicUrl(priorityHref(row.short_id))); toast("Link copied"); }} className={cn("inline-flex items-center gap-1.5 rounded-control border border-sol-border px-3 text-meta text-sol-text hover:bg-sol-bg-alt", tall ? "h-11 px-4" : "h-8")}>
           <Share2 className="size-3.5" aria-hidden /> Share
         </button>
-        <Link href={priorityHref(row.short_id)} onClick={onOpen} data-priority-open className={cn("inline-flex items-center rounded-control bg-sol-text px-3 text-meta font-semibold text-sol-bg no-underline hover:opacity-90", tall ? "h-11 px-4" : "h-8")}>
+        <Link href={priorityHref(row.short_id, session)} onClick={onOpen} data-priority-open className={cn("inline-flex items-center rounded-control bg-sol-text px-3 text-meta font-semibold text-sol-bg no-underline hover:opacity-90", tall ? "h-11 px-4" : "h-8")}>
           Open
         </Link>
       </div>
@@ -109,7 +113,7 @@ export function PriorityCard({ row, onOpen, tall }: { row: PriorityRow; onOpen?:
 }
 
 /** The card as a bottom sheet, for a touch screen. */
-export function PrioritySheet({ row, open, onOpenChange }: { row: PriorityRow; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function PrioritySheet({ row, open, onOpenChange, session }: { row: PriorityRow; open: boolean; onOpenChange: (open: boolean) => void; session?: string }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
@@ -122,7 +126,7 @@ export function PrioritySheet({ row, open, onOpenChange }: { row: PriorityRow; o
       >
         <SheetTitle className="sr-only">{row.title}</SheetTitle>
         <div aria-hidden className="mx-auto mt-2 h-1 w-10 rounded-full bg-sol-text/20" />
-        <PriorityCard row={row} onOpen={() => onOpenChange(false)} tall />
+        <PriorityCard row={row} onOpen={() => onOpenChange(false)} tall session={session} />
       </SheetContent>
     </Sheet>
   );
