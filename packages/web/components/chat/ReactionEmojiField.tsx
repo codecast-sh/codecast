@@ -1,19 +1,13 @@
 import { useRef, useState } from "react";
 import { bridge } from "../../lib/desktop";
-import { isMac } from "../../shortcuts/registry";
+import { firstEmoji } from "../../lib/firstEmoji";
+import { visitorPlatform, type VisitorPlatform } from "../../lib/visitorPlatform";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { KeyCap } from "../KeyCap";
 
-const EMOJI_GRAPHEME = /\p{Extended_Pictographic}|\p{Regional_Indicator}|⃣/u;
-
-/** The first emoji in what the picker field received, whole (a ZWJ family, a
- *  flag, a skin tone stays one reaction), or null while only text has landed. */
-export function firstEmoji(text: string): string | null {
-  for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)) {
-    if (EMOJI_GRAPHEME.test(segment)) return segment;
-  }
-  return null;
-}
+/** The keys that open the OS emoji picker, where there are some to press. A
+ *  phone has the emoji keyboard and Linux has no one shortcut, so no hint. */
+const PICKER_KEYS: Partial<Record<VisitorPlatform, string[]>> = { mac: ["⌃", "⌘", "Space"], windows: ["Win", "."] };
 
 /** Every reaction past the toolbar's few comes from the OS's own emoji picker,
  *  not one we draw. That picker types into the focused field, so this is a
@@ -23,6 +17,7 @@ export function firstEmoji(text: string): string | null {
 export function ReactionEmojiField({ onPick }: { onPick: (emoji: string) => void }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [nativePanel, setNativePanel] = useState(false);
+  const keys = PICKER_KEYS[visitorPlatform()];
   const openPanel = () => {
     const call = bridge("call");
     if (!call) return;
@@ -45,20 +40,9 @@ export function ReactionEmojiField({ onPick }: { onPick: (emoji: string) => void
           if (emoji) onPick(emoji);
         }}
       />
-      {!nativePanel && (
+      {!nativePanel && keys && (
         <span className="ch-emoji-field-keys">
-          {isMac ? (
-            <>
-              <KeyCap size="xs">⌃</KeyCap>
-              <KeyCap size="xs">⌘</KeyCap>
-              <KeyCap size="xs">Space</KeyCap>
-            </>
-          ) : (
-            <>
-              <KeyCap size="xs">Win</KeyCap>
-              <KeyCap size="xs">.</KeyCap>
-            </>
-          )}
+          {keys.map((k) => <KeyCap key={k} size="xs">{k}</KeyCap>)}
         </span>
       )}
     </div>
