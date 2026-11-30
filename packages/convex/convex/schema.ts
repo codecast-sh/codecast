@@ -9437,6 +9437,8 @@ export default defineSchema({
     .index("by_plan", ["plan_id"])
     // LE6: a role's line runs still in flight hold its card slots.
     .index("by_spawner_status", ["spawner_conversation_id", "status"])
+    // A session's runs newest first, up to a moment: the priorities pass reads what a session started (priorityPassInputs.startedRuns).
+    .index("by_spawner", ["spawner_conversation_id"])
     // A session's own runs by status: a session that launched several holds a pointer to its newest alone, and the
     // stations of each live one are nested under it (sessionMigrations.movabilityFacts, orgLineMerge's reviewer).
     .index("by_primary_status", ["primary_conversation_id", "status"])

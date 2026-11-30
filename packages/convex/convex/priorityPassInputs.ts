@@ -14,6 +14,7 @@ import { sessionVisibility, type SessionVisibility } from "./lib/prioritySession
 import { canReadCall } from "./transcripts";
 import { isRestricted } from "./chatAccess";
 import { isStandingSession } from "./lib/orgOwnership";
+import { notMaterial } from "./lib/priorityFixSessions";
 import { isRunLog, parseRoomKey } from "@codecast/shared/contracts";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -39,6 +40,8 @@ const SESSIONS_READ = 50; // 88 in one chunk overflowed the reply's 16k-token li
 const ACTIVITY_SCAN = 2_000;
 const TASKS_PER_SESSION = 12;
 const PR_LINKS_PER_SESSION = 10;
+/** The workflow runs one session started read for their task and pull request. */
+const RUNS_PER_SESSION = 10;
 /** Pull request rows one pass loads beyond what sessions fold: a row carries its files and can reach 1 MB. */
 const PR_ROWS_READ = 8;
 const PRIORITIES_READ = 200;
@@ -189,18 +192,33 @@ export async function activitySince(ctx: { db: any }, userId: Id<"users">, since
 }
 
 /**
- * The tasks a session links (the association rail, the tasks it filed, its
- * active task), in this workspace. `asOf` keeps only the links and filings
- * made by then, each with its status as it stood then, and leaves out the
- * active task, whose binding time is not kept.
+ * The workflow runs a session started (by then, for `asOf`): their stations
+ * are never pass input (lib/priorityFixSessions), so the session that started
+ * a run carries the run's task and pull request.
  */
-export async function sessionTasks(ctx: { db: any }, conv: Doc<"conversations">, workspace: string, asOf?: number): Promise<PassTask[]> {
+async function startedRuns(ctx: { db: any }, conv: Doc<"conversations">, asOf?: number): Promise<Doc<"workflow_runs">[]> {
+  return await ctx.db
+    .query("workflow_runs")
+    .withIndex("by_spawner", (q: any) => (asOf === undefined ? q.eq("spawner_conversation_id", conv._id) : q.eq("spawner_conversation_id", conv._id).lte("_creationTime", asOf)))
+    .order("desc")
+    .take(RUNS_PER_SESSION);
+}
+
+/**
+ * The tasks a session links (the association rail, the tasks it filed, the
+ * tasks of the workflow runs it started, its active task), in this
+ * workspace. `asOf` keeps only the links, filings and runs made by then, each
+ * with its status as it stood then, and leaves out the active task, whose
+ * binding time is not kept.
+ */
+export async function sessionTasks(ctx: { db: any }, conv: Doc<"conversations">, workspace: string, asOf?: number, runs?: Doc<"workflow_runs">[]): Promise<PassTask[]> {
   const by = (row: { _creationTime: number }) => asOf === undefined || row._creationTime <= asOf;
   const ids = new Set<string>();
   const rail = await ctx.db.query("entity_conversations").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv._id)).take(50);
   for (const row of rail) if (row.entity_type === "task" && by(row)) ids.add(String(row.entity_id));
   const filed = await ctx.db.query("tasks").withIndex("by_created_from_conversation", (q: any) => q.eq("created_from_conversation", conv._id)).take(TASKS_PER_SESSION);
   for (const t of filed) if (by(t)) ids.add(String(t._id));
+  for (const run of runs ?? (await startedRuns(ctx, conv, asOf))) if (run.task_id) ids.add(String(run.task_id));
   if (conv.active_task_id && asOf === undefined) ids.add(String(conv.active_task_id));
   const out: PassTask[] = [];
   for (const raw of ids) {
@@ -231,14 +249,20 @@ async function taskStatusAsOf(ctx: { db: any }, task: Doc<"tasks">, at: number):
 
 /**
  * The pull requests a session links: the one it shepherds (folded on the row,
- * no read), then its linked rows, its own commits first, while the pass's
- * row budget lasts. `asOf` keeps only the pull requests opened and linked by
- * then, merged only if they had merged by then; the folded one is current, so
- * a replay reads it through its link.
+ * no read), then those of the workflow runs it started (on the run, no read;
+ * merged once the run merged it), then its linked rows, its own commits
+ * first, while the pass's row budget lasts. `asOf` keeps only the pull
+ * requests opened and linked by then, merged only if they had merged by
+ * then; the folded one is current, so a replay reads it through its link.
  */
-async function sessionPrs(ctx: { db: any }, conv: Doc<"conversations">, budget: { left: number; seen: Map<string, { ref: string; merged: boolean } | null> }, asOf?: number) {
+async function sessionPrs(ctx: { db: any }, conv: Doc<"conversations">, budget: { left: number; seen: Map<string, { ref: string; merged: boolean } | null> }, runs: Doc<"workflow_runs">[], asOf?: number) {
   const out = new Map<string, { ref: string; merged: boolean }>();
   if (conv.pr_status && asOf === undefined) out.set(String(conv.pr_status.pr_id), { ref: `${conv.pr_status.repository}#${conv.pr_status.number}`, merged: conv.pr_status.state === "merged" });
+  for (const run of runs) {
+    if (!run.pr || (asOf !== undefined && run.pr.at > asOf)) continue;
+    const ref = `${run.pr.repository}#${run.pr.number}`;
+    if (!out.get(`run:${ref}`)?.merged) out.set(`run:${ref}`, { ref, merged: !!run.merge && (asOf === undefined || run.merge.at <= asOf) });
+  }
   const links = await ctx.db.query("pull_request_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv._id)).take(PR_LINKS_PER_SESSION);
   links.sort((a: any, b: any) => Number(b.tier === "committed") - Number(a.tier === "committed"));
   for (const link of links) {
@@ -254,7 +278,10 @@ async function sessionPrs(ctx: { db: any }, conv: Doc<"conversations">, budget: 
     }
     if (pr) out.set(key, pr);
   }
-  return [...out.values()];
+  // One per pull request: a run's and a link's may name the same one, and either may have seen it merge.
+  const byRef = new Map<string, { ref: string; merged: boolean }>();
+  for (const pr of out.values()) if (!byRef.get(pr.ref)?.merged) byRef.set(pr.ref, pr);
+  return [...byRef.values()];
 }
 
 /** A priority's short id by its id, one read each per call. */
@@ -447,12 +474,13 @@ export const passInputs = internalQuery({
 
     // Touched sessions: the person's own, in this workspace.
     const convs = new Map<string, Doc<"conversations"> | null>();
+    const excluded = notMaterial(ctx);
     const convOf = async (id: Id<"conversations">) => {
       const key = String(id);
       if (!convs.has(key)) {
         const conv: Doc<"conversations"> | null = await ctx.db.get(id);
-        // A workflow's run log is machine output, not the person's work: never an input (and never a stray either).
-        convs.set(key, conv && !isRunLog(conv) && (await inWorkspace(vis, conv, args.user_id, args.workspace)) && (await mayRead(conv)) ? conv : null);
+        // A workflow's run log is machine output, not the person's work, and fix work and stations are never a priority's material: none is an input (nor a stray).
+        convs.set(key, conv && !isRunLog(conv) && (await inWorkspace(vis, conv, args.user_id, args.workspace)) && !(await excluded(conv)) && (await mayRead(conv)) ? conv : null);
       }
       return convs.get(key)!;
     };
@@ -510,6 +538,7 @@ export const passInputs = internalQuery({
     const sessions: PassSession[] = [];
     for (const t of oldestFirst) {
       const conv = t.conv;
+      const runs = await startedRuns(ctx, conv, args.now);
       sessions.push({
         id: await names.name(conv),
         ...(await sessionKind(ctx, conv, names.name)),
@@ -519,8 +548,8 @@ export const passInputs = internalQuery({
         pin: await pinAsOf(ctx, conv, args.now ?? null),
         idle_summary: args.now === undefined ? conv.idle_summary ?? null : null,
         last_active: t.last,
-        tasks: await sessionTasks(ctx, conv, args.workspace, args.now),
-        prs: await sessionPrs(ctx, conv, prBudget, args.now),
+        tasks: await sessionTasks(ctx, conv, args.workspace, args.now, runs),
+        prs: await sessionPrs(ctx, conv, prBudget, runs, args.now),
         pin_events: t.pin_events,
         typed: t.typed,
         ...(await personLinks(conv, shortId)),
