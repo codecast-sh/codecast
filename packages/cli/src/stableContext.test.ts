@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { PRIORITIES_CONTEXT } from "@codecast/shared/contracts/priorities";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -193,6 +194,17 @@ describe("stable-context at session start", () => {
     expect(built!.text).toContain("<org-context");
     expect(built!.text).not.toContain("<stable-context");
     expect(built!.stale).toBe(true);
+  });
+
+  test("a workspace with priorities on says how to act on the person's own, with or without roles", async () => {
+    const roleless = { ...where, roles: [], seat: { how: "none" as const, handles: [] }, priorities: true };
+    for (const [w, org, priorities] of [[roleless, false, true], [{ ...where, priorities: true }, true, true], [where, true, false]] as const) {
+      globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
+        String(input).endsWith("/cli/org/where") ? new Response(JSON.stringify(w), { status: 200 }) : serve()(input as any, init)) as typeof fetch;
+      const built = await buildStableContext(config, { mode: "team", global: false, cwd: "/repo", cacheDir: scratch() });
+      expect(built!.text.includes("<org-context")).toBe(org);
+      expect(built!.text.includes(PRIORITIES_CONTEXT)).toBe(priorities);
+    }
   });
 
   test("a failed read keeps the cached copy", async () => {

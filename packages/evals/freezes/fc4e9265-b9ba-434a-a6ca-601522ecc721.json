@@ -1,0 +1,26 @@
+{
+  "name": "guidance priority-rank-n",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:priority-rank-n"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:priority-rank-n",
+    "title": "guidance priority-rank-n"
+  },
+  "asOf": "2026-11-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/priority-rank-n.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "fc4e9265-b9ba-434a-a6ca-601522ecc721",
+  "createdAt": "2026-11-29T23:25:33.467Z"
+}

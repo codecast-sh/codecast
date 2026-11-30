@@ -7,6 +7,7 @@ import type { CheckResult, ConvoMessage } from '@platform/evals';
 import { UsageError } from '@platform/evals/cli';
 
 import { renderGuidanceFile, type GuidanceMode } from '../../../../shared/contracts/snippets';
+import { PRIORITIES_CONTEXT } from '../../../../shared/contracts/priorities';
 import { loadCorrection } from '../../corrections/store';
 import { DRY_RUN_SCRIPT } from '../../paths';
 import { gate, type AgentResult, type SurfaceImpl } from '../../surface';
@@ -25,6 +26,8 @@ export interface GuidanceSnap {
   request: string;
   /** Full sections or stubs; full unless the fixture says otherwise. */
   mode?: GuidanceMode;
+  /** The workspace has priorities on: the run also gets what session start says about them (PRIORITIES_CONTEXT), after the guidance. */
+  priorities?: boolean;
   /** A real moment's case: the correction it was drafted from (corrections/find.ts). */
   correction?: { conversation: string; line: number; said: string; rule: string };
 }
@@ -115,7 +118,7 @@ const impl: SurfaceImpl = {
 
   async replay(snap: GuidanceSnap, ctx) {
     if (!ctx.dry) assertIsolated();
-    const claudeMd = renderGuidanceFile(snap.mode ?? 'full', 'eval');
+    const claudeMd = renderGuidanceFile(snap.mode ?? 'full', 'eval') + (snap.priorities && PRIORITIES_CONTEXT ? `\n${PRIORITIES_CONTEXT}\n` : '');
     const a = await ctx.agent({ prompt: promptOf(snap), model: ctx.model, maxTurns: 20, claudeMd, promptSha: createHash('sha256').update(claudeMd).digest('hex') });
     const actions = actionsOf(a);
     return { reply: [`Actions:\n${actions.map((x) => `- ${x.slice(0, 300)}`).join('\n') || '(none)'}`, ...a.said.slice(-1)].join('\n\n'), parsed: { actions, bytes: claudeMd.length } };

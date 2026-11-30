@@ -29,6 +29,8 @@ export type OrgWhere = {
   project_context?: ProjectContext | null;
   /** Team chat as it touches this session; null when the team has chat off. */
   chat?: { rooms: OrgChatRoom[]; handle: string | null } | null;
+  /** The priorities feature is on where the session counts: session start then says how to act on the person's own priorities (PRIORITIES_CONTEXT). */
+  priorities?: boolean;
 };
 
 /** A room that touches the session: the team's default room, one it sits in

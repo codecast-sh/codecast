@@ -23,6 +23,7 @@ import { personName } from "./lib/sessionTell";
 import { computeProjectContext, sessionProject } from "./projectContext";
 import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { teamRooms } from "./chatAccess";
+import { prioritiesOn, prioritiesPossibleFor } from "./lib/priorityPassSchedule";
 
 type Ref = OrgWhere["work"]["task"];
 
@@ -98,7 +99,9 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
   const ref = (row: any): Ref => (row ? { short_id: row.short_id ?? null, title: row.title ?? "" } : null);
   const seatIds = new Set(seatRoles.map((r) => String(r._id)));
   const chat = await chatRoomsFor(ctx, teamId, conv, seatRoles.length === 1 ? seatRoles[0] : null);
-  if (!roles.length && !project_context && !chat) return null;
+  // Where the session counts when it has one, else the workspace asked about.
+  const priorities = conv ? await prioritiesPossibleFor(ctx, conv) : await prioritiesOn(ctx, teamId ? `team:${teamId}` : `user:${userId}`);
+  if (!roles.length && !project_context && !chat && !priorities) return null;
 
   return {
     workspace: org.workspace,
@@ -128,6 +131,7 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
     })),
     project_context,
     chat,
+    ...(priorities ? { priorities } : {}),
   };
 }
 

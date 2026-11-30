@@ -166,4 +166,21 @@ describe("org.where", () => {
     await ctx.db.patch(TEAM, { features: { chat: false } });
     expect((await computeOrgWhere(ctx, ME as any, TEAM, await ctx.db.get("conversations_bound" as any)))!.chat).toBeNull();
   });
+  test("priorities on where the session counts is flagged, and keeps the read in a workspace with no roles", async () => {
+    // A fresh db per case: the feature flag is read once per transaction (lib/priorityPassSchedule prioritiesOn).
+    expect((await read("conversations_bound")).priorities).toBeUndefined();
+    const on = { db: db() };
+    await on.db.patch(TEAM, { features: { priorities: true } });
+    expect((await computeOrgWhere(on, ME as any, TEAM, await on.db.get("conversations_bound" as any)))!.priorities).toBe(true);
+
+    const roleless = { db: db() };
+    for (const r of await roleless.db.query("org_roles").collect()) await roleless.db.delete(r._id);
+    expect(await computeOrgWhere(roleless, ME as any, TEAM, null)).toBeNull();
+    const rolelessOn = { db: db() };
+    for (const r of await rolelessOn.db.query("org_roles").collect()) await rolelessOn.db.delete(r._id);
+    await rolelessOn.db.patch(TEAM, { features: { priorities: true } });
+    const w = (await computeOrgWhere(rolelessOn, ME as any, TEAM, null))!;
+    expect(w.roles).toEqual([]);
+    expect(w.priorities).toBe(true);
+  });
 });
