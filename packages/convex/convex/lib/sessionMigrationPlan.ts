@@ -57,6 +57,8 @@ export type PlanConversation = {
   cloud_placement?: string;
   migration?: { batch_id: string } | null;
   register_only?: boolean;
+  /** Set while it waits in the work queue (workQueue.ts). */
+  start_queue_key?: number;
 };
 
 export type PlannedRow = {
@@ -106,6 +108,8 @@ export function planMigration(opts: {
     if (isClosedSession(c)) { skip("the session was closed"); continue; }
     if (c.held) { skip(c.held); continue; }
     if (c.migration) { skip(`already migrating (${c.migration.batch_id})`); continue; }
+    // Nothing has started yet, so nothing can move; parking it on a cloud host goes through cloudPlacement.
+    if (c.start_queue_key !== undefined) { skip("waiting in the work queue"); continue; }
     if (c.cloud_placement === "pending") { skip("still being placed on the cloud host"); continue; }
     if (fromConvexAgentType(c.agent_type) !== "claude") { skip("only Claude Code sessions can be transferred"); continue; }
     if (!c.session_id) { skip("the session has no transcript yet"); continue; }

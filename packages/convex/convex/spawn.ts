@@ -185,6 +185,8 @@ export async function spawnSessionCore(
     // machine — the directory mappings are keyed by the laptop's checkouts.
     privacyPath?: string;
     targetDeviceId?: string | null;
+    // targetDeviceId is the person's saved default, not a choice: the work queue pins nothing.
+    targetIsDefault?: boolean;
     spawnerConversationId?: Id<"conversations">;
     subagentFields?: { parent_conversation_id: Id<"conversations">; is_subagent: true } | null;
     // `cast handoff --to` / handoff.start: the session this one continues. The
@@ -319,7 +321,7 @@ export async function spawnSessionCore(
     });
     return { conversationId, shortId, queued, startQueuePlace: await startQueuePlace(ctx, conversationId) };
   }
-  await startSpawnedSession(ctx, runnerUserId, conversationId, start, { queueable: !!opts.queueable && !opts.handoffFrom });
+  await startSpawnedSession(ctx, runnerUserId, conversationId, start, { queueable: !!opts.queueable && !opts.handoffFrom, targetIsDefault: opts.targetIsDefault });
 
   return { conversationId, shortId, startQueuePlace: await startQueuePlace(ctx, conversationId) };
 }
@@ -450,6 +452,7 @@ export const createSessionFromCli = mutation({
     });
 
     let targetDeviceId: string | null = null;
+    let targetIsDefault = false;
     if (args.device) {
       const devices = await ctx.db
         .query("devices")
@@ -471,6 +474,7 @@ export const createSessionFromCli = mutation({
       // work now. A worker stays beside its spawner's checkout, and a
       // worktree or cloud start already names its machine.
       targetDeviceId = await defaultDeviceFor(ctx, userId, [args.git_root, args.project_path].filter((p): p is string => !!p));
+      targetIsDefault = !!targetDeviceId;
     }
 
     const parentFields = args.parent_session
@@ -527,6 +531,7 @@ export const createSessionFromCli = mutation({
       cloudPark,
       privacyPath: args.privacy_path,
       targetDeviceId,
+      targetIsDefault,
       subagentFields,
       spawnerConversationId: spawner?._id,
       handoffFrom,

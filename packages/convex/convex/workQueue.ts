@@ -54,6 +54,10 @@ export type StartQueueOpts = {
   // work_queue feature on it waits in the work queue until a machine has
   // room. Restarts, moves, handoffs and the queue's own starts never pass it.
   queueable?: boolean;
+  // targetDeviceId is the person's saved default (`cast spawn` with no
+  // --device), not a choice: the queued row is pinned to no machine, and the
+  // default is where it starts when the queue places it nowhere.
+  targetIsDefault?: boolean;
   // The work queue's own start of a queued row (its drain, Start now).
   // Every other start for a row still in the queue updates what it will
   // start with instead (updateQueuedStart).
@@ -94,6 +98,11 @@ function queueStartOf(conv: Doc<"conversations">): QueueStart {
   const start = conv.start_queue?.start ?? {};
   const paths = [start.gitRoot ?? conv.git_root, start.projectPath ?? conv.project_path].filter((p): p is string => !!p);
   return { paths, pinned: conv.start_queue?.device ?? null };
+}
+
+/** Where Start now sends a row: its pin or saved default, else the freest machine that can run it, else its normal route. */
+function startNowOf(conv: Doc<"conversations">, machines: Machine[]): string | null {
+  return conv.start_queue?.start?.targetDeviceId ?? startNowDevice(queueStartOf(conv), machines);
 }
 
 /** A killed, closed or completed session never starts from the queue. */
@@ -157,6 +166,8 @@ export async function drainStartQueue(ctx: Ctx, userId: Id<"users">, now = Date.
     // One row that throws leaves the queue with its error; the rest still drain.
     try {
       if (leftForGood(conv)) { await leaveStartQueue(ctx, conv); continue; }
+      // A migration fence: the move owns the row until it lands or fails.
+      if (conv.migration) continue;
       const placement = on ? placeStart(queueStartOf(conv), machines, now) : { start: true as const, device: null };
       if (!placement.start) continue;
       started.set(String(conv._id), await startQueued(ctx, conv, placement.device, machines, now));
@@ -180,7 +191,7 @@ export async function joinStartQueue(ctx: Ctx, userId: Id<"users">, conv: Doc<"c
   const start = storedStart(opts);
   await ctx.db.patch(conv._id, {
     start_queue_key: queueKey(rank, now),
-    start_queue: { at: now, rank, device: opts.targetDeviceId ?? null, start },
+    start_queue: { at: now, rank, device: opts.targetIsDefault ? null : opts.targetDeviceId ?? null, start },
   });
   // A bad row elsewhere in the queue must never make a new create throw.
   try {
@@ -210,7 +221,7 @@ export async function killUnlessQueued(ctx: Ctx, userId: Id<"users">, conv: Doc<
 
 /** A start's opts as the queue stores them: plain data, undefined fields dropped, ids as strings. */
 function storedStart(opts: StartOpts): Record<string, any> {
-  const { queueable: _q, createdAt: _c, conversationId: _id, fromStartQueue: _f, ...rest } = opts;
+  const { queueable: _q, createdAt: _c, conversationId: _id, fromStartQueue: _f, targetIsDefault: _d, ...rest } = opts;
   return JSON.parse(JSON.stringify(rest));
 }
 
@@ -225,7 +236,7 @@ export async function updateQueuedStart(ctx: Ctx, conv: Doc<"conversations">, op
   // Only a real machine re-pins: reconfigureSession sends null for "no pick", which must not unpin.
   if (!update.targetDeviceId) delete update.targetDeviceId;
   const start = { ...conv.start_queue!.start, ...update };
-  await ctx.db.patch(conv._id, { start_queue: { ...conv.start_queue!, start, device: start.targetDeviceId ?? null } });
+  await ctx.db.patch(conv._id, { start_queue: { ...conv.start_queue!, start, device: update.targetDeviceId ?? conv.start_queue!.device } });
   return null;
 }
 
@@ -252,8 +263,7 @@ export async function startQueuedOn(
     : conv;
   const now = Date.now();
   const machines = await machinesOf(ctx, conv.user_id, now);
-  // No machine named: Start now's choice (its pin, else the freest machine that can run it, else its normal route).
-  const device = deviceId ?? startNowDevice(queueStartOf(row), machines);
+  const device = deviceId ?? startNowOf(row, machines);
   const commandId = await startQueued(ctx, row, device, machines, now);
   // The move's request id rides the start, so a replayed move finds it instead of moving again.
   if (commandId && extra.requestId) await ctx.db.patch(commandId, { request_id: extra.requestId });
@@ -352,7 +362,7 @@ export const startNow = mutation({
     }
     const now = Date.now();
     const machines = await machinesOf(ctx, userId, now);
-    const device = startNowDevice(queueStartOf(conv), machines);
+    const device = startNowOf(conv, machines);
     await startQueued(ctx, conv, device, machines, now);
     return { device };
   },
@@ -390,13 +400,13 @@ export type QueueMachine = { device_id: string; name: string; working: number; r
 /**
  * The caller's start queue in drain order, with every machine's working
  * count (distinct sessions with an agent process in its latest report) and
- * room state.
+ * room state. `on`: whether the work_queue feature is on for them.
  */
 export const list = query({
   args: { api_token: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<{ rows: QueueRow[]; machines: QueueMachine[] }> => {
+  handler: async (ctx, args): Promise<{ on: boolean; rows: QueueRow[]; machines: QueueMachine[] }> => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
-    if (!userId) return { rows: [], machines: [] };
+    if (!userId) return { on: false, rows: [], machines: [] };
     const now = Date.now();
     const machines = await machinesOf(ctx, userId, now);
     const names = new Map(machines.map((m) => [m.device.device_id, deviceDisplayName(m.row)]));
@@ -417,9 +427,10 @@ export const list = query({
     const liveRanks = new Map<string, number | null>();
     const out: QueueRow[] = [];
     for (const [i, r] of rows.entries()) {
-      const p: Doc<"priorities"> | null = r.priority_id ? await ctx.db.get(r.priority_id) : null;
+      const priorityId = await rankPriorityId(ctx, r);
+      const p: Doc<"priorities"> | null = priorityId ? await ctx.db.get(priorityId) : null;
       if (p && !liveRanks.has(String(p._id))) liveRanks.set(String(p._id), await startRank(ctx, r));
-      const on = startsOn.get(String(r._id)) ?? null;
+      const startDevice = startsOn.get(String(r._id)) ?? null;
       const pin = r.start_queue?.device ?? null;
       const author: Doc<"users"> | null = r.author_user_id && r.author_user_id !== userId ? await ctx.db.get(r.author_user_id) : null;
       out.push({
@@ -434,10 +445,10 @@ export const list = query({
         author_name: author ? author.name ?? author.email ?? null : null,
         pinned: pin ? { device_id: pin, name: names.get(pin) ?? pin } : null,
         queued_at: r.start_queue?.at ?? r._creationTime,
-        starts_on: on ? { device_id: on, name: names.get(on) ?? on } : null,
+        starts_on: startDevice ? { device_id: startDevice, name: names.get(startDevice) ?? startDevice } : null,
       });
     }
-    return { rows: out, machines: shown };
+    return { on, rows: out, machines: shown };
   },
 });
 
@@ -491,6 +502,7 @@ async function drainPreview(ctx: Ctx, userId: Id<"users">, rows: Doc<"conversati
   if (rows.length === 0 || !(await workspaceHasFeature(ctx, { user_id: userId }, "work_queue"))) return out;
   const fleet = machines.map((m) => ({ device: { ...m.device }, sample: m.sample }));
   for (const r of rows) {
+    if (r.migration) continue;
     const placement = placeStart(queueStartOf(r), fleet, now);
     if (!placement.start || !placement.device) continue;
     out.set(String(r._id), placement.device);

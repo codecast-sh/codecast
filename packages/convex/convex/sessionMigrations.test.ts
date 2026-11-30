@@ -84,6 +84,15 @@ describe("planMigration", () => {
     ]);
   });
 
+  test("a row waiting in the work queue is skipped: nothing has started to move, and the drain must not start it twice", () => {
+    const { rows, skipped } = planMigration({
+      conversations: [{ ...base, _id: "queued", owner_device_id: LAPTOP, start_queue_key: 1 }, { ...base, _id: "live", owner_device_id: LAPTOP }],
+      devices, targetDeviceId: BOX, now: NOW,
+    });
+    expect(rows.map((r) => r.conversation_id)).toEqual(["live"]);
+    expect(skipped).toEqual([{ conversation_id: "queued", short_id: undefined, title: undefined, reason: "waiting in the work queue" }]);
+  });
+
   test("cloud → laptop: the destination executes, and an offline destination's row waits for it", () => {
     const ok = planMigration({ conversations: [{ ...base, _id: "x", owner_device_id: BOX }], devices, targetDeviceId: LAPTOP, now: NOW });
     expect(ok.rows).toHaveLength(1);

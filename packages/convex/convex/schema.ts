@@ -50,6 +50,7 @@ import { issueSyncTables, taskExternalValidator, taskCommentExternalValidator } 
 import { agentTables } from "./agentSchema";
 import { expectationTables } from "./expectationsSchema";
 import { machineResourceTables } from "./machineResourcesSchema";
+import { deviceStartQueueFields, startQueueFields, subagentFleetFields } from "./startQueuesSchema";
 import { teamHostTables } from "./teamHostsSchema";
 import { accountPoolTables } from "./accountPoolSchema";
 import { managedDeviceTables, teamPolicyValidator } from "./managedDevicesSchema";
@@ -1418,33 +1419,8 @@ export default defineSchema({
       v.literal("merged"),
       v.literal("archived")
     )),
-    // The subagent fleet (subagentFleet.ts, shared/contracts/subagentFleet):
-    // a `cast spawn --subagent` row holds a slot ("running") or waits for one
-    // ("queued"); absent once the worker ends or for rows the fleet never
-    // counted. `subagent_slot_at` orders the queue, `subagent_slot_device` is
-    // the machine it counts against, `subagent_caps` the limits it was
-    // spawned under, and `subagent_queued_start` the start a queued row runs
-    // when a slot frees.
-    subagent_slot: v.optional(v.union(v.literal("running"), v.literal("queued"))),
-    subagent_slot_at: v.optional(v.number()),
-    subagent_slot_device: v.optional(v.string()),
-    subagent_caps: v.optional(v.object({ per_session: v.number(), per_machine: v.number() })),
-    subagent_queued_start: v.optional(v.any()),
-    // The work queue (workQueue.ts, shared/contracts/workQueue): present only
-    // while a brand-new session waits for a machine with room. The key orders
-    // the queue (rank × 1e13 + queued_at; a drag sets the midpoint of its new
-    // neighbours); `start_queue` holds when it queued, its frozen rank, the
-    // machine it was pinned to, the enqueueStartSession opts the drain
-    // starts it with, and whether a person dragged it (`moved`): until then
-    // its rank follows its priority (lib/startQueueRank rerankQueued).
-    start_queue_key: v.optional(v.number()),
-    start_queue: v.optional(v.object({
-      at: v.number(),
-      rank: v.union(v.number(), v.null()),
-      device: v.union(v.string(), v.null()),
-      start: v.any(),
-      moved: v.optional(v.boolean()),
-    })),
+    ...subagentFleetFields,
+    ...startQueueFields,
     // Bring this isolated worker's changes into its parent's checkout when it
     // finishes done (agent definition merge_back, or cast spawn --merge-back).
     merge_back_on_done: v.optional(v.boolean()),
@@ -3620,9 +3596,7 @@ export default defineSchema({
     // other picker go through isReservedDevice): work reaches it only by name (a --device pick, a move, a
     // line slot) or because it already runs there. Absent means any work may land here.
     reserved_for: v.optional(v.string()),
-    // When the work queue last started a session here (workQueue.ts): the
-    // machine takes no other queued start for QUEUE_START_SPACING_MS.
-    queue_started_at: v.optional(v.number()),
+    ...deviceStartQueueFields,
     // Git-plane health per repo with live sessions on this device (gitPlane.ts),
     // heartbeat-reported: is origin a real rendezvous URL, does fetch succeed,
     // how far HEAD sits from upstream. Metadata only — never file content or
