@@ -4,7 +4,10 @@
 
 export type WorkspaceChoice = { teamId: string | null; name: string; current: boolean };
 
-type SessionRow = { user_id?: unknown; is_private?: boolean; team_id?: unknown };
+type SessionRow = { user_id?: unknown; is_private?: boolean; team_id?: unknown; team_session?: boolean };
+
+// A team still being created holds a client stub id until its echo; the server cannot move a session into it yet.
+const isServerId = (id: string) => /^[a-z0-9]{32}$/.test(id);
 type TeamRow = { _id?: unknown; name?: string } | null | undefined;
 
 /** The team a session is shared with, or null when it is Personal (private, or shared with no team). */
