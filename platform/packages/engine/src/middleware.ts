@@ -889,6 +889,14 @@ export function releaseActionFieldLocks(
   return { pending: pending ?? current, slices, rows, ...(shardPending ? { shardPending } : {}) };
 }
 
+// Whether two grouped patches (table -> id -> fields) write one cell (table\u0000id\u0000field) to the same value.
+function sameCellValue(a: Record<string, Record<string, any>> | undefined, b: Record<string, Record<string, any>> | undefined, cell: string): boolean {
+  const [t, id, f] = cell.split("\u0000");
+  const ra = a?.[t]?.[id], rb = b?.[t]?.[id];
+  if (!ra || !rb || !Object.prototype.hasOwnProperty.call(ra, f) || !Object.prototype.hasOwnProperty.call(rb, f)) return false;
+  return JSON.stringify(ra[f] ?? null) === JSON.stringify(rb[f] ?? null);
+}
+
 // A row whose cell held a value of unknown fate: the cell takes the newest
 // server value seen, if any; otherwise the row loses its version, so the next
 // push of it replaces it even at the version it already had (a push at an
@@ -1370,7 +1378,12 @@ export function mutativeMiddleware(
       const out = new Set<string>();
       const me = { ts, local, id };
       const heldBehind = (w: CellWriter) => !!w.after?.includes(id) && !overtakenIds.has(id);
-      for (const c of cells) if (cellWriters.get(c)?.some((w) => isLater(w, me) && !heldBehind(w) && !w.elem && !w.peer)) out.add(c);
+      // Another row's forced cell restating this row's own value owns nothing
+      // here: it makes no older locked write of that value stale (RC30b 366).
+      // A forced cell of another value still does (outbox1 35).
+      const mine = knownRows.get(id)?.patches;
+      const restates = (w: CellWriter, c: string) => w.id !== undefined && w.id !== id && !!forcedOf.get(w.id)?.has(c) && sameCellValue(mine, knownRows.get(w.id)?.patches, c);
+      for (const c of cells) if (cellWriters.get(c)?.some((w) => isLater(w, me) && !heldBehind(w) && !w.elem && !w.peer && !restates(w, c))) out.add(c);
       return out;
     };
     const replayAction = platformConfig.undo?.replayAction;
@@ -2460,7 +2473,10 @@ export function mutativeMiddleware(
       // A writer of every field cell it wrote: later than every send it
       // supersedes and every row earlier pages left (including ones this
       // window has not read yet), earlier than this page's unplaced sends.
-      for (const [cell, at] of placeOf) if (cell !== rowCellOf(cell)) noteWriter(at, new Set([cell]), undefined, true, undefined, undefined, Array.isArray(valueOf.get(cell)));
+      // A cell the peer wrote with no lock (a forced or no-op same-value edit)
+      // takes no write of this window's off the wire: it owns nothing here
+      // (254's rule at send; RC30b 366).
+      for (const [cell, at] of placeOf) if (cell !== rowCellOf(cell) && !unlockedCells.has(cell)) noteWriter(at, new Set([cell]), undefined, true, undefined, undefined, Array.isArray(valueOf.get(cell)));
       // A lock an earlier page planted on a cell the peer wrote is older than
       // the peer's write, whether or not this window has read that page's row
       // yet: it yields, so the peer's value shows.
@@ -3593,7 +3609,7 @@ export function mutativeMiddleware(
               if (later === entry || later.owner === entry.owner) continue;
               const lr = knownRows.get(later.id);
               if (!lr || !isLater(lr, r)) continue;
-              for (const c of wholeCells(lr.cells, lr.patches)) if (r.cells.has(c) && c !== rowCellOf(c)) owned.add(c);
+              for (const c of wholeCells(lr.cells, lr.patches)) if (r.cells.has(c) && c !== rowCellOf(c) && !(forcedOf.get(later.id)?.has(c) && sameCellValue(r.patches, lr.patches, c))) owned.add(c);
             }
             if (owned.size > 0) stale.push([entry.id, r, owned]);
           }
@@ -4726,7 +4742,7 @@ export function mutativeMiddleware(
           // user reloads before idle (e.g. gesture → reload race).
           // A host's write-through is its replication tee: no-op same-value
           // edits ride it too, so followers take them as newer writes (RC23).
-          void Promise.resolve(idbWriteFn(noopPatches.length > 0 ? [...finalPatches, ...noopPatches] : finalPatches, finalState, isAct || isAsyncAct || flags.receipt ? { action: key, ...(writeTs !== undefined ? { ts: writeTs } : {}) } : undefined)).catch((error) => {
+          void Promise.resolve(idbWriteFn(noopPatches.length > 0 ? [...finalPatches, ...noopPatches] : finalPatches, finalState, isAct || isAsyncAct || flags.receipt ? { action: key, ...(writeTs !== undefined ? { ts: writeTs } : {}), ...(forcedPatches.length + noopPatches.length > 0 ? { unlocked: [...forcedPatches, ...noopPatches].map((p) => ({ storeKey: String(p.path[0]), recordId: String(p.path[1]), field: String(p.path[2]) })) } : {}) } : undefined)).catch((error) => {
             console.error(`[local-first] failed to persist state (action=${key})`, error);
           });
         }

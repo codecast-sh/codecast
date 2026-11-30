@@ -85,7 +85,7 @@ export type ReplicationHost = {
   /** The write-through tee: call with every store write's patches + post-write
    *  state (the host wraps its IDB write binding with this). Broadcasts the
    *  replicated slice of the write. */
-  tee: (patches: readonly Patch[], state: any, meta?: { action?: string; ts?: number; recreated?: Array<{ key: string; id: string; ts: number }>; rollback?: true }) => void;
+  tee: (patches: readonly Patch[], state: any, meta?: { action?: string; ts?: number; unlocked?: Array<{ storeKey: string; recordId: string; field: string }>; recreated?: Array<{ key: string; id: string; ts: number }>; rollback?: true }) => void;
   /** Current broadcast position (for tests and diagnostics). */
   seq: () => number;
   stop: () => void;
@@ -328,6 +328,18 @@ export function createReplicationHost(opts: ReplicationHostOptions): Replication
           const wrote = named.get(u.key);
           if (!wrote || !u.upserts) return u;
           return { ...u, wrote };
+        });
+      }
+      // This window's own cells written with no lock (a forced same-value cell,
+      // a no-op): marked, so a follower's older locked write of the same value
+      // is not taken as superseded by them (254's rule), and keeps its lock
+      // and its place on the wire (soak RC30b mid promote-km 366).
+      if (currentOrigin === hostId && meta?.unlocked?.length) {
+        const byKey = new Map<string, Record<string, string[]>>();
+        for (const c of meta.unlocked) ((byKey.get(c.storeKey) ?? byKey.set(c.storeKey, {}).get(c.storeKey)!)[c.recordId] ??= []).push(c.field);
+        updates = updates.map((u) => {
+          const cells = byKey.get(u.key);
+          return cells ? { ...u, unlocked: { ...u.unlocked, ...cells } } : u;
         });
       }
       const ts = currentOrigin !== hostId ? currentTs : meta?.action ? meta.ts : undefined;

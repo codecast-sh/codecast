@@ -721,7 +721,7 @@ export type DispatchFn = (
 export type MaybePromise<T> = T | Promise<T>;
 /** `meta.action` names the action when the write is a user's action (not a sync). */
 /** `rollback`: the write is this window's rollback of a refused write (a replication host relays it marked). */
-export type IDBWriteFn = (patches: any[], state: any, meta?: { action?: string; ts?: number; recreated?: Array<{ key: string; id: string; ts: number }>; rollback?: true }) => MaybePromise<void>;
+export type IDBWriteFn = (patches: any[], state: any, meta?: { action?: string; ts?: number; unlocked?: Array<{ storeKey: string; recordId: string; field: string }>; recreated?: Array<{ key: string; id: string; ts: number }>; rollback?: true }) => MaybePromise<void>;
 /** May return the stamp it stored the row under: a cache that mints a new row's
  *  stamp inside its write transaction (mintOutboxStamp) returns it, and the
  *  window adopts it. A row put again (`opts.keepStamp`) keeps its stamp. */
