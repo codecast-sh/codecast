@@ -3,6 +3,7 @@ import { artifactView, type VerbContext } from "./spec";
 import { foldOps, toElement, type ArtifactElement, type ElementState } from "./core";
 import { boardSpec, describeBoard } from "./board";
 import { cloneOps, parseCruxMap } from "./boardLayout";
+import { layoutOnly } from "./boardFrames";
 import { elementBox, contains, type Box } from "./boardGeometry";
 
 const TREE = `Commit to a launch date now, or launch once it demonstrably works?
@@ -220,6 +221,25 @@ describe("map verb", () => {
         const fresh = after.elements.find((e) => e.text === "Yes" && e.under === "C2?")!;
         expect(overlap(elementBox(fresh), elementBox(after.get(yes2.key)!))).toBe(false);
       }
+    });
+
+    test("a person's recolor (same words) is held in its own crux's slot", () => {
+      for (let i = 0; i < 20; i++) {
+        const { view } = run(board([]), "map", ["--at", "0,0"], yesNo);
+        const frame = view.elements.find((e) => e.kind === "frame")!;
+        const c2 = view.elements.find((e) => e.text === "C2?")!;
+        const yes2 = view.elements.find((e) => e.text === "Yes" && e.under === "C2?")!;
+        const touched = board([...view.elements.filter((e) => e.key !== yes2.key), { ...yes2, color: "green", by: "u:ashot" }]);
+        const { view: after } = run(touched, "map", ["--in", frame.key], yesNo);
+        expect(after.elements.find((e) => e.kind === "connector" && e.from === c2.key && e.to === yes2.key)).toBeDefined();
+        expect(after.elements.filter((e) => e.text === "Yes")).toHaveLength(2);
+      }
+    });
+
+    test("re-pointing a person's arrow keeps it theirs", () => {
+      expect(layoutOnly({ to: "el_x" })).toBe(true);
+      expect(layoutOnly({ from: "el_x", to: "el_y" })).toBe(true);
+      expect(layoutOnly({ to: "el_x", label: "why" })).toBe(false);
     });
 
     test("reordering cruxes keeps a person's arrow on the same crux's side", () => {

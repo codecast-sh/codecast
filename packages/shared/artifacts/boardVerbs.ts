@@ -199,12 +199,22 @@ function matchMapSlots(drawn: readonly ArtifactElement[], slots: readonly { slot
   const used = new Set<string>();
   const keys = new Map<string, string>();
   const held = new Map<string, { key: string; box: Box }>();
+  const cruxes = new Set(slots.filter((s) => kind(s.slot) === "crux").map((s) => s.text));
+  const free = (s: { slot: string }) => pieces.filter((e) => !used.has(e.key) && kind(e.slot) === kind(s.slot));
+  const underSame = (s: { slot: string }, e: ArtifactElement) => kind(s.slot) !== "side" || e.under === cruxWords(s.slot);
+  // A side whose crux the tree no longer asks (reworded or dropped) may be found under another crux.
+  const underGone = (s: { slot: string }, e: ArtifactElement) => kind(s.slot) === "side" && !cruxes.has(String(e.under));
+  const take = (s: { slot: string }, found: readonly ArtifactElement[]) => found.find((e) => e.slot === s.slot) ?? found[0];
+  const hold = (s: { slot: string }, e: ArtifactElement | undefined) => {
+    if (e) { held.set(s.slot, { key: e.key, box: elementBox(e) }); used.add(e.key); }
+  };
+  const says = (e: ArtifactElement, text: string) => isPersonElement(e) && (e.text ?? e.ref) === text;
+  // A person's piece first under its own crux, then one whose crux is gone; then the agent's own pieces.
+  for (const s of slots) hold(s, take(s, free(s).filter((e) => says(e, s.text) && underSame(s, e))));
+  for (const s of slots) if (!held.has(s.slot)) hold(s, take(s, free(s).filter((e) => says(e, s.text) && underGone(s, e))));
   for (const s of slots) {
-    const same = pieces.filter((e) => !used.has(e.key) && kind(e.slot) === kind(s.slot));
-    const theirs = same.find((e) => isPersonElement(e) && (e.text ?? e.ref) === s.text);
-    if (theirs) { held.set(s.slot, { key: theirs.key, box: elementBox(theirs) }); used.add(theirs.key); continue; }
-    const mine = same.filter((e) => !isPersonElement(e) && e.drawn === s.text && (kind(s.slot) !== "side" || e.under === cruxWords(s.slot)));
-    const e = mine.find((m) => m.slot === s.slot) ?? mine[0];
+    if (held.has(s.slot)) continue;
+    const e = take(s, free(s).filter((e) => !isPersonElement(e) && e.drawn === s.text && underSame(s, e)));
     if (e) { keys.set(s.slot, e.key); used.add(e.key); }
   }
   // Faces, arrows and labels are the agent's own marks and keep their keys by slot.
