@@ -139,7 +139,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       {drawn && (
         <div data-milestones-wrap hidden={compact || undefined} className={wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1"}>
           <Milestones model={model} layout={layout} dim={dim} kbFocus={headFocus ? undefined : focus} />
-          {/* The list judged only part of this teammate's milestones (its read budget); the priority's page has them all. */}
+          {/* The list judged only part of this teammate's milestones (it reads only so many); the priority's page has them all. */}
           {row.milestones_cut && (
             <Link data-milestones-cut href={priorityHref(row.short_id)} className="inline-flex min-h-6 items-center text-meta text-sol-text-dim hover:text-sol-text hover:underline [@media(pointer:coarse)]:min-h-11">
               More milestones on its page

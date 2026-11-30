@@ -352,7 +352,7 @@ const PriorityBlock = memo(function PriorityBlock({ model, days, todayIndex, pea
       {!compact && (
         <RNView style={styles.milestones}>
           <Milestones model={model} now={now} lookups={lookups} own={own} dim={dim} />
-          {/* The list judged only part of this teammate's milestones (its read budget); the priority's screen has them all. */}
+          {/* The list judged only part of this teammate's milestones (it reads only so many); the priority's screen has them all. */}
           {row.milestones_cut && (
             <TouchableOpacity style={styles.cut} onPress={openPriority} accessibilityRole="link" testID={`priorities-cut-${row.short_id}`}>
               <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.dim}>More milestones on its screen</RNText>
