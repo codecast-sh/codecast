@@ -43,7 +43,7 @@ import { deviceManagementFor } from "./lib/teamPolicyGuard";
 import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
 import { sanitizeSshHost } from "./sshHost";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
-import { joinStartQueue, updateQueuedStart } from "./workQueue";
+import { joinStartQueue, startQueuedOn, updateQueuedStart } from "./workQueue";
 
 export { sanitizeSshHost };
 
@@ -565,7 +565,11 @@ export async function performMoveSessionToDevice(
   }
 
   let commandId: string | undefined;
-  if (args.resume !== false) {
+  // A row still waiting in the work queue never ran: it starts there instead of resuming.
+  const queued = args.resume !== false ? await startQueuedOn(ctx, args.conversation_id, args.owner_device_id, { projectPath: args.project_path }) : null;
+  if (queued) {
+    commandId = queued.commandId ?? undefined;
+  } else if (args.resume !== false) {
     commandId = await enqueueTargetedResume(ctx, userId, conv, args.owner_device_id, args.project_path);
     if (priorDeviceId !== args.owner_device_id) await queueMoveContinueIfMidTurn(ctx, args.conversation_id, userId);
   }
@@ -664,6 +668,10 @@ export const moveToRemote = mutation({
     }
     const destOnline = online.some((d: any) => d.device_id === dest.device_id);
     if (!destOnline && !dest.is_remote) throw new Error("That device is offline and cannot be woken remotely");
+    // A row still waiting in the work queue never ran, so there is nothing to
+    // transfer: it starts on the destination now, like Start now.
+    const queued = await startQueuedOn(ctx, conv._id, dest.device_id, { requestId: args.request_id });
+    if (queued) return { command_id: queued.commandId, source: null, dest: dest.device_id };
 
     const ownerOnline = (conv as any).owner_device_id && online.some((d: any) => d.device_id === (conv as any).owner_device_id);
     const source = ownerOnline ? (conv as any).owner_device_id : (online.find((d: any) => !d.is_remote)?.device_id ?? null);
@@ -721,6 +729,11 @@ export async function performReassignToDevice(
       request_id: args.request_id,
     });
   }
+
+  // A row still waiting in the work queue never ran: Run here starts it there
+  // now, like Start now, instead of resuming a session that has no transcript.
+  const queued = await startQueuedOn(ctx, args.conversation_id, args.device_id, { requestId: args.request_id });
+  if (queued) return { ok: true, command_id: queued.commandId, device_id: args.device_id, label: device.label };
 
   const prevOwner = (conv as any).owner_device_id as string | undefined;
 
@@ -988,8 +1001,11 @@ export async function performReparentSessionToDevice(
   // Resolve the git remote NOW and embed it in the command, so the destination
   // daemon can clone without depending on the conversation's own (often
   // missing) git_remote_url — see resolveRemoteForReparent.
-  const remoteUrl = await resolveRemoteForReparent(ctx, conv, args.remote_url);
-  const commandId = await ctx.db.insert("daemon_commands", {
+  // A row still waiting in the work queue never ran: it starts on the
+  // destination under its new runner instead of resuming.
+  const queued = await startQueuedOn(ctx, conv._id, args.device_id, { requestId: args.request_id });
+  const remoteUrl = queued ? undefined : await resolveRemoteForReparent(ctx, conv, args.remote_url);
+  const commandId = queued ? queued.commandId : await ctx.db.insert("daemon_commands", {
     user_id: runnerId,
     command: "resume_session" as const,
     request_id: args.request_id,

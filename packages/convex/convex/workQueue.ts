@@ -137,10 +137,16 @@ export async function drainStartQueue(ctx: Ctx, userId: Id<"users">, now = Date.
   const on = await workspaceHasFeature(ctx, { user_id: userId }, "work_queue");
   const machines = await machinesOf(ctx, userId, now);
   for (const conv of rows) {
-    if (leftForGood(conv)) { await leaveStartQueue(ctx, conv); continue; }
-    const placement = on ? placeStart(queueStartOf(conv), machines, now) : { start: true as const, device: null };
-    if (!placement.start) continue;
-    started.set(String(conv._id), await startQueued(ctx, conv, placement.device, machines, now));
+    // One row that throws leaves the queue with its error; the rest still drain.
+    try {
+      if (leftForGood(conv)) { await leaveStartQueue(ctx, conv); continue; }
+      const placement = on ? placeStart(queueStartOf(conv), machines, now) : { start: true as const, device: null };
+      if (!placement.start) continue;
+      started.set(String(conv._id), await startQueued(ctx, conv, placement.device, machines, now));
+    } catch (err) {
+      await leaveStartQueue(ctx, conv);
+      await ctx.db.patch(conv._id, { session_error: err instanceof Error ? err.message : String(err), updated_at: now });
+    }
   }
   return started;
 }
@@ -159,8 +165,14 @@ export async function joinStartQueue(ctx: Ctx, userId: Id<"users">, conv: Doc<"c
     start_queue_key: queueKey(rank, now),
     start_queue: { at: now, rank, device: opts.targetDeviceId ?? null, start },
   });
-  const started = await drainStartQueue(ctx, userId, now);
-  return started.get(String(conv._id)) ?? null;
+  // A bad row elsewhere in the queue must never make a new create throw.
+  try {
+    const started = await drainStartQueue(ctx, userId, now);
+    return started.get(String(conv._id)) ?? null;
+  } catch (err) {
+    console.error("work queue drain failed while a session queued", err);
+    return null;
+  }
 }
 
 /** A start's opts as the queue stores them: plain data, undefined fields dropped, ids as strings. */
@@ -176,9 +188,40 @@ function storedStart(opts: StartOpts): Record<string, any> {
  * ones. Starting it here would run it past the queue without its prompt.
  */
 export async function updateQueuedStart(ctx: Ctx, conv: Doc<"conversations">, opts: StartOpts): Promise<null> {
-  const start = { ...conv.start_queue!.start, ...storedStart(opts) };
+  const update = storedStart(opts);
+  // Only a real machine re-pins: reconfigureSession sends null for "no pick", which must not unpin.
+  if (!update.targetDeviceId) delete update.targetDeviceId;
+  const start = { ...conv.start_queue!.start, ...update };
   await ctx.db.patch(conv._id, { start_queue: { ...conv.start_queue!, start, device: start.targetDeviceId ?? null } });
   return null;
+}
+
+/**
+ * A person moved a row that is still waiting to start onto `deviceId` (Run
+ * here, a reassign or reparent, `cast remote move`): it starts there now, as
+ * Start now would, never as a resume of a session that never ran. Null when
+ * the row is not in the queue, so the caller moves it as before.
+ */
+export async function startQueuedOn(
+  ctx: Ctx,
+  id: Id<"conversations">,
+  deviceId: string,
+  extra: { projectPath?: string; requestId?: string } = {},
+): Promise<{ commandId: Id<"daemon_commands"> | null } | null> {
+  const conv: Doc<"conversations"> | null = await ctx.db.get(id);
+  if (!conv?.start_queue || conv.start_queue_key === undefined) return null;
+  if (leftForGood(conv)) {
+    await leaveStartQueue(ctx, conv);
+    return { commandId: null };
+  }
+  const row = extra.projectPath
+    ? { ...conv, start_queue: { ...conv.start_queue, start: { ...conv.start_queue.start, projectPath: extra.projectPath } } }
+    : conv;
+  const now = Date.now();
+  const commandId = await startQueued(ctx, row, deviceId, await machinesOf(ctx, conv.user_id, now), now);
+  // The move's request id rides the start, so a replayed move finds it instead of moving again.
+  if (commandId && extra.requestId) await ctx.db.patch(commandId, { request_id: extra.requestId });
+  return { commandId };
 }
 
 /** Each queued row's place (1 = next), by conversation id. */
