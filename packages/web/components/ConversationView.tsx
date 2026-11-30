@@ -87,6 +87,7 @@ import { useIsModernStyle } from "../hooks/useVisualStyle";
 import { BackControl } from "./nav/BackControl";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "./ui/dropdown-menu";
 import { ConversationHeaderBar, ConversationHeaderTitle } from "./conversation/ConversationHeaderBar";
+import { BackToTaskLink } from "./conversation/BackToTaskLink";
 import { HEADER_CHIP } from "../lib/headerChip";
 import { SessionStatusSlot } from "./conversation/SessionStatusSlot";
 import { DormantWakeChip } from "./conversation/DormantWakeChip";
@@ -4528,6 +4529,7 @@ const ConversationViewInner = (
               </button>
             )}
             {headerLeft}
+            <BackToTaskLink conversationId={conversation?._id} />
             {/* On a phone a hosted conversation has a plain way back to the
                 inbox, rather than only the menu. */}
             {!onBack && !embedded && isHostedAgentType(conversation?.agent_type) && (

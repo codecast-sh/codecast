@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { useInboxStore, type InboxSession } from "../inboxStore";
+import { useInboxStore, taskLeftFromSession, type InboxSession } from "../inboxStore";
 import { startVisitRecorder } from "../../lib/visitRecorder";
 
 // ct-103792 (replay rp-31396, 8:13-8:42): a person opened a task from a link in
@@ -73,5 +73,42 @@ describe("Close after returning from a task opened in the conversation", () => {
 
     expect(useInboxStore.getState().currentSessionId).toBe(NEXT);
     expect(activePath()).toBe(`/inbox?s=${NEXT}`);
+  });
+
+  test("the replay sequence gets back to the task in two page changes", () => {
+    const pages: string[] = [];
+    const stop = useInboxStore.subscribe((st, prev) => {
+      const now = st.tabs.find((t) => t.id === st.activeTabId)?.path;
+      if (now !== prev.tabs.find((t) => t.id === prev.activeTabId)?.path) pages.push(now ?? "");
+    });
+    go(TASK_PATH);
+    pages.length = 0;
+    // Back to the conversation, then Close: two page changes, ending on the task.
+    go(`/inbox?s=${CONV}`);
+    useInboxStore.getState().closeSession(CONV);
+    stop();
+    expect(pages.length).toBeLessThanOrEqual(2);
+    expect(activePath()).toBe(TASK_PATH);
+  });
+
+  test("a task opened from somewhere else does not pull Close back to it", () => {
+    go(`/inbox?s=${NEXT}`);
+    go(TASK_PATH);
+    go(`/inbox?s=${CONV}`);
+    useInboxStore.getState().setCurrentSession(CONV, "user");
+
+    expect(taskLeftFromSession(useInboxStore.getState().recentVisits, CONV)).toBeNull();
+    useInboxStore.getState().closeSession(CONV);
+    expect(activePath()).toBe(`/inbox?s=${NEXT}`);
+  });
+
+  test("the way back to the task shows on the conversation until the person goes somewhere else", () => {
+    go(TASK_PATH);
+    go(`/inbox?s=${CONV}`);
+    expect(taskLeftFromSession(useInboxStore.getState().recentVisits, CONV)?.path).toBe(TASK_PATH);
+
+    go(`/inbox?s=${NEXT}`);
+    go(`/inbox?s=${CONV}`);
+    expect(taskLeftFromSession(useInboxStore.getState().recentVisits, CONV)).toBeNull();
   });
 });

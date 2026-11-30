@@ -322,7 +322,7 @@ function stubTitle(agentType: string, firstMessage?: string): string {
 import { defaultAgentType } from "../lib/defaultAgent";
 import { retryHostedStart } from "../lib/startHostedConversation";
 import type { SessionMapLayout, SessionMapView } from "../components/sessionMap/sessionMapModel";
-import { conversationRefInPath, conversationTabPath } from "../lib/pathLabel";
+import { conversationRefInPath, conversationTabPath, pathLabel } from "../lib/pathLabel";
 import { directConversationId } from "../lib/desktopHandoff";
 import { healTabPaths, isNonTabRoute, shellTabPath } from "../lib/tabRoutes";
 import { tabSafePath, tabSafeTitle } from "../lib/tabSafePath";
@@ -8266,9 +8266,24 @@ export type RecentVisit = {
   ts: number;
   label?: string;
   path?: string;
+  /** The visit on top of the list when this one was recorded: the place it
+   *  was opened from (a task opened from a conversation carries its id). */
+  from?: string;
 };
 
 const RECENT_VISITS_CAP = 30;
+
+/** The task a person opened from conversation `sessionId` and then came back
+ *  from: the visit before the conversation's own is a task page opened from
+ *  it. Gone once anything else is visited, since the conversation is then no
+ *  longer the latest visit or the task no longer the one before it. */
+export function taskLeftFromSession(visits: RecentVisit[] | undefined, sessionId: string | null | undefined): RecentVisit | null {
+  if (!sessionId || !visits || visits.length < 2) return null;
+  const [top, prev] = visits;
+  if (top.kind !== "session" || top.key !== sessionId) return null;
+  if (prev.kind !== "page" || prev.from !== sessionId || !/^\/tasks\/[^/?#]+/.test(prev.path ?? "")) return null;
+  return prev;
+}
 
 function recordVisitInDraft(draft: any, visit: Omit<RecentVisit, "ts">) {
   // History traversal re-applies view filters through the same setters that
@@ -8280,7 +8295,8 @@ function recordVisitInDraft(draft: any, visit: Omit<RecentVisit, "ts">) {
   const pageOf = (v: Omit<RecentVisit, "ts">) => (v.kind === "page" ? (v.path ?? v.key.slice(5)).split(/[?#]/)[0] : null);
   const page = pageOf(visit);
   const next = list.filter((v) => v.key !== visit.key && (page === null || pageOf(v) !== page));
-  next.unshift({ ...visit, ts: Date.now() });
+  const from = next[0]?.key;
+  next.unshift({ ...visit, ts: Date.now(), ...(from ? { from } : {}) });
   if (next.length > RECENT_VISITS_CAP) next.length = RECENT_VISITS_CAP;
   draft.recentVisits = next;
 }
@@ -10171,10 +10187,21 @@ function closeInDraft(draft: any, ids: string[]): { aside: string[] } {
     }
     announceHide(draft, mode, merged);
   };
+  // Closing the conversation on screen that the person came back to from a
+  // task opened in it returns them to that task (ct-103792); any other close
+  // walks on through the inbox. The selection still advances past the closed
+  // row, under the same gesture declaration, so the inbox is right behind it.
+  const shown = draft.currentSessionId && ids.includes(draft.currentSessionId) ? draft.currentSessionId : null;
+  const backToTask = taskLeftFromSession(draft.recentVisits, shown);
   if (aside.length < ids.length) soundKill();
   else soundDismiss();
   merge("stash", aside);
   merge("kill", ids.filter((id) => !aside.includes(id)));
+  if (backToTask?.path) {
+    const path = backToTask.path;
+    const tabId = draft.activeTabId;
+    draft.tabs = draft.tabs.map((t: AppTab) => (t.id === tabId ? { ...withTabPath(t, path), title: backToTask.label || pathLabel(path) } : t));
+  }
   return { aside };
 }
 
