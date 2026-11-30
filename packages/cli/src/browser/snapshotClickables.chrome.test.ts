@@ -24,6 +24,8 @@ import { targetIdOfTab } from "./bridge/protocol.js";
 import { attachToTarget, type PageSession } from "./instance.js";
 import { matchRefs, snapshotPage } from "./snapshot.js";
 import { findChromeBinary } from "../workspace/chrome.js";
+import { loadScaledMs } from "../test-helpers/machineLoad.js";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 
 const chrome = findChromeBinary();
 const FIXTURE = path.join(import.meta.dir, "fixtures", "roleless-controls.html");
@@ -67,26 +69,21 @@ describe.skipIf(!chrome)("role-less controls in a real page", () => {
     // Chrome writes the port it chose once the socket is listening.
     const portFile = path.join(userDataDir, "DevToolsActivePort");
     let port = 0;
-    for (let i = 0; i < 200 && !port; i++) {
-      await new Promise((r) => setTimeout(r, 100));
+    await pollUntil(() => {
       try {
-        const first = fs.readFileSync(portFile, "utf-8").split("\n")[0];
-        if (first) port = parseInt(first, 10);
+        port = parseInt(fs.readFileSync(portFile, "utf-8").split("\n")[0] ?? "", 10) || 0;
       } catch {
         /* not up yet */
       }
-    }
-    if (!port) throw new Error("headless Chrome never reported a debugging port");
+      return port > 0;
+    }, "headless Chrome reporting its debugging port", { ms: 20_000, every: 100 });
 
     conn = await CdpConnection.fromPort(port);
     const { targetId } = await conn.send<{ targetId: string }>("Target.createTarget", { url });
     page = await attachToTarget(conn, targetId);
     await conn.send("Page.navigate", { url }, page.sessionId);
-    for (let i = 0; i < 100; i++) {
-      await new Promise((r) => setTimeout(r, 50));
-      if ((await evalPage("document.readyState")) === "complete") break;
-    }
-  }, 60_000);
+    await pollUntil(async () => (await evalPage("document.readyState")) === "complete", "the fixture page to load", { every: 50 });
+  }, loadScaledMs(60_000));
 
   afterAll(async () => {
     conn?.close();
