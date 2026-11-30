@@ -249,6 +249,20 @@ describe("what it reads", () => {
     expect(prompt).not.toContain("Clinic intake");
   });
 
+  test("a priority's examples are its own workspace's sessions: never one filed onto it from another, a regulated team's included", async () => {
+    const w = await classifierWorld();
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(w.other, { policy: { regulated_data: true } });
+      await ctx.db.patch(w.oldConv, { title: "Grader retries in prod", priority_id: w.grader, priority_step_key: "s1", priority_set_by: "person" });
+      await ctx.db.patch(w.otherConv, { title: "Clinic patient export", priority_id: w.grader, priority_step_key: "s1", priority_set_by: "person", priority_across: true });
+    });
+    let prompt = "";
+    model.reply = (p) => ((prompt = p), answer("new"));
+    await title(w, w.teamConv, "Retry the flaky grader");
+    expect(prompt).toContain("Grader retries in prod");
+    expect(prompt).not.toContain("Clinic patient export");
+  });
+
   test("a private session filed under a regulated team is never sent, though its own workspace pays for the call", async () => {
     const w = await classifierWorld();
     await w.t.run(async (ctx: any) => {

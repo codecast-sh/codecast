@@ -73,9 +73,15 @@ async function candidatesFor(ctx: { db: any }, userId: Id<"users">, workspaces: 
   const active = rows.filter((p) => p.status === "active").sort((a, b) => b.last_active_at - a.last_active_at).slice(0, CLASSIFIER_CAPS.priorities);
   const withSessions = [];
   const tasks = new Map<string, ClassifierTask>();
+  const vis = sessionVisibility(ctx);
   for (const p of active) {
-    const held: Doc<"conversations">[] = await ctx.db.query("conversations").withIndex("by_priority", (q: any) => q.eq("priority_id", p._id)).order("desc").take(EXAMPLES_READ);
-    withSessions.push({ ...p, sessions: held.map((c) => ({ title: c.title ?? "", step_key: c.priority_step_key ?? null })) });
+    // Its examples only from its own workspace, whose consent classifierWorkspaces checked: never a session filed here
+    // from another (placedAcrossWorkspaces), which may be one a team without the classifier, or a regulated one, holds.
+    const held: Doc<"conversations">[] = await ctx.db.query("conversations").withIndex("by_priority", (q: any) => q.eq("priority_id", p._id)).order("desc")
+      .filter((q: any) => q.neq(q.field("priority_across"), true)).take(EXAMPLES_READ);
+    const examples: Doc<"conversations">[] = [];
+    for (const c of held) if ((await vis.workspaceOf(c)) === p.workspace) examples.push(c);
+    withSessions.push({ ...p, sessions: examples.map((c) => ({ title: c.title ?? "", step_key: c.priority_step_key ?? null })) });
     // A milestone's tasks are read in its own priority's workspace.
     const refs = p.steps.flatMap((s) => s.refs.filter((r) => r.kind === "task" && !tasks.has(r.id)).map((r) => r.id));
     for (const [id, t] of await classifierTasks(ctx, refs, p.workspace)) tasks.set(id, t);
