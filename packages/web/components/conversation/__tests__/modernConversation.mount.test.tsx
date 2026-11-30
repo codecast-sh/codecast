@@ -213,6 +213,16 @@ describe("Modern composer", () => {
     expect(send.className).toContain("modern:opacity-35");
   });
 
+  test("the room under the field is held only while there is a status line", () => {
+    const frame = (meta?: string | null) =>
+      draw(<ComposerShell meta={meta}><span /></ComposerShell>, "modern").querySelector('[data-cc-composer-frame="dock"]')!;
+    expect(frame("Working · 2:13").hasAttribute("data-cc-composer-status")).toBe(true);
+    expect(frame(null).hasAttribute("data-cc-composer-status")).toBe(false);
+    expect(frame().hasAttribute("data-cc-composer-status")).toBe(false);
+    const css = readFileSync(join(import.meta.dir, "..", "..", "..", "app", "globals.css"), "utf8");
+    expect(css).toContain('.modern-style [data-cc-composer-frame="dock"][data-cc-composer-status] { padding-bottom: 32px; }');
+  });
+
   test("a bare, inline or hero composer is not the docked one", () => {
     for (const [props, variant] of [[{ bare: true }, "bare"], [{ inline: true }, "inline"], [{ hero: true }, "hero"]] as const) {
       const shell = draw(<ComposerShell {...props}><span /></ComposerShell>, "modern");
