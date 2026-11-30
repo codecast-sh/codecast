@@ -10,7 +10,8 @@ import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { OWN_LINKED, TEAMMATE_ALL_CAP, TEAMMATE_LINKED, TEAMMATE_PRIORITIES_CAP, TEAMMATE_TOTAL_CAP, listFor, showFor } from "./priorityRead";
 import { sessionPriorityReader } from "./lib/sessionPriority";
-import { ACCESS_SESSIONS_READ, ACCESS_SESSIONS_WIDE, ACCESS_WIDEN_BUDGET } from "./lib/priorityAccess";
+import { ACCESS_SESSIONS_READ, ACCESS_SESSIONS_WIDE, ACCESS_WIDEN_BUDGET, REF_JUDGE_BUDGET, readerFor } from "./lib/priorityAccess";
+import { isSessionOwner } from "./sessionOwners";
 import type { Id } from "./_generated/dataModel";
 
 setDefaultTimeout(180_000);
@@ -657,4 +658,147 @@ test("the viewer's own full links go round the workspaces by rank: every workspa
   }
   expect(Math.max(...full.map((r: any) => r.rank))).toBe(deepest);
   expect(full.filter((r: any) => r.rank === deepest)).toHaveLength(OWN_LINKED - 3 * (deepest - 1));
+});
+
+test("team-owned teammate sessions cost one read each to judge as the viewer's, with the same answer as isSessionOwner", async () => {
+  const t = convexTest(schema, allModules);
+  const { ada, convs } = await t.run(async (ctx: any) => {
+    const ada = await ctx.db.insert("users", { name: "Ada" });
+    const bea = await ctx.db.insert("users", { name: "Bea" });
+    const acme = await ctx.db.insert("teams", { name: "Acme", created_at: NOW });
+    const beta = await ctx.db.insert("teams", { name: "Beta", created_at: NOW });
+    for (const u of [ada, bea]) await ctx.db.insert("team_memberships", { user_id: u, team_id: acme, role: "member", joined_at: 1 });
+    await ctx.db.insert("team_memberships", { user_id: bea, team_id: beta, role: "member", joined_at: 1 });
+    const convs: Id<"conversations">[] = [];
+    for (let i = 0; i < 60; i++) {
+      // Bea's private sessions: Acme owns a third (Ada's team), Beta a third (not hers), none the rest.
+      const owner = i % 3 === 0 ? acme : i % 3 === 1 ? beta : null;
+      const sid = `jx7t${i}`;
+      const c = await ctx.db.insert("conversations", {
+        user_id: bea, team_id: acme, agent_type: "claude_code", session_id: sid, short_id: sid, title: sid,
+        started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, status: "active",
+        ...(owner ? { team_owner_team_id: owner } : {}),
+      });
+      if (owner) await ctx.db.insert("session_team_owners", { conversation_id: c, team_id: owner, added_by: bea, added_at: NOW });
+      convs.push(c);
+    }
+    return { ada, convs };
+  });
+  const { answers, expected, calls } = await t.run(async (ctx: any) => {
+    const counted = counting(ctx);
+    const r = await readerFor(counted.ctx, ada);
+    const docs = await Promise.all(convs.map((id) => ctx.db.get(id)));
+    const answers: boolean[] = [];
+    for (const c of docs) answers.push(await r.listed(c));
+    for (const c of docs) await r.owns(c);
+    const calls = counted.calls();
+    const expected: boolean[] = [];
+    const old = counting(ctx);
+    for (const c of docs) expected.push(await isSessionOwner(old.ctx, c._id, ada, c));
+    return { answers, expected, calls };
+  });
+  expect(answers).toEqual(expected);
+  expect(answers.filter(Boolean).length).toBe(20);
+  // A handful once (memberships, the viewer's owner rows, the viewer), then one session_team_owners read per team-owned session.
+  expect(calls).toBeLessThanOrEqual(5 + 40);
+});
+
+test("a teammate's step session refs resolve once a call: links read nothing stepsFor already resolved", async () => {
+  const t = convexTest(schema, allModules);
+  const { ada, bea, acme, refs } = await t.run(async (ctx: any) => {
+    const ada = await ctx.db.insert("users", { name: "Ada" });
+    const bea = await ctx.db.insert("users", { name: "Bea" });
+    const acme = await ctx.db.insert("teams", { name: "Acme", created_at: NOW });
+    for (const u of [ada, bea]) await ctx.db.insert("team_memberships", { user_id: u, team_id: acme, role: "member", joined_at: 1 });
+    const refs: string[] = [];
+    for (let i = 0; i < 30; i++) {
+      const sid = `jx7r${String(i).padStart(3, "0")}`;
+      await ctx.db.insert("conversations", {
+        user_id: bea, team_id: acme, agent_type: "claude_code", session_id: sid, short_id: sid, title: sid,
+        started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active",
+      });
+      refs.push(sid);
+    }
+    // Refs that name nothing of Bea's cost the most: every ref shape is probed.
+    for (let i = 0; i < 10; i++) refs.push(`jx7z${String(i).padStart(3, "0")}`);
+    return { ada, bea, acme, refs };
+  });
+  const { found, again } = await t.run(async (ctx: any) => {
+    const counted = counting(ctx);
+    const r = await readerFor(counted.ctx, ada);
+    const p: any = {
+      _id: "pri-bea", user_id: bea, workspace: `team:${acme}`,
+      steps: refs.map((id, i) => ({ key: `s${i}`, title: `Step ${i}`, tier: "critical", tier_set_by: "pass", done: false, refs: [{ kind: "session", id }] })),
+    };
+    const steps = await r.stepsFor(p);
+    const before = counted.calls();
+    for (const id of refs) await r.ownedConv(id, String(bea));
+    return { found: steps.length, again: counted.calls() - before };
+  });
+  expect(found).toBe(30);
+  expect(again).toBe(0);
+});
+
+test("teammates whose milestones each name many sessions spend one ref budget: the list stays under the read cap, top-ranked priorities first", async () => {
+  // Union on 2026-11-29: teammates' priorities with a dozen milestones of six sessions each took the list past 4,096 reads.
+  const t = convexTest(schema, allModules);
+  const bea = await t.run(async (ctx: any) => {
+    const bea = await ctx.db.insert("users", { name: "Bea" });
+    let n = 0;
+    for (const name of ["Acme", "Beta"]) {
+      const team = await ctx.db.insert("teams", { name, created_at: NOW, features: { priorities: true } });
+      await ctx.db.insert("team_memberships", { user_id: bea, team_id: team, role: "member", joined_at: 1 });
+      for (let m = 0; m < 3; m++) {
+        const mate = await ctx.db.insert("users", { name: `Mate ${name} ${m}` });
+        await ctx.db.insert("team_memberships", { user_id: mate, team_id: team, role: "member", joined_at: 1 });
+        for (let rank = 1; rank <= 25; rank++) {
+          const steps = [];
+          for (let s = 1; s <= 12; s++) {
+            const refs = [];
+            for (let k = 0; k < 6; k++) {
+              const sid = `jx7r${n++}`;
+              await ctx.db.insert("conversations", {
+                user_id: mate, team_id: team, agent_type: "claude_code", session_id: sid, short_id: sid, title: sid,
+                started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active",
+              });
+              refs.push({ kind: "session", id: sid });
+            }
+            steps.push({ key: `s${s}`, title: `Milestone ${s}`, tier: s <= 3 ? "critical" : "polish", tier_set_by: "pass", refs, done: false });
+          }
+          const p = await ctx.db.insert("priorities", {
+            user_id: mate, workspace: `team:${team}`, short_id: `pri-${n++}`, title: "p", summary: "", status: "active", ai_rank: rank, steps,
+            first_seen_at: NOW, last_active_at: NOW - rank, pass_at: NOW, created_at: NOW, updated_at: NOW,
+          });
+          const sid = `jx7m${n++}`;
+          await ctx.db.insert("conversations", {
+            user_id: mate, team_id: team, agent_type: "claude_code", session_id: sid, short_id: sid, title: sid, priority_id: p,
+            started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active",
+          });
+        }
+      }
+    }
+    return bea;
+  });
+  const { list, calls, docs } = await t.run(async (ctx: any) => {
+    const counted = counting(ctx);
+    const list = await listFor(counted.ctx, bea, {});
+    return { list, calls: counted.calls(), docs: counted.docs() };
+  });
+  console.log(`priority list over ref-heavy teammates: ${calls} db calls, ${docs} documents for ${list.priorities.length} rows`);
+  expect(calls).toBeLessThan(DOCS_CAP);
+  expect(docs).toBeLessThan(DOCS_CAP);
+  expect(list.priorities).toHaveLength(2 * TEAMMATE_PRIORITIES_CAP);
+  // The budget goes to every teammate's #1 first: 400 refs judge five whole #1s (72 refs each) and part of the sixth, and no #2.
+  const firsts = list.priorities.filter((r: any) => r.rank === 1);
+  expect(firsts.length).toBe(6);
+  expect(firsts.filter((r: any) => r.steps.length === 12 && r.steps.every((s: any) => s.refs.length === 6))).toHaveLength(Math.floor(REF_JUDGE_BUDGET / 72));
+  expect(list.priorities.filter((r: any) => r.rank > 1 && r.steps.length > 0)).toHaveLength(0);
+  // Past the budget a milestone known only from sessions is hidden, never shown unjudged, and its row says it was cut.
+  for (const r of list.priorities) for (const s of r.steps) expect(s.refs.length).toBeGreaterThan(0);
+  const whole = (r: any) => r.steps.length === 12 && r.steps.every((s: any) => s.refs.length === 6);
+  for (const r of list.priorities) expect(!!r.milestones_cut).toBe(!whole(r));
+  // One priority's page judges every ref: a #2 the list cut shows all its milestones there.
+  const second = list.priorities.find((r: any) => r.rank === 2);
+  const page: any = await t.run((ctx: any) => showFor(ctx, bea, second.short_id));
+  expect(page.steps.map((s: any) => s.refs.length)).toEqual(Array(12).fill(6));
 });

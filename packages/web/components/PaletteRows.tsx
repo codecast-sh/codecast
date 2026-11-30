@@ -24,6 +24,7 @@ import { DeviceIcon, deviceDisplayName, type Device } from "./DeviceBadge";
 import { type SessionStanding } from "../lib/instantSessionSearch";
 import { SESSION_STATUS, statusOfStanding, type StatusRow } from "../lib/sessionStatus";
 import { SessionStatusMark } from "./inbox/SessionStatusMark";
+import { paletteNamedValue } from "../lib/paletteActions";
 
 // Presentational rows of the Cmd+K palette. CommandPalette owns the data and
 // the select handlers; these draw a row from plain props, so the marketing
@@ -345,7 +346,7 @@ export function PaletteTaskRow({ task, status, onSelect, valuePrefix = "__entity
   return (
     <CommandPrimitive.Item
     data-palette-type="task" data-palette-id={task._id} data-palette-title={task.title} data-palette-short-id={task.short_id}
-      value={`${valuePrefix} ${task.title} ${task.short_id}|||${task._id}`}
+      value={`${paletteNamedValue(valuePrefix, [task.title], task.short_id)}|||${task._id}`}
       onSelect={onSelect}
       className={itemClass}
     >
