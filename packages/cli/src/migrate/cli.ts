@@ -216,7 +216,7 @@ export function registerMigrateCommand(program: Command): void {
 
   migrate
     .command("move [session]")
-    .description("Move a session: onto another of your laptops (--to), resuming it there in its checkout of the same repo (the web's Run on this device), or into another folder (--dir), and so the workspace that folder belongs to. Defaults to this session. Interrupts a turn in progress; for a cloud host use `start`")
+    .description("Move a session: onto another of your laptops (--to), resuming it there in its checkout of the same repo (the web's Run on this device), or into another folder (--dir), and so the workspace that folder belongs to. With --dir the session defaults to this one. Interrupts a turn in progress; for a cloud host use `start`")
     .option("--to <device>", "Destination: a device id (prefix) or label substring (cast remote hosts lists the cloud hosts)")
     .option("--dir <path>", "Destination folder on this machine: the session restarts there, in the workspace the folder maps to (into a team waits on your card)")
     .option("--take", "With --to: also move a session another account runs, or onto a team machine: it then runs and bills under the destination's account")
