@@ -46,7 +46,6 @@ export const RECHECK_MODEL = PRIORITY_PASS_MODEL;
 /** The worst a call can cost: the largest prompt and every output token. */
 export const RECHECK_HOLD_USD = worstCaseCost(RECHECK_MODEL, RECHECK_CAPS.prompt_chars + 2_000, RECHECK_CAPS.max_tokens);
 
-
 /** A priority whose milestones a recheck may judge: not done, set aside or merged. */
 export const recheckablePriority = (p: Pick<Doc<"priorities">, "status">): boolean => p.status === "active" || p.status === "quiet";
 

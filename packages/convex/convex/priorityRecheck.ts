@@ -34,7 +34,6 @@ const TYPED_SHOWN = 2;
 const TYPED_READ = 10;
 const CALL_TIMEOUT_MS = 60_000;
 
-
 /** What the priority's owner last typed in a session (TYPED_SHOWN messages, oldest first): never a teammate's send, nor a decision card's pick. */
 async function typedIn(ctx: { db: any }, c: Doc<"conversations">, owner: Id<"users">): Promise<Array<{ text: string; at: number }>> {
   const sends: Doc<"user_sends">[] = await ctx.db.query("user_sends").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", c._id)).order("desc").take(TYPED_READ);
@@ -81,7 +80,7 @@ async function sessionsOn(ctx: { db: any }, p: Doc<"priorities">, stepKey: strin
   return out;
 }
 
-/** What the call reads about one milestone of `p` at `now` (the eval builds its cases with it too). */
+/** What the call reads about one milestone of `p` at `now`. */
 export async function recheckInput(ctx: { db: any }, p: Doc<"priorities">, stepKey: string, events: RecheckEvent[], now: number): Promise<RecheckInput> {
   const user: Doc<"users"> | null = await ctx.db.get(p.user_id);
   const step = p.steps.find((s) => s.key === stepKey)!;

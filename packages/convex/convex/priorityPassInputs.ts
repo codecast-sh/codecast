@@ -134,7 +134,6 @@ export const leftWorkspace = async (vis: SessionVisibility, conv: Doc<"conversat
 export const inWorkspace = async (vis: SessionVisibility, conv: Doc<"conversations">, userId: Id<"users">, workspace: string) =>
   String(conv.user_id) === String(userId) && (await vis.workspaceOf(conv)) === workspace;
 
-/** The pair's newest runs by start, newest first; runs started in one millisecond in creation order (the index's own tie-break). */
 /** Whether a session read in `workspace` may go to the model vendor: not when its team's data may not. One read per team per call of vendorReadable. */
 export function vendorReadable(ctx: { db: any }, workspace: string): (conv: Doc<"conversations">) => Promise<boolean> {
   const refusals = new Map<string, boolean>();
@@ -145,6 +144,7 @@ export function vendorReadable(ctx: { db: any }, workspace: string): (conv: Doc<
   };
 }
 
+/** The pair's newest runs by start, newest first; runs started in one millisecond in creation order (the index's own tie-break). */
 export const recentRuns = (ctx: { db: any }, userId: Id<"users">, workspace: string): Promise<Doc<"priority_pass_runs">[]> =>
   ctx.db
     .query("priority_pass_runs")

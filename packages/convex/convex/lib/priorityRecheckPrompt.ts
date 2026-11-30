@@ -1,7 +1,7 @@
 // The milestone recheck's prompt (ct-103719; lib/priorityRecheck.ts says when
 // it asks, priorityRecheck.ts gathers the input and writes the verdict): one
 // milestone and its sessions, dated against now, and the verdict read back.
-// Pure, so the eval (packages/evals milestone-recheck) replays exactly this.
+// Pure, so an eval can replay exactly this.
 
 /** What asked for a recheck: a pull request merging, a deploy going live, a done pin. */
 export type RecheckEvent = { kind: "pr_merged" | "shipped" | "done_pin"; at: number; ref?: string };

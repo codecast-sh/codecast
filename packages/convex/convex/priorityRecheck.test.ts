@@ -161,7 +161,7 @@ describe("a burst costs one call", () => {
     const p = (await priority(w))!;
     const s1 = p.steps.find((s) => s.key === "s1")!;
     // The pass's provenance: judged done, no done_set_by, at its newest event's time.
-    expect(s1).toMatchObject({ done: true, done_at: w.now + 1 });
+    expect(s1).toMatchObject({ done: true, done_at: Math.max(...rows[0].events.map((e) => e.at)) });
     expect(s1.done_set_by).toBeUndefined();
     expect(p.steps.find((s) => s.key === "s5")).toMatchObject({ done: false, done_set_by: "person" });
     expect(p.status).toBe("done");
