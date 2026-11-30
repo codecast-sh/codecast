@@ -5,7 +5,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { maybeRecordUserSend } from "./lib/userSend";
-import { QUARTER_MS, rebuildSessionSendDay, sessionSendDayStart } from "./lib/sessionSendDaily";
+import { DAY_SENDS_READ, QUARTER_MS, rebuildSessionSendDay, sessionSendDayStart } from "./lib/sessionSendDaily";
 import { run as backfill } from "./sessionSendBackfill";
 import { purgeConversationRows } from "./sessionDelete";
 import { formatDecisionAnswer } from "@codecast/shared/contracts/decisionAnswers";
@@ -118,6 +118,30 @@ describe("per-session send counts", () => {
     }
     expect(await rows()).toEqual(live);
     expect(await step({ dryRun: false, numItems: 10 })).toMatchObject({ rows_changed: 0, done: true });
+  });
+
+  test("the backfill hands a day that does not fit what a run has left to the next run, and skips only a day no run can read", async () => {
+    const { t, ada, bea, c1, rows } = await world();
+    // Logged sends only (as before the counts existed): Ada 2,000 on each of two days, Bea one day past a whole run.
+    await t.run(async (ctx: any) => {
+      const m = await ctx.db.insert("messages", { conversation_id: c1, role: "user", content: "x", timestamp: today } as any);
+      const log = (user: Id<"users">, ts: number) => ctx.db.insert("user_sends", { user_id: user, conversation_id: c1, message_id: m, timestamp: ts, words: 1, text: "x", clipped: false });
+      for (let i = 0; i < 2_000; i++) { await log(ada, today + i); await log(ada, today - DAY + i); }
+      for (let i = 0; i < DAY_SENDS_READ + 1; i++) await log(bea, today - 2 * DAY + i);
+    });
+    const step = (args: Record<string, unknown>) => t.run((ctx: any) => (backfill as any)._handler(ctx, args));
+    const outs: any[] = [];
+    let args: Record<string, unknown> = { dryRun: false, numItems: 10 };
+    for (let i = 0; i < 10; i++) {
+      const out: any = await step(args);
+      outs.push(out);
+      if (out.done && !out.resume) break;
+      args = { dryRun: false, numItems: 10, cursor: out.cursor, resume: out.resume };
+    }
+    // Ada's first day fits and her second waits for the next run; there Bea's day does not fit what is left, so it
+    // waits too, and a run with the whole budget reads it, skips it and hands on what remains.
+    expect(outs.map((o) => [o.rows_changed, o.days_skipped, !!o.resume])).toEqual([[1, 0, true], [1, 0, true], [0, 1, true], [0, 0, false]]);
+    expect((await rows()).map((r: any) => [r.user, r.day, r.total])).toEqual([[String(ada), today - DAY, 2_000], [String(ada), today, 2_000]]);
   });
 
   test("deleting a session deletes its counts", async () => {

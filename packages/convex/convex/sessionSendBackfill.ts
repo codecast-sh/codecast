@@ -3,8 +3,8 @@
 // Live sends are counted from the deploy on (logUserSend); this fills in the
 // days before it. Each person's days are set to what their sends say, newest
 // first, so a second run writes nothing and a send arriving meanwhile is
-// counted once. A run reads about SEND_BUDGET sends and goes on from the day it
-// stopped at in the next.
+// counted once. A run reads at most SEND_BUDGET sends and goes on from the day
+// it stopped at in the next; a day with more is skipped and counted.
 // Run it after deploy.sh:
 //   packages/convex/run.sh sessionSendBackfill:run '{}'                              (dry run, one page)
 //   packages/convex/run.sh sessionSendBackfill:run '{"dryRun":false,"auto":true}'
@@ -17,8 +17,8 @@ import { DAY_SENDS_READ, rebuildSessionSendDay, sessionSendDayStart } from "./li
 
 /** The days back a backfill fills: the longest priority history (MAX_HISTORY_DAYS), and one more for time zones. */
 export const BACKFILL_DAYS = 31;
-/** The sends one run reads before it hands on; a day may read up to DAY_SENDS_READ. */
-const SEND_BUDGET = 2_000;
+/** The sends one run reads before it hands on: a day reads what is left of it, and a day that does not fit waits for the next run's. */
+const SEND_BUDGET = DAY_SENDS_READ;
 const DAY = 86_400_000;
 
 export const run = internalMutation({
@@ -47,12 +47,13 @@ export const run = internalMutation({
       resume = undefined;
       counts.people++;
       for (; day >= oldest; day -= DAY) {
-        if (budget < DAY_SENDS_READ) {
+        const r = budget > 0 ? await rebuildSessionSendDay(ctx, user._id, day, !dryRun, budget) : { read: 0, changed: 0, skipped: true };
+        // Too big for what is left: the next run starts at this day with the whole budget.
+        if (r.skipped && budget < SEND_BUDGET) {
           const at = { user_id: user._id, day_start: day };
           if (args.auto) await again({ cursor, resume: at });
           return { dryRun, ...counts, done: false, cursor, resume: at };
         }
-        const r = await rebuildSessionSendDay(ctx, user._id, day, !dryRun);
         budget -= r.read;
         counts.days++;
         counts.sends_read += r.read;
