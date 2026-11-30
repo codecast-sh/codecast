@@ -69,10 +69,10 @@ test("pinned and waiting on you: the pinned card draws Needs you, and so does th
   expect(milestone()).toBe("needs_you");
 });
 
-test("a hosted conversation that ended on a stop: the sidebar draws its error under Couldn't finish (idle here); the phone keeps it under Needs You", () => {
+test("a hosted conversation that ended on a stop: the sidebar draws its error under Couldn't finish (the milestone draws the error too); the phone keeps it under Needs You", () => {
   put({ [ID]: { ...asking(), agent_type: "codecast", hosted_stop: "error" } });
   expect(mark(ID, "sidebar")).toBe("error");
-  expect(milestone(ID, { inbox: "sidebar" })).toBe("idle");
+  expect(milestone(ID, { inbox: "sidebar" })).toBe("error");
   expect(mark(ID, "phone")).toBe("needs_you");
   expect(milestone(ID, { inbox: "phone" })).toBe("needs_you");
 });
@@ -149,11 +149,11 @@ test("a role's lead asking: the session riding it needs you through the lead, an
   expect([m.state.session!.target, m.sessions[0].target]).toEqual([lead, lead]);
 });
 
-test("a session the sidebar draws under Done keeps its Done check on its row, while the milestone reads it as idle", () => {
+test("a session the sidebar draws under Done keeps its Done check on its row, and the milestone draws it too (finished)", () => {
   put({ [ID]: { ...asking(), thread_state_status: "done" } });
   expect(mark()).toBe("done");
   const m = model(ID, { server: "done" });
-  expect(m.state.kind).toBe("idle");
+  expect(m.state.kind).toBe("finished");
   expect([m.sessions[0].state, m.sessions[0].mark]).toEqual(["idle", "done"]);
 });
 

@@ -4,8 +4,8 @@
 // session states. Nothing here is stored: each milestone's state, the ten
 // days of typing.
 import type { PriorityHistory, PriorityLinkedSession, PriorityPlanRef, PriorityRow, PrioritySessionState, PriorityStep } from "@codecast/shared/contracts/priorities";
-import { isClosedSession, milestoneStateOf, orderByState, orderSessions, type MilestoneState, type MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
-import type { SessionStatus } from "./sessionStatus";
+import { isClosedSession, milestoneStateOf, orderByState, orderSessions, type LiveKind, type MilestoneState, type MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
+import { SESSION_STATUS, type SessionStatus } from "./sessionStatus";
 import type { DrawnMark } from "../store/inboxMark";
 import { milestoneLinksOf } from "./priorities";
 
@@ -44,29 +44,45 @@ export function ago(ts: number, now: number): string {
 }
 
 /**
- * A drawn mark in the milestone vocabulary, for a session that does not ask:
- * working › dormant › idle (a stashed one counts toward no milestone:
- * buildModels). A mark outside it (done, stashed, error) reads as
- * idle; starting is working; a dismissed row is closed. A needs-you glyph
- * where the inbox does not count it as needing the viewer waits on someone
- * else: sleeping.
+ * Each mark the inbox draws, for a session that does not ask: its state among
+ * a milestone's sessions (`state`: their order, whether closed) and the
+ * milestone mark it makes (`kind`). Total over SessionStatus, so a new inbox
+ * state is a compile error here, never a silent Idle. A needs-you glyph where
+ * the inbox does not count it as needing the viewer waits on someone else:
+ * sleeping. A stashed one counts toward no milestone (buildModels); a
+ * dismissed row is closed.
  */
-function stateOfMark(s: SessionStatus): PrioritySessionState {
-  switch (s) {
-    case "working": case "starting": return "working";
-    case "dormant": case "needs_you": return "dormant";
-    case "killed": return "killed";
-    default: return "idle";
-  }
-}
-
-export const STATE_WORD: Record<PrioritySessionState, string> = {
-  needs_you: "Needs you", working: "Working", dormant: "Sleeping", idle: "Idle", done: "Done", killed: "Closed",
+const OF_MARK: Record<SessionStatus, { state: PrioritySessionState; kind: LiveKind }> = {
+  needs_you: { state: "dormant", kind: "dormant" },
+  error: { state: "idle", kind: "error" },
+  working: { state: "working", kind: "working" },
+  starting: { state: "working", kind: "working" },
+  shipping: { state: "idle", kind: "shipping" },
+  done: { state: "idle", kind: "finished" },
+  dormant: { state: "dormant", kind: "dormant" },
+  idle: { state: "idle", kind: "idle" },
+  stashed: { state: "idle", kind: "idle" },
+  killed: { state: "killed", kind: "idle" },
 };
 
-/** A milestone's state mark in words (its tooltip, the legend). */
+/** A live session as its milestone reads it: an ask, else the inbox's mark, else (undrawn) the server's state. */
+const kindOfSession = (s: SessionLine): LiveKind =>
+  s.state === "needs_you" ? "needs_you" : s.mark ? OF_MARK[s.mark].kind : s.state === "working" || s.state === "dormant" ? s.state : "idle";
+
+/** The session mark each quiet milestone state draws (both apps): a live session's is its inbox's own, so Shipping is its rocket. */
+export const MILESTONE_MARK: Record<Exclude<MilestoneStateKind, "needs_you" | "start" | "none">, SessionStatus> = {
+  error: "error", working: "working", shipping: "shipping", finished: "done", dormant: "dormant", idle: "idle", done: "done",
+};
+
+/**
+ * A milestone's state mark in words (its tooltip, the legend): a session
+ * state's is the inbox's word, except that an open milestone whose session
+ * finished reads Finished, never Done, which is a milestone checked off.
+ */
 export const MILESTONE_STATE_WORD: Record<Exclude<MilestoneStateKind, "none">, string> = {
-  needs_you: STATE_WORD.needs_you, start: "New session", working: STATE_WORD.working, dormant: STATE_WORD.dormant, idle: STATE_WORD.idle, done: "Done",
+  needs_you: SESSION_STATUS.needs_you.word, start: "New session", done: "Done",
+  error: SESSION_STATUS.error.word, working: SESSION_STATUS.working.word, shipping: SESSION_STATUS.shipping.word,
+  finished: "Finished", dormant: SESSION_STATUS.dormant.word, idle: SESSION_STATUS.idle.word,
 };
 
 /**
@@ -74,8 +90,8 @@ export const MILESTONE_STATE_WORD: Record<Exclude<MilestoneStateKind, "none">, s
  * inbox counts it as needing you: Questions, Needs You, the viewer's
  * Decisions queue (on both inboxes), or a pinned card waiting on the viewer.
  * Otherwise it takes the most urgent of its live
- * sessions' drawn marks (working › dormant › idle). Marks outside that
- * vocabulary (done, error) read as idle: a done session's results wait to be
+ * sessions' drawn marks in the rail's order (error › working › shipping ›
+ * done › sleeping › idle; OF_MARK): a done session's results wait to be
  * read, so it still counts as someone on it. A stashed session counts as
  * nobody on it: a milestone whose only live sessions are stashed offers a New
  * session to its owner. Rows always draw the inbox's own mark.
@@ -100,7 +116,7 @@ const lineOf = (s: PriorityLinkedSession, live: (conversationId: string) => Draw
   const drawn = live(s.conversation_id);
   // A teammate's session the inbox draws asking is their own ask (it does not ask the viewer): their milestone still reads Needs you.
   const asks = drawn && (drawn.asks || (s.mine === false && drawn.mark === "needs_you"));
-  if (drawn) return { ...s, state: asks ? "needs_you" : stateOfMark(drawn.mark), mark: drawn.mark, target: drawn.target, href: `/conversation/${drawn.target}` };
+  if (drawn) return { ...s, state: asks ? "needs_you" : OF_MARK[drawn.mark].state, mark: drawn.mark, target: drawn.target, href: `/conversation/${drawn.target}` };
   // Undrawn: the viewer's own needs_you is idle; a teammate's is their own ask, and their milestone reads it as yours would.
   return { ...s, state: s.state === "needs_you" && s.mine !== false ? "idle" : s.state, target: s.conversation_id, href: `/conversation/${s.conversation_id}` };
 };
@@ -150,7 +166,7 @@ export function sessionRows(sessions: readonly SessionLine[]): { live: SessionRo
   };
 }
 
-const PAGE_ORDER: Record<MilestoneStateKind, number> = { needs_you: 0, working: 1, dormant: 2, idle: 3, start: 4, none: 5, done: 6 };
+const PAGE_ORDER: Record<MilestoneStateKind, number> = { needs_you: 0, error: 1, working: 2, shipping: 3, finished: 4, dormant: 5, idle: 6, start: 7, none: 8, done: 9 };
 
 /** The priority's own page (both apps): every milestone in one list by state, needs you first and done last, critical before polish within one, then the pass's order. */
 export const milestonesByState = (list: readonly MilestoneModel[]): MilestoneModel[] =>
@@ -216,7 +232,7 @@ export function buildModels(
         done: step.done,
         step,
         // A stashed session is set aside: nobody is on the milestone through it.
-        state: milestoneStateOf({ done: step.done, sessions: sessions.filter((x) => x.mark !== "stashed") }, { canStart }),
+        state: milestoneStateOf({ done: step.done, sessions: sessions.filter((x) => x.mark !== "stashed") }, { canStart, kindOf: kindOfSession }),
         sessions,
         more: l?.sessions_more ?? 0,
         looksDone: !!l?.looks_done && !step.done,

@@ -270,7 +270,10 @@ function ChipRow({ children, clear }: { children: ReactNode; clear: ReactNode })
 
 const MILESTONE_MARK: Record<MilestoneFacet, ReactNode> = {
   needs_you: <SessionStatusMark status="needs_you" size={13} />,
+  error: <SessionStatusMark status="error" size={13} />,
   working: <SessionStatusMark status="working" size={13} />,
+  shipping: <SessionStatusMark status="shipping" size={13} />,
+  finished: <SessionStatusMark status="done" size={13} />,
   dormant: <SessionStatusMark status="dormant" size={13} />,
   idle: <SessionStatusMark status="idle" size={13} />,
   start: null,
