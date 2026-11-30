@@ -19,11 +19,16 @@ const NOW = Date.now();
 type Scenario = {
   conv?: Record<string, unknown>;
   agent?: string;
-  openTasks?: { at: number; heartbeat: number };
+  openTasks?: { at: number; heartbeat: number; task?: { kind: string; started_at?: number } };
   queuedRow?: boolean;
   run?: { run_kind?: "workflow"; status: string };
   poll?: boolean;
 };
+
+// A timed-out command the harness moved to the background, as its daemon reports it.
+function promoted(startedAt: number): Scenario {
+  return { agent: "done", openTasks: { at: NOW - 30_000, heartbeat: NOW - 1000, task: { kind: "promoted", started_at: startedAt } } };
+}
 
 // The same session as both sides see it. `row` is what the inbox row carries
 // for it (the server ships these fields: agent_status from the managed
@@ -41,6 +46,12 @@ const SCENARIOS: Record<string, Scenario> = {
   "flow run": { run: { status: "running" } },
   "background work": { agent: "waiting", openTasks: { at: NOW - 30_000, heartbeat: NOW - 1000 } },
   "background work, daemon gone": { agent: "waiting", openTasks: { at: NOW - 30_000, heartbeat: NOW - 3_600_000 } },
+  // A timed-out command the harness moved to the background, still running
+  // when the agent pinned done (a hung grep held jx7e61c's close aside).
+  "promoted command the done pin left behind": { ...promoted(NOW - 3 * 3_600_000), conv: { thread_state_status: "done", thread_state_at: NOW - 2 * 3_600_000 } },
+  "promoted command started after the done pin": { ...promoted(NOW - 60_000), conv: { thread_state_status: "done", thread_state_at: NOW - 2 * 3_600_000 } },
+  "promoted command, pin still working": { ...promoted(NOW - 3 * 3_600_000), conv: { thread_state_status: "working", thread_state_at: NOW - 2 * 3_600_000 } },
+  "background run the done pin left behind": { agent: "done", openTasks: { at: NOW - 30_000, heartbeat: NOW - 1000, task: { kind: "background", started_at: NOW - 3 * 3_600_000 } }, conv: { thread_state_status: "done", thread_state_at: NOW - 2 * 3_600_000 } },
   "fleet queued": { conv: { subagent_slot: "queued", subagent_slot_at: NOW - 60_000, parent_conversation_id: undefined } },
   "usage limit": { conv: { pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: NOW - 60_000 } },
   "old usage limit": { conv: { pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: NOW - 30 * 24 * 3_600_000 } },
@@ -64,7 +75,7 @@ async function bothSides(sc: Scenario) {
       runKind = sc.run.run_kind ?? null;
     }
     const heartbeat = sc.openTasks?.heartbeat ?? NOW - 1000;
-    const openTasks = sc.openTasks ? { open_tasks: [{ id: "b1", kind: "background", command: "bun run build" }], open_tasks_at: sc.openTasks.at } : {};
+    const openTasks = sc.openTasks ? { open_tasks: [{ id: "b1", kind: "background", command: "bun run build", ...sc.openTasks.task }], open_tasks_at: sc.openTasks.at } : {};
     if (sc.agent) await ctx.db.insert("managed_sessions", { session_id: "s-agree", conversation_id: convId, user_id: user, pid: 1, started_at: NOW, last_heartbeat: heartbeat, agent_status: sc.agent, agent_status_updated_at: NOW - 1000, ...openTasks } as any);
     if (sc.queuedRow) await ctx.db.insert("pending_messages", { conversation_id: convId, from_user_id: user, content: "x", status: "pending", created_at: NOW, retry_count: 0 } as any);
     if (sc.poll) await ctx.db.insert("messages", { conversation_id: convId, role: "assistant", content: "", timestamp: NOW, tool_calls: [{ id: "q", name: "AskUserQuestion", input: "{}" }] } as any);
@@ -107,6 +118,24 @@ describe("the client and the server gather the same in-flight facts", () => {
       // (the row may count a queued message as producing, the database as queued).
       expect(closeInFlightReason(client) === null).toBe(closeInFlightReason(server) === null);
       expect({ ...client, turnLive: undefined }).toEqual({ ...server, turnLive: undefined });
+    });
+  }
+});
+
+// Which open background work holds a close: everything but a promoted command
+// the agent's done pin left behind. Both sides, by name.
+describe("a promoted command the agent pinned done past does not hold a close", () => {
+  const expected: Record<string, string | null> = {
+    "promoted command the done pin left behind": null,
+    "promoted command started after the done pin": "background",
+    "promoted command, pin still working": "background",
+    "background run the done pin left behind": "background",
+  };
+  for (const [name, reason] of Object.entries(expected)) {
+    test(`${name}: ${reason ?? "stops"}`, async () => {
+      const { server, client } = await bothSides(SCENARIOS[name]!);
+      expect(closeInFlightReason(client)).toBe(reason as any);
+      expect(closeInFlightReason(server)).toBe(reason as any);
     });
   }
 });
