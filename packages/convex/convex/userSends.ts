@@ -8,6 +8,8 @@ import { createTeamFeedFilter } from "./privacy";
 import { dayBounds } from "./lib/teamDay";
 import { isTestArtifactPath } from "@codecast/shared/contracts";
 import { verifyApiToken } from "./apiTokens";
+import { canAccessTask } from "./lib/access";
+import { workspaceGrantsAccess } from "./lib/accessKeys";
 
 export const record = internalMutation({
   args: {
@@ -45,7 +47,30 @@ export type PromptRow = {
   clipped: boolean;
   /** Set on a decision answer: the question, and whether an option was picked. */
   decision?: { question: string; picked: boolean };
-};
+} & PromptFacts;
+
+/** What the prompt's session was for, as references the page's chips resolve
+ *  live: its folder and branch, the priority (`pri-N`) and task (`ct-N`) it
+ *  serves, each only when the viewer may read it, and its pull request
+ *  (`owner/repo#N`). */
+export type PromptFacts = { project?: string; branch?: string; priority?: string; task?: string; pr?: string };
+
+async function promptFactsOf(ctx: { db: any }, viewer: Id<"users">, c: Doc<"conversations">): Promise<PromptFacts> {
+  const facts: PromptFacts = {};
+  const folder = (c.git_root || c.project_path)?.split("/").filter(Boolean).pop();
+  if (folder) facts.project = folder;
+  if (c.git_branch) facts.branch = c.git_branch;
+  if (c.priority_id) {
+    const p: Doc<"priorities"> | null = await ctx.db.get(c.priority_id);
+    if (p && (String(p.user_id) === String(viewer) || (await workspaceGrantsAccess(ctx, viewer, p.workspace)))) facts.priority = p.short_id;
+  }
+  if (c.active_task_id) {
+    const t: Doc<"tasks"> | null = await ctx.db.get(c.active_task_id);
+    if (t && (await canAccessTask(ctx, viewer, t))) facts.task = t.short_id;
+  }
+  if (c.pr_status) facts.pr = `${c.pr_status.repository}#${c.pr_status.number}`;
+  return facts;
+}
 
 // The Prompts page: every message the team's people typed into sessions on
 // one calendar day (in the viewer's zone), each with the session it went to.
@@ -68,6 +93,7 @@ export const teamDay = query({
       .take(DAY_SEND_CAP);
 
     const conversations = new Map<string, Doc<"conversations"> | null>();
+    const facts = new Map<string, PromptFacts>();
     // Agent accounts send in their own name; the page is people's prompts.
     const bots = new Map<string, boolean>();
     const rows: PromptRow[] = [];
@@ -81,7 +107,9 @@ export const teamDay = query({
       if (!c) continue;
       const mine = String(send.user_id) === String(viewer) || String(c.user_id) === String(viewer);
       if (!mine && !(String(c.team_id) === String(args.team_id) && filter.isVisible(c))) continue;
+      if (!facts.has(key)) facts.set(key, await promptFactsOf(ctx, viewer, c));
       rows.push({
+        ...facts.get(key),
         _id: `ps:${send.message_id}`,
         team_id: args.team_id,
         date: args.date,

@@ -11,7 +11,7 @@ export type { PromptRow };
 const VIEWER_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const selectRows = (data: { rows: PromptRow[] } | null) => data?.rows;
-const promptSig = (r: PromptRow) => `${r._id}|${r.session_title}|${r.text.length}`;
+const promptSig = (r: PromptRow) => `${r._id}|${r.session_title}|${r.text.length}|${r.priority}|${r.task}|${r.pr}|${r.project}|${r.branch}`;
 const byTime = (a: PromptRow, b: PromptRow) => a.timestamp - b.timestamp;
 
 export function useSyncPromptDay(teamId: string | undefined, date: string): SyncCollectionResult {
