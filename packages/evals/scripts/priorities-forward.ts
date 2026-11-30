@@ -12,11 +12,15 @@
 //     each session as it stood then), carrying the state from step to step, and keeps what it holds at each
 //     snapshot time (00:00 UTC of a date, or a full ISO time on the grid). It writes as it goes and picks up where a
 //     killed run stopped, or, given a later --to and more snapshots, carries a finished run on.
-//   bun packages/evals/scripts/priorities-forward.ts compare --run <dir> --snapshots <dir> [--golden <path>] [--out <dir>]
+//   bun packages/evals/scripts/priorities-forward.ts compare --run <dir> --snapshots <dir> [--golden <path>] [--held-out 4] [--out <dir>]
 //     Scores each snapshot time's replayed set against that time's authoritative set (score() and the model judge
 //     of priorities-measure.ts) and, with --golden, the last one against the hand-made set too; then has a model
 //     read each pair's differences and say what kind each is (difference analysis: a difference is not
 //     necessarily the pass's error). Adds churn: what the pass created, merged, retitled and re-filed per day.
+//     Adds the list's shape at each time (listShape): produced count against ideal count, split rate (a model reads
+//     each produced priority against the ideal list many-to-one), fix and polish leakage, finished-but-active, and
+//     match F1. The last --held-out snapshots (4 by default) are held out; the rest are for tuning. It prints a
+//     verdict: converged when three held-out snapshots in a row match at F1 >= 0.8 with the count within ±2.
 //
 // Results hold the person's real content: they go under --out, never in the repo.
 
@@ -30,7 +34,7 @@ import { PRIORITY_PASS_SYSTEM, type PassPriority } from '../../convex/convex/lib
 import type { EvalChunk, EvalResult, EvalState } from '../../convex/convex/priorityPassEval';
 import type { PassInputs } from '../../convex/convex/priorityPassInputs';
 import { evalsApiKey } from '../src/adapters/apiCall';
-import { convexRun, modelJudge, producedOf, replayScope, score, type Golden, type Produced, type Score } from './priorities-measure';
+import { JUDGE_MODEL, convexRun, modelJudge, producedOf, replayScope, score, type Golden, type Produced, type Score } from './priorities-measure';
 
 const MINUTE = 60_000;
 const DAY = 86_400_000;
@@ -47,12 +51,13 @@ function argsOf(argv: string[]): Args {
   };
 }
 const home = (p: string) => resolve(p.replace(/^~/, homedir()));
+const fmt = (n: number | null | undefined) => (n === null || n === undefined ? '-' : n.toFixed(2));
 const iso = (t: number) => new Date(t).toISOString().replace(':00.000Z', 'Z');
 
 // ---------------------------------------------------------------- the replay
 
 /** One step the replay took: when, what the calls read and changed, what they cost. */
-export type Step = { at: number; calls: number; cost_usd: number; sessions: string[]; creates: number; merges: number; retitles: number; status_changes: number; filed: number; unmapped: number };
+export type Step = { at: number; calls: number; cost_usd: number; sessions: string[]; creates: number; merges: number; retitles: number; status_changes: number; filed: number; unmapped: number; /** Active priorities held after the step (absent in replays made before it was recorded). */ active?: number };
 export type WorkspaceReplay = { workspace: string; name: string; steps: Step[]; snapshots: Record<string, PassPriority[]>; read: Record<string, string>; state: EvalState | null; cost_usd: number };
 export type Replay = { args: Record<string, unknown>; system_sha: string; every_min: number; snapshot_at: number[]; workspaces: WorkspaceReplay[]; cost_usd: number };
 
@@ -103,6 +108,8 @@ function activityOf(user_id: string, workspace: string, start: number, end: numb
     cursor = read.read_to;
   }
 }
+
+const activeCount = (state: EvalState | null) => (state?.priorities ?? []).filter((p) => p.status === 'active').length;
 
 /** One replay call, again after a failure (a model call can time out), up to three tries. */
 function evalPassCall(args: Record<string, unknown>): EvalResult {
@@ -170,14 +177,14 @@ async function replay(arg: Args) {
           if (!r.resume) break;
           resume = r.resume;
         }
-        const step: Step = { at: t.at, calls, cost_usd: cost, ...stepCounts(outputs, before) };
+        const step: Step = { at: t.at, calls, cost_usd: cost, ...stepCounts(outputs, before), active: activeCount(wr.state) };
         wr.steps.push(step);
         wr.cost_usd += cost;
         run.cost_usd += cost;
         line = JSON.stringify({ ...step, outputs }) + '\n';
         console.error(`  ${iso(t.at)}  ${step.sessions.length} sessions, +${step.creates} new, ${step.merges} merged, ${step.retitles} retitled, $${cost.toFixed(3)}  (total $${run.cost_usd.toFixed(2)})`);
       } else {
-        wr.steps.push({ at: t.at, calls: 0, cost_usd: 0, sessions: [], creates: 0, merges: 0, retitles: 0, status_changes: 0, filed: 0, unmapped: 0 });
+        wr.steps.push({ at: t.at, calls: 0, cost_usd: 0, sessions: [], creates: 0, merges: 0, retitles: 0, status_changes: 0, filed: 0, unmapped: 0, active: activeCount(wr.state) });
       }
       if (snapshot_at.includes(t.at)) wr.snapshots[iso(t.at)] = structuredClone(wr.state?.priorities ?? []);
       save();
@@ -291,6 +298,130 @@ export function churn(run: Replay) {
   });
 }
 
+// ---------------------------------------------------------------- the list's shape
+
+/** What a priority is, in the person's words (ct-103720): the shape judge reads every produced priority against it. */
+const SHAPE_SYSTEM = `You read a list of one person's priorities, made by a program, against an ideal list for the same moment and the person's own definition of a priority.
+
+The definition: a priority is a strategic initiative, a big open problem they work through over weeks that changes what the product is. It needs their judgment again and again. A fix restores what the product was meant to do and runs without them. Fixes, polish, cleanup, bug reports, support for one user and one-off sessions are never priorities, not even gathered into a polish bucket. One level only.
+
+For every listed priority, give:
+- kind: "initiative" when it is a strategic initiative by that definition; otherwise what it is: "fix" (restores what was meant to work: a bug, a regression, reliability of an existing feature), "polish" (small improvements, cleanup, a bucket of small items), "support" (one user's problem or request), "one_off" (a single session's errand or question), or "standing" (an ongoing role or duty, not an outcome).
+- ideal: the id of the ideal priority it is, or is a part of, or null when it is neither. Several listed priorities may name the same ideal priority. Match by outcome, not wording; sessions they share are evidence.
+- relation: "same" when it names that ideal priority's whole outcome, "part" when it is a piece of it, null when ideal is null.
+Give a short reason first.`;
+
+const SHAPE_SCHEMA = {
+  type: 'object',
+  properties: {
+    priorities: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          key: { type: 'string' },
+          reason: { type: 'string' },
+          kind: { type: 'string', enum: ['initiative', 'fix', 'polish', 'support', 'one_off', 'standing'] },
+          ideal: { type: ['string', 'null'] },
+          relation: { type: ['string', 'null'], enum: ['same', 'part', null] },
+        },
+        required: ['key', 'reason', 'kind', 'ideal', 'relation'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['priorities'],
+  additionalProperties: false,
+};
+
+export type ShapeRead = { key: string; reason: string; kind: 'initiative' | 'fix' | 'polish' | 'support' | 'one_off' | 'standing'; ideal: string | null; relation: 'same' | 'part' | null };
+
+/** One model reading of a list of priorities against the ideal set: what kind each is, and which ideal priority it is or is part of (many to one). */
+async function readShape(apiKey: string, ideal: Golden, list: Produced[], titles: Map<string, string>): Promise<{ reads: ShapeRead[]; cost_usd: number }> {
+  if (!list.length) return { reads: [], cost_usd: 0 };
+  const sessions = (ids: string[]) => ids.slice(0, 10).map((s) => titles.get(s) ?? s).join('; ') + (ids.length > 10 ? `; … ${ids.length - 10} more` : '');
+  const prompt = [
+    '# Ideal priorities',
+    ...ideal.priorities.map((g) => `- ${g.id} · "${g.title}" (${g.status})\n  Milestones: ${(g.critical ?? []).map((c) => c.title).join('; ') || '(none)'}\n  Sessions: ${sessions(g.sessions)}`),
+    '',
+    '# Listed priorities',
+    ...list.map((p) => `- ${p.key} · "${p.title}" (${p.status}) · ${p.summary}\n  Milestones: ${critical(p).map((c) => c.title).join('; ') || '(none)'}\n  Sessions: ${sessions(p.sessions)}`),
+  ].join('\n');
+  const res = await postMessages({ model: JUDGE_MODEL, max_tokens: 16_000, system: SHAPE_SYSTEM, prompt, output_schema: SHAPE_SCHEMA }, { apiKey });
+  if (!res?.ok) throw new Error(`shape read failed: ${res?.status} ${res ? await res.text() : ''}`);
+  const body = await res.json();
+  const out = parseJsonBlock(replyText(body)) as { priorities: ShapeRead[] } | null;
+  if (!out) throw new Error('shape read held no JSON');
+  const keys = new Set(list.map((p) => p.key));
+  const ids = new Set(ideal.priorities.map((g) => g.id));
+  const reads = out.priorities.filter((r) => keys.has(r.key)).map((r) => (r.ideal && !ids.has(r.ideal) ? { ...r, ideal: null, relation: null } : r));
+  return { reads, cost_usd: modelCost(JUDGE_MODEL, body.usage) };
+}
+
+const critical = <S extends { tier: string }>(p: { steps: S[] }) => p.steps.filter((s) => s.tier === 'critical');
+
+/**
+ * The list's shape at one moment, over active priorities on both sides:
+ * - count: produced against ideal
+ * - split rate: of the ideal priorities some produced priority is or is part of, the share more than one is
+ * - leakage: produced priorities that are not strategic initiatives (fix, polish, support, one-off, standing)
+ * - finished but active: produced priorities still active whose ideal priority is done, or whose every critical step is done
+ * - f1: the one-to-one judge's recall and precision together
+ */
+export function listShape(ideal: Golden, produced: Produced[], reads: ShapeRead[], metrics: { recall: number | null; precision: number | null }) {
+  const active = produced.filter((p) => p.status === 'active');
+  const idealActive = ideal.priorities.filter((g) => g.status === 'active');
+  const read = new Map(reads.map((r) => [r.key, r]));
+  const status = new Map(ideal.priorities.map((g) => [g.id, g.status]));
+  const byIdeal = new Map<string, string[]>();
+  for (const p of active) {
+    const r = read.get(p.key);
+    if (r?.ideal && status.get(r.ideal) === 'active') byIdeal.set(r.ideal, [...(byIdeal.get(r.ideal) ?? []), p.key]);
+  }
+  const split = [...byIdeal].filter(([, ps]) => ps.length > 1).map(([ideal, produced]) => ({ ideal, produced }));
+  const leaked = active.filter((p) => read.has(p.key) && read.get(p.key)!.kind !== 'initiative').map((p) => ({ key: p.key, title: p.title, kind: read.get(p.key)!.kind }));
+  const finished = active.flatMap((p) => {
+    const r = read.get(p.key);
+    const crit = critical(p);
+    const why = r?.ideal && r.relation === 'same' && status.get(r.ideal) === 'done' ? 'ideal done' : crit.length && crit.every((s) => s.done) ? 'every critical step done' : null;
+    return why ? [{ key: p.key, title: p.title, why }] : [];
+  });
+  const { recall, precision } = metrics;
+  return {
+    produced_count: active.length,
+    ideal_count: idealActive.length,
+    count_gap: active.length - idealActive.length,
+    split_rate: byIdeal.size ? split.length / byIdeal.size : null,
+    split,
+    leakage_rate: active.length ? leaked.length / active.length : null,
+    leaked,
+    finished_active: finished.length,
+    finished,
+    f1: recall !== null && precision !== null && recall + precision > 0 ? (2 * recall * precision) / (recall + precision) : null,
+  };
+}
+
+export type Shape = ReturnType<typeof listShape>;
+
+/** The convergence bar (ct-103720): this many held-out snapshots in a row, each matching at least F1 and within the count tolerance. */
+export const CONVERGED = { in_a_row: 3, f1: 0.8, count_within: 2 } as const;
+
+/** Whether the replay converged: three held-out snapshots in a row each meet the bar. Tuning snapshots never count. */
+export function convergence(rows: Array<{ at: string; held_out: boolean; f1: number | null; count_gap: number }>) {
+  const checked = rows.map((r) => ({ ...r, meets: r.held_out && (r.f1 ?? 0) >= CONVERGED.f1 && Math.abs(r.count_gap) <= CONVERGED.count_within }));
+  let run = 0, best = 0;
+  for (const r of checked) {
+    run = r.held_out && r.meets ? run + 1 : r.held_out ? 0 : run;
+    best = Math.max(best, run);
+  }
+  const held = checked.filter((r) => r.held_out).length;
+  const converged = best >= CONVERGED.in_a_row;
+  const verdict = held < CONVERGED.in_a_row
+    ? `NOT CHECKABLE: ${held} held-out snapshot(s), the bar needs ${CONVERGED.in_a_row} in a row`
+    : `${converged ? 'CONVERGED' : 'NOT CONVERGED'}: best run ${best} of ${CONVERGED.in_a_row} held-out snapshots in a row at F1 >= ${CONVERGED.f1} and count within ±${CONVERGED.count_within}`;
+  return { converged, best_run: best, rows: checked, verdict };
+}
+
 /** The authoritative snapshot files, oldest first: T1.json … in the snapshot dir. */
 function readSnapshots(dir: string, times: number[]): Array<{ at: string; golden: Golden }> {
   return times.map((t, i) => {
@@ -311,13 +442,21 @@ async function compare(arg: Args) {
   const noTasks = async () => new Map<string, string>();
   const snapshots = readSnapshots(home(arg('snapshots')), run.snapshot_at);
   const read = new Map(run.workspaces.flatMap((w) => Object.entries(w.read)));
-  let analysisUsd = 0;
+  let analysisUsd = 0, shapeUsd = 0;
+  // The later snapshots are held out of tuning: the convergence verdict reads only them.
+  const heldOut = Number(arg('held-out', '4'));
 
   const results = [];
-  for (const snap of snapshots) {
+  for (const [i, snap] of snapshots.entries()) {
     const incremental = producedOf(run.workspaces.map((w) => ({ name: w.name, priorities: w.snapshots[snap.at] ?? [] })));
     const s = await score(snap.golden, incremental, read, judge, noTasks);
     const authoritative = asProduced(snap.golden);
+    const reads = await readShape(apiKey, snap.golden, incremental, read);
+    // The ideal read against itself: its own leakage says whether the snapshot follows the definition.
+    const idealReads = await readShape(apiKey, snap.golden, authoritative, read);
+    shapeUsd += reads.cost_usd + idealReads.cost_usd;
+    const shape = listShape(snap.golden, incremental, reads.reads, s.metrics);
+    const idealShape = listShape(snap.golden, authoritative, idealReads.reads, { recall: 1, precision: 1 });
     // Per workspace: the replay keeps one list per workspace, so the reader compares like with like.
     const byWorkspace = [];
     for (const w of run.workspaces) {
@@ -328,19 +467,23 @@ async function compare(arg: Args) {
       analysisUsd += d.cost_usd;
       byWorkspace.push({ workspace: w.name, ...d });
     }
-    results.push({ at: snap.at, metrics: s.metrics, score: s, differences: byWorkspace });
-    console.error(`${snap.at}: recall ${s.metrics.recall?.toFixed(2)} precision ${s.metrics.precision?.toFixed(2)} sessions ${s.metrics.sessions?.toFixed(2)} · ${byWorkspace.reduce((n, w) => n + w.differences.length, 0)} differences`);
+    const held_out = i >= snapshots.length - heldOut;
+    results.push({ at: snap.at, held_out, metrics: s.metrics, shape, ideal_leakage: { rate: idealShape.leakage_rate, leaked: idealShape.leaked }, shape_reads: reads.reads, score: s, differences: byWorkspace });
+    console.error(`${snap.at}${held_out ? ' (held out)' : ''}: count ${shape.produced_count} vs ideal ${shape.ideal_count} · F1 ${fmt(shape.f1)} · split ${fmt(shape.split_rate)} · leakage ${fmt(shape.leakage_rate)} · finished-active ${shape.finished_active} · recall ${fmt(s.metrics.recall)} precision ${fmt(s.metrics.precision)} sessions ${fmt(s.metrics.sessions)} · ${byWorkspace.reduce((n, w) => n + w.differences.length, 0)} differences`);
   }
 
   let hand = null;
   if (process.argv.includes('--golden')) {
     const golden: Golden = JSON.parse(readFileSync(home(arg('golden')), 'utf8'));
     const last = snapshots.at(-1)!;
-    hand = {
-      replay: (await score(golden, producedOf(run.workspaces.map((w) => ({ name: w.name, priorities: w.snapshots[last.at] ?? [] }))), read, judge, noTasks)).metrics,
-      authoritative: (await score(golden, asProduced(last.golden), read, judge, noTasks)).metrics,
-    };
+    // A hand set of titles alone labels no session: match on meaning only, or score() sets every produced priority aside as out of its scope.
+    const titlesOnly = !Object.keys(golden.session_labels ?? {}).length;
+    const asSet = (ps: Produced[]) => (titlesOnly ? ps.map((p) => ({ ...p, sessions: [] })) : ps);
+    const replayScore = await score(golden, asSet(producedOf(run.workspaces.map((w) => ({ name: w.name, priorities: w.snapshots[last.at] ?? [] })))), read, judge, noTasks);
+    const authScore = await score(golden, asSet(asProduced(last.golden)), read, judge, noTasks);
+    hand = { at: last.at, titles_only: titlesOnly, replay: replayScore.metrics, authoritative: authScore.metrics, authoritative_matches: authScore.matches };
   }
+  const verdict = convergence(results.map((r) => ({ at: r.at, held_out: r.held_out, f1: r.shape.f1, count_gap: r.shape.count_gap })));
 
   const kinds: Record<string, Record<string, number>> = {};
   for (const r of results) for (const w of r.differences) for (const d of w.differences) {
@@ -348,15 +491,23 @@ async function compare(arg: Args) {
     kinds[d.kind]![d.verdict]++;
   }
   const report = {
-    run: runDir, system_sha: run.system_sha, every_min: run.every_min, replay_usd: run.cost_usd, analysis_usd: analysisUsd, judge_usd: spent.usd,
-    by_time: results.map((r) => ({ at: r.at, metrics: r.metrics })),
+    run: runDir, system_sha: run.system_sha, every_min: run.every_min, replay_usd: run.cost_usd, analysis_usd: analysisUsd, judge_usd: spent.usd, shape_usd: shapeUsd,
+    verdict,
+    by_time: results.map((r) => ({ at: r.at, held_out: r.held_out, metrics: r.metrics, shape: r.shape, ideal_leakage: r.ideal_leakage.rate })),
+    active_by_step: run.workspaces.map((w) => ({ workspace: w.name, steps: w.steps.filter((x) => x.active !== undefined).map((x) => ({ at: iso(x.at), active: x.active })) })),
     first_matched: firstMatched(results.map((r) => ({ at: r.at, matches: r.score.matches }))),
     kinds, churn: churn(run), hand, results,
   };
   writeFileSync(join(out, 'compare.json'), JSON.stringify(report, null, 1));
   const lines = [
     `# Forward replay vs authoritative snapshots`,
-    `prompt ${run.system_sha} · pass every ${run.every_min} min · replay $${run.cost_usd.toFixed(2)} · analysis $${analysisUsd.toFixed(2)} · judge $${spent.usd.toFixed(2)}`,
+    `prompt ${run.system_sha} · pass every ${run.every_min} min · replay $${run.cost_usd.toFixed(2)} · analysis $${analysisUsd.toFixed(2)} · judge $${spent.usd.toFixed(2)} · shape $${shapeUsd.toFixed(2)}`,
+    '',
+    `**${verdict.verdict}**`,
+    '',
+    '| at | set | count (produced / ideal) | F1 | split | leakage | finished-active | ideal leakage | meets bar |',
+    '|---|---|---|---|---|---|---|---|---|',
+    ...results.map((r, i) => `| ${r.at} | ${r.held_out ? 'held out' : 'tuning'} | ${r.shape.produced_count} / ${r.shape.ideal_count} | ${fmt(r.shape.f1)} | ${fmt(r.shape.split_rate)} | ${fmt(r.shape.leakage_rate)} | ${r.shape.finished_active} | ${fmt(r.ideal_leakage.rate)} | ${verdict.rows[i]!.held_out ? (verdict.rows[i]!.meets ? 'yes' : 'no') : '-'} |`),
     '',
     '| at | recall | precision | sessions | step done |',
     '|---|---|---|---|---|',
@@ -373,7 +524,8 @@ async function compare(arg: Args) {
     ...results.flatMap((r) => [`## ${r.at}`, ...r.differences.flatMap((w) => [`### ${w.workspace}`, w.summary, ...w.differences.map((d) => `- **${d.kind}** (${d.verdict}): ${d.explanation}${d.verdict === 'worse' ? ` Cause: ${d.cause}` : ''}`)])]),
   ];
   writeFileSync(join(out, 'summary.md'), lines.join('\n'));
-  console.error(`compare done → ${out}/summary.md`);
+  console.error(verdict.verdict);
+  console.error(`compare done → ${out}/summary.md · spend: judge $${spent.usd.toFixed(2)}, shape $${shapeUsd.toFixed(2)}, analysis $${analysisUsd.toFixed(2)}`);
 }
 
 if (import.meta.main) {
