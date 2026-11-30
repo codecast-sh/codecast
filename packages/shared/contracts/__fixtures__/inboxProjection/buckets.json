@@ -500,6 +500,34 @@
       "anchor_id": "an-1"
     },
     {
+      "_id": "machine_wait_once_trigger",
+      "status": "active",
+      "updated_at": "E-2h",
+      "message_count": 5,
+      "agent_status": "idle",
+      "is_idle": true,
+      "thread_state_status": "dormant",
+      "thread_state_at": "E-4h",
+      "last_turn_at": "E-3h",
+      "armed_trigger_kind": "once",
+      "last_turn_allows_park": true,
+      "settle_verdict": "machine_wait",
+      "settle_verdict_at": "E-1h"
+    },
+    {
+      "_id": "machine_wait_bare",
+      "status": "active",
+      "updated_at": "E-2h",
+      "message_count": 5,
+      "agent_status": "idle",
+      "is_idle": true,
+      "thread_state_status": "dormant",
+      "thread_state_at": "E-4h",
+      "last_turn_at": "E-3h",
+      "settle_verdict": "machine_wait",
+      "settle_verdict_at": "E-1h"
+    },
+    {
       "_id": "pinned_dormant_trigger",
       "status": "completed",
       "updated_at": "E-3h",
@@ -603,9 +631,9 @@
         "questions": 1,
         "pinned": 3,
         "new": 2,
-        "needs_input": 29,
+        "needs_input": 30,
         "done": 6,
-        "dormant": 8,
+        "dormant": 9,
         "working": 4,
         "idle": 0,
         "snoozed": 1,
@@ -628,7 +656,7 @@
         "hidden": 0
       }
     },
-    "set_digest": "91cf249a7dac7b86",
+    "set_digest": "110e693e84294610",
     "placements": {
       "anchorblockedz130000000000000000": [
         "needs_input",
@@ -773,6 +801,16 @@
       "loopoverduez11000000000000000000": [
         "needs_input",
         "needs_input",
+        false
+      ],
+      "machinewaitbarez1500000000000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "machinewaitoncetriggerz220000000": [
+        "dormant",
+        "dormant",
         false
       ],
       "midgracez80000000000000000000000": [
@@ -961,6 +999,8 @@
       "killedpinnedz1200000000000000000": -1980000,
       "loopfreshz9000000000000000000000": -660000,
       "loopoverduez11000000000000000000": -720000,
+      "machinewaitbarez1500000000000000": -7200000,
+      "machinewaitoncetriggerz220000000": -7200000,
       "midgracez80000000000000000000000": -30000,
       "needsinputz100000000000000000000": -120000,
       "oncehomedonez1200000000000000000": -540000,
@@ -1006,6 +1046,7 @@
         "pinneddormantblocker4dz220000000",
         "dormantclaimrunz1500000000000000",
         "pinneddormanttriggerz20000000000",
+        "machinewaitoncetriggerz220000000",
         "userdormantz11000000000000000000",
         "loopfreshz9000000000000000000000",
         "oncehomedonez1200000000000000000",
@@ -1038,6 +1079,7 @@
         "hibernatedblockeddonez2100000000",
         "hibernatedblockedtriggerz2400000",
         "hibernatedz100000000000000000000",
+        "machinewaitbarez1500000000000000",
         "dormantclaimexpiredz190000000000",
         "pinneddormantbarez17000000000000",
         "pinneddormantstalez1800000000000",

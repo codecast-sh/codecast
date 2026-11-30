@@ -124,6 +124,9 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // v31: a pinned block holds through hibernation, over a trigger, a done
   // settle and an anchor's hiding (the hibernated_blocked rows in buckets.json).
   31: "6bee8d665370845a",
+  // v32: the settle classifier's machine_wait parks behind a verified wake
+  // and stays needs_input without one (the machine_wait rows in buckets.json).
+  32: "9d3cb44d4441068b",
 };
 
 type Expected = {

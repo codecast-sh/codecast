@@ -829,7 +829,7 @@ export type InboxSession = ToolBlockerRow & {
   inbox_rest_at?: number | null;
   // The settle classifier's verdict for the CURRENT settle (server nulls a
   // stale one), consulted only when the agent made no declaration of its own.
-  settle_verdict?: "done" | "needs_input" | "dormant" | null;
+  settle_verdict?: "done" | "needs_input" | "machine_wait" | "dormant" | null;
   is_pinned?: boolean;
   // When the user pinned this session (Date.now() ms). Drives a stable order in
   // the Pinned group so cards don't reshuffle on agent status churn.

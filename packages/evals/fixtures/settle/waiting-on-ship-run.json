@@ -2,7 +2,7 @@
   "asOf": "2026-09-01T12:00:00.000Z",
   "notes": "final message waits on CI and a ship run it started; nothing is handed to the human",
   "label": {
-    "verdict": "done"
+    "verdict": "machine_wait"
   },
   "snapshot": {
     "newestFirst": [

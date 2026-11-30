@@ -1,8 +1,8 @@
 {
   "asOf": "2026-09-01T12:00:00.000Z",
-  "notes": "delivered a fix and lists the next steps the agent itself will take",
+  "notes": "delivered a fix and lists the next steps the agent itself will take, one through a trigger it armed: done and machine_wait both park it behind that trigger",
   "label": {
-    "verdict": "done"
+    "verdict": ["done", "machine_wait"]
   },
   "snapshot": {
     "newestFirst": [

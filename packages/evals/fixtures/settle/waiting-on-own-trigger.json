@@ -2,7 +2,7 @@
   "asOf": "2026-09-01T12:00:00.000Z",
   "notes": "final message waits on a check the agent armed itself (a machine wake), asks the human nothing",
   "label": {
-    "verdict": "done"
+    "verdict": "machine_wait"
   },
   "snapshot": {
     "newestFirst": [
