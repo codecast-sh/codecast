@@ -715,9 +715,9 @@ export type InboxSession = ToolBlockerRow & {
   // focused. It survives a parked create/reload and is cleared only after the
   // authoritative bucket-assignment row syncs back.
   _postCreateBucketId?: string;
-  // Local only: the new-session composer's Personal / Team switch
-  // (TeamSessionSwitch). Team is folded into createSession as `team`;
-  // Personal, or no pick, changes nothing.
+  // Local only: Team session picked in the new-session composer's sharing
+  // menu (NewSessionSharing). Team is folded into createSession as `team`;
+  // mine, or no pick, changes nothing.
   _team?: "mine" | "team";
   // Local only: what the team sees of a new session, picked in the composer
   // (Hidden / Summary / Full, the share popover's levels). Folded into
