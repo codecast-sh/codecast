@@ -495,6 +495,14 @@ export const CLIENT_SYNC_REGISTRY = {
     // getWithDocMany: the sync host keeps every open decision's context cached (useSyncOpenDecisionDetails).
     feeds: ["sessionDecisions.getWithDoc", "sessionDecisions.getWithDocMany"],
   },
+  // Whom a card from another workspace can be passed to (decisionHandoff.handoffParty):
+  // its team's people and whom Escalate reaches, keyed by decision id. Fed only
+  // while such a card's pass control is on screen (useHandoffParty). Never
+  // persisted: it is asked again when the card is.
+  decisionHandoffParties: {
+    sync: { isDelta: true, deepFields: ["people", "escalate_to"] },
+    feeds: ["decisionHandoff.handoffParty"],
+  },
   // A decision's team thread (decisionThread.thread, store/decisionThreadTypes.ts).
   // decisionThreads: who the thread talks to, one row per decision viewed.
   // decisionComments: every entry, keyed by its review_comments id. Delta:
@@ -2619,6 +2627,8 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   mySendText: "local",
   // Fed per view by the window showing the conversation.
   replyStreams: "local",
+  // Fed per view by the window showing the card.
+  decisionHandoffParties: "local",
   machineRoster: "shared",
   accountPool: "shared",
   teamMachines: "shared",

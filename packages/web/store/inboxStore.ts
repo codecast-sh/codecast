@@ -1608,6 +1608,8 @@ export type SessionDecisionItem = {
   conversation_id: string;
   session_id: string;
   user_id?: string;
+  /** The team the card routes to (convex lib/decisionTeam.ts); unset is personal. Only its people can take it on a pass. */
+  team_id?: string | null;
   question: string;
   context_md?: string;
   options: DecisionOption[];
@@ -2607,7 +2609,7 @@ function passDecisionDraft(draft: Draft, decisionId: string, to: { kind: "user" 
   if (!detail) return;
   if (detail.decision !== row) detail.decision = { ...row };
   if (to.kind === "user") {
-    const m = teamMembersOf(draft).find((u: any) => String(u._id) === to.id);
+    const m = teamMembersOf(draft).find((u: any) => String(u._id) === to.id) ?? draft.decisionHandoffParties[decisionId]?.people.find((u: any) => u._id === to.id);
     detail.asked_users = [{ _id: to.id, name: m?.name ?? m?.email ?? "a teammate" }];
     return;
   }
@@ -5739,7 +5741,7 @@ import { dropOrphanSubagents, hoistNestedUnderParent, inboxNestParentOf, isSpawn
 import { hiddenBucketTree } from "./hiddenBucketTree";
 export { inboxNestParentOf, isSpawnedWorker } from "./inboxNesting";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
-import { teamMembersOf } from "../lib/activeTeam";
+import { activeTeamIdOf, teamMembersOf } from "../lib/activeTeam";
 import type { TeamShareMode } from "../lib/teamFeedRows";
 
 // Thin InboxSession synthesized from a `favorites` list entry (listFavorites) for
@@ -11567,7 +11569,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!row || row.status !== "pending" || !said) return;
     const me = String(this.currentUser?._id ?? "");
     const owner = row.holder?.kind === "user" ? row.holder.id : me;
-    const tree = windowOrgTree({ orgTree: this.orgTree, orgScope: this.orgScope, clientState: this.clientState, currentUser: this.currentUser });
+    // A card from another workspace: the open workspace's org tree is not its
+    // team's, so it goes to whom the server named for that card (useHandoffParty).
+    const foreign = String(row.team_id ?? "") !== (activeTeamIdOf(this) ?? "");
+    const tree = foreign ? null : windowOrgTree({ orgTree: this.orgTree, orgScope: this.orgScope, clientState: this.clientState, currentUser: this.currentUser });
     // A person whose one manager is a role escalates to that role (convex escalateCore).
     const managers = tree?.people.find((p) => String(p.user_id) === owner)?.managers ?? [];
     const sole = managers.length === 1 && managers[0].kind === "role" ? managers[0].role_id : null;
@@ -11578,7 +11583,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       passDecisionDraft(this, decisionId, { kind: "role", id: sole }, said);
       return;
     }
-    const to = rosterEscalationTargets(owner, tree, teamMembersOf(this), me);
+    const to = foreign ? (this.decisionHandoffParties[decisionId]?.escalate_to ?? []) : rosterEscalationTargets(owner, tree, teamMembersOf(this), me);
     const now = Date.now();
     row.escalated = { at: now, by: me, note: said, to };
     if (to.length) {

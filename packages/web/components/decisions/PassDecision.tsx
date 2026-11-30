@@ -2,15 +2,12 @@
 
 import { useMemo, useRef, useState } from "react";
 import { ArrowUp } from "lucide-react";
-import { rosterEscalationTargets, useInboxStore } from "../../store/inboxStore";
-import { windowOrgTree } from "../../store/orgSlice";
+import { useInboxStore } from "../../store/inboxStore";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
-import { useTeamRosterIdentity } from "../../hooks/useTeamRoster";
-import { useRolesAndPeopleOptions } from "../../hooks/useRolesAndPeopleOptions";
+import { useHandoffParty } from "../../hooks/useHandoffParty";
 import { FilterOptionList } from "../FilterDropdown";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import { modernButton } from "../ui/modernLook";
-import { teamMembersOf } from "../../lib/activeTeam";
 
 type Step = { kind: "pick" } | { kind: "note"; to: { kind: "user" | "role"; id: string; label: string } } | { kind: "escalate" };
 
@@ -18,7 +15,8 @@ type Step = { kind: "pick" } | { kind: "note"; to: { kind: "user" | "role"; id: 
 // or a role (it is woken on it and may answer), with an optional note for
 // them. Escalate sits beside it: up to the owner's manager, else the admins,
 // with a note it cannot go without. People and roles come from the one list
-// every picker shares; the current holder is left out.
+// every picker shares, for the card's own workspace (useHandoffParty); the
+// current holder is left out.
 export function PassDecision({ decisionId, open, onOpenChange, onPassed, keys = true, label = "Pass to…" }: {
   decisionId: string;
   open: boolean;
@@ -32,26 +30,17 @@ export function PassDecision({ decisionId, open, onOpenChange, onPassed, keys = 
   const ref = useRef<HTMLDivElement>(null);
   const [step, setStep] = useState<Step>({ kind: "pick" });
   const [note, setNote] = useState("");
-  const roster = useTeamRosterIdentity();
-  const { people, roles } = useRolesAndPeopleOptions(roster);
+  const { people, roles, escalateTo: upTo } = useHandoffParty(decisionId);
   const meId = useInboxStore((s) => s.currentUser?._id as string | undefined);
   const holderKey = useInboxStore((s) => (s.sessionDecisions[decisionId] ?? s.decisionDetails[decisionId]?.decision)?.holder_key);
   const passDecision = useInboxStore((s) => s.passDecision);
   const escalateDecision = useInboxStore((s) => s.escalateDecision);
-  const orgTree = useInboxStore((s) => windowOrgTree(s));
-  const members = useInboxStore(teamMembersOf);
 
   const options = useMemo(() => [
     ...people.filter((p) => p.key !== meId && holderKey !== `user:${p.key}`).map((p) => ({ ...p, section: "People" })),
     ...roles.filter((r) => holderKey !== `role:${r.key}`).map((r) => ({ ...r, label: `${r.label} ${r.hint ?? ""}`.trim() })),
   ], [people, roles, meId, holderKey]);
   const roleIds = useMemo(() => new Set(roles.map((r) => r.key)), [roles]);
-  // Whom Escalate reaches, named on the panel before it is sent.
-  const upTo = useMemo(() => {
-    const owner = holderKey?.startsWith("user:") ? holderKey.slice(5) : String(meId ?? "");
-    const ids = rosterEscalationTargets(owner, orgTree, members, meId ? String(meId) : undefined);
-    return ids.map((id) => people.find((p) => p.key === id)?.label ?? "a teammate");
-  }, [holderKey, meId, orgTree, members, people]);
 
   const setOpen = (next: boolean, at: Step = { kind: "pick" }) => {
     setStep(at);
