@@ -1005,6 +1005,8 @@ export type InboxSession = ToolBlockerRow & {
   subagent_slot_device?: string | null;
   subagent_caps?: SubagentCaps | null;
   merge_back?: MergeBackStatus | null;
+  // Set while it waits in the work queue for a machine with room (convex/workQueue.ts).
+  start_queue_key?: number | null;
   // The page an agent offered as a pane (`cast browser pane <url>`). The card
   // wears a small glyph while the offer is unhandled; opening or dismissing it
   // stamps opened_at. See lib/browserPaneOffer.

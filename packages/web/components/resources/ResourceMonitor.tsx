@@ -104,10 +104,20 @@ function MachineList({ machines, now, onPick, rooms }: { machines: ResourceMachi
         const p = m.snapshot?.sample;
         return (
           <button key={m.deviceId} type="button" onClick={() => onPick(m.deviceId)} className={cn("res-machine grid w-full items-center gap-x-4 border-b border-sol-border/15 px-4 py-2 text-left last:border-b-0 hover:bg-sol-bg-highlight/40", rooms && "res-machine-q", f !== "live" && "opacity-70")}>
-            <span className="flex min-w-0 items-center gap-2 text-[12px] text-sol-text">
-              <MachineIcon m={m} className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
-              <span className="truncate">{m.name}</span>
-            </span>
+            {rooms ? (
+              <span className="flex min-w-0 flex-col">
+                <span className="flex min-w-0 items-center gap-2 text-[12px] text-sol-text">
+                  <MachineIcon m={m} className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
+                  <span className="truncate">{m.name}</span>
+                </span>
+                <MachineRoom machine={rooms.get(m.deviceId)} compact />
+              </span>
+            ) : (
+              <span className="flex min-w-0 items-center gap-2 text-[12px] text-sol-text">
+                <MachineIcon m={m} className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
+                <span className="truncate">{m.name}</span>
+              </span>
+            )}
             <span className="res-sm-flex items-center gap-2 text-meta tabular-nums text-sol-blue">
               <MiniTrace points={m.history} f={(q) => q.cpuPercent} max={100} />
               {p?.cpuPercent !== undefined ? `${p.cpuPercent.toFixed(0)}% CPU` : ""}

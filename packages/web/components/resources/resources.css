@@ -58,3 +58,23 @@
   .res-machine.res-machine-q { grid-template-columns: minmax(0, 14rem) 1fr 1fr auto auto; }
   .res-room { display: flex; }
 }
+
+/* The health strip's timeline footer: its two ends never break, and its note
+   takes a line of its own below them where one line cannot hold all three. */
+.res-strip-foot { flex-wrap: wrap; }
+.res-strip-note { order: 3; flex-basis: 100%; min-width: 0; }
+@container res-list (min-width: 640px) {
+  .res-strip-foot { flex-wrap: nowrap; }
+  .res-strip-note { order: 0; flex-basis: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+
+/* Under 900px a machine row says its queue room on a second line under its
+   name (MachineRoom compact); from 900px it has a column of its own. */
+.res-room-sub { display: flex; }
+.res-q-title { flex-basis: 100%; }
+@container res-list (min-width: 640px) {
+  .res-q-title { flex-basis: auto; }
+}
+@container res-list (min-width: 900px) {
+  .res-room-sub { display: none; }
+}

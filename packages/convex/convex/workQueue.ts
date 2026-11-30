@@ -318,14 +318,18 @@ export type QueueRow = {
   short_id: string | null;
   title: string | null;
   place: number;
+  /** The rank frozen when it queued: what orders it. */
   rank: number | null;
-  priority: { id: string; title: string | null } | null;
+  /** Its priority, with that priority's rank now (null when it is no longer active). */
+  priority: { id: string; title: string | null; rank: number | null } | null;
   project_path: string | null;
   author_user_id: string | null;
   /** Who asked for it, when that is not the runner (null otherwise). */
   author_name: string | null;
   pinned: { device_id: string; name: string } | null;
   queued_at: number;
+  /** The machine the next drain starts it on, as things stand: null while it waits. */
+  starts_on: { device_id: string; name: string } | null;
 };
 export type QueueMachine = { device_id: string; name: string; working: number; room: Room };
 
@@ -342,10 +346,20 @@ export const list = query({
     const now = Date.now();
     const machines = await machinesOf(ctx, userId, now);
     const names = new Map(machines.map((m) => [m.device.device_id, deviceDisplayName(m.row)]));
+    const shown = machines.map((m) => ({
+      device_id: m.device.device_id,
+      name: names.get(m.device.device_id)!,
+      working: new Set((m.report?.processes ?? []).filter((p) => p.kind === "agent" && p.sessionId).map((p) => p.sessionId)).size,
+      room: roomOf(m.device, m.sample, now),
+    }));
     const rows = (await queuedRows(ctx, userId)).filter((r) => !leftForGood(r));
+    const startsOn = await drainPreview(ctx, userId, rows, machines, now);
+    const liveRanks = new Map<string, number | null>();
     const out: QueueRow[] = [];
     for (const [i, r] of rows.entries()) {
       const p: Doc<"priorities"> | null = r.priority_id ? await ctx.db.get(r.priority_id) : null;
+      if (p && !liveRanks.has(String(p._id))) liveRanks.set(String(p._id), await startRank(ctx, r));
+      const on = startsOn.get(String(r._id)) ?? null;
       const pin = r.start_queue?.device ?? null;
       const author: Doc<"users"> | null = r.author_user_id && r.author_user_id !== userId ? await ctx.db.get(r.author_user_id) : null;
       out.push({
@@ -354,25 +368,38 @@ export const list = query({
         title: r.title ?? null,
         place: i + 1,
         rank: r.start_queue?.rank ?? null,
-        priority: p ? { id: p.short_id, title: p.title ?? null } : null,
+        priority: p ? { id: p.short_id, title: p.title ?? null, rank: liveRanks.get(String(p._id)) ?? null } : null,
         project_path: r.project_path ?? r.git_root ?? null,
         author_user_id: r.author_user_id ? String(r.author_user_id) : null,
         author_name: author ? author.name ?? author.email ?? null : null,
         pinned: pin ? { device_id: pin, name: names.get(pin) ?? pin } : null,
         queued_at: r.start_queue?.at ?? r._creationTime,
+        starts_on: on ? { device_id: on, name: names.get(on) ?? on } : null,
       });
     }
-    return {
-      rows: out,
-      machines: machines.map((m) => ({
-        device_id: m.device.device_id,
-        name: names.get(m.device.device_id)!,
-        working: new Set((m.report?.processes ?? []).filter((p) => p.kind === "agent" && p.sessionId).map((p) => p.sessionId)).size,
-        room: roomOf(m.device, m.sample, now),
-      })),
-    };
+    return { rows: out, machines: shown };
   },
 });
+
+/**
+ * Where the drain would start each row if it ran now (drainStartQueue, read
+ * only): top of the queue first, each on the machine with room that has the
+ * most free memory, and a machine that takes one is spaced as a start stamps
+ * it. A row that starts on its normal route (the feature off, no machine big
+ * enough to hold it back) names no machine.
+ */
+async function drainPreview(ctx: Ctx, userId: Id<"users">, rows: Doc<"conversations">[], machines: Machine[], now: number): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (rows.length === 0 || !(await workspaceHasFeature(ctx, { user_id: userId }, "work_queue"))) return out;
+  const fleet = machines.map((m) => ({ device: { ...m.device }, sample: m.sample }));
+  for (const r of rows) {
+    const placement = placeStart(queueStartOf(r), fleet, now);
+    if (!placement.start || !placement.device) continue;
+    out.set(String(r._id), placement.device);
+    fleet.find((m) => m.device.device_id === placement.device)!.device.queue_started_at = now;
+  }
+  return out;
+}
 
 /** The caller's queued sessions' places (1 = next), by conversation id: what an inbox card shows as "Queued · Nth". */
 export const places = query({

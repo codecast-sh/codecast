@@ -25,14 +25,36 @@ function roomWords(room: Room): { word: string; tone: string; title: string } {
   return { word: `room · ${(room.free / GB).toFixed(0)} GB free`, tone: "text-sol-green", title: "The next queued session this machine can run starts here" };
 }
 
-/** A machine row's queue columns: how many sessions work there, and its room. */
-export function MachineRoom({ machine }: { machine: QueueMachine | undefined }) {
-  if (!machine) return <span className="res-room" />;
+/**
+ * A machine row's queue facts: how many sessions work there, and its room.
+ * Its own columns from 900px; `compact`, the second line under the machine's
+ * name below that (resources.css .res-room-sub).
+ */
+export function MachineRoom({ machine, compact = false }: { machine: QueueMachine | undefined; compact?: boolean }) {
+  if (!machine) return compact ? null : <span className="res-room" />;
   const room = roomWords(machine.room);
+  if (compact) {
+    return (
+      <span className="res-room-sub flex-wrap gap-x-2 pl-[1.375rem] text-meta tabular-nums">
+        <span className="whitespace-nowrap text-sol-text-muted">{machine.working} working</span>
+        <span className={cn("whitespace-nowrap", room.tone)} title={room.title}>{room.word}</span>
+      </span>
+    );
+  }
   return (
     <span className="res-room items-center gap-3 whitespace-nowrap text-meta tabular-nums">
       <span className="w-[4.5rem] text-right text-sol-text-muted">{machine.working} working</span>
       <span className={cn("w-[8.5rem]", room.tone)} title={room.title}>{room.word}</span>
+    </span>
+  );
+}
+
+/** "starting on jb-m5-max", wrapping only between the words and the machine's name. */
+function StartingOn({ name }: { name: string | null | undefined }) {
+  return (
+    <span className="text-right text-meta text-sol-text-muted">
+      <span className="whitespace-nowrap">starting{name ? " on" : ""}</span>
+      {name && <> <span className="whitespace-nowrap">{name}</span></>}
     </span>
   );
 }
@@ -118,10 +140,18 @@ function QueueList({ view, now }: { view: WorkQueueView; now: number }) {
           <span />
           <span />
           <RowBody row={row} />
-          <span className="whitespace-nowrap text-meta tabular-nums text-sol-text-muted">{on ? `starting on ${on}` : "starting"}</span>
+          <StartingOn name={on} />
         </li>
       ))}
-      {view.rows.map((r, i) => (
+      {view.rows.map((r, i) => r.starts_on ? (
+        // The next drain starts it here (the server's preview): nothing to drag or press.
+        <li key={r.id} data-queue-row={r.id} data-queue-starts-on={r.starts_on.device_id} className="grid grid-cols-[1rem_1.75rem_minmax(0,1fr)_auto] items-center gap-x-2 px-3 py-1.5 opacity-60">
+          <span />
+          <span className="text-meta tabular-nums text-sol-text-muted">{ordinal(i + 1)}</span>
+          <RowBody row={r} />
+          <StartingOn name={r.starts_on.name} />
+        </li>
+      ) : (
         <li
           key={r.id}
           data-queue-row={r.id}
@@ -171,9 +201,9 @@ function RowBody({ row }: { row: WorkQueueRow }) {
   const meta = [projectName(row.project_path), row.ownerName, row.pinned ? `${row.pinned.name} only` : null].filter((p): p is string => !!p);
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-      <span className="min-w-0 truncate text-[12px] text-sol-text">{row.title || "Untitled"}</span>
-      {row.priority && row.rank !== null
-        ? <PriorityRankChip rank={{ rank: row.rank, workspace: row.workspace, shortId: row.priority.id, title: row.priority.title ?? "" }} />
+      <span className="res-q-title min-w-0 truncate text-[12px] text-sol-text">{row.title || "Untitled"}</span>
+      {row.priority && row.priority.rank !== null
+        ? <PriorityRankChip rank={{ rank: row.priority.rank, workspace: row.workspace, shortId: row.priority.id, title: row.priority.title ?? "" }} />
         : <span className="whitespace-nowrap text-meta text-sol-text-dim">no priority</span>}
       {meta.length > 0 && (
         <span className="min-w-0 text-meta text-sol-text-dim">
