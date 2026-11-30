@@ -303,7 +303,7 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
               )}
               <OffloadRuns runs={runs.filter((r) => !launchedRuns.includes(r))} sessions={sessions} destinations={destinations} now={now} actions={actions} actionsDisabledReason={actionsDisabledReason} />
               {machine ? <HealthStrip machine={machine} freshness={fr!} now={now} /> : <MachineList machines={machines} now={now} onPick={setMachineId} rooms={queue?.machines} />}
-              {queue && <WorkQueueSection view={queue} now={now} machineName={machine?.name} onAll={() => setMachineId("all")} />}
+              {queue && <WorkQueueSection view={queue} now={now} machineName={machine?.name} machineId={machine?.deviceId} onAll={() => setMachineId("all")} />}
               <Composition machines={scope} />
 
               <div className="sticky top-0 z-[2] flex flex-wrap items-center gap-2 border-b border-sol-border/30 bg-sol-bg px-3 py-1.5">

@@ -23,6 +23,7 @@ export const resourceSnapshot = v.object({
   groups: v.array(v.object({ kind, cpu: v.number(), rss: v.number(), processCount: v.number() })),
   omittedProcessCount: v.number(), collectionDurationMs: v.number(), limitations: v.array(v.string()),
   processesAt: v.optional(v.number()),
+  waitingJobs: v.optional(v.array(v.object({ kind: v.literal("typecheck"), project: v.string(), conversationId: v.optional(v.string()), at: v.number() }))),
 });
 export const machineResourceTables = {
   machine_resources: defineTable({
@@ -40,6 +41,9 @@ export const machineResourceTables = {
     // the session's own writes; the verdict's flags are set when a session starts.
     session_attendance: v.optional(v.array(v.object({
       session_id: v.string(), conversation_id: v.optional(v.id("conversations")), unattended: v.boolean(), at: v.number(),
+      // The priority the session's work-queue rank comes from (lib/startQueueRank rankPriorityId), read with the
+      // verdict and only for the machine owner's own sessions: the report's `ranks` answer.
+      priority_id: v.optional(v.id("priorities")),
     }))),
   }).index("by_user", ["user_id"]).index("by_user_device", ["user_id", "device_id"]),
 };

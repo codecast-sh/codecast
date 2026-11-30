@@ -203,6 +203,81 @@ describe("the drain", () => {
   });
 });
 
+describe("typecheck asks served by rank", () => {
+  const agent = (pid: number, sessionId: string) => ({ pid, ppid: 1, name: "claude", kind: "agent" as const, cpu: 1, rss: 1, sessionId });
+  const reportOf = (device: string, sessions: string[], waitingJobs?: unknown[]) => ({
+    ...snapshot(device, Date.now(), { id: device }),
+    sample: { ...snapshot(device, Date.now(), { id: device }).sample, processCount: sessions.length },
+    processes: sessions.map((s, i) => agent(100 + i, s)),
+    ...(waitingJobs ? { waitingJobs } : {}),
+  });
+  const seed = async (flag: boolean) => {
+    const w = await world({ flag, machines: [{ id: "mac", reported: false }, { id: "mini", reported: false }] });
+    const p1 = await w.priority("pri-1", 1);
+    const p2 = await w.priority("pri-2", 2);
+    const a = await w.conv("a", { priority_id: p2 });
+    const b = await w.conv("b", { priority_id: p1 });
+    const worker = await w.conv("worker", { parent_conversation_id: a });
+    const none = await w.conv("none");
+    const elsewhere = await w.conv("elsewhere", { priority_id: p1 });
+    const bea = await w.t.run((ctx) => ctx.db.insert("users", { name: "Bea" } as any));
+    const theirs = await w.t.run((ctx) => ctx.db.insert("conversations", {
+      user_id: bea, agent_type: "claude_code", session_id: "s-theirs", title: "theirs", started_at: w.now, updated_at: w.now, message_count: 0, status: "active", is_private: true, priority_id: p1,
+    } as any));
+    await w.t.run(async (ctx) => {
+      for (const [sid, conv, owner] of [["s-a", a, w.user], ["s-b", b, w.user], ["s-worker", worker, w.user], ["s-none", none, w.user], ["s-elsewhere", elsewhere, w.user], ["s-theirs", theirs, bea]] as const) {
+        await ctx.db.insert("managed_sessions", { session_id: sid, conversation_id: conv, user_id: owner, pid: 1, started_at: w.now, last_heartbeat: w.now } as any);
+      }
+    });
+    return { w, a, b, worker, none, elsewhere, theirs };
+  };
+
+  test("an accepted report answers each of its owner's sessions there with a rank, with the feature on only, and keeps the waiting asks", async () => {
+    const { w, a, b, worker, elsewhere } = await seed(true);
+    const jobs = [{ kind: "typecheck", project: "web", conversationId: b, at: w.now - 60_000 }, { kind: "typecheck", project: "cli", at: w.now - 120_000 }];
+    const reply: any = await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: reportOf("mac", ["s-a", "s-b", "s-worker", "s-none", "s-theirs"], jobs) as any });
+    // b ranks first, a second, the worker takes its parent's; no priority, another machine's session and a teammate's: none.
+    expect(reply.ranks).toEqual({ [b]: 1, [a]: 2, [worker]: 2 });
+    expect(reply.ranks[elsewhere]).toBeUndefined();
+    const stored = await w.t.run((ctx) => ctx.db.query("machine_resources").withIndex("by_user_device", (q) => q.eq("user_id", w.user).eq("device_id", "mac")).unique());
+    expect(stored!.snapshot.waitingJobs).toEqual(jobs as any);
+    const other: any = await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: reportOf("mini", ["s-elsewhere"]) as any });
+    expect(other.ranks).toEqual({ [elsewhere]: 1 });
+  });
+
+  test("with the feature off the answer carries no ranks", async () => {
+    const { w } = await seed(false);
+    const reply: any = await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: reportOf("mac", ["s-a", "s-b"]) as any });
+    expect(reply.accepted).toBe(true);
+    expect("ranks" in reply).toBe(false);
+  });
+
+  test("/resources lists each machine's waiting asks in served order, naming only sessions the viewer may read", async () => {
+    const { w, b, none, theirs } = await seed(true);
+    const jobs = [
+      { kind: "typecheck", project: "web", conversationId: b, at: w.now - 60_000 },
+      { kind: "typecheck", project: "cli", conversationId: none, at: w.now - 240_000 },
+      { kind: "typecheck", project: "mobile", conversationId: theirs, at: w.now - 30_000 },
+      { kind: "typecheck", project: "evals", conversationId: "not-an-id", at: w.now - 10_000 },
+    ];
+    await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: reportOf("mac", ["s-b"], jobs) as any });
+    const { machines } = await w.asUser.query(api.workQueue.list, {});
+    const mac = machines.find((m: any) => m.device_id === "mac")!;
+    expect(mac.jobs.map((j: any) => [j.project, j.session?.title ?? null, j.session?.priority?.rank ?? null])).toEqual([
+      ["web", "b", 1], ["cli", "none", null], ["mobile", null, null], ["evals", null, null],
+    ]);
+    expect(mac.jobs[0].session.priority).toMatchObject({ id: "pri-1", title: "pri-1", workspace: `team:${w.team}` });
+    expect(machines.find((m: any) => m.device_id === "mini")!.jobs).toEqual([]);
+  });
+
+  test("with the feature off /resources lists no waiting asks", async () => {
+    const { w, b } = await seed(false);
+    await w.t.mutation(api.machineResources.report, { api_token: TOKEN, snapshot: reportOf("mac", ["s-b"], [{ kind: "typecheck", project: "web", conversationId: b, at: w.now }]) as any });
+    const { machines } = await w.asUser.query(api.workQueue.list, {});
+    expect(machines.every((m: any) => m.jobs.length === 0)).toBe(true);
+  });
+});
+
 describe("held messages", () => {
   test("a queued session's pending message is not deliverable until the drain starts it", async () => {
     const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });

@@ -7,6 +7,8 @@ import { poolStatus } from "./sim/pool.js";
 import fs from "node:fs/promises";
 import { execFileAsync } from "./proc.js";
 import type { ProcessInfo } from "./resourceMonitor.js";
+import type { SyncService } from "./syncService.js";
+import { waitingJobs, writeRanks } from "./checkCapacity.js";
 import { RESOURCE_PROCESS_LIMIT, type MachineResourceSnapshot, type ResourceGroup, type ResourceKind, type ResourceProcess } from "@codecast/shared/contracts";
 
 export function resourceKind(command: string): ResourceKind {
@@ -266,4 +268,22 @@ export async function collectMachineResources(deviceId: string, snapshot: Map<nu
     collectionDurationMs: Date.now() - start,
     limitations: [...(snapshot ? [] : ["Process capture failed or timed out; process totals and session attribution are unavailable."]), "Process RSS includes shared pages and is not reclaimable memory.", "Shared and detached services may remain after a session moves.", "Network totals cover physical Ethernet/Wi-Fi interfaces; loopback and tunnels are excluded.", "Disk rates cover block devices, including disk images on Mac; they are not per-session I/O.", "Thread counts are not collected by this adapter.", "Processes with more than 32 session owners are left unattributed.", ...(process.platform === "linux" ? ["Process CPU is the ps lifetime average; machine CPU uses the interval between samples."] : [])],
   };
+}
+
+/**
+ * Send this machine's report with the typecheck asks waiting here, and keep
+ * the ranks an accepted report's answer hands back, which order those asks
+ * (checkCapacity ranks.json). An answer with none (the work_queue feature
+ * off, an older server) clears them, so the queue goes back to oldest first.
+ */
+export async function reportMachine(sync: SyncService, machine: MachineResourceSnapshot): ReturnType<SyncService["reportMachineResources"]> {
+  let jobs: ReturnType<typeof waitingJobs> = [];
+  try {
+    jobs = waitingJobs();
+  } catch {}
+  const answer = await sync.reportMachineResources(jobs.length ? { ...machine, waitingJobs: jobs } : machine);
+  try {
+    if (answer?.accepted) writeRanks(answer.ranks);
+  } catch {}
+  return answer;
 }
