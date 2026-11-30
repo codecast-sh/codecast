@@ -335,7 +335,8 @@ export const Milestones = memo(function Milestones({ model, layout, expand, focu
   );
 });
 
-function MilestoneRow({ model, m, layout, defaultOpen = false, page = false, dimmed = false, kbFocus }: {
+/** One milestone line: its state mark, title and ⋯, opening in place to what it is connected to (also the Completed timeline's). */
+export function MilestoneRow({ model, m, layout, defaultOpen = false, page = false, dimmed = false, kbFocus }: {
   model: PriorityModel;
   m: MilestoneModel;
   layout: ListLayout;
@@ -357,7 +358,7 @@ function MilestoneRow({ model, m, layout, defaultOpen = false, page = false, dim
   // Whether the row was open before a double-click's first click: the rename starts with the row exactly as it was.
   const openBeforeClick = useRef(open);
   return (
-    <li data-milestone={m.key} data-state={m.state.kind} data-tier={m.tier} data-dimmed={dimmed || undefined} className={cn(page && "mt-3 first:mt-0", dimmed && "opacity-45")}>
+    <li data-milestone={m.key} data-state={m.state.kind} data-tier={m.tier} data-done={m.done || undefined} data-dimmed={dimmed || undefined} className={cn(page && "mt-3 first:mt-0", dimmed && "opacity-45")}>
       <div
         role="button"
         tabIndex={0}

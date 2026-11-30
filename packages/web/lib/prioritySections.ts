@@ -2,9 +2,10 @@
 // over the list's rows: the sections each grouping draws, the page's controls
 // (chips, Group by, headings), the header count and where drag to rank works.
 // Within one person in one workspace the order is lib/priorities ownerGroups;
-// lib/priorityFilters narrows the rows and gives the other sorts.
+// lib/priorityFilters narrows the rows and gives the other sorts. Completed
+// priorities never list here: lib/priorityTimeline draws them below.
 import { ownerGroups, type OwnerGroup, type PriorityRow } from "./priorities";
-import { DEFAULT_FILTERS, DEFAULT_SORT, effectiveHidden, filterRows, noKinds, pageRows, sortRows, type KindsOf, type PriorityFilters, type PrioritySort } from "./priorityFilters";
+import { DEFAULT_FILTERS, DEFAULT_SORT, effectiveHidden, filterRows, isCompleted, isOpen, noKinds, pageRows, sortRows, type KindsOf, type PriorityFilters, type PrioritySort } from "./priorityFilters";
 
 export type GroupBy = "workspace_person" | "person_workspace" | "workspace";
 
@@ -29,7 +30,7 @@ export type SectionOptions = {
 /** A row in Workspace grouping, with its place in its owner's list (null for a done or set-aside one a status filter lists); its owner is `row.owner`. */
 export type RankedRow = { row: PriorityRow; rank: number | null };
 
-/** Each person's `active` is in rank order; `past` is the "Done and set aside" fold. */
+/** Each person's `active` is in rank order; `past` is the "Set aside and quiet" fold. */
 export type WorkspacePersonSection = { key: string; name: string; people: OwnerGroup[] };
 export type PersonWorkspaceSection = {
   user_id: string;
@@ -99,16 +100,17 @@ export type SectionView = { filters?: PriorityFilters; sort?: PrioritySort; kind
 /**
  * The sections a grouping draws. The grouping is chosen over the rows the
  * chips show; the filters then narrow them, so a workspace or person with
- * nothing left has no heading. A status filter lists every matching row
- * (active by rank, then the rest in ownerGroups' past order) and drops the
- * fold. A sort other than rank orders each group's list by its key; in
- * Workspace grouping it orders the whole section, with no interleave by rank.
+ * nothing left has no heading. Completed rows are left to the timeline. A
+ * status filter lists every matching row (open by rank, then the rest in
+ * ownerGroups' past order) and drops the fold. A sort other than rank
+ * orders each group's list by its key; in Workspace grouping it orders the
+ * whole section, with no interleave by rank.
  */
 export function buildSections(rows: readonly PriorityRow[], opts: SectionOptions & SectionView & { groupBy: unknown }): Sections {
   const { filters = DEFAULT_FILTERS, sort = DEFAULT_SORT, kindsOf = noKinds } = opts;
   const shown = shownRows(rows, opts.hidden);
   const groupBy = effectiveGroupBy(opts.groupBy, { workspaces: new Set(shown.map((r) => r.workspace)).size, teammates: shown.some((r) => !r.mine) });
-  const workspaces = byWorkspace(filterRows(rows, filters, opts.hidden, kindsOf), opts);
+  const workspaces = byWorkspace(filterRows(rows, filters, opts.hidden, kindsOf).filter((r) => !isCompleted(r)), opts);
   const flat = filters.statuses.length > 0;
   // A group's listed rows and its fold under the filters and sort.
   const ordered = (g: OwnerGroup): OwnerGroup => (flat || sort !== "rank"
@@ -148,7 +150,7 @@ export function buildSections(rows: readonly PriorityRow[], opts: SectionOptions
 }
 
 export type PageControls = {
-  /** Every workspace on the page, hidden or not, in section order, with its active priorities' count. */
+  /** Every workspace on the page, hidden or not, in section order, with its open priorities' count. */
   workspaces: Array<{ key: string; name: string; count: number }>;
   /** More than one workspace on the page. */
   showChips: boolean;
@@ -160,9 +162,9 @@ export type PageControls = {
   showSectionHeadings: boolean;
 };
 
-/** `workspaceCounts`: each chip's count when filters narrow the page (lib/priorityFilters facetCounts), else its active priorities. */
+/** `workspaceCounts`: each chip's count when filters narrow the page (lib/priorityFilters facetCounts), else its open priorities. */
 export function pageControls(rows: readonly PriorityRow[], opts: SectionOptions & { workspaceCounts?: Readonly<Record<string, number>> }): PageControls {
-  const workspaces = byWorkspace(pageRows(rows), opts).map(({ key, name, rows }) => ({ key, name, count: opts.workspaceCounts?.[key] ?? rows.filter((r) => r.status === "active").length }));
+  const workspaces = byWorkspace(pageRows(rows), opts).map(({ key, name, rows }) => ({ key, name, count: opts.workspaceCounts?.[key] ?? rows.filter(isOpen).length }));
   const shown = shownRows(rows, opts.hidden);
   const visible = new Set(shown.map((r) => r.workspace)).size;
   return {
@@ -174,9 +176,9 @@ export function pageControls(rows: readonly PriorityRow[], opts: SectionOptions 
   };
 }
 
-/** The header count: everyone's active priorities in the sections shown. */
+/** The header count: everyone's open priorities in the sections shown. */
 export function visibleCount(rows: readonly PriorityRow[], hidden: readonly string[]): number {
-  return shownRows(rows, hidden).filter((r) => r.status === "active").length;
+  return shownRows(rows, hidden).filter(isOpen).length;
 }
 
 /**

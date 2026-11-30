@@ -109,7 +109,7 @@ function row(_id: string, title: string, extra: Record<string, unknown> = {}) {
 
 /** A priority the pass slotted at `ai_rank`; its rank is its position among its owner's (five fillers put p2 at #7). */
 const priority = (_id: string, ai_rank: number, user_id = "me") => ({
-  _id, short_id: _id, title: _id, ai_rank, person_pos: null, workspace: "team:t1", last_active_at: 0, user_id, status: "active", steps: [{ key: "s1", title: "One", tier: "critical", tier_set_by: "pass", refs: [], done: false }],
+  _id, short_id: _id, title: _id, ai_rank, person_pos: null, workspace: "team:t1", last_active_at: 0, user_id, status: "active", mine: user_id === "me", counts: { critical_done: 0, critical_total: 1 }, steps: [{ key: "s1", title: "One", tier: "critical", tier_set_by: "pass", refs: [], done: false }],
 });
 
 function seed(mode: "priorities" | "grouped", prioritiesOn = true) {

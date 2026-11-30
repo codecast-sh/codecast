@@ -7,9 +7,10 @@ import { buildModels, lastDays, milestonesByState, sessionRowMark, sessionRowSta
 import { milestoneStartHref, type PriorityWrites } from '@codecast/web/lib/priorities';
 import { parseComposeLink } from '@codecast/web/lib/composeLink';
 import { buildSections, itemRows, pageControls, sectionItems } from '@codecast/web/lib/prioritySections';
-import { DEFAULT_FILTERS, facetCounts, kindsOfModels, peopleOf } from '@codecast/web/lib/priorityFilters';
+import { DEFAULT_FILTERS, facetCounts, kindsOfModels, pageRows, peopleOf } from '@codecast/web/lib/priorityFilters';
+import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import {
-  CLEAR_ALL_FILTERS, filterSheetSections, filtersOn, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
+  CLEAR_ALL_FILTERS, completedBar, filterSheetSections, timelineMilestones, filtersOn, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
   age, connectedOf, dayBar, dayLabel, groupBySheet, milestoneMark, toggleHidden, workflowRef, milestoneMenu, milestoneSections, moveToItems, priorityMenu, sectionRuns, sessionLabel, sessionMenu, sessionTargets, startCompose,
 } from './prioritiesList';
 import { linkedCreateArgs, openCompose, useCompose } from './compose';
@@ -290,6 +291,15 @@ describe('the menus press web\'s writes', () => {
     expect(calls).toEqual([['move', 'pri-7', 1]]);
   });
 
+  it('the moves count only open priorities: a completed one has no place to move past', () => {
+    const { writes } = recorder();
+    // pri-9's every critical milestone is done: it is the Completed timeline's, so pri-7 (#2) is last of two.
+    const completed = row({ short_id: 'pri-9', rank: null, steps: [step('s1', 'Only', { done: true, done_at: NOW })] });
+    const mixed = [row({ short_id: 'pri-1', rank: 1 }), row(), completed];
+    expect(moveToItems(row(), mixed, writes).map((i) => i.label)).toEqual(['#1', '#2']);
+    expect(priorityMenu(row(), mixed, writes, noUi).items.map((i) => i.label)).not.toContain('Move down');
+  });
+
   it("a milestone's ⋯: Done or Undone, Rename, tier, Drop, Correct", () => {
     const { calls, writes } = recorder();
     const s = row().steps[1];
@@ -361,7 +371,8 @@ describe('New session', () => {
 });
 
 describe('the list across workspaces', () => {
-  // The viewer in Codecast (active) and Union, a teammate in both; one done priority of the viewer's in Codecast.
+  // The viewer in Codecast (active) and Union, a teammate in both; one done priority of the viewer's in Codecast, which is the
+  // Completed timeline's (lib/priorityTimeline), never a section's.
   const p = (short_id: string, workspace: string, user: 'me' | 'ashot', rank: number | null, over: Record<string, unknown> = {}) =>
     row({ _id: short_id, short_id, title: short_id, workspace, user_id: user, owner: user === 'me' ? 'Jason' : 'Ashot', mine: user === 'me', rank, person_pos: user === 'me' ? rank : null, ai_rank: rank, owner_image: user === 'ashot' ? 'https://x/ashot.png' : null, ...over });
   const rows = [
@@ -386,21 +397,21 @@ describe('the list across workspaces', () => {
   it('by default: the active workspace first, each person labelled inside it, the fold last in its group', () => {
     expect(said(layout('workspace_person'))).toEqual([
       '# Union 2', '- You', 'u-me-1', '- Ashot', 'u-ash-1',
-      '# Codecast 4', '- You', 'c-me-1', 'c-me-2', 'fold 1', '- Ashot', 'c-ash-1', 'c-ash-2',
+      '# Codecast 4', '- You', 'c-me-1', 'c-me-2', '- Ashot', 'c-ash-1', 'c-ash-2',
     ]);
   });
 
   it("Workspace grouping interleaves by rank, the viewer first within one, each with its owner's face", () => {
     expect(said(layout('workspace'))).toEqual([
       '# Union 2', 'u-me-1 @', 'u-ash-1 @',
-      '# Codecast 4', 'c-me-1 @', 'c-ash-1 @', 'c-me-2 @', 'c-ash-2 @', 'fold 1',
+      '# Codecast 4', 'c-me-1 @', 'c-ash-1 @', 'c-me-2 @', 'c-ash-2 @',
     ]);
   });
 
   it('Person then workspace: a heading per person with their face, a label per workspace', () => {
     const items = layout('person_workspace');
     expect(said(items)).toEqual([
-      '# You 3', '- Union', 'u-me-1', '- Codecast', 'c-me-1', 'c-me-2', 'fold 1',
+      '# You 3', '- Union', 'u-me-1', '- Codecast', 'c-me-1', 'c-me-2',
       '# Ashot 3', '- Union', 'u-ash-1', '- Codecast', 'c-ash-1', 'c-ash-2',
     ]);
     const ashot = items.find((i) => i.kind === 'heading' && i.name === 'Ashot');
@@ -408,11 +419,11 @@ describe('the list across workspaces', () => {
   });
 
   it('a hidden workspace leaves its section out; one workspace left draws no heading', () => {
-    expect(said(layout('workspace_person', { hidden: ['team:union'] }))).toEqual(['- You', 'c-me-1', 'c-me-2', 'fold 1', '- Ashot', 'c-ash-1', 'c-ash-2']);
+    expect(said(layout('workspace_person', { hidden: ['team:union'] }))).toEqual(['- You', 'c-me-1', 'c-me-2', '- Ashot', 'c-ash-1', 'c-ash-2']);
   });
 
   it('the viewer alone in one workspace: no heading, no person label', () => {
-    expect(said(layout('workspace_person', {}, rows.filter((r) => r.mine && r.workspace === 'team:codecast')))).toEqual(['c-me-1', 'c-me-2', 'fold 1']);
+    expect(said(layout('workspace_person', {}, rows.filter((r) => r.mine && r.workspace === 'team:codecast')))).toEqual(['c-me-1', 'c-me-2']);
   });
 
   it("a teammate's ranks read 1..n as the server numbered them", () => {
@@ -421,7 +432,7 @@ describe('the list across workspaces', () => {
   });
 
   it('every row the list draws, folded ones included, gets a model', () => {
-    expect(itemRows(layout('workspace')).map((r) => r.short_id).sort()).toEqual(rows.map((r) => r.short_id).sort());
+    expect(itemRows(layout('workspace')).map((r) => r.short_id).sort()).toEqual(rows.filter((r) => r.status !== 'done').map((r) => r.short_id).sort());
   });
 
   it('a chip press turns its workspace off, and back on', () => {
@@ -465,8 +476,9 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
 
   it('reads the pref with defaults: unknown values dropped, never a search text', () => {
     expect(viewOfPref(undefined)).toEqual({ filters: DEFAULT_FILTERS, sort: 'rank', hidden: [] });
+    // A pref from before Completed names `done`: it reads as Completed.
     expect(viewOfPref({ filters: { people: ['me', 3], statuses: ['done', 'bogus'], critical: true, q: 'stale' }, sort: 'recent', hidden: ['team:union'], compact: true }))
-      .toEqual({ filters: { ...DEFAULT_FILTERS, people: ['me'], statuses: ['done'], critical: true }, sort: 'recent', hidden: ['team:union'] });
+      .toEqual({ filters: { ...DEFAULT_FILTERS, people: ['me'], statuses: ['completed'], critical: true }, sort: 'recent', hidden: ['team:union'] });
     expect(viewOfPref({ sort: 'sideways' }).sort).toBe('rank');
   });
 
@@ -486,9 +498,10 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
 
   it('the sheet lists every facet with faceted counts', () => {
     expect(said(sheet())).toEqual({
-      Person: ['You 2', 'Ashot 2'],
-      Workspace: ['Codecast ✓ 3', 'Union ✓ 1'],
-      Status: ['Active 4', 'Done 1', 'Set aside 0', 'Quiet 0'],
+      // c-me-2 (its one critical milestone done) and c-me-done are Completed, never Active.
+      Person: ['You 1', 'Ashot 2'],
+      Workspace: ['Codecast ✓ 2', 'Union ✓ 1'],
+      Status: ['Active 3', 'Completed 2', 'Set aside 0', 'Quiet 0'],
       Milestones: ['Needs you 0', 'Error 0', 'Working 2', 'Shipping 0', 'Finished 0', 'Sleeping 2', 'Idle 0', 'Nobody on it 3'],
       More: ['Open critical milestones 3', 'Has a plan 1'],
     });
@@ -502,10 +515,10 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
   });
 
   it("a row's press is the change it names", () => {
-    const s = sheet({ ...DEFAULT_FILTERS, statuses: ['done'] }, ['team:union']);
+    const s = sheet({ ...DEFAULT_FILTERS, statuses: ['completed'] }, ['team:union']);
     const press = (title: string, label: string) => s.find((x) => x.title === title)!.rows.find((r) => r.label === label)!.patch;
-    expect(press('Status', 'Done')).toEqual({ statuses: [] });
-    expect(press('Status', 'Quiet')).toEqual({ statuses: ['done', 'quiet'] });
+    expect(press('Status', 'Completed')).toEqual({ statuses: [] });
+    expect(press('Status', 'Quiet')).toEqual({ statuses: ['completed', 'quiet'] });
     expect(press('Workspace', 'Union')).toEqual({ hidden: [] });
     expect(press('More', 'Has a plan')).toEqual({ plan: true });
   });
@@ -528,5 +541,46 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
     expect(hiddenByFiltersText(12, 0)).toEqual({ hidden: '12 more hidden by filters', needsYou: null });
     expect(hiddenByFiltersText(3, 1, false)).toEqual({ hidden: '3 hidden by filters', needsYou: '1 needs you' });
     expect(hiddenByFiltersText(3, 2).needsYou).toBe('2 need you');
+  });
+});
+
+describe('the Completed timeline (web lib/priorityTimeline, drawn by components/priorities/CompletedTimeline)', () => {
+  const DAY = 24 * HOUR;
+  const done = (key: string, at: number, over: Record<string, unknown> = {}) => step(key, key, { done: true, done_at: at, ...over });
+  // Two completed (one by its critical path, one marked done), one open, one set aside with its critical path done.
+  const rows = [
+    row({ _id: 'a', short_id: 'pri-a', title: 'Critical path done', rank: null, first_seen_at: NOW - 3 * DAY, steps: [done('c1', NOW - 2 * DAY), done('c2', NOW - HOUR), step('p1', 'Open polish', { tier: 'polish' }), done('p0', NOW - DAY, { tier: 'polish' })] }),
+    row({ _id: 'b', short_id: 'pri-b', title: 'Marked done', status: 'done', rank: null, done_at: NOW - DAY - HOUR, steps: [done('c1', NOW - 5 * DAY)] }),
+    row({ _id: 'c', short_id: 'pri-c', title: 'Still open', rank: 1 }),
+    row({ _id: 'd', short_id: 'pri-d', title: 'Set aside', status: 'set_aside', rank: null, steps: [done('c1', NOW)] }),
+  ];
+
+  it('holds the completed priorities newest first, and every entry has a model the phone draws it from', () => {
+    const t = completedTimeline(rows, DEFAULT_FILTERS, [], undefined, NOW);
+    const entries = t.days.flatMap((d) => d.entries);
+    expect(entries.map((e) => e.row.short_id)).toEqual(['pri-a', 'pri-b']);
+    expect(entries[0].critical).toBe(2);
+    const models = new Map(buildModels(pageRows(rows), undefined, () => undefined, lastDays(10, NOW)).map((m) => [m.row.short_id, m]));
+    expect(entries.every((e) => models.has(e.row.short_id))).toBe(true);
+  });
+
+  it('a status filter shows it only with Completed picked', () => {
+    expect(completedTimeline(rows, { ...DEFAULT_FILTERS, statuses: ['active'] }, [], undefined, NOW).count).toBe(0);
+    expect(completedTimeline(rows, { ...DEFAULT_FILTERS, statuses: ['active', 'completed'] }, [], undefined, NOW).count).toBe(2);
+  });
+
+  it("an entry's polish is open ones first, then done, under POLISH x/y; its critical ones fold apart", () => {
+    const m = model(rows[0]);
+    const { critical, polish, polishCount } = timelineMilestones(m);
+    expect(critical.map((x) => x.key)).toEqual(['c1', 'c2']);
+    expect(polish.map((x) => x.key)).toEqual(['p1', 'p0']);
+    expect(polishCount).toBe('1/2');
+    expect(timelineMilestones(model(rows[1])).polish).toEqual([]);
+  });
+
+  it("a day's bar: a 2pt line when empty, else height and green by its share of the busiest day", () => {
+    expect(completedBar(0, 3)).toEqual({ height: 2, green: null });
+    expect(completedBar(3, 3)).toEqual({ height: 18, green: 100 });
+    expect(completedBar(1, 4)).toEqual({ height: 5, green: 51 });
   });
 });

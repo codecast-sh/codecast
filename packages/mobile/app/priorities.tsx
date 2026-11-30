@@ -7,7 +7,10 @@
 // each carrying its state as a session mark (needs you and New session are
 // the two that act, on a teammate's as on the viewer's own), then DONE n and
 // POLISH x/y. A milestone opens in place to everything it is connected to.
-// Each group ends in "Done and set aside n", folded. A tap on a heading
+// Each group ends in "Set aside and quiet n", folded, and under every section
+// the Completed timeline holds the priorities whose critical path is done
+// (web lib/priorityTimeline, components/priorities/CompletedTimeline): with
+// no status filter, or Completed picked. A tap on a heading
 // folds it to one line (its count and what it folds away), and the toolbar's
 // last icon folds or opens them all (web lib/priorityGlance; the folds are
 // priorities_view.collapsed, so they follow to web). A person heading counts
@@ -39,6 +42,7 @@ import { LIST_DAYS, buildModels, lastDays, localDayKey, type PriorityModel } fro
 import { nextPassLabel, pastBadge } from '@codecast/web/lib/priorities';
 import { buildSections, pageControls, sectionItems, visibleCount, type SectionItem } from '@codecast/web/lib/prioritySections';
 import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, narrowedBy, pageRows, peopleOf, type MilestoneFacet } from '@codecast/web/lib/priorityFilters';
+import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import { activeUnder, countsByPerson, foldSummaries, helpingOn, visibleItems, type StateCountKind } from '@codecast/web/lib/priorityGlance';
 import { workspaceLabel } from '@codecast/web/lib/prioritySections';
 import { usePriorityFolds } from '@codecast/web/hooks/usePriorityFolds';
@@ -52,6 +56,7 @@ import { OwnerFace, PrioritiesToolbar } from '@/components/priorities/Priorities
 import { Legend } from '@/components/priorities/Legend';
 import { PriorityHeading } from '@/components/priorities/PriorityHeading';
 import { HelpingOn } from '@/components/priorities/HelpingOn';
+import { CompletedTimeline } from '@/components/priorities/CompletedTimeline';
 import { CollapseAllButton } from '@/components/priorities/FoldToggle';
 import { showActionSheet } from '@/lib/popups';
 
@@ -140,6 +145,8 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
   const controls = useMemo(() => pageControls(rows, { ...opts, workspaceCounts: narrowed ? counts.workspaces : undefined }), [rows, opts, narrowed, counts.workspaces]);
   const sections = useMemo(() => buildSections(rows, { ...opts, groupBy: view.groupBy, filters, sort, kindsOf: sectionKinds }), [rows, opts, view.groupBy, filters, sort, sectionKinds]);
   const items = useMemo(() => sectionItems(sections, { headings: controls.showSectionHeadings, people: controls.showGroupBy }), [sections, controls]);
+  // The Completed timeline under the sections: every facet but status applies, and a status filter shows it only with Completed.
+  const timeline = useMemo(() => completedTimeline(rows, filters, hidden, sectionKinds, now), [rows, filters, hidden, sectionKinds, now]);
   const folds = usePriorityFolds(view.collapsed, useCallback((collapsed: string[]) => setView({ collapsed }), [setView]), items);
   const shown = useMemo(() => visibleItems(items, folds.folded), [items, folds.folded]);
   // A folded heading's one line, over every item, the ones it folds away included.
@@ -223,7 +230,7 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
         <HelpingOn items={helping} />
         {allHidden ? (
           <EmptyList icon="eye-off" title="Every workspace is hidden" action="Show all" onAction={() => filtering.set({ hidden: [] })} testID="priorities-all-hidden">{hiddenLine}</EmptyList>
-        ) : !items.some((i) => i.kind !== 'heading') ? (
+        ) : !items.some((i) => i.kind !== 'heading') && timeline.count === 0 ? (
           <EmptyList icon="search" title="No priorities match" action="Clear filters" onAction={clearAll} testID="priorities-no-match">{hiddenLine}</EmptyList>
         ) : (
           <>
@@ -236,6 +243,17 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
                 </TouchableOpacity>
               </RNView>
             )}
+            <CompletedTimeline
+              timeline={timeline}
+              models={byId}
+              now={now}
+              lookups={lookups}
+              own={ownOf}
+              compact={view.compact}
+              faces={controls.showGroupBy}
+              workspaces={controls.showSectionHeadings}
+              workspaceNames={workspaceNames}
+            />
           </>
         )}
       </ScrollView>
@@ -291,12 +309,12 @@ function EmptyList({ icon, title, action, onAction, testID, children }: { icon: 
   );
 }
 
-/** "Done and set aside n": a group's last row, starting at the titles' edge. */
+/** "Set aside and quiet n": a group's last row, starting at the titles' edge. */
 function PastFold({ item, open, onToggle }: { item: Extract<SectionItem, { kind: 'past' }>; open: boolean; onToggle: () => void }) {
   const Theme = useTheme();
   return (
     <TouchableOpacity onPress={onToggle} style={styles.pastHead} accessibilityRole="button" accessibilityState={{ expanded: open }} testID={`priorities-past-${item.key}`}>
-      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.label}>DONE AND SET ASIDE</RNText>
+      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.label}>SET ASIDE AND QUIET</RNText>
       <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.label, { fontWeight: '400' }]}>{item.rows.length}</RNText>
       <Feather name={open ? 'chevron-down' : 'chevron-right'} size={12} color={Theme.textDim} />
     </TouchableOpacity>

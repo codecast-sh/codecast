@@ -7,13 +7,15 @@
 // whose presses are web's writes (lib/priorityWrites), the list's
 // sections per workspace and person as the rows it draws in order, and its
 // filters and sort (web lib/priorityFilters) as the pref keeps them and the
-// Filter and Sort sheets offer them.
+// Filter and Sort sheets offer them, and the Completed timeline's entries and
+// bars (web lib/priorityTimeline completedTimeline holds the rest).
 import type { PriorityPlanRef, PriorityRow, PriorityStep } from '@codecast/shared/contracts/priorities';
 import { MILESTONE_MARK, MILESTONE_STATE_WORD, ago, sessionRows, type MilestoneModel, type PriorityModel, type SessionLine } from '@codecast/web/lib/priorityList';
 import { milestoneStart, rankProvenance, type PriorityWrites } from '@codecast/web/lib/priorities';
+import { polishInOrder } from '@codecast/web/lib/priorityNav';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls, type Sections } from '@codecast/web/lib/prioritySections';
 import {
-  DEFAULT_FILTERS, MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, rememberedFilters, storedFilters, storedSort,
+  DEFAULT_FILTERS, MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, isOpen, rememberedFilters, storedFilters, storedSort,
   type FacetCounts, type FilterPerson, type FilterState, type MilestoneFacet, type PriorityFilters, type PrioritySort,
 } from '@codecast/web/lib/priorityFilters';
 import type { SessionStatus } from '@codecast/web/lib/sessionStatus';
@@ -80,6 +82,22 @@ export function milestoneSections(model: Pick<PriorityModel, 'milestones'>): { o
   if (done.length) sections.push({ kind: 'done', label: 'Done', count: `${done.length}`, rows: done });
   if (polishFolded.length) sections.push({ kind: 'polish', label: 'Polish', count: `${polish.filter((m) => m.done).length}/${polish.length}`, rows: polishFolded });
   return { open: model.milestones.filter(unfolded), sections };
+}
+
+/**
+ * A Completed timeline entry's milestones (web CompletedTimeline): its critical ones, folded behind "N critical
+ * milestones", and its polish, open by default under POLISH x/y, the open ones first and the done ones after.
+ */
+export function timelineMilestones(model: Pick<PriorityModel, 'milestones'>): { critical: MilestoneModel[]; polish: MilestoneModel[]; polishCount: string } {
+  const polish = polishInOrder(model.milestones);
+  return { critical: model.milestones.filter((m) => m.tier === 'critical'), polish, polishCount: `${polish.filter((m) => m.done).length}/${polish.length}` };
+}
+
+/** A day's bar in the Completed header, against the busiest of the seven: an empty day is a 2pt line, else its height and its green's strength (%). */
+export function completedBar(n: number, peak: number, max = 18): { height: number; green: number | null } {
+  if (n <= 0) return { height: 2, green: null };
+  const share = n / Math.max(1, peak);
+  return { height: Math.max(4, Math.round(max * share)), green: Math.round(35 + 65 * share) };
 }
 
 /** Sections in order: closed ones side by side share a line; an open one is its head over its milestones. */
@@ -168,14 +186,15 @@ export type MenuUi = {
 /**
  * The priority's ⋯ (web's PriorityMenu): who placed it, then for the owner
  * Rename, the moves, done, set aside or restore, merge and Correct…; Open
- * and Copy link for anyone. `own` is the owner's active priorities in order.
+ * and Copy link for anyone. `own` is the owner's active priorities in order;
+ * the moves count only the open ones (a completed one has no rank).
  */
 export function priorityMenu(row: PriorityRow, own: readonly PriorityRow[], writes: PriorityWrites, ui: MenuUi): { title: string; items: SheetItem[] } {
   const rank = row.status === 'active' ? row.rank : null;
   const why = rank != null ? rankProvenance(row) : null;
   const items: SheetItem[] = ui.open ? [{ label: 'Open', icon: 'arrow-right', onPress: ui.open }] : [];
   if (row.mine) {
-    const count = Math.max(own.length, rank ?? 0);
+    const count = Math.max(own.filter(isOpen).length, rank ?? 0);
     items.push({ label: 'Rename', icon: 'type', onPress: ui.rename });
     if (rank != null && rank > 1) items.push({ label: 'Move up', icon: 'arrow-up', onPress: () => writes.move(row.short_id, 'up') });
     if (rank != null && rank < count) items.push({ label: 'Move down', icon: 'arrow-down', onPress: () => writes.move(row.short_id, 'down') });
@@ -193,7 +212,7 @@ export function priorityMenu(row: PriorityRow, own: readonly PriorityRow[], writ
 /** Move to #…: every place in the owner's order, the current one marked. */
 export function moveToItems(row: PriorityRow, own: readonly PriorityRow[], writes: PriorityWrites): SheetItem[] {
   const rank = row.status === 'active' ? row.rank : null;
-  const count = Math.max(own.length, rank ?? 0);
+  const count = Math.max(own.filter(isOpen).length, rank ?? 0);
   return Array.from({ length: count }, (_, i) => i + 1).map((n) => ({
     label: `#${n}`,
     selected: n === rank,

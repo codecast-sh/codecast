@@ -211,7 +211,7 @@ function SectionWords({ label, count, open }: { label: string; count: string; op
   );
 }
 
-function MilestoneLine({ model, m, now, lookups, own, defaultOpen, page = false, first = false }: {
+export function MilestoneLine({ model, m, now, lookups, own, defaultOpen, page = false, first = false, strike = false }: {
   model: PriorityModel;
   m: MilestoneModel;
   now: number;
@@ -221,6 +221,8 @@ function MilestoneLine({ model, m, now, lookups, own, defaultOpen, page = false,
   /** On the priority's screen: room above it (but the first), a polish one says so beside its title, and its sessions are not folded. */
   page?: boolean;
   first?: boolean;
+  /** A done one reads finished, struck through as well as dimmed (the Completed timeline's). */
+  strike?: boolean;
 }) {
   const Theme = useTheme();
   const { row } = model;
@@ -252,7 +254,7 @@ function MilestoneLine({ model, m, now, lookups, own, defaultOpen, page = false,
           testID={`priorities-line-${row.short_id}-${m.key}`}
         >
           <RNText
-            style={[styles.lineTitle, step.done ? styles.lineDone : m.tier === 'polish' && { color: Theme.textMuted }]}
+            style={[styles.lineTitle, step.done ? [styles.lineDone, strike && styles.lineStruck] : m.tier === 'polish' && { color: Theme.textMuted }]}
             numberOfLines={open ? undefined : 2}
           >
             {step.title}
@@ -509,6 +511,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   lineOpener: { flex: 1, minWidth: 0, minHeight: 44, justifyContent: 'center', paddingVertical: 4 },
   lineTitle: { fontSize: 14, color: Theme.text, lineHeight: 19 },
   lineDone: { color: Theme.textDim },
+  lineStruck: { textDecorationLine: 'line-through' },
   marks: { flexDirection: 'column', alignItems: 'flex-end' },
   looksDone: { minHeight: 44, minWidth: 44, justifyContent: 'center' },
   looksDoneText: { fontSize: 11.5, color: Theme.textMuted, borderWidth: 1, borderColor: Theme.borderLight, borderRadius: 10, paddingHorizontal: 6, paddingVertical: 1, overflow: 'hidden' },
