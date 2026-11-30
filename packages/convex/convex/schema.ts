@@ -1431,14 +1431,16 @@ export default defineSchema({
     // while a brand-new session waits for a machine with room. The key orders
     // the queue (rank × 1e13 + queued_at; a drag sets the midpoint of its new
     // neighbours); `start_queue` holds when it queued, its frozen rank, the
-    // machine it was pinned to, and the enqueueStartSession opts the drain
-    // starts it with.
+    // machine it was pinned to, the enqueueStartSession opts the drain
+    // starts it with, and whether a person dragged it (`moved`): until then
+    // its rank follows its priority (lib/startQueueRank rerankQueued).
     start_queue_key: v.optional(v.number()),
     start_queue: v.optional(v.object({
       at: v.number(),
       rank: v.union(v.number(), v.null()),
       device: v.union(v.string(), v.null()),
       start: v.any(),
+      moved: v.optional(v.boolean()),
     })),
     // Bring this isolated worker's changes into its parent's checkout when it
     // finishes done (agent definition merge_back, or cast spawn --merge-back).
