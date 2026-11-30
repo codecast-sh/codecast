@@ -24,8 +24,7 @@ import type { DeliveryEchoLedger } from "./deliveryEchoLedger.js";
 import { MAX_USER_FILE_SIZE, fileBasename, mediaTypeForFile } from "@codecast/shared/files";
 import { filesForWire, type SyncFile } from "./userFiles.js";
 import { callFrameAtPath, referenceCallFrames } from "./callFrameRefs.js";
-import { FolderDriftTracker, type DriftMessage } from "./folderDrift.js";
-import { getGitLocation } from "./gitLocation.js";
+import type { DriftMessage, FolderDriftTracker } from "./folderDrift.js";
 export { filesForWire, type SyncFile } from "./userFiles.js";
 
 const fetchWithIngestDeadline = ((input, init) => {
@@ -526,19 +525,24 @@ export class SyncService {
   }
 
   // Per conversation since this daemon started: which repos its tool calls went to.
-  private readonly folderDrift = new FolderDriftTracker(os.homedir());
+  private folderDrift: FolderDriftTracker | undefined;
 
   /**
    * A main session's synced calls concentrated in a repo other than its own
    * (ct-103570): report it, and the server nudges the agent when that repo
    * belongs to another workspace. Sent once per session and repo, whatever
-   * the outcome. Never waits on the server.
+   * the outcome. Never waits on the server. Its modules load on first use:
+   * only the daemon calls it, and the CLI's boot graph stays without them.
    */
   noteFolderDrift(sessionId: string, conversationId: string, ownDir: string | undefined, messages: DriftMessage[], log: (line: string) => void): void {
-    const repo = ownDir ? this.folderDrift.observe(conversationId, ownDir, messages) : null;
-    if (!repo) return;
+    if (!ownDir) return;
     void (async () => {
       try {
+        const { FolderDriftTracker } = await import("./folderDrift.js");
+        this.folderDrift ??= new FolderDriftTracker(os.homedir());
+        const repo = this.folderDrift.observe(conversationId, ownDir, messages);
+        if (!repo) return;
+        const { getGitLocation } = await import("./gitLocation.js");
         const location = await getGitLocation(repo);
         const res = await this.reportFolderDrift({ session_id: sessionId, dir: repo, git_root: location?.root ?? repo, git_remote_url: location?.remoteUrl });
         log(`[folder-drift] ${sessionId.slice(0, 8)} works in ${repo}: ${res.nudged ? "nudged" : res.reason ?? "not nudged"}`);
