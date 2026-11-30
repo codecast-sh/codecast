@@ -36,7 +36,7 @@ import { SESSION_PAGE, clearDeadStepKeysNow, moveMergedSessionsNow, sessionMover
 import { parsePriorityPassOutput } from "./lib/priorityPassParse";
 import type { PriorityStep } from "@codecast/shared/contracts/priorities";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { DAY, LATE_MARGIN_MS, MINUTE, RESERVATION_TTL_MS, cursorFor, firstAfter, inWorkspace, strayFrom, recentRuns, storedSessionId, type PassInputs } from "./priorityPassInputs";
+import { DAY, LATE_MARGIN_MS, MINUTE, RESERVATION_TTL_MS, cursorFor, filedAcrossFrom, firstAfter, inWorkspace, strayFrom, recentRuns, storedSessionId, type PassInputs } from "./priorityPassInputs";
 
 /** Runs one pass chains for work that did not fit, the first included: the rest waits for the next pass. */
 export const MAX_CHAINED_RUNS = 6;
@@ -563,8 +563,8 @@ export async function writePlan(
       const conv = await conversationOf(s.session);
       const priority = await resolve(s.priority);
       if (!conv || !priority || refused(conv, priority)) continue;
-      // A filing across workspaces (placedAcrossWorkspaces) stands: no pass reads the other workspace's side of it.
-      if (conv.priority_across) continue;
+      // A filing across workspaces stands: no pass reads the other workspace's side of it (filedAcrossFrom).
+      if (await filedAcrossFrom(ctx, conv, args.workspace)) continue;
       const target: Doc<"priorities"> | null = await ctx.db.get(priority);
       if (!target || target.status === "merged") continue;
       // A step key this write moved: the moved key. One the priority does not hold live as written (left out, or dropped, whether or not this plan touched its steps): no step.

@@ -26,6 +26,7 @@ import { userTeams, workspaceHasFeature } from "./teamFeatureGuard";
 import { worstCaseCost } from "./teamBudget";
 import { CLASSIFIER_CAPS, PRIORITY_CLASSIFIER_MODEL, PRIORITY_CLASSIFIER_SYSTEM } from "./priorityClassifier";
 import { notMaterial } from "./priorityFixSessions";
+import { vendorRefusalFromDb } from "./vendorGuard";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -67,14 +68,15 @@ export async function classifierOn(ctx: { db: any }, userId: Id<"users">, worksp
 }
 
 /**
- * Every workspace the classifier may file the person's sessions into (classifierOn): their own and each team's. A
+ * Every workspace the classifier may file the person's sessions into (classifierOn): their own and each team's, but
+ * none whose content may not go to Anthropic (lib/vendorGuard), since its priorities would be in the prompt. A
  * session is filed onto the best fit among the priorities of all of them, whichever workspace it runs in, since
  * people work across their workspaces (lib/prioritySessionVisibility placedAcrossWorkspaces).
  */
 export async function classifierWorkspaces(ctx: { db: any }, userId: Id<"users">): Promise<string[]> {
   const all = [`user:${userId}`, ...(await userTeams(ctx, userId)).flatMap((t) => (t ? [`team:${t._id}`] : []))];
   const out: string[] = [];
-  for (const ws of all) if (await classifierOn(ctx, userId, ws)) out.push(ws);
+  for (const ws of all) if ((await classifierOn(ctx, userId, ws)) && (await vendorRefusalFromDb(ctx, { workspace: ws }, "anthropic")) === null) out.push(ws);
   return out;
 }
 
@@ -131,12 +133,10 @@ export function asksNow(asks: Array<Pick<Doc<"priority_classifications">, "statu
  */
 export async function askClassifier(ctx: { db: any; scheduler?: any }, conv: Doc<"conversations">, trigger: "message" | "title" | "pin"): Promise<boolean> {
   if (!ctx.scheduler || conv.priority_id || !classifierReads(conv) || !(await prioritiesPossibleFor(ctx, conv))) return false;
-  // What it may file onto is every workspace of the person's the classifier is on in. The ask (its daily cap, where the
-  // call is billed, which re-runs it) is the session's own workspace's when the classifier is on there, else the first of those.
-  const on = await classifierWorkspaces(ctx, conv.user_id);
-  const own = await sessionVisibility(ctx).workspaceOf(conv);
-  const workspace = on.includes(own) ? own : on[0];
-  if (!workspace || (await notMaterial(ctx)(conv))) return false;
+  // Only where the session's own workspace has the classifier on: a team that never turned it on has its sessions read
+  // by no model on its behalf. What it may then file onto is every workspace of the person's it is on in (classifierWorkspaces).
+  const workspace = await sessionVisibility(ctx).workspaceOf(conv);
+  if (!(await classifierOn(ctx, conv.user_id, workspace)) || (await notMaterial(ctx)(conv))) return false;
   const asks = await ctx.db.query("priority_classifications").withIndex("by_conversation_at", (q: any) => q.eq("conversation_id", conv._id)).take(ASKS_PER_SESSION);
   if (!asksNow(asks, Date.now())) return false;
   return enqueue({ db: ctx.db, scheduler: ctx.scheduler }, conv, workspace, trigger, 0, await roomToday(ctx, conv.user_id, workspace));
@@ -163,6 +163,7 @@ export async function rerunUnassigned(ctx: { db: any; scheduler: any }, userId: 
     .order("desc")
     .take(RERUN_READ);
   const room = await roomToday(ctx, userId, workspace);
+  const vis = sessionVisibility(ctx);
   const seen = new Set<string>();
   let asked = 0;
   for (const r of rows) {
@@ -170,9 +171,8 @@ export async function rerunUnassigned(ctx: { db: any; scheduler: any }, userId: 
     if (seen.has(key)) continue;
     seen.add(key);
     if (r.at >= since) continue;
-    // Wherever the session runs now: it may be filed onto any of the person's workspaces (classifierWorkspaces).
     const conv: Doc<"conversations"> | null = await ctx.db.get(r.conversation_id);
-    if (!conv || conv.priority_id || !classifierReads(conv)) continue;
+    if (!conv || conv.priority_id || !classifierReads(conv) || (await vis.workspaceOf(conv)) !== workspace) continue;
     if (!(await enqueue(ctx, conv, workspace, "rerun", asked * RERUN_STAGGER_MS, room))) break;
     if (++asked >= RERUN_MAX) break;
   }

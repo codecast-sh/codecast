@@ -120,7 +120,7 @@ export async function sessionFor(ctx: { db: any }, conv: Doc<"conversations">, w
 
 type Prep =
   | { skip: string }
-  | { input: ClassifierInput; workspace: string; budgeted: boolean; model: string };
+  | { input: ClassifierInput; workspace: string; conversation_id: Id<"conversations">; budgeted: boolean; model: string };
 
 /** What a pending ask reads, or why it stands down: the feature off, the session gone, mapped since, one the classifier never reads, fix work or a workflow station. */
 export const classifierInput = internalQuery({
@@ -143,6 +143,7 @@ export const classifierInput = internalQuery({
     return {
       input: { person: user?.name ?? "this person", priorities, session: await sessionFor(ctx, conv, await sessionVisibility(ctx).workspaceOf(conv)) },
       workspace: row.workspace,
+      conversation_id: conv._id,
       budgeted: (budget?.cap_usd ?? 0) > 0,
       model: row.model,
     };
@@ -191,14 +192,16 @@ export const classify = internalAction({
       await ctx.runMutation(self.settle, { ...args, cost_usd: 0, skip: prep.skip });
       return;
     }
-    const { choice, cost_usd, error } = await classifyOnce(ctx, prep.input, prep.workspace, prep.budgeted, prep.model);
+    const { choice, cost_usd, error } = await classifyOnce(ctx, prep.input, prep.workspace, prep.budgeted, prep.model, prep.conversation_id);
     await ctx.runMutation(self.settle, { ...args, cost_usd, ...(choice ? { choice } : { error: error ?? "unreadable reply" }) });
   },
 });
 
 /** One model call for one session's input: what it chose (null when the reply named nothing the input showed), and its cost. */
-export async function classifyOnce(ctx: any, input: ClassifierInput, workspace: string, budgeted: boolean, model?: string): Promise<{ choice: ClassifierChoice | null; cost_usd: number; error?: string }> {
-  const reply = await runModelCall(ctx, callScope(workspace), "grouping", classifierRequest(input, model), "Priority classifier", CALL_TIMEOUT_MS, { budgeted });
+/** One call. Given the session, the vendor guard also weighs the team it is filed under, whichever workspace pays. */
+export async function classifyOnce(ctx: any, input: ClassifierInput, workspace: string, budgeted: boolean, model?: string, conversationId?: Id<"conversations">): Promise<{ choice: ClassifierChoice | null; cost_usd: number; error?: string }> {
+  const content = conversationId ? { conversationId: String(conversationId) } : undefined;
+  const reply = await runModelCall(ctx, callScope(workspace), "grouping", classifierRequest(input, model), "Priority classifier", CALL_TIMEOUT_MS, { budgeted, content });
   if (!reply.ok) return { choice: null, cost_usd: reply.cost_usd, error: reply.error };
   return { choice: parseClassifierReply(reply.json, input), cost_usd: reply.cost_usd };
 }

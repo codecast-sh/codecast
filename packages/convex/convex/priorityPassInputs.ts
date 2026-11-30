@@ -152,6 +152,17 @@ export function vendorReadable(ctx: { db: any }, workspace: string): (conv: Doc<
   };
 }
 
+/**
+ * A session filed across workspaces (placedAcrossWorkspaces) onto a priority outside `workspace`: that pass neither
+ * reads nor moves it. Read from where its priority is now, since the session may since have moved into the
+ * priority's own workspace, where its own pass reads it again.
+ */
+export async function filedAcrossFrom(ctx: { db: any }, conv: Doc<"conversations">, workspace: string): Promise<boolean> {
+  if (!conv.priority_across || !conv.priority_id) return false;
+  const held: Doc<"priorities"> | null = await ctx.db.get(conv.priority_id);
+  return !!held && held.workspace !== workspace;
+}
+
 /** The pair's newest runs by start, newest first; runs started in one millisecond in creation order (the index's own tie-break). */
 export const recentRuns = (ctx: { db: any }, userId: Id<"users">, workspace: string): Promise<Doc<"priority_pass_runs">[]> =>
   ctx.db
@@ -489,8 +500,8 @@ export const passInputs = internalQuery({
       if (!convs.has(key)) {
         const conv: Doc<"conversations"> | null = await ctx.db.get(id);
         // A workflow's run log is machine output, not the person's work, and fix work and stations are never a priority's material: none is an input (nor a stray).
-        // A session filed onto another workspace's priority (placedAcrossWorkspaces) is that work's: this workspace's pass leaves it be.
-        convs.set(key, conv && !isRunLog(conv) && !conv.priority_across && (await inWorkspace(vis, conv, args.user_id, args.workspace)) && !(await excluded(conv)) && (await mayRead(conv)) ? conv : null);
+        // A session filed onto another workspace's priority is that work's: this workspace's pass leaves it be (filedAcrossFrom).
+        convs.set(key, conv && !isRunLog(conv) && !(await filedAcrossFrom(ctx, conv, args.workspace)) && (await inWorkspace(vis, conv, args.user_id, args.workspace)) && !(await excluded(conv)) && (await mayRead(conv)) ? conv : null);
       }
       return convs.get(key)!;
     };

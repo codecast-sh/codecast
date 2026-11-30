@@ -223,14 +223,55 @@ describe("what it reads", () => {
     expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.personal, priority_step_key: "s1", priority_set_by: "classifier", priority_across: true });
   });
 
-  test("a session in a workspace without the classifier is filed against those with it, and the ask is charged to one of them", async () => {
+  test("a session in a team without the classifier is never read by it, whichever of the person's other workspaces have it on", async () => {
     const w = await classifierWorld();
     await w.t.run((ctx: any) => ctx.db.patch(w.other, { features: { priorities: true } }));
     model.reply = () => answer("pri-1/s1");
     await title(w, w.otherConv, "Retry the flaky grader, from the other team");
-    const [ask] = await classifications(w, w.otherConv);
-    expect(ask.workspace).not.toBe(`team:${w.other}`);
-    expect(await w.conversation(w.otherConv)).toMatchObject({ priority_id: w.grader, priority_across: true });
+    expect(await classifications(w, w.otherConv)).toEqual([]);
+    expect(classifierPrompts()).toHaveLength(0);
+    expect((await w.conversation(w.otherConv))?.priority_id).toBeUndefined();
+  });
+
+  test("a regulated team's priorities are never in the prompt, though the classifier is on there", async () => {
+    const w = await classifierWorld();
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(w.other, { features: { priorities: true, priority_classifier: true }, policy: { regulated_data: true } });
+      await ctx.db.insert("priorities", {
+        user_id: w.ana, workspace: `team:${w.other}`, short_id: "pri-80", title: "Clinic intake", summary: "", status: "active", ai_rank: 1,
+        steps: [step("s1", "Intake form")], first_seen_at: 1, last_active_at: w.now + 1, pass_at: 1, created_at: 1, updated_at: 1, session_count: 0,
+      });
+    });
+    let prompt = "";
+    model.reply = (p) => ((prompt = p), answer("new"));
+    await title(w, w.teamConv, "Retry the flaky grader");
+    expect(prompt).toContain("Trusted evals");
+    expect(prompt).not.toContain("Clinic intake");
+  });
+
+  test("a private session filed under a regulated team is never sent, though its own workspace pays for the call", async () => {
+    const w = await classifierWorld();
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(w.other, { policy: { regulated_data: true } });
+      await ctx.db.patch(w.otherConv, { is_private: true, team_visibility: "private" });
+    });
+    model.reply = () => answer("pri-3/s1");
+    await title(w, w.otherConv, "Patient record export");
+    expect(classifierPrompts()).toHaveLength(0);
+    expect((await w.conversation(w.otherConv))?.priority_id).toBeUndefined();
+  });
+
+  test("a session filed across that then moves into its priority's workspace is that workspace's pass's to read again", async () => {
+    const w = await classifierWorld();
+    model.reply = () => answer("pri-3/s1");
+    await title(w, w.teamConv, "Laptop memory leak, from the team repo");
+    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.personal, priority_across: true });
+    // Made private: it now runs in the personal workspace, where its priority is.
+    await w.t.run((ctx: any) => ctx.db.patch(w.teamConv, { is_private: true, team_visibility: "private" }));
+    await w.send(w.ana, w.teamConv, w.now - H, "the leak is in the renderer");
+    model.reply = () => JSON.stringify({ priorities: [], unassigned: [] });
+    await w.t.action(pass.runPass, { user_id: w.ana, workspace: `user:${w.ana}` });
+    expect(model.prompts.filter((p) => !isClassifier(p)).some((p) => p.includes("Laptop memory leak, from the team repo"))).toBe(true);
   });
 
   test("a pass reads no session filed onto its priority from another workspace, and neither lets it go nor moves it", async () => {
