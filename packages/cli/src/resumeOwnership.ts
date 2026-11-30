@@ -15,6 +15,7 @@
  */
 
 import { serverErrorLine } from "./serverError.js";
+import { QUEUED_RESUME_REFUSAL } from "@codecast/shared/contracts";
 import * as fs from "node:fs";
 import { deviceId } from "./remote/device.js";
 
@@ -29,7 +30,12 @@ export interface ResumeOwnershipDeps {
 export type ResumeOwnershipResult =
   | { kind: "already_here" }
   | { kind: "adopted"; from: string | null }
+  // Still waiting in the work queue: the resume must not run an agent at all.
+  | { kind: "queued" }
   | { kind: "failed"; error: string };
+
+/** The owner lookup's or the move's refusal of a session still waiting in the work queue. */
+const isQueuedRefusal = (err: unknown) => (err instanceof Error ? err.message : String(err)).includes(QUEUED_RESUME_REFUSAL);
 
 export async function adoptConversationForResume(
   deps: ResumeOwnershipDeps,
@@ -39,13 +45,13 @@ export async function adoptConversationForResume(
   try {
     owner = await deps.getOwnerDeviceId();
   } catch (err) {
-    return { kind: "failed", error: errorText(err) };
+    return isQueuedRefusal(err) ? { kind: "queued" } : { kind: "failed", error: errorText(err) };
   }
   if (owner === deps.thisDeviceId) return { kind: "already_here" };
   try {
     await deps.moveHere(projectPath);
   } catch (err) {
-    return { kind: "failed", error: errorText(err) };
+    return isQueuedRefusal(err) ? { kind: "queued" } : { kind: "failed", error: errorText(err) };
   }
   return { kind: "adopted", from: owner };
 }
@@ -55,6 +61,8 @@ export function describeResumeOwnership(result: ResumeOwnershipResult, sessionRe
   switch (result.kind) {
     case "already_here":
       return null;
+    case "queued":
+      return QUEUED_RESUME_REFUSAL;
     case "adopted":
       return result.from
         ? "Moved this session to this machine: messages sent from codecast now come here, and the other machine stops its copy."
@@ -81,6 +89,7 @@ export async function adoptForForegroundResume(conversationId: string, projectPa
       getOwnerDeviceId: async () => {
         const info = await client.query(api.devices.getConversationOwner, { api_token: token, conversation_id: conversationId });
         if (!info) throw new Error("conversation not found");
+        if (info.start_queued) throw new Error(QUEUED_RESUME_REFUSAL);
         return info.owner_device_id ?? null;
       },
       moveHere: (path) => client.mutation(api.devices.moveSessionToDevice, {
@@ -95,5 +104,11 @@ export async function adoptForForegroundResume(conversationId: string, projectPa
     result = { kind: "failed", error: errorText(err) };
   }
   const line = describeResumeOwnership(result, conversationId);
+  // A session still waiting in the work queue: running an agent here would
+  // make two once the queue starts it, so the resume stops before launching.
+  if (result.kind === "queued") {
+    console.error(line);
+    process.exit(1);
+  }
   if (line) console.log(result.kind === "failed" ? `! ${line}` : line);
 }

@@ -10,7 +10,7 @@ import { mutation, query, internalMutation, internalQuery, type QueryCtx, type M
 import { v } from "convex/values";
 import { enqueueStartSession, resolveOwnerDevice } from "./devices";
 import { fleetRowFields, outcomeOfDeclaration, subagentEnded } from "./subagentFleet";
-import { leaveStartQueue } from "./workQueue";
+import { leaveStartQueue, startQueuedForResume } from "./workQueue";
 import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
 import { cloudSeedArg, cloudStartFromArg, effectiveStartFrom, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
 import { cloudPlacementFor,
@@ -14043,6 +14043,14 @@ export async function enqueueKillAndResume(
   if (opts.requestId !== undefined && await findSessionCommandByRequest(ctx, userId, opts.requestId)) {
     return { deduplicated: true };
   }
+  // Still waiting in the work queue: there is nothing to kill or resume, and a
+  // resume would bring it up beside the drain's later start. It starts now,
+  // with whatever agent, model or effort this restart carries.
+  const queued = await startQueuedForResume(ctx, conv._id, {
+    requestId: opts.requestId,
+    start: { agentType, ...(opts.model !== undefined ? { model: opts.model } : {}), ...(opts.effort !== undefined ? { effort: opts.effort } : {}) },
+  });
+  if (queued) return { deduplicated: false };
   const resumeArgs = {
     session_id: conv.session_id,
     conversation_id: conv._id,
@@ -14331,12 +14339,16 @@ export const switchSessionProject = mutation({
 
     const now = Date.now();
 
-    await ctx.db.insert("daemon_commands", {
-      user_id: conv.user_id,
-      command: "kill_session",
-      args: JSON.stringify({ conversation_id: args.conversation_id, cause: "switch_project" }),
-      created_at: now,
-    });
+    // A row still waiting in the work queue has no runtime to kill; an
+    // untargeted kill left pending could land after its start.
+    if (conv.start_queue_key === undefined) {
+      await ctx.db.insert("daemon_commands", {
+        user_id: conv.user_id,
+        command: "kill_session",
+        args: JSON.stringify({ conversation_id: args.conversation_id, cause: "switch_project" }),
+        created_at: now,
+      });
+    }
 
     await ctx.db.patch(args.conversation_id, {
       project_path: args.project_path,

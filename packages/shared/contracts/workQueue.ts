@@ -152,6 +152,13 @@ export function startNowDevice(
   return best?.id ?? null;
 }
 
+/**
+ * What a foreground `cast resume` says for a session still waiting in the
+ * work queue: it refuses, since starting it from the server as well as running
+ * the CLI's own agent would bring the session up twice.
+ */
+export const QUEUED_RESUME_REFUSAL = "This session is waiting in the work queue. Press Start now on /resources, or run `cast queue` to see its place.";
+
 /** "1st", "2nd", "3rd", "11th": a place in the queue as words read it. */
 export function ordinal(n: number): string {
   const tens = n % 100;

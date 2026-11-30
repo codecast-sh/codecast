@@ -2,6 +2,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { ACTIVE_AGENT_STATUSES, MID_TURN_AGENT_STATUSES, commandsSession, isClosedSession, localAgentTypeOf } from "@codecast/shared/contracts";
 import { enqueuePendingMessage, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
 import { parkOnCloudHost } from "./cloudPlacement";
+import { startQueuedForResume } from "./workQueue";
 
 /**
  * Just the database handle, which is all the writers below touch. Narrower than
@@ -124,6 +125,9 @@ export async function enqueueResumeSession(
   if (conv.register_only) throw new Error("codecast does not resume a registered session");
   // Throws for a hosted conversation: no daemon resumes it.
   const agentType = localAgentTypeOf(conv.agent_type);
+  // Still waiting in the work queue: it never ran, so it starts now instead.
+  const queued = await startQueuedForResume(ctx, conv._id, { device: conv.owner_device_id });
+  if (queued) return { deduplicated: false, command_id: queued.commandId ?? undefined };
   const pendingCommands = await ctx.db
     .query("daemon_commands")
     .withIndex("by_user_pending", (q: any) => q.eq("user_id", conv.user_id).eq("executed_at", undefined))
