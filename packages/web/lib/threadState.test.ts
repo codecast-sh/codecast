@@ -52,13 +52,24 @@ describe("threadStateView", () => {
     expect(v).toBeNull();
   });
 
-  test("a state parked for days is hidden too", () => {
+  test("a state parked for days stays, dimmed with its age", () => {
     const v = threadStateView(
       { thread_state: "Waiting on CI", thread_state_at: NOW - 3 * 24 * 60 * 60_000, thread_state_msg_count: 0 },
       0,
       NOW,
-    );
-    expect(v).toBeNull();
+    )!;
+    expect(v.freshness).toBe("aging");
+    expect(v.age).toBe("3d ago");
+  });
+
+  test("a done session's pin still shows days later", () => {
+    const v = threadStateView(
+      { thread_state: "Answered: gray compact rows mean nothing for you", thread_state_status: "done", thread_state_at: NOW - 53 * 3_600_000, thread_state_msg_count: 56 },
+      59,
+      NOW,
+    )!;
+    expect(v.headline).toBe("Answered: gray compact rows mean nothing for you");
+    expect(v.status).toBe("done");
   });
 
   test("the header stamp is just the age while fresh, the gap only once aging", () => {
