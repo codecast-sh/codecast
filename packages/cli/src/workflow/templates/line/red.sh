@@ -15,10 +15,18 @@ answer() { printf '{"red": %s, "dir": "%s", "why": "%s"}\n' "$1" "$dir" "$2"; }
 # builder to work there. The base is where the branch leaves the default
 # branch as the remote has it: a checkout's local copy can lag the remote by
 # many commits, and a project's prove command measures from the remote too.
-# `to_base keep_added` also brings along the files the branch adds, where the
-# prove station's new test lives, and leaves every file the branch changes as
-# the base has it, where the fix lives.
+# `to_base with_proof` also brings along the proof: the changes of every
+# commit on the branch marked with a `Line-Proof: $task_id` trailer, which
+# prove.md has the prove station add to each commit it makes. A proof is often
+# a case added to a file that already exists (a perf case, a test file), so
+# red carries the proof's own diffs, never whole files at the branch's version:
+# on a rerun the branch also holds an earlier round's fix, and every fix
+# commit, including its hunks in a file the proof also touched, stays as the
+# base has it. A proof whose diffs do not apply to the base without the fix is
+# said so, since it could never fail there. The marker is in the message, so
+# it survives the rebase station rewriting the commits.
 home=$branch
+proof="" moved=""
 to_base() {
   local upstream=$default_branch base
   git rev-parse --verify --quiet "origin/$default_branch" >/dev/null && upstream="origin/$default_branch"
@@ -26,11 +34,18 @@ to_base() {
   [ -n "$home" ] && trap 'git checkout -q "$home"' EXIT
   [ -n "$base" ] && [ "$(git rev-parse HEAD)" != "$base" ] || return 0
   [ -z "$(git status --porcelain --untracked-files=no)" ] || { answer false "the worktree has uncommitted changes, so it cannot go to the base to show the miss"; exit 0; }
-  local added
-  added="$(git diff --name-only --diff-filter=A "$base" "$home")"
+  [ "$1" = with_proof ] && proof="$(git log --reverse --no-merges --format=%H --grep="^Line-Proof: $task_id\$" "$base..$home")"
   git checkout -q --detach "$base" || { answer false "could not check out the base $base"; exit 0; }
-  trap 'git reset -q --hard; git checkout -q "$home"' EXIT
-  [ "$1" = keep_added ] && [ -n "$added" ] && printf '%s\n' "$added" | xargs git checkout -q "$home" --
+  trap 'git cherry-pick --quit >/dev/null 2>&1; git reset -q --hard; git checkout -q "$home"' EXIT
+  moved=1
+  [ -n "$proof" ] || return 0
+  # Word splitting on the shas is wanted: one argument per commit, oldest first.
+  if ! git cherry-pick --no-commit $proof > "$dir/red-proof.log" 2>&1; then
+    local files
+    files="$(git diff --name-only --diff-filter=U | tr '\n' ' ')"
+    answer false "the proof's commits do not apply to the base without the rest of the branch${files:+ (in ${files% })}, so it cannot show the miss there: keep the proof's changes independent of any fix"
+    exit 0
+  fi
   return 0
 }
 if [ $category = prompt ]; then
@@ -60,9 +75,13 @@ if [ $category = line ]; then
   [ -f "$dir/repro.sh" ] || { answer true "$(clean "$dir/line-proof.log")"; exit 0; }
 fi
 [ -f "$dir/repro.sh" ] || { answer false "no repro.sh"; exit 0; }
-to_base keep_added
+to_base with_proof
 if bash "$dir/repro.sh" > "$dir/red.log" 2>&1; then
-  answer false "repro.sh passes before any fix, so it does not show the miss"
+  if [ -n "$moved" ] && [ -z "$proof" ]; then
+    answer false "repro.sh passes on the base, which carried no proof: no commit on the branch has the trailer Line-Proof: $task_id"
+  else
+    answer false "repro.sh passes before any fix, so it does not show the miss"
+  fi
 else
   answer true "repro.sh fails"
 fi
