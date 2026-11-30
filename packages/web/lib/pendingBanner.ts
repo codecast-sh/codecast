@@ -54,7 +54,9 @@ export const isBootingAgentStatus = (s?: LiveAgentStatus): boolean =>
 export const isAliveIdleStatus = (s?: LiveAgentStatus): boolean =>
   s === "waiting" || s === "dormant" || s === "done";
 
-export type PendingBannerState = "none" | "queued" | "stuck";
+// "waiting_to_start": the session waits in the work queue (start_queue_key) and
+// has no agent yet; the message goes in when the queue starts it.
+export type PendingBannerState = "none" | "queued" | "stuck" | "waiting_to_start";
 
 export function pendingMessageCanRetry(content: string): boolean {
   return !/^(?:\[Request (?:interrupted|cancelled)|<turn_aborted>)/.test(content.trimStart());
@@ -236,7 +238,7 @@ export function pendingMessageReachedSession(messageId: string, pending?: Pendin
 //             live agent's input queue, or is still within a grace window → show nothing.
 export function pendingBannerState(
   agentStatus: LiveAgentStatus | undefined,
-  opts: { retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean; cloudPlacing?: boolean },
+  opts: { retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean; cloudPlacing?: boolean; queuedToStart?: boolean },
 ): PendingBannerState {
   // Durable, server-persisted proof the message physically landed in the session's pane
   // (pending_messages → "injected"/"delivered"; the daemon resets it to "pending" if the
@@ -246,6 +248,10 @@ export function pendingBannerState(
   // as undefined, which would otherwise escalate straight to the alarming kill & restart.
   // Delivery proof trumps a missing heartbeat: never alarm about a message we know arrived.
   if (opts.messageReachedSession) return "none";
+  // Waiting in the work queue: no agent exists, so nothing is late and nothing
+  // is delivering, and a restart would start it past the queue. However long it
+  // waits, the message goes in when the queue starts the session.
+  if (opts.queuedToStart) return "waiting_to_start";
   if (opts.restartInFlight) return "stuck";
   if (!opts.retryEligible) return "none";
   // The session has no agent yet: a laptop is still preparing its cloud host,
@@ -287,6 +293,6 @@ export function withDaemonHealth(
   state: PendingBannerState,
   opts: { daemonDegraded: boolean; restartInFlight: boolean },
 ): PendingDeliveryState {
-  if (state === "none" || opts.restartInFlight) return state;
+  if (state === "none" || state === "waiting_to_start" || opts.restartInFlight) return state;
   return opts.daemonDegraded ? "daemon" : state;
 }

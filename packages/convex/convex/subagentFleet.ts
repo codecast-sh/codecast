@@ -53,6 +53,10 @@ export interface QueuedStart {
   // started the spawning session's turn (actingPersonOf).
   briefFromUserId?: string;
   createdAt: number;
+  // A queued fleet row's start may wait in the work queue when its caller's
+  // would have (spawnSessionCore's `queueable`: a `cast spawn --subagent`
+  // worker). A Ship or a line-chat reply starts as soon as its slot frees.
+  queueable?: boolean;
 }
 
 /** Start a spawned row: the start_session command and its seeded first turn. */
@@ -171,8 +175,7 @@ export async function drainFleet(ctx: any, userId: Id<"users">): Promise<string[
     await ctx.db.patch(doc._id, { subagent_slot: "running", subagent_slot_at: Date.now(), subagent_queued_start: undefined });
     // A row queued before this code knew how to start it has nothing to run;
     // it still takes the slot it was given, and its owner sees it idle.
-    // Fleet rows are `cast spawn --subagent` workers: their start may wait in the work queue too.
-    if (start) await startSpawnedSession(ctx, doc.user_id, doc._id, start, { queueable: true });
+    if (start) await startSpawnedSession(ctx, doc.user_id, doc._id, start, { queueable: !!start.queueable });
   }
   return started;
 }

@@ -2793,7 +2793,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                 ) : ((isSessionStarting && !agentStatus) || isAgentStarting) && !showStuckBanner ? (
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
-                    Starting session...
+                    {queuedToStart ? "Waiting to start" : "Starting session..."}
                   </span>
                 ) : pendingRowHoldReason(existingPending) ? (
                   // Held on purpose: the message's bubble says why, and nothing is being processed.
@@ -2801,10 +2801,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                 ) : (pendingMessageId || existingPending) && !showStuckBanner && (isAgentStarting || isAgentDelivering) ? (
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
-                    {agentStatus === "resuming" ? "Resuming session..." : isAgentStarting ? "Starting session..." : "Delivering..."}
+                    {queuedToStart ? "Waiting to start" : agentStatus === "resuming" ? "Resuming session..." : isAgentStarting ? "Starting session..." : "Delivering..."}
                   </span>
                 ) : (pendingMessageId || existingPending) && !showStuckBanner && !agentStatus ? (
-                  runnerSilence ? (
+                  runnerSilence && !queuedToStart ? (
                     <span className="flex items-center gap-1.5">
                       <span className="w-2 h-2 rounded-full bg-sol-text-dim/50" />
                       Waiting for {runnerSilence}
@@ -2812,7 +2812,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                   ) : (
                     <span className="flex items-center gap-1.5">
                       <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
-                      Processing...
+                      {queuedToStart ? "Waiting to start" : "Processing..."}
                     </span>
                   )
                 ) : limitPhase.phase === "recovering" && !showStuckBanner ? (
