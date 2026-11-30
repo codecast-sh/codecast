@@ -1,0 +1,37 @@
+# What fixtures/example.ci.yml cannot say, for the ci.toml tests: a test script that uses every core (one run per
+# host), its own Postgres, secrets granted per job, a GitHub App token, a public value, and a hand-mirrored job.
+repository = "acme/app"
+name = "acme-ci"
+runs_per_host = 1
+parallel_jobs = 1
+
+[host]
+env_file = "/etc/acme-ci/env"
+pool_file = "/etc/acme-ci/pool.json"
+
+[services.postgres]
+kind = "postgres"
+port = 5440
+env = "DATABASE_URL"
+
+[secrets.APP_PEM]
+jobs = []
+
+[secrets.GITHUB_TOKEN]
+github_app = { id = 1, installation = 2, key_secret = "APP_PEM" } # ggignore: names another secret entry, holds no value
+jobs = ["review"]
+
+[secrets.MODEL_API_KEY]
+vault = "model-api-key"
+jobs = ["review", "evals"]
+
+[secrets.REGION]
+public = true
+jobs = ["evals"]
+
+# The workflow reaches its database through docker exec, which a host without Docker cannot run.
+[jobs.test]
+mirrors = "1ecd185df341"
+services = ["postgres"]
+run_id = true
+steps = [{ name = "Tests against this run's Postgres", run = "./test.sh" }]

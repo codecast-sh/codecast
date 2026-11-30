@@ -1,11 +1,12 @@
 // Codecast's `approval` status (ct-100350): the rule (decide), the status worked out from a mocked GitHub and posted,
 // the approvals a person's card and press make or revoke, and the merge as codecast's app. The automatic review of a pull
-// request no run is behind, and its hold, are changeApprovals.automatic.test.ts.
+// request no run is behind, and its hold, are changeApprovals.automatic.test.ts; a run's landing commit with no pull
+// request is changeApprovals.landing.test.ts.
 import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
 import { decide, evaluate, mechanismOf, mergeAsApp, settle, sweep, type ApprovalFacts } from "./changeApprovals";
-import { actionCtx, gh, github, HEAD, installation, LAND_PATCH, MB, prRow, REPO, useMockedGitHub } from "./changeApprovals.testkit";
+import { actionCtx, gh, github, HEAD, installation, prRow, REPO, useMockedGitHub } from "./changeApprovals.testkit";
 import { HOST_TOKEN_PERMISSIONS } from "./githubApp";
 import { changeJudgedFiles, claimPress, gateOf, noticeCaptainRevertMerged, settleCardApproval } from "./lib/changeApprovalRows";
 import { processPRSynchronizeEvent } from "./githubWebhooks";
@@ -320,11 +321,16 @@ describe("the run behind it", () => {
   test("the sweep works out every open pull request of each opted-in repository, a few seconds apart", async () => {
     const scheduled: Array<[number, any]> = [];
     const ctx: any = {
-      runQuery: async (ref: any, a: any) => (getFunctionName(ref) === "changeApprovals:optedRepositories" ? [REPO] : a.repository === REPO ? [7, 8] : []),
-      scheduler: { runAfter: async (ms: number, _ref: any, a: any) => { scheduled.push([ms, a.pr_number]); } },
+      runQuery: async (ref: any, a: any) => {
+        const name = getFunctionName(ref);
+        if (name === "changeApprovals:optedRepositories") return [REPO];
+        if (name === "changeApprovals:sweepLandings") return a.repository === REPO ? ["run9"] : [];
+        return a.repository === REPO ? [7, 8] : [];
+      },
+      scheduler: { runAfter: async (ms: number, _ref: any, a: any) => { scheduled.push([ms, a.pr_number ?? a.run_id]); } },
     };
-    expect(await (sweep as any)._handler(ctx, {})).toEqual({ repositories: 1, pulls: 2 });
-    expect(scheduled).toEqual([[0, 7], [3000, 8]]);
+    expect(await (sweep as any)._handler(ctx, {})).toEqual({ repositories: 1, pulls: 2, landings: 1 });
+    expect(scheduled).toEqual([[0, 7], [3000, 8], [6000, "run9"]]);
   });
 });
 
