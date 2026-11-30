@@ -3,7 +3,7 @@ import type { SessionStart } from '@codecast/web/store/composeSlice';
 
 // The new session sheet is one per app (ComposeHost in
 // components/session/NewSessionSheet, at the root), so any screen opens it:
-// the inbox header, a session's header, a starter, an image shared to the app
+// the tab bar's New, a session's header, a starter, an image shared to the app
 // (lib/shareInbox). `seed` is words to start the box with and `images` local
 // files to start it with attached; `start` and `task` what the session is
 // linked to at creation (a milestone's Start: its priority, milestone and

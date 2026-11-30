@@ -44,6 +44,11 @@ export type RegistrySyncOpts = {
   // row) the identity reuse compares by content — see the engine's SyncOpts.
   deepFields?: string[];
   preserveFields?: string[];
+  // A row a push carries lifts its own exclude tombstone, so a row removed
+  // locally (a room left, a call cleared) comes back once the server lists it
+  // again. Set it where the server's word on readability outranks a local
+  // removal; elsewhere a tombstone holds until the server stops sending the row.
+  incomingLiftsExcludes?: boolean;
 };
 
 export type ClientSyncRegistryEntry = {
@@ -1177,6 +1182,16 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true, deepFields: ["targets"] },
     feeds: ["deployReach.get", "deployReach.many"],
   },
+  // One commit's CI (ciVerdicts.show): our own runner's verdicts with their
+  // jobs, failing tests and host, beside every GitHub run on the commit, keyed
+  // by `owner/repo@sha`. Each CI mark and the commit's CI page feed their own
+  // row (hooks/useCommitCi), so delta, capped like the detail collections.
+  commitCi: {
+    persistence: { kind: "collection", key: "commitCi" },
+    hydration: { phase: "deferred" },
+    sync: { isDelta: true, deepFields: ["runs"] },
+    feeds: ["ciVerdicts.show"],
+  },
   // The names a push put on its target and took off it (deploys.get `adds`,
   // `drops`, up to 500 each), keyed by the deploy's id: what an opened deploy
   // draws. A teamDeploys row carries only their counts. A row exists only for
@@ -1843,6 +1858,17 @@ export const CLIENT_SYNC_REGISTRY = {
     localFirst: true,
     sync: {},
   },
+  // Whether calling is configured (calls.getCallConfig): LiveKit behind the
+  // deployment and the teams that have calls on. Every call control is gated
+  // on it, so it is cached: a face card draws Join huddle on first paint
+  // instead of after the call chunk, auth and this query have all landed.
+  // Fed in every window by useCallSync, like callRooms.
+  callConfig: {
+    persistence: { kind: "meta", key: "callConfig" },
+    hydration: { phase: "deferred", merge: "fill" },
+    sync: { kind: "singleton" },
+    feeds: ["calls.getCallConfig"],
+  },
   // The flags a person flips from inside a huddle (calls.setRoomLocked,
   // calls.setRoomTranscribeOff, Record and Stop through
   // callRecordings.startRecording / stopRecording), one row per live room
@@ -1995,7 +2021,7 @@ export const CLIENT_SYNC_REGISTRY = {
   callList: {
     persistence: { kind: "collection", key: "callList" },
     hydration: { phase: "deferred" },
-    sync: { isDelta: true },
+    sync: { isDelta: true, incomingLiftsExcludes: true },
     feeds: ["transcripts.webListCalls"],
   },
   // The meeting bots the viewer sent (meetingBots.listMine, newest first): the
@@ -2537,6 +2563,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   checkouts: "shared",
   teamDeploys: "shared",
   deployReach: "local",
+  commitCi: "local",
   deployDetails: "local",
   deployLines: "local",
   shippingRuns: "shared",
@@ -2626,6 +2653,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   // Fed in every window by useCallSync (calls are window effects, not host
   // feeders), like the liveRooms roster it is split from.
   callRooms: "local",
+  callConfig: "local",
   callStagePins: "local",
   // Fed by the host (HostFeeders), like notifications.
   browserTabs: "shared",
