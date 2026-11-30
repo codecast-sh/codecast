@@ -10,7 +10,8 @@
 // loaded the same 3.26 MB bundle (ct-92329). Keep access.ts free of imports
 // that lead back into the function modules.
 import { isTeamOwnedConversation, keepTeamSessionVisible, refuseHidingTeamSession, TEAM_SESSION_STAYS_SHARED } from "./viewerTriage";
-import { buildMoveToTeamUpdate, isTeamMember, PRIVATE_LOCK } from "../privacy";
+import { buildMoveToTeamUpdate, isTeamMember, PRIVATE_LOCK, teamVisibleConvTeam } from "../privacy";
+import { internal } from "../_generated/api";
 import { advanceCommentsAccessRevision } from "../commentViewWrites";
 import type { Scheduler } from "convex/server";
 import { Id } from "../_generated/dataModel";
@@ -123,11 +124,13 @@ export async function moveConversationToWorkspace(ctx: any, userId: Id<"users">,
   const conv = id ? await ctx.db.get(id) : null;
   if (!conv) throw new Error("Conversation not found");
   if (conv.user_id.toString() !== userId.toString()) throw new Error("Unauthorized");
+  const from = teamVisibleConvTeam(conv);
+  let team: Id<"teams"> | null = null;
   if (teamId === null) {
     await refuseHidingTeamSession(ctx, conv._id, { is_private: true });
     await patchConversationVisibility(ctx, conv, PRIVATE_LOCK);
   } else {
-    const team = ctx.db.normalizeId("teams", teamId);
+    team = ctx.db.normalizeId("teams", teamId);
     if (!team || !(await isTeamMember(ctx, userId, team))) throw new Error("Not a member of this team");
     if (conv.team_id && conv.team_id !== team && (await isTeamOwnedConversation(ctx, conv._id, conv))) {
       throw new Error(TEAM_SESSION_STAYS_SHARED);
@@ -136,4 +139,8 @@ export async function moveConversationToWorkspace(ctx: any, userId: Id<"users">,
   }
   // Who can read it changed: a viewer who regains access re-reads its comments (SRV-02).
   await advanceCommentsAccessRevision(ctx, conv);
+  // Leaving a team takes its workers and subagents out of it too, as a folder move does.
+  if (from && String(from) !== String(team)) {
+    await ctx.scheduler?.runAfter(0, internal.folderMove.hideChildren, { parent_id: conv._id, cursor: null, depth: 0 });
+  }
 }

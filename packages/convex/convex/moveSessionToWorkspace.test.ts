@@ -39,16 +39,18 @@ function world(conv: Record<string, unknown> = {}, opts: { teamOwned?: boolean }
     tasks: [], docs: [], plans: [], workflow_runs: [], projects: [],
     org_roles: [], authority_events: [], directory_team_mappings: [], change_log: [], local_view_heads: [],
   });
+  const scheduled: any[] = [];
   const ctxAs = (userId: string): any => ({
     db,
     auth: { getUserIdentity: async () => ({ subject: `${userId}|session`, tokenIdentifier: "t" }) },
-    scheduler: { runAfter: async () => undefined },
+    scheduler: { runAfter: async (_ms: number, _fn: unknown, args: any) => { scheduled.push(args); } },
     runMutation: async () => undefined,
     runQuery: async () => undefined,
   });
   const move = (teamId: string | null, as = JAMIE) =>
     (dispatch as any)._handler(ctxAs(as), { action: "moveSessionToWorkspace", args: [CONV, teamId] });
-  return { db, move, conv: () => db._tables.conversations.find((c: any) => c._id === CONV) };
+  const cascades = () => scheduled.filter((a) => a?.parent_id === CONV && a?.depth === 0);
+  return { db, move, cascades, conv: () => db._tables.conversations.find((c: any) => c._id === CONV) };
 }
 
 describe("Move to workspace", () => {
@@ -90,6 +92,24 @@ describe("Move to workspace", () => {
     await expect(w.move(UNION)).rejects.toThrow(/team session/i);
     await expect(w.move(null)).rejects.toThrow(/team session/i);
     expect(w.conv()).toMatchObject({ is_private: false, team_id: LIBRARY });
+  });
+
+  test("leaving a team takes its workers and subagents out of it; joining one leaves them where they are", async () => {
+    const toPersonal = world({ is_private: false, team_id: LIBRARY, team_visibility: undefined });
+    await toPersonal.move(null);
+    expect(toPersonal.cascades()).toHaveLength(1);
+
+    const toOther = world({ is_private: false, team_id: LIBRARY, team_visibility: undefined });
+    await toOther.move(UNION);
+    expect(toOther.cascades()).toHaveLength(1);
+
+    const intoTeam = world();
+    await intoTeam.move(LIBRARY);
+    expect(intoTeam.cascades()).toHaveLength(0);
+
+    const sameTeam = world({ is_private: false, team_id: LIBRARY, team_visibility: undefined });
+    await sameTeam.move(LIBRARY);
+    expect(sameTeam.cascades()).toHaveLength(0);
   });
 
   test("the move survives a path restamp under a folder rule that names another team", async () => {

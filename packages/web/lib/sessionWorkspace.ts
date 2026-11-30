@@ -1,13 +1,11 @@
 // "Move to workspace" on a session: where it sits now and where its owner can
-// move it. Pure and relative-import only, so the phone's long-press sheet
+// move it. Pure, with no `@/` imports, so the phone's long-press sheet
 // draws the same choices as the web's right-click submenu.
+import { isConvexId } from "@codecast/shared/entities";
 
 export type WorkspaceChoice = { teamId: string | null; name: string; current: boolean };
 
 type SessionRow = { user_id?: unknown; is_private?: boolean; team_id?: unknown; team_session?: boolean };
-
-// A team still being created holds a client stub id until its echo; the server cannot move a session into it yet.
-const isServerId = (id: string) => /^[a-z0-9]{32}$/.test(id);
 type TeamRow = { _id?: unknown; name?: string } | null | undefined;
 
 /** The team a session is shared with, or null when it is Personal (private, or shared with no team). */
@@ -25,7 +23,7 @@ export function workspaceChoices(row: SessionRow, teams: readonly TeamRow[] | Re
   if (row.team_session) return null;
   const current = sessionWorkspaceOf(row);
   const list = (Array.isArray(teams) ? teams : Object.values(teams ?? {}))
-    .filter((t): t is { _id: unknown; name?: string } => !!t?._id && isServerId(String(t._id)))
+    .filter((t): t is { _id: unknown; name?: string } => !!t?._id && isConvexId(String(t._id)))
     .map((t) => ({ teamId: String(t._id), name: t.name || "Team", current: String(t._id) === current }))
     .sort((a, b) => a.name.localeCompare(b.name));
   return [{ teamId: null, name: "Personal", current: current === null }, ...list];
