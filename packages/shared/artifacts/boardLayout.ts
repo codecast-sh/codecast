@@ -554,16 +554,16 @@ function faces(line: string): { text: string; who: string[] } {
 /**
  * Read a crux map from indented lines:
  *
- *   Commit to a launch date now, or launch once it works?
- *     Is it good enough today?
- *       Yes: people get value now @ashot
- *       Not yet: half the evals fail @jasonbenn @samvit
+ *   Rewrite the billing service this quarter, or keep patching it?
+ *     Is the outage rate rising?
+ *       Yes: three outages since June @dana
+ *       No: one root cause, fixed @lee @ravi
  *   Agreed:
- *     We all want a full launch @ashot @jasonbenn
+ *     Billing can't page anyone twice a week @dana @lee
  *   Settle:
- *     Give it to four people today
- *     ct-96006
- *     Open: would a four-person test settle it?
+ *     Count last quarter's pages before Friday
+ *     ct-1234
+ *     Open: would a page count settle it?
  *
  * The least-indented first line is the question; lines under it are cruxes (★
  * marks the one the room named), lines under a crux are its sides. `Agreed:` and
@@ -607,6 +607,12 @@ export function parseCruxMap(input: string): CruxMap {
   return map;
 }
 
+/** Every face the map draws, by slot, with the slot of the piece it sits on and whose face it is. */
+export function cruxMapFaces(map: CruxMap): { slot: string; host: string; who: string }[] {
+  const on = (host: string, who: readonly string[]) => who.map((w) => ({ slot: `face:${host}:${w}`, host, who: w }));
+  return [...map.cruxes.flatMap((c, i) => c.sides.flatMap((s, j) => on(`side:${i}:${j}`, s.who))), ...map.agreed.flatMap((a, i) => on(`agreed:${i}`, a.who))];
+}
+
 export type CruxMapOpts = {
   at: Pt;
   frame: string;
@@ -648,7 +654,7 @@ function faceWidth(n: number): number {
  * question across the top, a column per crux with its sides under it and the
  * faces of who holds each on the sticky's bottom edge, then Agreed and Ways to
  * settle it. Every element carries `map: <frame>` and a `slot` naming its place
- * in the tree (`side:1:0`, `face:side:1:0:ashot`), so `map --in` redraws it on
+ * in the tree (`side:1:0`, `face:side:1:0:dana`), so `map --in` redraws it on
  * the same keys; the frame carries `layout: "map"` so nothing else re-lays it.
  */
 export function cruxMapOps(map: CruxMap, opts: CruxMapOpts): { ops: ArtifactOp[]; keys: string[]; frame: ArtifactOp; faces: number; slots: Map<string, string>; kept: string[] } {

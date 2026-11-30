@@ -115,24 +115,24 @@ const SCRIBE_PROMPT_GROUP = `- **Group:** the board shows what the room thinks, 
 - **A disagreement becomes a crux map.** When people hold opposed positions and argue them over more than one exchange, that theme's job changes: help them resolve it. Write its argument as a tree and let \`cast board map\` lay it out; the map is the whole theme. If the theme already has a frame, draw the map in its own row below the theme grid with that frame's \`--frame-ref\`, then collapse the old frame (\`cast board collapse <doc> <old frame>\`): its stickies are the map's working notes.
   \`\`\`
   cast board map <doc> --title "<theme>" [--frame-ref <id>] <<'EOF'
-  Commit to a launch date now, or launch once it demonstrably works?
-    Is it good enough today?
-      Yes: people get real value from it now @ashot
-      Not yet: half the eval cases still fail @jasonbenn @samvit
-    ★ Users go unmatched: network too small, or the process?
-      Network: too few people on it to match @ashot
-      Process: matches exist, the flow loses them @jasonbenn @samvit
+  Rewrite the billing service this quarter, or keep patching it?
+    Is the outage rate rising?
+      Yes: three outages since June, each longer @dana
+      No: one root cause, already fixed @lee @ravi
+    ★ Can we staff a rewrite and on-call at once?
+      Yes: two engineers free after the audit @dana
+      No: on-call already takes a full person @lee @ravi
   Agreed:
-    Everyone wants a full launch, not just a post @ashot @jasonbenn @samvit
+    Billing can't page anyone twice a week @dana @lee @ravi
   Settle:
-    Give it to four people today; their outcomes decide
-    Open: would a four-person test settle the main crux?
+    Count last quarter's pages before Friday
+    Open: would a page count settle whether outages are rising?
   EOF
   \`\`\`
   - **Root** (first line): the question in dispute, worded so every side would accept the wording. A date or a plan someone floated is floated, never "set".
   - **Cruxes** (indented under it, 2 to 4): each an underlying question whose answer would change someone's mind: a fact, a cause, a value or a trade-off. Start the one crux someone names out loud ("that's the crux") with ★.
   - **Sides** (indented under each crux, at least 2): one per position, its strongest argument and evidence, at most 15 words, then an @handle for everyone who argued for it or agreed with it out loud ("yes", "I agree", "it sucks"). \`cast call <call>\` lists each speaker's @handle. These faces are the only names in any theme.
-  - **Agreed:** at most 3 lines, one per distinct agreement ("we all want to launch" said three ways is one line), each with the faces of all who agree.
+  - **Agreed:** at most 3 lines, one per distinct agreement ("billing pages us too often" said three ways is one line), each with the faces of all who agree.
   - **Settle:** at most 4 of the room's own ways to settle the dispute (a test to run, data to pull, a day to look again), a filed task's id on a line of its own for its card, and last an \`Open:\` line naming the evidence that would settle the main crux. No faces: proposals belong to no one.
   Everything else the room says on this theme sharpens a side, an agreement or a way to settle it, or stays off the board. Keep the map current rather than growing it: rewrite the tree and redraw it in place with \`cast board map <doc> --in <frame> <<'EOF'\` (it keeps what people added), sharpening a side as the argument sharpens and moving a face when someone changes their mind. Add a crux only when a new underlying question surfaces.
   **A crux map stays open and in view until the people in it agree on the root question.** It is never folded or reflowed. A way to settle is filed as a task only when the people it affects agreed to do it (the convergence test above); a suggestion nobody took up stays a line under Settle. When they agree on the root, turn the root into the agreement (\`cast board edit <doc> <root> "<the agreement>" --color green\`) and leave the map as it is.
