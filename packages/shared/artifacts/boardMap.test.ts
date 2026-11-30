@@ -56,6 +56,14 @@ describe("parseCruxMap", () => {
     expect(parseCruxMap("Q?\n  C?\n    email me @ noon, says @ashot\n    no").cruxes[0].sides[0]).toEqual({ text: "email me @ noon, says", who: ["ashot"] });
   });
 
+  test("section headers read at any indent, and a uniformly indented tree reads as if it were not", () => {
+    const m = parseCruxMap("    Q?\n      C?\n        a\n        b\n      Agreed:\n        yes @x\n      Settle:\n        Open: what?");
+    expect(m.root).toBe("Q?");
+    expect(m.cruxes.map((c) => c.text)).toEqual(["C?"]);
+    expect(m.agreed).toEqual([{ text: "yes", who: ["x"] }]);
+    expect(m.settle).toEqual(["Open: what?"]);
+  });
+
   test("errors say what to change", () => {
     expect(() => parseCruxMap("")).toThrow(/no question/);
     expect(() => parseCruxMap("Q?")).toThrow(/no cruxes/);
@@ -112,27 +120,54 @@ describe("map verb", () => {
     expect(onSticky("Give it to four people today; their outcomes decide")).toEqual([]);
   });
 
-  test("--in redraws in place, replacing what it drew and keeping a person's work", () => {
+  test("--in redraws on the same keys: a person's edit stays visible, their arrow stays attached", () => {
     const first = drawn().view;
     const frame = first.elements.find((e) => e.kind === "frame")!;
     const side = first.elements.find((e) => e.text === "Network: too few people on it to match")!;
-    // A person rewords one side and adds their own sticky inside the frame.
+    const crux = first.elements.find((e) => e.kind === "shape" && e.color === "orange")!;
+    // A person rewords one side, adds their own note inside the frame and points an arrow from it at a crux.
     const touched = board([
       ...first.elements.filter((e) => e.key !== side.key),
       { ...side, text: "Network: nobody in SF yet", by: "u:ashot" },
-      { key: "el_mine", kind: "sticky", rev: 1, by: "u:jason", x: Number(frame.x) + 50, y: Number(frame.y) + Number(frame.h) - 200, w: 200, h: 160, text: "mine", map: undefined } as ArtifactElement,
+      { key: "el_mine", kind: "sticky", rev: 1, by: "u:jason", x: Number(frame.x) + 50, y: Number(frame.y) + Number(frame.h) - 200, w: 200, h: 160, text: "mine" } as ArtifactElement,
+      { key: "el_arrow", kind: "connector", rev: 1, by: "u:jason", from: "el_mine", to: crux.key } as ArtifactElement,
     ]);
     const { res, view } = run(touched, "map", ["--in", frame.key], TREE.replace("from it now @ashot", "from it now @ashot @samvit"));
     expect(res.status).toContain("redrew a crux map");
-    expect(res.status).toContain(`kept 1 element a person changed: ${side.key} "Network: nobody in SF yet"`);
+    expect(res.status).toContain(`kept a person's version in place of yours: ${side.key} "Network: nobody in SF yet"`);
     expect(view.elements.filter((e) => e.kind === "frame")).toHaveLength(1);
     expect(view.get(frame.key)).toMatchObject({ x: frame.x, y: frame.y, layout: "map", title: "Launch" });
+    // The person's side is the only one in its slot: nothing drawn over it.
     expect(view.get(side.key)?.text).toBe("Network: nobody in SF yet");
-    expect(view.get("el_mine")).toBeDefined();
-    // The old agent-drawn pieces are gone; one fresh set replaces them.
+    expect(view.elements.filter((e) => e.slot === side.slot)).toHaveLength(1);
+    expect(view.elements.some((e) => e.text === "Network: too few people on it to match")).toBe(false);
+    // Same keys: the person's arrow still lands on the crux.
+    expect(view.get(crux.key)?.slot).toBe(crux.slot);
+    expect(view.get("el_arrow")?.to).toBe(crux.key);
     expect(view.elements.filter((e) => e.text === "Is it good enough today?")).toHaveLength(1);
     expect(contains(elementBox(view.get(frame.key)!), elementBox(view.get("el_mine")!))).toBe(true);
     expect(view.elements.filter((e) => e.kind === "stamp" && e.who === "samvit")).toHaveLength(4);
+  });
+
+  test("a smaller redraw keeps a person's sticky inside the frame", () => {
+    const first = drawn().view;
+    const frame = first.elements.find((e) => e.kind === "frame")!;
+    const far = { key: "el_far", kind: "sticky", rev: 1, by: "u:jason", x: Number(frame.x) + Number(frame.w) - 260, y: Number(frame.y) + 200, w: 200, h: 160, text: "mine" } as ArtifactElement;
+    const small = "Q?\n  C?\n    a @ashot\n    b @samvit";
+    const { view } = run(board([...first.elements, far]), "map", ["--in", frame.key], small);
+    expect(contains(elementBox(view.get(frame.key)!), elementBox(view.get("el_far")!))).toBe(true);
+    // What the bigger tree drew and the smaller one doesn't is gone.
+    expect(view.elements.filter((e) => e.map === frame.key && e.kind === "sticky")).toHaveLength(2);
+  });
+
+  test("many faces widen their sticky instead of spilling onto the next", () => {
+    const five = "Q?\n  C?\n    a @a1 @a2 @a3 @a4 @a5 @a6\n    b @b1";
+    const { view } = run(board([]), "map", ["--at", "0,0"], five);
+    const solid = view.elements.filter((e) => e.kind === "sticky");
+    for (const st of view.elements.filter((e) => e.kind === "stamp")) {
+      expect(solid.filter((o) => overlap(elementBox(st), elementBox(o)))).toHaveLength(1);
+    }
+    expect(overlap(elementBox(solid[0]), elementBox(solid[1]))).toBe(false);
   });
 
   test("--in refuses a frame map did not draw", () => {
@@ -157,6 +192,10 @@ describe("a map is never re-laid by anything else", () => {
     expect(() => run(view, "collapse", [frame.key])).toThrow(/stays open/);
     const side = view.elements.find((e) => e.kind === "sticky")!;
     expect(() => run(view, "frame", ["Working notes", side.key, "--collapse"])).toThrow(/never folded into working notes/);
+    expect(() => run(view, "frame", ["Working notes", frame.key, "--collapse"])).toThrow(/a crux map: a map is never folded/);
+    // Nor fold a frame that holds the map.
+    const theme = board([...view.elements, { key: "el_theme", kind: "frame", rev: 1, by: "s:scribe", x: -100, y: -100, w: Number(frame.w) + 400, h: Number(frame.h) + 400, title: "Launch" } as ArtifactElement]);
+    expect(() => run(theme, "collapse", ["el_theme"])).toThrow(/which holds it, is not folded/);
     // A person still can.
     expect(() => run(view, "collapse", [frame.key], undefined, {})).not.toThrow();
   });

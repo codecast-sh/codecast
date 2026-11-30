@@ -573,6 +573,7 @@ button.board-frame-pill-chev:hover { background: color-mix(in srgb, currentColor
   position: absolute; left: 50%; bottom: -14px; transform: translateX(-50%);
   padding: 1px 7px; border-radius: 9999px; background: #fff; color: #1f2937;
   font-size: 12px; font-weight: 600; white-space: nowrap; line-height: 16px;
+  max-width: 60px; overflow: hidden; text-overflow: ellipsis;
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
 }
 .board-stamp-menu { display: block; padding: 6px; }
