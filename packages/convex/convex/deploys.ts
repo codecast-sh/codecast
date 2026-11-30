@@ -378,6 +378,8 @@ export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true):
     await ctx.scheduler.runAfter(0, internal.deployCarries.completeRunsOnLive, { deploy: id });
     // Sessions whose change it takes live everywhere it goes, however they shipped it, are retired (retireOnLive.ts).
     await ctx.scheduler.runAfter(0, internal.retireOnLive.retireSessionsOnLive, { deploy: id });
+    // A milestone the pass judges whose session's change just went live is judged again (lib/priorityRecheck).
+    await ctx.scheduler.runAfter(0, (internal as any).priorityRecheck.onDeployLive, { deploy: id });
   }
   if (quiet) return;
   const sha = d.sha ? ` at ${d.sha.slice(0, 7)}` : d.version ? ` ${d.version}` : "";

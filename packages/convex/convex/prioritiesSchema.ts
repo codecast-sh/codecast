@@ -159,6 +159,32 @@ export const priorityTables = {
     .index("by_user_workspace_at", ["user_id", "workspace", "at"])
     .index("by_conversation_at", ["conversation_id", "at"]),
 
+  // One call that judges one milestone's done state again after its work
+  // went live (lib/priorityRecheck.ts, priorityRecheck.ts): pending while a
+  // burst of asks coalesces into it, running while the model reads, then its
+  // verdict. Its cost counts against the pair's daily pass ceiling.
+  priority_rechecks: defineTable({
+    user_id: v.id("users"),
+    workspace: v.string(),
+    priority_id: v.id("priorities"),
+    step_key: v.string(),
+    status: v.union(v.literal("pending"), v.literal("running"), v.literal("done"), v.literal("not_done"), v.literal("skipped"), v.literal("error")),
+    first_at: v.number(),
+    due_at: v.number(),
+    ran_at: v.optional(v.number()),
+    /** What asked, newest last: a pull request merging, a deploy going live, a done pin. */
+    events: v.array(v.object({ kind: v.union(v.literal("pr_merged"), v.literal("shipped"), v.literal("done_pin")), at: v.number(), ref: v.optional(v.string()) })),
+    model: v.string(),
+    held_usd: v.number(),
+    cost_usd: v.optional(v.number()),
+    reason: v.optional(v.string()),
+    error: v.optional(v.string()),
+  })
+    .index("by_priority_step_at", ["priority_id", "step_key", "first_at"])
+    .index("by_user_workspace_at", ["user_id", "workspace", "first_at"])
+    // A team's deletion (lib/deletionPlans) reaches its rows by workspace.
+    .index("by_workspace", ["workspace"]),
+
   // What the person told the pass about one of their priorities (or one of
   // its milestones), in their words. Every later pass in its workspace reads
   // it until the person deletes it; the first that succeeds after reading it

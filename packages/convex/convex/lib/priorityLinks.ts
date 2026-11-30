@@ -41,6 +41,7 @@ import { criticalDoneAt, lastPriorityKey, pathStatus } from "@codecast/shared/co
 import { stepDone } from "./priorityPassSteps";
 import { activeGroup } from "./priorityGroup";
 import { sessionVisibility } from "./prioritySessionVisibility";
+import { askRecheck } from "./priorityRecheck";
 import { moveSessionCount } from "./prioritySessionCount";
 import { isWorker, passActivity, pinsAskForPass, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
 import { classifierReads } from "./priorityClassifierHook";
@@ -284,7 +285,7 @@ export async function taskStatusChanged(ctx: Ctx & { scheduler?: any }, task: Pi
  * it, in the one workspace a PR counts in (prInWorkspace): its team's, or with
  * no team each person's own, wherever the linking session is listed.
  */
-export async function pullRequestMoved(ctx: Ctx, pr: Doc<"pull_requests">): Promise<void> {
+export async function pullRequestMoved(ctx: Ctx & { scheduler?: any }, pr: Doc<"pull_requests">): Promise<void> {
   // A team's PR counts only there: its flag first, one read. A PR with no team (the schema requires one; older rows) counts in each linking owner's personal workspace, whose flag each is read before its milestones.
   if (pr.team_id && !(await prioritiesOn(ctx, `team:${pr.team_id}`))) return;
   const sessions = await sessionsOf(ctx, [pr.shepherd_conversation_id, ...pr.linked_session_ids]);
@@ -297,6 +298,8 @@ export async function pullRequestMoved(ctx: Ctx, pr: Doc<"pull_requests">): Prom
   const author = pr.team_id ? await teamMemberByGithub(ctx, pr.team_id, pr.author_github_username) : null;
   if (author) places.push({ user: author, workspace: `team:${pr.team_id}` });
   for (const { priority, key } of await stepsNaming(ctx, places, { kind: "pr", id: `${pr.repository}#${pr.number}` })) await recomputeStepDone(ctx, priority, key);
+  // A merge into the milestone a linking session sits on, when no task or pull request decides it, asks for it to be judged again (lib/priorityRecheck).
+  if (pr.state === "merged") for (const c of sessions) await askRecheck(ctx, c, { kind: "pr_merged", at: pr.merged_at ?? Date.now(), ref: `${pr.repository}#${pr.number}` });
 }
 
 /** A person drives it: not a role's seat, a trigger's run, a workflow's, a worker or a subagent. */
