@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle" | "feed-back" | "feed-back-small";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -699,6 +699,45 @@ function paletteRows(kind: PaletteKind, sample: any[] | undefined): any[] {
   });
 }
 
+// Back to all sessions (ct-103965): from a session, the Back press sets
+// showMySessions and the inbox home mounts the personal ActivityFeed over the
+// cached sessions, all inside the click (QueuePageClient's handleBack). Every
+// layout read in that commit is a forced layout the click pays for, so what
+// the press reads must not grow with the cards it draws. "feed-back" draws 60
+// cards, "feed-back-small" 42 (the replay had 41-45; both are past the feed's first window of 40, so each tops up by 30 once): the budget compares them.
+async function setupFeedBack(sessions: number): Promise<Bench> {
+  const { ActivityFeed } = await import("../components/ActivityFeed");
+  await seedStore(0);
+  const rows = Object.values(sessionRows(sessions)).map((row: any, i) => ({
+    ...row, status: "completed", is_idle: true, agent_status: "idle", activity: undefined, open_tasks: undefined,
+    idle_summary: `Summary ${i}: ${"walked the sync layer, found the placement clock racing the liveness hold, and moved both writes into one frame. ".repeat(1 + (i % 3))}`,
+  }));
+  useInboxStore.getState().syncTable("sessions", rows as any);
+  mount();
+  function Home() {
+    const showMine = useInboxStore((s: any) => s.showMySessions);
+    return showMine ? <ActivityFeed mode="personal" compact onNavigate={() => {}} /> : <div>session</div>;
+  }
+  const cardsDrawn = () => host.querySelectorAll("[data-flip-key]").length;
+  await act(async () => { useInboxStore.getState().setShowMySessions(false); });
+  await render(<Home />);
+  await settle();
+  // Warm the feed's lazy pieces once, so a run measures the press itself.
+  await act(async () => { useInboxStore.getState().setShowMySessions(true); });
+  await until(() => cardsDrawn() >= sessions, "the feed to draw");
+  await settle();
+  const away = async () => { await act(async () => { useInboxStore.getState().setShowMySessions(false); }); await settle(); };
+  await away();
+  return {
+    run: () => measure(async () => {
+      await act(async () => { useInboxStore.getState().setShowMySessions(true); });
+      await until(() => cardsDrawn() >= sessions, "the feed to draw");
+      await settle();
+    }),
+    reset: away,
+  };
+}
+
 async function setupPalette(mode: "open" | "type" | "idle"): Promise<Bench> {
   const typing = mode !== "open";
   const { PaletteHost } = await import("../components/shell/ShellHosts");
@@ -775,6 +814,8 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "inbox-owners-push": setupInboxOwnersPush,
   "inbox-priorities-pref": () => setupInboxPrioritiesPref(lent),
   diff: setupDiff,
+  "feed-back": () => setupFeedBack(60),
+  "feed-back-small": () => setupFeedBack(42),
 };
 
 /** Builds the workload's world, once per process. */

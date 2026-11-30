@@ -16,9 +16,17 @@ import type { Report, Workload } from "./harness";
 
 const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus"];
 const only = process.argv[2] as Workload | undefined;
+// `--report`: run the workload once and print its report as JSON, so a budget
+// can compare two sizes of the same world, each built in its own process.
+if (process.argv[3] === "--report") {
+  const h = await import("./harness");
+  await h.setup(only!);
+  console.log("REPORT " + JSON.stringify(await h.run()));
+  process.exit(0);
+}
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", "feed-back", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -182,6 +190,24 @@ await test("inbox-owners-push", "a push of the drawn cards' unchanged owners rea
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "commits", "domMutations"]), keys: r.detail.storeKeys }).toEqual({ storeWrites: 0, commits: 0, domMutations: 0, keys: [] });
   }
+});
+
+// ct-103965: Back to all sessions froze the inbox home for seconds; the click
+// spent 625 ms of its 1.25 s in forced layout while the feed mounted. Every
+// layout read in the press is a forced layout, so the press may read layout a
+// fixed number of times, never once more per card: 60 cards and 42 cards read
+// the same.
+await test("feed-back", "Back to all sessions reads layout the same number of times for 60 cards as for 42", async () => {
+  const report = (workload: Workload): Report => {
+    const child = Bun.spawnSync(["bun", import.meta.path, workload, "--report"], { stderr: "inherit" });
+    const line = child.stdout.toString().split("\n").find((l) => l.startsWith("REPORT "));
+    if (!line) throw new Error(`no report from ${workload}`);
+    return JSON.parse(line.slice(7));
+  };
+  const big = report("feed-back");
+  const small = report("feed-back-small");
+  expect({ layoutReads: big.counts.layoutReads, kinds: big.detail.layoutReadKinds, sites: big.detail.layoutReads })
+    .toEqual({ layoutReads: small.counts.layoutReads, kinds: small.detail.layoutReadKinds, sites: small.detail.layoutReads });
 });
 
 await test("diff", "opening a long diff draws its first 150 rows in 2 commits and 18 DOM mutation records, with 32 layout reads and no store writes", async () => {
