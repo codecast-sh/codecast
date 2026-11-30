@@ -210,6 +210,7 @@ export const DATA_SCOPE = {
   mySendSearch: "viewer",
   mySendText: "entity",
   replyStreams: "entity",
+  decisionHandoffParties: "entity",
   machineRoster: "viewer",
   // Team machines on every team the viewer is in, each row naming its team.
   teamMachines: "viewer",
