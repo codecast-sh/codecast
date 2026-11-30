@@ -72,6 +72,8 @@ export interface SessionActivityInput<T extends DormantTriggerRow> {
   waitTask?: string | null;
   /** The name of the live run the session started that ships nothing (a build, an eval): "running build". */
   runName?: string | null;
+  /** Its place in the work queue (1 = next) while start_queue_key is set, when the caller knows it. */
+  queuePlace?: number | null;
   /** The session's own open pull request (its live change run's), when the caller knows it; else the row's pr_status while open. */
   ownPr?: PrRef | null;
   /** Whether the caller knows a pull request has merged or closed: a trigger on it is no longer shipping or a wait. */
@@ -90,7 +92,9 @@ export type SleepingActivity<T extends DormantTriggerRow = DormantTriggerRow> =
   | { state: "sleeping"; flavor: "stalled"; wake: Extract<DormantWake<T>, { kind: "claim" }>; hibernated: boolean }
   | { state: "sleeping"; flavor: "snoozed"; wake: Extract<DormantWake<T>, { kind: "snoozed" }>; hibernated: boolean }
   | { state: "sleeping"; flavor: "parked"; wake: Extract<DormantWake<T>, { kind: "parked" }>; hibernated: boolean }
-  | { state: "sleeping"; flavor: "unconfirmed"; wake: Extract<DormantWake<T>, { kind: "unconfirmed" | "run_unreported" }>; hibernated: boolean };
+  | { state: "sleeping"; flavor: "unconfirmed"; wake: Extract<DormantWake<T>, { kind: "unconfirmed" | "run_unreported" }>; hibernated: boolean }
+  /** Waiting in the work queue for a machine with room. */
+  | { state: "sleeping"; flavor: "queued"; wake: Extract<DormantWake<T>, { kind: "queued" }>; hibernated: boolean };
 export type SessionActivity<T extends DormantTriggerRow = DormantTriggerRow> = WorkingActivity | ShippingActivity | SleepingActivity<T>;
 
 export type ChildRunningRow = {
@@ -413,8 +417,10 @@ function sleepingOf<T extends DormantTriggerRow>(input: SessionActivityInput<T>,
   // A trigger on someone else's open pull request: the session waits on that PR.
   const pr = otherPrWaitOf(input);
   if (pr) return { state: "sleeping", flavor: "waiting", on: { kind: "pr", ref: pr.repository ? `${pr.repository}#${pr.number}` : `#${pr.number}`, label: `#${pr.number}` }, since: null, wake: null, hibernated };
-  const wake = sleepingWakeOf(row, input.triggers, now);
+  const wake = sleepingWakeOf(row, input.triggers, now, input.queuePlace ?? null);
   switch (wake.kind) {
+    case "queued":
+      return { state: "sleeping", flavor: "queued", wake, hibernated };
     case "trigger":
     case "trigger_unloaded":
       return { state: "sleeping", flavor: "scheduled", wake, hibernated };

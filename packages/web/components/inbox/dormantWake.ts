@@ -3,6 +3,7 @@
 // section and the header chip carry, and which trigger rows a session's card
 // holds.
 import type { DormantWake as SharedDormantWake } from "@codecast/shared/contracts/dormantWake";
+import { queuedWords } from "@codecast/shared/contracts";
 import type { InboxSession } from "../../store/inboxStore";
 import { fmtClock, fmtDuration } from "../triggerCadence";
 import { taskDisplayTitle, type TaskRow, type TriggerRow } from "../triggerTasks";
@@ -58,6 +59,8 @@ export function dormantWakeLabel(wake: DormantWake, now: number): DormantWakeLab
         when: wake.back > now ? `yours in ${fmtDuration(wake.back - now)}` : "yours now",
         warn: DORMANT_CLAIM_TITLE,
       };
+    case "queued":
+      return { what: queuedWords(wake.place), when: "when a machine has room", warn: null };
   }
 }
 
