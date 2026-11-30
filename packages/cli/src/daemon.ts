@@ -787,7 +787,7 @@ async function fetchFolderFromPeers(conversationId: string, recorded: string): P
   const run = (async (): Promise<string | null> => {
     const owner = await svc.getConversationOwner(conversationId).catch(() => null);
     if (owner && owner !== deviceId()) return null;
-    const { localFolderFor, peerTransferReporter, refusedFolder, syncFolderFromPeer } = await import("./folderSync.js");
+    const { folderCantTravel, localFolderFor, peerTransferReporter, syncFolderFromPeer } = await import("./folderSync.js");
     const dest = localFolderFor(recorded, home);
     const reporter = () => {
       const startedAt = Date.now();
@@ -798,7 +798,7 @@ async function fetchFolderFromPeers(conversationId: string, recorded: string): P
       folderFetchFailures.clear(key);
       return dest;
     }
-    const refused = refusedFolder(dest, home);
+    const refused = folderCantTravel(recorded, home);
     if (refused) {
       folderFetchFailures.fail(key, refused);
       return null;

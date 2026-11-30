@@ -4,18 +4,25 @@ import { missingResumeFolderError } from "./resumePlacement.js";
 
 const here = "dev-laptop";
 
+const base = { worker: false, cloud: false, folderHere: true, folderCantTravel: false, thisDevice: here };
+
 test("a worker whose folder is on this machine starts on this machine", () => {
-  expect(spawnStartDevice({ worker: true, cloud: false, folderHere: true, thisDevice: here })).toBe(here);
+  expect(spawnStartDevice({ ...base, worker: true })).toBe(here);
+});
+
+test("any spawn into a folder that can't travel starts on this machine, worker or not", () => {
+  expect(spawnStartDevice({ ...base, folderCantTravel: true })).toBe(here);
+  expect(spawnStartDevice({ ...base, worker: true, folderCantTravel: true })).toBe(here);
 });
 
 test("a picked machine always wins", () => {
-  expect(spawnStartDevice({ device: "nose", worker: true, cloud: false, folderHere: true, thisDevice: here })).toBe("nose");
+  expect(spawnStartDevice({ ...base, device: "nose", worker: true, folderCantTravel: true })).toBe("nose");
 });
 
-test("routing is left to the server for a folder not here, a cloud start, or a non-worker", () => {
-  expect(spawnStartDevice({ worker: true, cloud: false, folderHere: false, thisDevice: here })).toBeUndefined();
-  expect(spawnStartDevice({ worker: true, cloud: true, folderHere: true, thisDevice: here })).toBeUndefined();
-  expect(spawnStartDevice({ worker: false, cloud: false, folderHere: true, thisDevice: here })).toBeUndefined();
+test("routing is left to the server for a plain spawn in a home folder, a cloud start, or a folder not here", () => {
+  expect(spawnStartDevice(base)).toBeUndefined();
+  expect(spawnStartDevice({ ...base, worker: true, cloud: true, folderCantTravel: true })).toBeUndefined();
+  expect(spawnStartDevice({ ...base, worker: true, folderHere: false })).toBeUndefined();
 });
 
 test("a folder that can't travel says so instead of blaming the other machines", () => {
