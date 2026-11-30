@@ -121,6 +121,21 @@ test("a card from another workspace offers that workspace's people and roles, no
   unmount();
 });
 
+test("this workspace's card whose owner reports to a role with a standing session names that role, as another workspace's would", async () => {
+  const role = { _id: "r1", short_id: "rl-1", handle: "acme-ops", name: "Acme Ops", status: "active", reports_to: { kind: "user", user_id: "u3" }, scope: { project_ids: [] } };
+  useInboxStore.setState({ orgTree: { workspace: { kind: "team", id: "t1", name: "Acme" }, people: [{ user_id: "u1", managers: [{ kind: "role", role_id: "r1" }] }], roles: [{ ...role, standing: { _id: "c-ops" } }], anchors: [] } } as any);
+  const named = await mount(<Harness />);
+  await click(named.container.querySelector("[data-decision-escalate]"));
+  expect(named.container.querySelector("[data-decision-handoff-form=escalate]")!.textContent).toContain("Acme Ops @acme-ops");
+  named.unmount();
+  // No standing session: escalateCore falls through to the people above the role.
+  useInboxStore.setState({ orgTree: { workspace: { kind: "team", id: "t1", name: "Acme" }, people: [{ user_id: "u1", managers: [{ kind: "role", role_id: "r1" }] }], roles: [role], anchors: [] } } as any);
+  const unheard = await mount(<Harness />);
+  await click(unheard.container.querySelector("[data-decision-escalate]"));
+  expect(unheard.container.querySelector("[data-decision-handoff-form=escalate]")!.textContent).not.toContain("Acme Ops");
+  unheard.unmount();
+});
+
 test("another workspace's card whose owner reports to a role escalates to that role", async () => {
   useInboxStore.setState({
     sessionDecisions: { d1: { _id: "d1", status: "pending", team_id: "t2", holder_key: "user:u1", holder: { kind: "user", id: "u1" } } },
