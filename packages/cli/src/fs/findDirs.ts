@@ -3,7 +3,7 @@
  * matches the typed text, for a person who knows a project's name but not where
  * it lives. The walk covers MAX_DEPTH levels under home (~/code/x,
  * ~/src/org/x), skips dot folders, Library, media and dependency folders (and
- * on macOS the prompt-guarded Desktop, Documents and Downloads), and is kept
+ * on macOS Downloads; Desktop and Documents are searched), and is kept
  * for a minute so every keystroke of one search reuses it. On a laptop home it
  * is a few thousand folders in ~0.1s.
  */
@@ -19,11 +19,19 @@ const SKIP = new Set([
   "Library", "Applications", "Pictures", "Music", "Movies",
   "node_modules", "dist", "build", "target", "vendor", "__pycache__",
 ]);
-// macOS guards these three behind a privacy prompt per app: reading one from the
-// daemon would raise up to three "codecast wants to access…" dialogs on the
-// first name typed, and stall the walk until they are answered. A project in
-// one stays reachable by typing its path, which the person chose to open.
-const PROMPTED = process.platform === "darwin" ? new Set(["Desktop", "Documents", "Downloads"]) : new Set<string>();
+// macOS guards Desktop, Documents and Downloads behind a privacy prompt per app.
+// People keep projects on Desktop and in Documents, so the walk reads those two:
+// the first search asks "codecast wants to access…" once for each. A read under
+// an unanswered prompt blocks (holding one of libuv's four file threads), so the
+// walk waits for a guarded folder at most GUARDED_WAIT_MS and goes on without it,
+// never starts a second read while one is pending, and walks again once the
+// answer lets it through. A denied read fails like any unreadable folder.
+// Downloads stays unread: a third prompt for a folder nobody keeps projects in.
+const darwin = process.platform === "darwin";
+const GUARDED = darwin ? ["Desktop", "Documents"] : [];
+const UNREAD = darwin ? new Set(["Downloads"]) : new Set<string>();
+const GUARDED_WAIT_MS = 1_000;
+const guardedReads = new Map<string, Promise<fs.Dirent[]>>();
 
 export interface FoundDir {
   name: string;
@@ -34,21 +42,45 @@ export interface FoundDir {
 
 let walk: { at: number; home: string; dirs: Promise<string[]> } | null = null;
 
+/** A guarded folder's entries, or none when its read is still waiting on the
+ *  person (this walk's after GUARDED_WAIT_MS, or an earlier walk's). Throws
+ *  when the read is denied. */
+async function readGuarded(dir: string): Promise<fs.Dirent[]> {
+  if (guardedReads.has(dir)) return [];
+  const read = fs.promises.readdir(dir, { withFileTypes: true });
+  guardedReads.set(dir, read);
+  let late = false;
+  read.then(
+    () => {
+      guardedReads.delete(dir);
+      if (late) walk = null;
+    },
+    () => guardedReads.delete(dir),
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waited = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), GUARDED_WAIT_MS); });
+  const entries = await Promise.race([read, waited]).finally(() => clearTimeout(timer));
+  if (entries) return entries;
+  late = true;
+  return [];
+}
+
 async function walkHome(home: string): Promise<string[]> {
   const out: string[] = [];
+  const guarded = new Set(GUARDED.map((name) => path.join(home, name)));
   let level = [home];
   for (let depth = 1; depth <= MAX_DEPTH && level.length && out.length < MAX_DIRS; depth++) {
     const next: string[] = [];
     await Promise.all(level.map(async (dir) => {
       let entries: fs.Dirent[];
       try {
-        entries = await fs.promises.readdir(dir, { withFileTypes: true });
+        entries = guarded.has(dir) ? await readGuarded(dir) : await fs.promises.readdir(dir, { withFileTypes: true });
       } catch {
         return;
       }
       for (const e of entries) {
         if (!e.isDirectory() || e.name.startsWith(".") || SKIP.has(e.name)) continue;
-        if (depth === 1 && PROMPTED.has(e.name)) continue;
+        if (depth === 1 && UNREAD.has(e.name)) continue;
         const child = path.join(dir, e.name);
         out.push(child);
         next.push(child);
