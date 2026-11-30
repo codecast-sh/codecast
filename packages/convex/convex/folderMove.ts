@@ -51,7 +51,7 @@ export const reportFolderDrift = mutation({
       .first();
     if (!conv) return { nudged: false, reason: "not_found" };
     if (conv.folder_nudge) return { nudged: false, reason: "already_nudged" };
-    if (conv.spawned_by_conversation_id || (await folderMoveRefusal(ctx, conv))) return { nudged: false, reason: "excluded" };
+    if (await folderMoveRefusal(ctx, conv)) return { nudged: false, reason: "excluded" };
     const from = currentWorkspaceTeam(conv);
     const to = await targetWorkspaceTeam(ctx, conv.user_id, args);
     if (moveDirection(from, to) === "same") return { nudged: false, reason: "same_workspace" };
@@ -89,18 +89,17 @@ export const moveToFolder = mutation({
   },
 });
 
-/** A session moved into personal: its workers, then its subagents, go
- *  personal one page at a time (hundreds of children time out a single
- *  mutation), and each child with children of its own gets the same walk. */
+/** A session moved into personal: its workers and subagents go personal one
+ *  page at a time (hundreds of children time out a single mutation), and each
+ *  child with children of its own gets the same walk. */
 export const hideChildren = internalMutation({
-  args: { parent_id: v.id("conversations"), via: v.union(v.literal("spawned"), v.literal("parent")), cursor: v.union(v.string(), v.null()), depth: v.number() },
+  args: { parent_id: v.id("conversations"), cursor: v.union(v.string(), v.null()), depth: v.number() },
   handler: async (ctx, args): Promise<{ hidden: number }> => {
-    const { hidden, next, parents } = await hideChildrenPage(ctx, args.parent_id as Id<"conversations">, args.via, args.cursor);
+    const { hidden, next, parents } = await hideChildrenPage(ctx, args.parent_id as Id<"conversations">, args.cursor);
     if (args.depth < CHILD_DEPTH_MAX) {
-      for (const child of parents) await ctx.scheduler.runAfter(0, internal.folderMove.hideChildren, { parent_id: child, via: "spawned", cursor: null, depth: args.depth + 1 });
+      for (const child of parents) await ctx.scheduler.runAfter(0, internal.folderMove.hideChildren, { parent_id: child, cursor: null, depth: args.depth + 1 });
     }
     if (next) await ctx.scheduler.runAfter(0, internal.folderMove.hideChildren, { ...args, cursor: next });
-    else if (args.via === "spawned") await ctx.scheduler.runAfter(0, internal.folderMove.hideChildren, { ...args, via: "parent", cursor: null });
     return { hidden };
   },
 });

@@ -132,7 +132,7 @@ export async function performFolderMove(
     client_id: `folder-moved:${conv._id}:${Date.now()}`,
   });
   if (opts.hideDescendants) {
-    await ctx.scheduler?.runAfter(0, internal.folderMove.hideChildren, { parent_id: conv._id, via: "spawned", cursor: null, depth: 0 });
+    await ctx.scheduler?.runAfter(0, internal.folderMove.hideChildren, { parent_id: conv._id, cursor: null, depth: 0 });
   }
 }
 
@@ -151,37 +151,27 @@ async function repointQueuedResumes(ctx: { db: any }, conv: Conv, dir: string): 
 }
 
 export const CHILD_PAGE = 50;
-/** How deep the descendant walk goes: a guard against a spawned_by loop. */
+/** How deep the descendant walk goes: a guard against a parent loop. */
 export const CHILD_DEPTH_MAX = 20;
 
-const childIndex = (via: "spawned" | "parent") => via === "spawned"
-  ? { index: "by_spawned_by", field: "spawned_by_conversation_id" }
-  : { index: "by_parent_conversation_id", field: "parent_conversation_id" };
+// A session's children are the ones nested under it by parent_conversation_id:
+// its harness subagents and its `cast spawn --subagent` workers. A plain
+// `cast spawn` only sets spawned_by_conversation_id and is a session of its
+// own, so it neither moves with its spawner nor loses its own nudge.
+const childrenOf = (ctx: { db: any }, id: Id<"conversations">) =>
+  ctx.db.query("conversations").withIndex("by_parent_conversation_id", (q: any) => q.eq("parent_conversation_id", id));
 
-async function hasChildren(ctx: { db: any }, id: Id<"conversations">): Promise<boolean> {
-  for (const via of ["spawned", "parent"] as const) {
-    const { index, field } = childIndex(via);
-    if (await ctx.db.query("conversations").withIndex(index, (q: any) => q.eq(field, id)).first()) return true;
-  }
-  return false;
-}
-
-/** One page of a session's children (`via`: workers by spawned_by, subagents
- *  by parent): each one the same person owns that is shared goes personal.
- *  Returns the next cursor (null when that index is done) and the children
- *  that have children of their own, for the caller to walk next. */
+/** One page of a session's children: each one the same person owns that is
+ *  shared goes personal. Returns the next cursor (null when done) and the
+ *  children that have children of their own, for the caller to walk next. */
 export async function hideChildrenPage(
   ctx: { db: any; scheduler?: any },
   parentId: Id<"conversations">,
-  via: "spawned" | "parent",
   cursor: string | null,
 ): Promise<{ hidden: number; next: string | null; parents: Id<"conversations">[] }> {
   const parent: Conv | null = await ctx.db.get(parentId);
   if (!parent) return { hidden: 0, next: null, parents: [] };
-  const { index, field } = childIndex(via);
-  const page = await ctx.db
-    .query("conversations")
-    .withIndex(index, (q: any) => q.eq(field, parentId))
+  const page = await childrenOf(ctx, parentId)
     .paginate({ numItems: CHILD_PAGE, cursor });
   let hidden = 0;
   const parents: Id<"conversations">[] = [];
@@ -193,7 +183,7 @@ export async function hideChildrenPage(
       await patchConversationVisibility(ctx, child, { ...visibilityFor(undefined), team_visibility: "private" }, parent.user_id);
       hidden++;
     }
-    if (await hasChildren(ctx, child._id)) parents.push(child._id);
+    if (await childrenOf(ctx, child._id).first()) parents.push(child._id);
   }
   return { hidden, next: page.isDone ? null : page.continueCursor, parents };
 }

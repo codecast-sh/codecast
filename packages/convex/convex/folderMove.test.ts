@@ -122,7 +122,7 @@ describe("reportFolderDrift", () => {
     const w = await world();
     const parent = await w.conv();
     const subagent = await w.conv({ is_subagent: true, parent_conversation_id: parent });
-    const worker = await w.conv({ spawned_by_conversation_id: parent });
+    const worker = await w.conv({ is_subagent: true, parent_conversation_id: parent, spawned_by_conversation_id: parent });
     const hosted = await w.conv({ agent_type: "codecast" });
     const team = await w.conv();
     await w.t.run(async (ctx) => {
@@ -133,6 +133,17 @@ describe("reportFolderDrift", () => {
       expect(await w.drift(sid, SIT_REPO)).toEqual({ nudged: false, reason: "excluded" });
       expect(await w.pending(id)).toHaveLength(0);
     }
+  });
+
+  test("a plain `cast spawn` session is its own session: it is told, and its spawner's move leaves it alone", async () => {
+    const w = await world();
+    const spawner = await w.conv();
+    const spawned = await w.conv({ spawned_by_conversation_id: spawner });
+    expect((await w.drift("sess-jx00002", SIT_REPO)).nudged).toBe(true);
+    expect(await w.pending(spawned)).toHaveLength(1);
+    await w.move("jx00001", SIT_REPO);
+    await w.runScheduled("folderMove:hideChildren");
+    expect((await w.row(spawned)).is_private).toBe(false);
   });
 
   test("another person's session is not found", async () => {
@@ -199,10 +210,10 @@ describe("moveToFolder: narrowing moves now and offers it back", () => {
   test("narrowing takes every shared descendant personal, a worker's own subagent included; none restarts", async () => {
     const w = await world();
     const parent = await w.conv();
-    const worker = await w.conv({ spawned_by_conversation_id: parent });
+    const worker = await w.conv({ is_subagent: true, parent_conversation_id: parent, spawned_by_conversation_id: parent });
     const subagent = await w.conv({ is_subagent: true, parent_conversation_id: parent });
     const workersSubagent = await w.conv({ is_subagent: true, parent_conversation_id: worker });
-    const anas = await w.conv({ spawned_by_conversation_id: parent, user_id: w.ids.ana });
+    const anas = await w.conv({ is_subagent: true, parent_conversation_id: parent, spawned_by_conversation_id: parent, user_id: w.ids.ana });
     await w.move("jx00001", SIT_REPO);
     await w.runScheduled("folderMove:hideChildren");
     for (const id of [worker, subagent, workersSubagent]) {
@@ -216,8 +227,8 @@ describe("moveToFolder: narrowing moves now and offers it back", () => {
   test("a worker that was personal stays personal through a narrowing and a move back", async () => {
     const w = await world();
     const parent = await w.conv();
-    const shared = await w.conv({ spawned_by_conversation_id: parent });
-    const personal = await w.conv({ spawned_by_conversation_id: parent, team_id: undefined, is_private: true, auto_shared: undefined });
+    const shared = await w.conv({ is_subagent: true, parent_conversation_id: parent, spawned_by_conversation_id: parent });
+    const personal = await w.conv({ is_subagent: true, parent_conversation_id: parent, spawned_by_conversation_id: parent, team_id: undefined, is_private: true, auto_shared: undefined });
     const personalBefore = visOf(await w.row(personal));
     const res = await w.move("jx00001", SIT_REPO);
     await w.runScheduled("folderMove:hideChildren");
@@ -293,7 +304,7 @@ describe("moveToFolder: widening waits on the owner's card", () => {
   test("out of team A into team B, A stops seeing the workers too", async () => {
     const w = await world();
     const parent = await w.conv();
-    const worker = await w.conv({ spawned_by_conversation_id: parent });
+    const worker = await w.conv({ is_subagent: true, parent_conversation_id: parent, spawned_by_conversation_id: parent });
     const workersSubagent = await w.conv({ is_subagent: true, parent_conversation_id: worker });
     const res = await w.move("jx00001", LAB_REPO);
     await w.answer(res.card.id, 0);
@@ -308,7 +319,7 @@ describe("moveToFolder: widening waits on the owner's card", () => {
   test("a hidden worker stays hidden through a resume's path restamp and a mapping save", async () => {
     const w = await world();
     const parent = await w.conv();
-    const worker = await w.conv({ spawned_by_conversation_id: parent });
+    const worker = await w.conv({ is_subagent: true, parent_conversation_id: parent, spawned_by_conversation_id: parent });
     await w.move("jx00001", SIT_REPO);
     await w.runScheduled("folderMove:hideChildren");
     // The worker still sits in Union's folder: its daemon reports a new session id from there.
@@ -324,7 +335,7 @@ describe("moveToFolder: widening waits on the owner's card", () => {
   test("a widening never shares a child, a locked-private one included", async () => {
     const w = await world();
     const parent = await w.conv({ project_path: SIT_REPO, git_root: SIT_REPO, team_id: undefined, is_private: true, auto_shared: undefined });
-    const locked = await w.conv({ spawned_by_conversation_id: parent, team_id: w.ids.union, is_private: true, auto_shared: undefined, team_visibility: "private" });
+    const locked = await w.conv({ is_subagent: true, parent_conversation_id: parent, spawned_by_conversation_id: parent, team_id: w.ids.union, is_private: true, auto_shared: undefined, team_visibility: "private" });
     const plain = await w.conv({ is_subagent: true, parent_conversation_id: parent, team_id: undefined, is_private: true, auto_shared: undefined });
     const lockedBefore = visOf(await w.row(locked));
     const plainBefore = visOf(await w.row(plain));
