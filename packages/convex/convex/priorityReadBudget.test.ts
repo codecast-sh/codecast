@@ -8,7 +8,8 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
-import { OWN_LINKED, TEAMMATE_ALL_CAP, TEAMMATE_LINKED, TEAMMATE_PRIORITIES_CAP, TEAMMATE_TOTAL_CAP, listFor, showFor } from "./priorityRead";
+import { historyFor } from "./priorityHistory";
+import { HISTORY_CONVERSATION_CAP, HISTORY_SENDS_CAP, OWN_LINKED, TEAMMATE_ALL_CAP, TEAMMATE_LINKED, TEAMMATE_PRIORITIES_CAP, TEAMMATE_TOTAL_CAP, listFor, showFor } from "./priorityRead";
 import { sessionPriorityReader } from "./lib/sessionPriority";
 import { ACCESS_SESSIONS_READ, ACCESS_SESSIONS_WIDE, ACCESS_WIDEN_BUDGET, REF_JUDGE_BUDGET } from "./lib/priorityAccess";
 import type { Id } from "./_generated/dataModel";
@@ -129,7 +130,7 @@ async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates = 0) {
     const late = await priority(ada, teams[0], perTeam + 1);
     await ctx.db.patch(late, { last_active_at: NOW + 10 });
     await conv(ada, teams[0], { priority_id: late, priority_step_key: "s3", thread_state_status: "blocked", thread_state_at: NOW, last_turn_at: NOW - 1000, updated_at: NOW + 1 });
-    return { bea, late };
+    return { ada, bea, late };
   });
   /** Bea's list of every workspace, and the db calls it made and documents they returned. */
   const shown = (id: Id<"priorities">) => t.run(async (ctx: any) => {
@@ -141,7 +142,13 @@ async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates = 0) {
     const list = await listFor(counted.ctx, ids.bea, args);
     return { list, calls: counted.calls(), docs: counted.docs() };
   });
-  return { ...ids, listed, shown };
+  /** Bea's history of every workspace, counted the same way. */
+  const history = () => t.run(async (ctx: any) => {
+    const counted = counting(ctx);
+    const out = await historyFor(counted.ctx, ids.bea, { days: 15 });
+    return { out, calls: counted.calls(), docs: counted.docs() };
+  });
+  return { t, ...ids, listed, shown, history };
 }
 
 test("a list of every workspace at the teammate cap stays well under the read cap, and a teammate's priority past the link budget still reports its mapped sessions", async () => {
@@ -721,4 +728,31 @@ test("teammates whose milestones each name many sessions spend one ref budget: t
   const second = list.priorities.find((r: any) => r.rank === 2);
   const page: any = await t.run((ctx: any) => showFor(ctx, bea, second.short_id));
   expect(page.steps.map((s: any) => s.refs.length)).toEqual(Array(12).fill(6));
+});
+
+test("a history at the teammate cap follows milestone links within its ref budget and stays under the read cap", async () => {
+  const { t, ada, bea, history } = await world(TEAMMATE_PRIORITIES_CAP);
+  const quiet = await history();
+  console.log(`priority history, no typing: ${quiet.calls} db calls, ${quiet.docs} documents`);
+  expect(quiet.docs).toBeLessThan(DOCS_BUDGET);
+  // No typing, no lanes: nothing marks a priority the reach left out.
+  expect(quiet.out.lanes).toEqual([]);
+
+  // Bea and Ada each type a quarter of what a history reads at most, over a quarter of its sessions.
+  await t.run(async (ctx: any) => {
+    for (const [user, share] of [[bea, 4], [ada, 4]] as const) {
+      const convs = (await ctx.db.query("conversations").collect()).filter((c: any) => String(c.user_id) === String(user)).slice(-HISTORY_CONVERSATION_CAP / share);
+      for (let i = 0; i < HISTORY_SENDS_CAP / share; i++) {
+        const c = convs[i % convs.length];
+        const message = await ctx.db.insert("messages", { conversation_id: c._id, role: "user", content: "x", timestamp: NOW - i * 1_000 });
+        await ctx.db.insert("user_sends", { user_id: user, team_id: c.team_id, conversation_id: c._id, message_id: message, timestamp: NOW - i * 1_000, words: 1, text: "x", clipped: false });
+      }
+    }
+  });
+  const busy = await history();
+  console.log(`priority history, typing at half the caps: ${busy.calls} db calls, ${busy.docs} documents`);
+  expect(busy.docs).toBeLessThan(DOCS_CAP);
+  // Bea's sessions that only a milestone's task names count on her priorities, not unassigned.
+  const unassigned = busy.out.lanes.find((l: any) => l.key === "unassigned");
+  expect(unassigned?.total ?? 0).toBeLessThan(busy.out.lanes.filter((l: any) => !l.owner && l.key !== "unassigned").reduce((n: number, l: any) => n + l.total, 0));
 });

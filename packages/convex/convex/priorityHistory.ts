@@ -7,25 +7,41 @@ import { getOwnerMembership } from "./privacy";
 import { TEAM_VISIBILITY_RANK, effectiveMembershipVisibility } from "./teamVisibility";
 import type { PriorityHistory, PriorityHistoryLane, PriorityLooseSession } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
-import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SENDS_CAP, LOOSE_SESSIONS, MAX_HISTORY_DAYS, type Priority, STATUS_ORDER, type LinkReads, linkReads, owners, stepReach, visiblePriorities } from "./priorityRead";
+import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SENDS_CAP, LOOSE_SESSIONS, MAX_HISTORY_DAYS, type Priority, HISTORY_REACH_REFS, OWN_LINKED, STATUS_ORDER, TEAMMATE_LINKED, type LinkReads, linkReads, owners, stepReach, visiblePriorities } from "./priorityRead";
 
 /**
- * The sessions one person's priorities reach without holding them, the way a
- * row draws its links (priorityRead stepReach): a milestone names the session
- * or a task it worked, or the session is its plan's current one. A session two
- * of the priorities reach maps to null: it stays where it was, so a message
- * never counts in two lanes.
+ * The sessions each person's active priorities reach without holding them,
+ * the way a row draws its links (priorityRead stepReach): a milestone names
+ * the session or a task it worked, or the session is its plan's current one.
+ * Bounded as a list bounds full links: the newest OWN_LINKED of the viewer's
+ * own and TEAMMATE_LINKED of teammates', together spending at most
+ * HISTORY_REACH_REFS milestone refs; past that a session counts only where it
+ * is held. A session two of one person's priorities reach maps to null: it
+ * stays where it was, so a message never counts in two lanes.
  */
-async function reachedSessions(r: Reader, reads: LinkReads, priorities: Priority[]): Promise<Map<string, Priority | null>> {
-  const reached = new Map<string, Priority | null>();
-  for (const p of priorities) {
-    await stepReach(reads, p, await r.stepsFor(p), async (_key, c) => {
+async function reachedSessions(r: Reader, reads: LinkReads, priorities: Priority[]): Promise<Map<string, Map<string, Priority | null>>> {
+  const active = priorities.filter((p) => p.status === "active").sort((a, b) => b.last_active_at - a.last_active_at);
+  const isMine = (p: Priority) => String(p.user_id) === String(r.viewer);
+  const reaching = [...active.filter(isMine).slice(0, OWN_LINKED), ...active.filter((p) => !isMine(p)).slice(0, TEAMMATE_LINKED)];
+  const byOwner = new Map<string, Map<string, Priority | null>>();
+  let refsLeft = HISTORY_REACH_REFS;
+  for (const p of reaching) {
+    if (refsLeft <= 0) break;
+    const steps = (await r.stepsFor(p)).map((s) => {
+      const refs = s.refs.slice(0, Math.max(0, refsLeft));
+      refsLeft -= refs.length;
+      return { ...s, refs };
+    });
+    const owner = String(p.user_id);
+    if (!byOwner.has(owner)) byOwner.set(owner, new Map());
+    const reached = byOwner.get(owner)!;
+    await stepReach(reads, p, steps, async (_key, c) => {
       if (!c) return;
-      const cid = String(c._id);
+      const cid = typeof c === "string" ? c : String(c._id);
       reached.set(cid, reached.has(cid) && String(reached.get(cid)?._id) !== String(p._id) ? null : p);
     });
   }
-  return reached;
+  return byOwner;
 }
 
 /**
@@ -55,7 +71,7 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
   const dayKeys = Array.from({ length: days }, (_, i) => new Date(firstLocal + i * DAY).toISOString().slice(0, 10));
   const dayOf = (ts: number) => Math.floor((ts - shift - firstLocal) / DAY);
 
-  // Teammates' refs are judged within the list's budget (REF_JUDGE_BUDGET); a priority it cut says `truncated`.
+  // Teammates' refs are judged within the list's budget (REF_JUDGE_BUDGET).
   const r = await readerFor(ctx, viewer, { refBudget: REF_JUDGE_BUDGET });
   const featureOn = featureCheck(ctx);
   const { rows: visible } = await visiblePriorities(ctx, r, args.workspace, undefined, false);
@@ -63,8 +79,8 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
   const byOwner = new Map<string, Priority[]>();
   for (const p of visible) if (String(p.user_id) !== String(viewer)) byOwner.set(String(p.user_id), [...(byOwner.get(String(p.user_id)) ?? []), p]);
   const everywhere = args.workspace ? (await visiblePriorities(ctx, r, undefined, undefined, false)).rows : visible;
-  const reads = linkReads(ctx, r);
-  const reachOf = (owner: string) => reachedSessions(r, reads, everywhere.filter((p) => String(p.user_id) === owner));
+  const reach = await reachedSessions(r, linkReads(ctx, r), everywhere);
+  const reachOf = (owner: string) => reach.get(owner) ?? new Map<string, Priority | null>();
 
   const convs = new Map<string, Promise<Doc<"conversations"> | null>>();
   const shown = new Map<string, Promise<boolean>>();
@@ -117,7 +133,7 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
   const loose = new Map<string, PriorityLooseSession>();
   const unassignedBy: Record<string, number[]> = {};
   const mine = await typedBy(viewer, { sends: HISTORY_SENDS_CAP / half, convs: HISTORY_CONVERSATION_CAP / half });
-  const reached = await reachOf(String(viewer));
+  const reached = reachOf(String(viewer));
   for (const { send, day, conv } of mine.typed) {
     if (conv.priority_id) {
       const p = own.get(String(conv.priority_id));
@@ -155,7 +171,7 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
     const byId = new Map(owned.map((p) => [String(p._id), p]));
     const memberships = new Map<string, Promise<any>>();
     const typed = await typedBy(owned[0].user_id, share);
-    const reached = await reachOf(ownerId);
+    const reached = reachOf(ownerId);
     for (const { send, day, conv } of typed.typed) {
       const via = conv.priority_id ? undefined : reached.get(String(conv._id));
       const p = conv.priority_id ? byId.get(String(conv.priority_id)) : via ? byId.get(String(via._id)) : undefined;
@@ -166,7 +182,6 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
       if (TEAM_VISIBILITY_RANK[level] >= TEAM_VISIBILITY_RANK.activity) await countInto(p, owner, conv, day);
     }
     if (typed.truncated) for (const p of owned) laneFor(p.short_id, p, owner).truncated = true;
-    for (const p of owned) if (r.stepsCut(p)) laneFor(p.short_id, p, owner).truncated = true;
   }
 
   const ordered = [...lanes.entries()].sort(([ka, a], [kb, b]) => {
