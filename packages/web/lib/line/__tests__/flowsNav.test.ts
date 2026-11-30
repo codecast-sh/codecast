@@ -44,7 +44,7 @@ describe("the strip under a Flows page's title", () => {
       ["flows", 2376, ["2333 stalled!"]],
       ["shipped", 76, []],
     ]);
-    expect(strip[0].href).toBe("/decisions?tab=team&source=flows");
+    expect(strip[0].href).toBe("/decisions?source=flows");
     expect(strip[1].href).toBe("/flows?view=volume");
   });
 });

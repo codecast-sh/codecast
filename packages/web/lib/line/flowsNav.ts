@@ -28,14 +28,14 @@ export function flowsSections(figures: Record<PipelineStage, StageFigure>, at: P
 export type StripFigure = { key: PipelineStage; href: string; n: number | null; unit: string; states: Array<{ words: string; bad: boolean }> };
 
 /** The strip under a Flows page's title: each stage's number and what is wrong or waiting with it, each opening its
- *  section (the decisions figure the Decisions page's flows). Calm and live states stay in their sections. */
+ *  section (the decisions figure, which counts what waits on the viewer, the viewer's own flow decisions). Calm and live states stay in their sections. */
 export function flowsStrip(figures: Record<PipelineStage, StageFigure>, hrefOf: (stage: PipelineStage) => string): StripFigure[] {
   const order: PipelineStage[] = ["decisions", "volume", "signals", "problems", "flows", "shipped"];
   return order.map((key) => {
     const f = figures[key];
     return {
       key,
-      href: key === "decisions" ? flowDecisionsHref({}) : hrefOf(key),
+      href: key === "decisions" ? flowDecisionsHref({ who: "me" }) : hrefOf(key),
       n: f.n,
       unit: f.unit,
       states: f.state.filter((s) => s.tone === "bad" || s.tone === "warn" || s.tone === "ask" || key === "problems").map((s) => ({ words: s.words, bad: s.tone === "bad" })),
