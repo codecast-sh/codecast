@@ -28,6 +28,17 @@ describe("og cards", () => {
     }, 120_000);
   }
 
+  test("cards spread over worker threads still land one per route, each a 1200x630 PNG", async () => {
+    const entries = [SEO_ROUTES.find((e) => e.path.startsWith("/blog/"))!, ...SEO_ROUTES.filter((e) => !e.card?.art).slice(0, 3)];
+    const outDir = mkdtempSync(join(tmpdir(), "og-cards-"));
+    const written = await renderCards({ entries, cardHeading, cardImagePath, outDir, mark: CODECAST_MONO_MARK, threads: 2 });
+    expect([...written].sort()).toEqual(entries.map((e) => e.path).sort());
+    for (const e of entries) {
+      const png = readFileSync(join(outDir, cardImagePath(e.path)));
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([CARD_WIDTH, CARD_HEIGHT]);
+    }
+  }, 120_000);
+
   test("every feature page names a picture", () => {
     expect(SEO_ROUTES.filter((e) => e.path.startsWith("/features/") && !e.card?.art)).toEqual([]);
   });

@@ -10,7 +10,7 @@ export type DecisionStep = { pos: { at: number; prev: string | null; next: strin
 const SESSION_REF = "s:";
 
 /** The queue the sidebar counts, in its own order: a decision by its id, a session parked on a terminal question as
- *  `s:<conversation>`, which the stepper opens. */
+ *  `s:<conversation>`, which opens that session (a terminal prompt is answered there). */
 function useQueueOrder(): string[] {
   const queue = useDecisionQueue();
   return useMemo(() => queue.map((q) => (q.decisionId ? q.shortId ?? q.decisionId : `${SESSION_REF}${q.conversationId}`)), [queue]);
@@ -33,7 +33,7 @@ export function useDecisionStep(ids: readonly (string | undefined)[]): DecisionS
   last.current = slot;
   const go = (ref: string | null) => {
     if (!ref) return;
-    if (ref.startsWith(SESSION_REF)) router.push(`/decisions?s=${ref.slice(SESSION_REF.length)}`);
+    if (ref.startsWith(SESSION_REF)) router.push(`/conversation/${ref.slice(SESSION_REF.length)}`);
     else router.replace(src === "named" ? decisionSetHref(ref, named) : `/decisions/${ref}`);
   };
   return { pos: { at, prev, next }, total: set.length, go };
