@@ -10,6 +10,7 @@ import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import type { Id } from "./_generated/dataModel";
+import { countSessionSend } from "./lib/sessionSendDaily";
 
 setDefaultTimeout(60_000);
 
@@ -70,6 +71,7 @@ async function world() {
     const send = async (user: Id<"users">, c: Id<"conversations">, timestamp: number, extra: Record<string, unknown> = {}) => {
       const message = await ctx.db.insert("messages", { conversation_id: c, role: "user", content: "x", timestamp } as any);
       await ctx.db.insert("user_sends", { user_id: user, team_id: acme, conversation_id: c, message_id: message, timestamp, words: 1, text: "x", clipped: false, ...extra } as any);
+      if (!(extra.decision as any)?.picked) await countSessionSend(ctx, { user_id: user, conversation_id: c, timestamp });
     };
     await send(ada, c1, NOW - 60_000);
     await send(ada, c1, NOW - DAY);

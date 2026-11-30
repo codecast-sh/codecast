@@ -8,6 +8,7 @@ import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { navPromptField } from "./userMessagesFilter";
 import type { Id } from "./_generated/dataModel";
+import { countSessionSend } from "./lib/sessionSendDaily";
 
 export const pri = (api as any).priorities;
 export const TOKEN = "cc_test_priorities_ada";
@@ -66,6 +67,7 @@ export async function world() {
     const send = async (user: Id<"users">, c: Id<"conversations">, timestamp: number, extra: Record<string, unknown> = {}) => {
       const message = await ctx.db.insert("messages", { conversation_id: c, role: "user", content: "x", timestamp, ...navPromptField({ role: "user", content: "x" }) } as any);
       await ctx.db.insert("user_sends", { user_id: user, team_id: acme, conversation_id: c, message_id: message, timestamp, words: 1, text: "x", clipped: false, ...extra } as any);
+      if (!(extra.decision as any)?.picked) await countSessionSend(ctx, { user_id: user, conversation_id: c, timestamp });
     };
     await send(ada, c1, NOW - 60_000);
     await send(ada, c1, NOW - DAY);

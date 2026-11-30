@@ -7,41 +7,55 @@ import { getOwnerMembership } from "./privacy";
 import { TEAM_VISIBILITY_RANK, effectiveMembershipVisibility } from "./teamVisibility";
 import type { PriorityHistory, PriorityHistoryLane, PriorityLooseSession } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
-import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SENDS_CAP, LOOSE_SESSIONS, MAX_HISTORY_DAYS, type Priority, HISTORY_REACH_REFS, OWN_LINKED, STATUS_ORDER, TEAMMATE_LINKED, type LinkReads, linkReads, owners, stepReach, visiblePriorities } from "./priorityRead";
+import { QUARTER_MS, sessionSendDayStart } from "./lib/sessionSendDaily";
+import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SESSION_DAYS_CAP, LOOSE_SESSIONS, MAX_HISTORY_DAYS, type Priority, HISTORY_REACH_READS, OWN_LINKED, STATUS_ORDER, TEAMMATE_LINKED, type LinkReads, linkReads, owners, stepReach, visiblePriorities } from "./priorityRead";
 
 /**
  * The sessions each person's active priorities reach without holding them,
  * the way a row draws its links (priorityRead stepReach): a milestone names
  * the session or a task it worked, or the session is its plan's current one.
  * Bounded as a list bounds full links: the newest OWN_LINKED of the viewer's
- * own and TEAMMATE_LINKED of teammates', together spending at most
- * HISTORY_REACH_REFS milestone refs; past that a session counts only where it
- * is held. A session two of one person's priorities reach maps to null: it
- * stays where it was, so a message never counts in two lanes.
+ * own and TEAMMATE_LINKED of teammates', newest first until the links have
+ * made HISTORY_REACH_READS reads (each task, plan and named session read
+ * once); past that a session counts only where it is held. A session two of
+ * one person's priorities reach maps to null: it stays where it was, so a
+ * message never counts in two lanes.
  */
 async function reachedSessions(r: Reader, reads: LinkReads, priorities: Priority[]): Promise<Map<string, Map<string, Priority | null>>> {
   const active = priorities.filter((p) => p.status === "active").sort((a, b) => b.last_active_at - a.last_active_at);
   const isMine = (p: Priority) => String(p.user_id) === String(r.viewer);
   const reaching = [...active.filter(isMine).slice(0, OWN_LINKED), ...active.filter((p) => !isMine(p)).slice(0, TEAMMATE_LINKED)];
+  // The reads the links make, counted once per thing read, as linkReads reads each once.
+  const asked = new Set<string>();
+  const once = <A extends unknown[], T>(kind: string, fn: (...a: A) => Promise<T>) => (...a: A) => {
+    asked.add(`${kind}:${a.join(" ")}`);
+    return fn(...a);
+  };
+  const counted: LinkReads = { ...reads, task: once("task", reads.task), plan: once("plan", reads.plan), ownedConv: once("session", reads.ownedConv) };
   const byOwner = new Map<string, Map<string, Priority | null>>();
-  let refsLeft = HISTORY_REACH_REFS;
   for (const p of reaching) {
-    if (refsLeft <= 0) break;
-    const steps = (await r.stepsFor(p)).map((s) => {
-      const refs = s.refs.slice(0, Math.max(0, refsLeft));
-      refsLeft -= refs.length;
-      return { ...s, refs };
-    });
+    if (asked.size >= HISTORY_REACH_READS) break;
     const owner = String(p.user_id);
     if (!byOwner.has(owner)) byOwner.set(owner, new Map());
     const reached = byOwner.get(owner)!;
-    await stepReach(reads, p, steps, async (_key, c) => {
+    await stepReach(counted, p, await r.stepsFor(p), async (_key, c) => {
       if (!c) return;
       const cid = typeof c === "string" ? c : String(c._id);
       reached.set(cid, reached.has(cid) && String(reached.get(cid)?._id) !== String(p._id) ? null : p);
     });
   }
   return byOwner;
+}
+
+/** The lowest level a teammate's membership had at any moment of [from, to): a change inside it counts against it. */
+function lowestVisibility(m: any, from: number, to: number) {
+  let lowest = effectiveMembershipVisibility(m, from);
+  for (const s of m?.visibility_history ?? []) {
+    if (s.before <= from || s.before >= to) continue;
+    const level = effectiveMembershipVisibility(m, s.before);
+    if (TEAM_VISIBILITY_RANK[level] < TEAM_VISIBILITY_RANK[lowest]) lowest = level;
+  }
+  return lowest;
 }
 
 /**
@@ -53,10 +67,12 @@ async function reachedSessions(r: Reader, reads: LinkReads, priorities: Priority
  * all-workspace one): the viewer's own for their priorities; a teammate's for
  * theirs, each message only in a session listed to that team
  * (lib/prioritySessionVisibility) and only if the teammate shared at least
- * their activity with the team when they typed it. Option picks on a decision
- * card are not typing. `sessions` splits the same counts by session, for
- * sessions listed to the viewer. The reads share one budget (HISTORY_SENDS_CAP
- * messages, HISTORY_CONVERSATION_CAP sessions): the viewer's own takes at most
+ * their activity with the team throughout the quarter hour they typed it in.
+ * Option picks on a decision card are not typing. Typing is read as each
+ * person's count per session per day (lib/sessionSendDaily), never message by
+ * message. `sessions` splits the same counts by session, for sessions listed
+ * to the viewer. The reads share one budget (HISTORY_SESSION_DAYS_CAP session
+ * days, HISTORY_CONVERSATION_CAP sessions): the viewer's own takes at most
  * half when there are teammates' lanes, all of it when not; the teammates
  * split the rest. When a person's share runs out, every visible lane of theirs
  * (and the viewer's unassigned) says `truncated`. Each priority lane names its
@@ -99,72 +115,84 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
     return lanes.get(key)!;
   };
 
-  let sendsLeft = HISTORY_SENDS_CAP;
+  let rowsLeft = HISTORY_SESSION_DAYS_CAP;
   let convsLeft = HISTORY_CONVERSATION_CAP;
-  /** One person's typed messages in the window, newest first, each with its session, within the share given. */
-  const typedBy = async (user: Id<"users">, share: { sends: number; convs: number }) => {
-    const rows: Doc<"user_sends">[] = share.sends > 0 ? await ctx.db
-      .query("user_sends")
-      .withIndex("by_user_timestamp", (q: any) => q.eq("user_id", user).gte("timestamp", firstLocal + shift))
+  /**
+   * One person's typing in the window, newest day first, within the share
+   * given: a piece per session and quarter hour they typed in, its local day
+   * and count, and when in it they last typed.
+   */
+  const typedBy = async (user: Id<"users">, share: { rows: number; convs: number }) => {
+    const rows: Doc<"session_send_daily">[] = share.rows > 0 ? await ctx.db
+      .query("session_send_daily")
+      .withIndex("by_user_day", (q: any) => q.eq("user_id", user).gte("day_start", sessionSendDayStart(firstLocal + shift)))
       .order("desc")
-      .take(share.sends) : [];
-    let truncated = share.sends <= 0 || rows.length === share.sends;
-    sendsLeft -= rows.length;
+      .take(share.rows) : [];
+    let truncated = share.rows <= 0 || rows.length === share.rows;
+    rowsLeft -= rows.length;
     const read = new Set<string>();
-    const out: Array<{ send: Doc<"user_sends">; day: number; conv: Doc<"conversations"> }> = [];
-    for (const send of rows) {
-      const day = dayOf(send.timestamp);
-      if (send.decision?.picked || day < 0 || day >= days) continue;
-      const cid = String(send.conversation_id);
+    const out: Array<{ conv: Doc<"conversations">; day: number; n: number; from: number; last_at: number }> = [];
+    for (const row of rows) {
+      const cid = String(row.conversation_id);
       if (!read.has(cid)) {
         if (read.size >= share.convs) { truncated = true; continue; }
         read.add(cid);
         convsLeft--;
       }
-      if (!convs.has(cid)) convs.set(cid, ctx.db.get(send.conversation_id));
+      if (!convs.has(cid)) convs.set(cid, ctx.db.get(row.conversation_id));
       const conv = await convs.get(cid);
-      if (conv) out.push({ send, day, conv });
+      if (!conv) continue;
+      for (let at = 0; at < row.quarters.length; at++) {
+        const n = row.quarters[at];
+        const from = row.day_start + at * QUARTER_MS;
+        const day = dayOf(from);
+        if (!n || day < 0 || day >= days) continue;
+        out.push({ conv, day, n, from, last_at: Math.min(row.last_at, from + QUARTER_MS - 1) });
+      }
     }
     return { typed: out, truncated };
   };
-  /** One message into a priority's lane, and into its session's row when the session is listed to the viewer. */
-  const countInto = async (p: Priority, owner: string | null, conv: Doc<"conversations">, day: number) => {
-    laneFor(p.short_id, p, owner).counts[day]++;
+  /** A piece of typing into a priority's lane, and into its session's row when the session is listed to the viewer. */
+  const countInto = async (p: Priority, owner: string | null, conv: Doc<"conversations">, day: number, n: number) => {
+    laneFor(p.short_id, p, owner).counts[day] += n;
     const cid = String(conv._id);
     if (!shown.has(cid)) shown.set(cid, r.listed(conv));
-    if (await shown.get(cid)) (sessions[conv.short_id ?? cid] ??= new Array(days).fill(0))[day]++;
+    if (await shown.get(cid)) (sessions[conv.short_id ?? cid] ??= new Array(days).fill(0))[day] += n;
   };
 
   // The viewer's own typing, at most half the budget when teammates' lanes share it: their priorities' lanes, and unassigned.
   const half = byOwner.size ? 2 : 1;
-  /** Today's unassigned sessions, by conversation; typed newest first, so the first send seen is the session's last. */
+  /** Today's unassigned sessions, by conversation, with when each was last typed in. */
   const loose = new Map<string, PriorityLooseSession>();
   const unassignedBy: Record<string, number[]> = {};
-  const mine = await typedBy(viewer, { sends: HISTORY_SENDS_CAP / half, convs: HISTORY_CONVERSATION_CAP / half });
+  const mine = await typedBy(viewer, { rows: HISTORY_SESSION_DAYS_CAP / half, convs: HISTORY_CONVERSATION_CAP / half });
   const reached = reachOf(String(viewer));
-  for (const { send, day, conv } of mine.typed) {
+  for (const { conv, day, n, last_at } of mine.typed) {
     if (conv.priority_id) {
       const p = own.get(String(conv.priority_id));
-      if (p) await countInto(p, null, conv, day);
+      if (p) await countInto(p, null, conv, day, n);
       continue;
     }
     // Reached by a priority in another workspace, it is that priority's typing, not this workspace's unassigned.
     const via = reached.get(String(conv._id));
     if (via) {
       const p = own.get(String(via._id));
-      if (p) await countInto(p, null, conv, day);
+      if (p) await countInto(p, null, conv, day, n);
       continue;
     }
     const key = await r.vis.workspaceOf(conv);
     if (!r.held.has(key) || (args.workspace && key !== args.workspace)) continue;
     if (!(await featureOn(key))) continue;
-    laneFor("unassigned", null, null).counts[day]++;
-    (unassignedBy[key] ??= new Array(days).fill(0))[day]++;
+    laneFor("unassigned", null, null).counts[day] += n;
+    (unassignedBy[key] ??= new Array(days).fill(0))[day] += n;
     if (day !== days - 1) continue;
     const cid = String(conv._id);
     const had = loose.get(cid);
-    if (had) had.count++;
-    else loose.set(cid, { short_id: conv.short_id ?? cid, conversation_id: cid, title: conv.title ?? "", last_active_at: send.timestamp, count: 1 });
+    if (!had) loose.set(cid, { short_id: conv.short_id ?? cid, conversation_id: cid, title: conv.title ?? "", last_active_at: last_at, count: n });
+    else {
+      had.count += n;
+      had.last_active_at = Math.max(had.last_active_at, last_at);
+    }
   }
   if (mine.truncated) {
     for (const p of own.values()) laneFor(p.short_id, p, null).truncated = true;
@@ -173,21 +201,21 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
 
   // Teammates' priorities they let the viewer read, each owner's own typing in an even share of what is left.
   const names = await owners(ctx, [...byOwner.values()].map((owned) => owned[0]));
-  const share = { sends: Math.floor(sendsLeft / Math.max(1, byOwner.size)), convs: Math.floor(convsLeft / Math.max(1, byOwner.size)) };
+  const share = { rows: Math.floor(rowsLeft / Math.max(1, byOwner.size)), convs: Math.floor(convsLeft / Math.max(1, byOwner.size)) };
   for (const [ownerId, owned] of byOwner) {
     const owner = names.get(ownerId)?.name ?? "";
     const byId = new Map(owned.map((p) => [String(p._id), p]));
     const memberships = new Map<string, Promise<any>>();
     const typed = await typedBy(owned[0].user_id, share);
     const reached = reachOf(ownerId);
-    for (const { send, day, conv } of typed.typed) {
+    for (const { conv, day, n, from } of typed.typed) {
       const via = conv.priority_id ? undefined : reached.get(String(conv._id));
       const p = conv.priority_id ? byId.get(String(conv.priority_id)) : via ? byId.get(String(via._id)) : undefined;
       const ws = p && parseWorkspaceKey(p.workspace);
       if (!p || ws?.type !== "team" || !(await r.vis.listedTo(conv, ws.teamId))) continue;
       if (!memberships.has(ws.teamId)) memberships.set(ws.teamId, getOwnerMembership(ctx, p.user_id, ws.teamId));
-      const level = effectiveMembershipVisibility(await memberships.get(ws.teamId), send.timestamp);
-      if (TEAM_VISIBILITY_RANK[level] >= TEAM_VISIBILITY_RANK.activity) await countInto(p, owner, conv, day);
+      const level = lowestVisibility(await memberships.get(ws.teamId), from, from + QUARTER_MS);
+      if (TEAM_VISIBILITY_RANK[level] >= TEAM_VISIBILITY_RANK.activity) await countInto(p, owner, conv, day, n);
     }
     if (typed.truncated) for (const p of owned) laneFor(p.short_id, p, owner).truncated = true;
   }
