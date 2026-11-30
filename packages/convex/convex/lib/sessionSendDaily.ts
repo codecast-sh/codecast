@@ -9,8 +9,8 @@ import type { Doc, Id } from "../_generated/dataModel";
 const DAY = 86_400_000;
 export const QUARTER_MS = 15 * 60_000;
 export const QUARTERS_A_DAY = DAY / QUARTER_MS;
-/** The most of one person's sends on one day a rebuild reads; a day with more is left as it is (a person types a few hundred). */
-export const DAY_SENDS_READ = 1_000;
+/** The most of one person's sends on one day a rebuild reads, inside Convex's 4,096-document cap; a day with more is left as it is. */
+export const DAY_SENDS_READ = 3_500;
 
 type Ctx = { db: any };
 type Send = { user_id: Id<"users">; conversation_id: Id<"conversations">; timestamp: number };
@@ -40,15 +40,15 @@ export async function countSessionSend(ctx: Ctx, send: Send): Promise<void> {
 /**
  * Set one person's rows for one UTC day to what their user_sends say, and
  * remove a row no send backs. Says how many sends it read and how many rows it
- * changed (or would, when `write` is false); a day past DAY_SENDS_READ is left
- * as it is (`skipped`). Running it again changes nothing.
+ * changed (or would, when `write` is false); a day with more than `most`
+ * sends is left as it is (`skipped`). Running it again changes nothing.
  */
-export async function rebuildSessionSendDay(ctx: Ctx, user: Id<"users">, day_start: number, write: boolean): Promise<{ read: number; changed: number; skipped: boolean }> {
+export async function rebuildSessionSendDay(ctx: Ctx, user: Id<"users">, day_start: number, write: boolean, most = DAY_SENDS_READ): Promise<{ read: number; changed: number; skipped: boolean }> {
   const sends: Doc<"user_sends">[] = await ctx.db
     .query("user_sends")
     .withIndex("by_user_timestamp", (q: any) => q.eq("user_id", user).gte("timestamp", day_start).lt("timestamp", day_start + DAY))
-    .take(DAY_SENDS_READ + 1);
-  if (sends.length > DAY_SENDS_READ) return { read: sends.length, changed: 0, skipped: true };
+    .take(most + 1);
+  if (sends.length > most) return { read: sends.length, changed: 0, skipped: true };
   const want = new Map<string, { conversation_id: Id<"conversations">; quarters: number[]; total: number; last_at: number }>();
   for (const s of sends) {
     if (s.decision?.picked) continue;

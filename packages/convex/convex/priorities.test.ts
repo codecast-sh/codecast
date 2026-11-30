@@ -6,7 +6,8 @@ import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { internal } from "./_generated/api";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
-import { HISTORY_SENDS_CAP } from "./priorityRead";
+import { HISTORY_SESSION_DAYS_CAP } from "./priorityRead";
+import { countSessionSend } from "./lib/sessionSendDaily";
 import { sessionListedToTeam, sessionSharedWithTeam } from "./lib/prioritySessionVisibility";
 import type { Id } from "./_generated/dataModel";
 import { CY_TOKEN, DAY, NOW, TOKEN, pri, rowsOf, world } from "./prioritiesWorld.testkit";
@@ -418,6 +419,12 @@ describe("reads", () => {
     const membership = await membershipOf(t, ada, acme);
     await t.run(async (ctx) => ctx.db.patch(membership, { visibility: "full", visibility_history: [{ before: NOW - 3_600_000, visibility: "hidden" }] } as any));
     expect((await as(bea).query(pri.history, { days: 15 })).lanes.map((l: any) => [l.key, l.total])).toEqual([["pri-1", 1]]);
+    // Hidden until a moment inside the quarter hour of her latest message: nothing counts, though she typed it after
+    // the change and pri-1 still reads (counts are per quarter hour, so a change inside one fails closed).
+    const quarter = Math.floor((NOW - 60_000) / (15 * 60_000)) * 15 * 60_000;
+    await t.run(async (ctx) => ctx.db.patch(membership, { visibility_history: [{ before: quarter + 1, visibility: "hidden" }] } as any));
+    expect((await rowsOf(as(bea), {})).map((r: any) => r.short_id)).toContain("pri-1");
+    expect((await as(bea).query(pri.history, { days: 15 })).lanes).toEqual([]);
     // Ada's own view is unchanged.
     expect((await as(ada).query(pri.history, { days: 15 })).lanes.find((l: any) => l.key === "pri-1").total).toBe(2);
     // Every session of her priorities began while she was hidden: none is listed, so Bea sees no priority of hers.
@@ -560,51 +567,54 @@ describe("reads", () => {
     expect((await as(bea).query(pri.history, { days: 15 })).lanes).toEqual([]);
   });
 
+  /** `sessions` new sessions of `user`'s (on `priority`, when given), each typed in once on each of the last `days` days. */
+  const typeDaily = (t: any, user: Id<"users">, acme: Id<"teams">, sessions: number, days: number, priority?: Id<"priorities">) => t.run(async (ctx: any) => {
+    for (let s = 0; s < sessions; s++) {
+      const sid = `jx7d${String(user).slice(-3)}${s}`;
+      const conv = await ctx.db.insert("conversations", {
+        user_id: user, team_id: acme, agent_type: "claude_code", session_id: sid, short_id: sid, title: sid,
+        started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active", ...(priority ? { priority_id: priority } : {}),
+      } as any);
+      for (let d = 0; d < days; d++) await countSessionSend(ctx, { user_id: user, conversation_id: conv, timestamp: NOW - 1_000 - d * DAY });
+    }
+  });
+
   test("history: with no teammates' lanes the viewer's read takes the whole budget, and a cut marks every visible lane of theirs", async () => {
-    const { t, as, ada, bea, acme, c2 } = await world();
-    await t.run(async (ctx) => {
-      const message = await ctx.db.insert("messages", { conversation_id: c2, role: "user", content: "x", timestamp: NOW } as any);
-      for (let i = 0; i < HISTORY_SENDS_CAP; i++) {
-        await ctx.db.insert("user_sends", { user_id: ada, team_id: acme, conversation_id: c2, message_id: message, timestamp: NOW - 1_000 - i, words: 1, text: "x", clipped: false } as any);
-      }
-    });
+    const { t, as, ada, bea, acme } = await world();
+    // Ada typed in 80 more sessions every day: more session days than one history reads.
+    await typeDaily(t, ada, acme, 80, 15);
     const res = await as(ada).query(pri.history, { days: 15, workspace: `team:${acme}` });
-    // Newest first: the whole budget of what she just typed (nobody else's lanes share it), none of the older ones.
-    expect(res.lanes.map((l: any) => [l.key, l.total, l.truncated])).toEqual([
-      ["pri-1", 0, true], ["pri-2", 0, true], ["pri-3", 0, true], ["pri-4", 0, true], ["unassigned", HISTORY_SENDS_CAP, true],
-    ]);
+    // Newest first: the whole budget (nobody else's lanes share it), one typed message a session day, and the oldest days short.
+    expect(res.lanes.map((l: any) => [l.key, l.truncated])).toEqual([["pri-1", true], ["pri-2", true], ["pri-3", true], ["pri-4", true], ["unassigned", true]]);
+    expect(res.lanes.reduce((sum: number, l: any) => sum + l.total, 0)).toBe(HISTORY_SESSION_DAYS_CAP);
+    const unassigned = res.lanes.find((l: any) => l.key === "unassigned").counts;
+    expect(unassigned[0]).toBeLessThan(unassigned[14]);
     // Bea, who typed nothing, gives Ada's share the whole budget: still cut, and only Ada's lanes say so.
     const theirs = await as(bea).query(pri.history, { days: 15 });
-    expect(theirs.lanes.map((l: any) => [l.key, l.total, l.truncated])).toEqual([["pri-1", 0, true], ["pri-2", 0, true], ["pri-3", 0, true], ["pri-4", 0, true]]);
+    expect(theirs.lanes.map((l: any) => [l.key, l.total, l.truncated])).toEqual([["pri-1", 2, true], ["pri-2", 0, true], ["pri-3", 0, true], ["pri-4", 0, true]]);
   });
 
   test("history: many sharing teammates split what the viewer leaves, never past the budget", async () => {
-    const { t, as, ada, bea, acme, ws, c1 } = await world();
-    const TEAMMATE_SENDS = 1_600;
-    await t.run(async (ctx) => {
+    const { t, as, ada, bea, acme, ws, p1 } = await world();
+    const dee = await t.run(async (ctx) => {
       const dee = await ctx.db.insert("users", { name: "Dee" } as any);
       await ctx.db.insert("team_memberships", { user_id: dee, team_id: acme, role: "member", joined_at: 1 } as any);
-      const p = await ctx.db.insert("priorities", {
-        user_id: dee, workspace: ws, short_id: "pri-20", title: "Dee's", summary: "", status: "active",
-        steps: [], first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW,
-      } as any);
-      const c = await ctx.db.insert("conversations", {
-        user_id: dee, team_id: acme, agent_type: "claude_code", session_id: "dee", short_id: "jx7dee9", title: "dee",
-        started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active", priority_id: p,
-      } as any);
-      for (const [user, conv] of [[ada, c1], [dee, c]] as const) {
-        const message = await ctx.db.insert("messages", { conversation_id: conv, role: "user", content: "x", timestamp: NOW } as any);
-        for (let i = 0; i < TEAMMATE_SENDS; i++) {
-          await ctx.db.insert("user_sends", { user_id: user, team_id: acme, conversation_id: conv, message_id: message, timestamp: NOW - 1_000 - i, words: 1, text: "x", clipped: false } as any);
-        }
-      }
+      return dee;
     });
+    const p20 = await t.run((ctx) => ctx.db.insert("priorities", {
+      user_id: dee, workspace: ws, short_id: "pri-20", title: "Dee's", summary: "", status: "active",
+      steps: [], first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW,
+    } as any));
+    // Ada and Dee each typed in 50 sessions of a priority every day: more than their share.
+    await typeDaily(t, ada, acme, 50, 15, p1);
+    await typeDaily(t, dee, acme, 50, 15, p20);
     const res = await as(bea).query(pri.history, { days: 15 });
     const lane = (key: string) => res.lanes.find((l: any) => l.key === key);
-    // Bea's own read used 3; the two teammates split the rest evenly.
-    const share = Math.floor((HISTORY_SENDS_CAP - 3) / 2);
-    expect([lane("pri-1").total, lane("pri-1").truncated, lane("pri-20").total, lane("pri-20").truncated]).toEqual([share, true, share, true]);
-    expect(res.lanes.reduce((sum: number, l: any) => sum + l.total, 0)).toBeLessThanOrEqual(HISTORY_SENDS_CAP);
+    // Bea's own read used 1 session day; the two teammates split the rest evenly. Ada's share holds today's
+    // jx7two2, which no priority holds, so it counts nowhere Bea can see.
+    const share = Math.floor((HISTORY_SESSION_DAYS_CAP - 1) / 2);
+    expect([lane("pri-1").total, lane("pri-1").truncated, lane("pri-20").total, lane("pri-20").truncated]).toEqual([share - 1, true, share, true]);
+    expect(res.lanes.reduce((sum: number, l: any) => sum + l.total, 0)).toBeLessThanOrEqual(HISTORY_SESSION_DAYS_CAP);
   });
 
   test("a priority someone cannot see answers the same whether or not its feature is on", async () => {

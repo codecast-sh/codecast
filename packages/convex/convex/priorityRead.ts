@@ -62,17 +62,18 @@ const LINK_ACTIVE_ROUND_MS = 10 * 60_000;
 export const LOOSE_SESSIONS = 30;
 export const MAX_HISTORY_DAYS = 30;
 /**
- * The most typed messages, and the most sessions, one history reads in all
- * (newest first). The viewer's own read takes at most half when teammates'
- * lanes share it (all of it otherwise); the teammates covered split the rest
- * evenly. Each message and session is a document, and Convex refuses a
- * query past 4,096: these leave room for the priorities and the milestone
- * reach (HISTORY_REACH_REFS) at the teammate cap (priorityReadBudget).
+ * The most session days (a person's count of typing in one session on one
+ * day, lib/sessionSendDaily), and the most sessions, one history reads in all,
+ * newest first. The viewer's own read takes at most half when teammates' lanes
+ * share it (all of it otherwise); the teammates covered split the rest evenly.
+ * Each is a document, and Convex refuses a query past 4,096: these leave room
+ * for the priorities and the milestone reach (HISTORY_REACH_READS) at the
+ * teammate cap (priorityReadBudget).
  */
-export const HISTORY_SENDS_CAP = 2_400;
+export const HISTORY_SESSION_DAYS_CAP = 1_000;
 export const HISTORY_CONVERSATION_CAP = 500;
-/** The most milestone refs one history follows to the sessions a priority reaches (priorityHistory reachedSessions). A ref costs about two reads (a task and its plan, or a session lookup), so this keeps the reach well inside the room HISTORY_SENDS_CAP leaves under Convex's 4,096-document cap. */
-export const HISTORY_REACH_REFS = 100;
+/** The most reads one history's milestone links make (priorityHistory reachedSessions): each task, plan and named session, read once. Past it the least recently active priorities are not followed; it keeps the reach inside the room HISTORY_SESSION_DAYS_CAP leaves under Convex's 4,096-document cap (priorityReadBudget). */
+export const HISTORY_REACH_READS = 1_200;
 /** Without --all or a status, a list leaves out what finished or went quiet longer ago than this. */
 const FINISHED_WINDOW_DAYS = 60;
 
