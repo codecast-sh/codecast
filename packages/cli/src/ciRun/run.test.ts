@@ -1,0 +1,316 @@
+// The runner end to end on this machine (LocalExecutor, no sandbox): a fixture repository whose ci.yml uses what
+// codecast's and Union's do (needs, job outputs feeding an `if:`, a matrix, a local composite action, event and
+// matrix conditions, a darwin job, a secret, verify reading needs.*.result), run for a push and for a pull request.
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { parseCiConfig, type CiConfig } from "@codecast/shared/contracts/ciConfig";
+import { runCi } from "./command.js";
+import { LocalExecutor, sh } from "./executor.js";
+import { Masker, maskForms, mask } from "./mask.js";
+import { jobHash, parseCommandFile, runCommit, runConclusion, runnerCpus, runnerName } from "./run.js";
+
+const tmp = mkdtempSync(path.join(os.tmpdir(), "castci-test-"));
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+
+const CI_YML = `
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request: { branches: [main] }
+env:
+  TOP: top
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      go: \${{ steps.g.outputs.go }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: g
+        run: echo "go=true" >> "$GITHUB_OUTPUT"
+  work:
+    needs: gate
+    if: needs.gate.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        n: [1, 2]
+    name: work (\${{ matrix.n }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/hello
+        with:
+          who: \${{ matrix.n }}
+      - name: Env and secret
+        run: test "$TOP" = top && test "$FROM_ACTION" = "hi-\${{ matrix.n }}" && echo "secret=$TOKEN" && echo "b64=$(printf %s "$TOKEN" | base64)"
+        env:
+          TOKEN: \${{ secrets.TOKEN }}
+      - name: Install tmux
+        run: exit 9
+      - name: Fail on two
+        if: matrix.n == 2
+        run: exit 3
+      - name: After a failure
+        run: echo should-not-run
+  pr-only:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "$(git rev-parse HEAD~1)" = "$BASE"
+        env:
+          BASE: \${{ github.event.pull_request.base.sha }}
+  mac:
+    runs-on: macos-15
+    steps:
+      - run: "true"
+  verify:
+    needs: [gate, work]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: '[ "\${{ needs.work.result }}" = failure ] && [ "\${{ needs.gate.result }}" = success ]'
+`;
+
+const ACTION = `
+name: hello
+inputs:
+  who:
+    default: nobody
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "FROM_ACTION=hi-\${{ inputs.who }}" >> "$GITHUB_ENV"
+`;
+
+const SECRET = "s3cr3t-value-for-the-test";
+
+function fixture(name = "repo"): { dir: string; base: string; head: string } {
+  const dir = path.join(tmp, name);
+  mkdirSync(path.join(dir, ".github", "workflows"), { recursive: true });
+  mkdirSync(path.join(dir, ".github", "actions", "hello"), { recursive: true });
+  const g = (...a: string[]) => {
+    const r = sh("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a]);
+    if (r.code !== 0) throw new Error(r.err);
+    return r.out;
+  };
+  g("init", "-q", "-b", "main");
+  writeFileSync(path.join(dir, "README.md"), "x\n");
+  g("add", ".");
+  g("commit", "-qm", "base");
+  const base = g("rev-parse", "HEAD");
+  writeFileSync(path.join(dir, ".github", "workflows", "ci.yml"), CI_YML);
+  writeFileSync(path.join(dir, ".github", "actions", "hello", "action.yml"), ACTION);
+  g("add", ".");
+  g("commit", "-qm", "ci");
+  return { dir, base, head: g("rev-parse", "HEAD") };
+}
+
+const config = (): CiConfig => {
+  const p = parseCiConfig({ repository: "o/fixture", secrets: { TOKEN: { jobs: ["work"] } }, skip_steps: { "Install tmux": "the host has it" }, parallel_jobs: 2 });
+  if ("problems" in p) throw new Error(p.problems.join("; "));
+  return p.config;
+};
+
+async function run(event: "push" | "pull_request", f: ReturnType<typeof fixture>) {
+  const masker = new Masker();
+  masker.add("TOKEN", SECRET);
+  const out = path.join(tmp, `out-${event}`);
+  const r = await runCommit({
+    repository: "o/fixture", sha: f.head, event, ...(event === "pull_request" ? { base: f.base, headRef: "feature" } : {}),
+    source: path.join(f.dir, ".git"), out, id: `${f.head.slice(0, 12)}-${event === "push" ? "a1" : "b2"}`, host: "test-host", lane: "linux",
+    config: config(), secrets: { TOKEN: SECRET }, executor: new LocalExecutor(config(), path.join(tmp, `home-${event}`)), masker,
+  });
+  return { r, out };
+}
+
+describe("a commit's CI, run from its own ci.yml", () => {
+  const f = fixture();
+
+  test("a push runs the lane's jobs in needs order, with outputs, matrix, composite actions and verify", async () => {
+    // The PR job has no base on a push, so give the push its own fixture's first parent as before.
+    const { r, out } = await run("push", f);
+    if (!r.triggered) throw new Error(r.why);
+    const v = r.verdict;
+    expect(v.jobs.map((j) => [j.name, j.conclusion])).toEqual([
+      ["gate", "success"],
+      ["work.1", "success"],
+      ["work.2", "failure"],
+      ["pr-only", "skipped"],
+      ["verify", "success"],
+    ]);
+    expect(v.status).toBe("completed");
+    expect(v.conclusion).toBe("failure");
+    expect(v.jobs.find((j) => j.name === "work.2")!.note).toBe("Fail on two: failed");
+    const log = readFileSync(path.join(out, "jobs", "work.1.log"), "utf-8");
+    expect(log).toContain("secret=***");
+    expect(log).not.toContain(SECRET);
+    expect(log).not.toContain(Buffer.from(SECRET).toString("base64").slice(4, 20));
+    expect(log).toContain("Install tmux: left out (the host has it)");
+    expect(readFileSync(path.join(out, "jobs", "work.2.log"), "utf-8")).not.toContain("should-not-run");
+    // The darwin job belongs to the darwin lane's verdict, not this one.
+    expect(v.jobs.some((j) => j.name === "mac")).toBe(false);
+    expect(JSON.parse(readFileSync(path.join(out, "verdict.json"), "utf-8")).conclusion).toBe("failure");
+  }, 60_000);
+
+  test("a pull request runs on the merge of the head onto the base, and runs its PR-only job", async () => {
+    const { r } = await run("pull_request", f);
+    if (!r.triggered) throw new Error(r.why);
+    expect(r.verdict.kind).toBe("landing");
+    expect(r.verdict.jobs.find((j) => j.name === "pr-only")!.conclusion).toBe("success");
+  }, 60_000);
+});
+
+describe("the pieces", () => {
+  test("GITHUB_OUTPUT and GITHUB_ENV files, heredocs included", () => {
+    expect(parseCommandFile("a=1\nb<<EOF\nx\ny\nEOF\nc=z=w\n")).toEqual({ a: "1", b: "x\ny", c: "z=w" });
+  });
+
+  test("a counted job failing only because a need was infra makes the run infra, never red", () => {
+    const j = (job: string, conclusion: any, counts = true) => ({ job, name: job, counts, conclusion, seconds: 0, failing: [] });
+    expect(runConclusion([j("a", "infra"), j("verify", "failure")], (job) => job === "verify")).toBe("infra");
+    expect(runConclusion([j("a", "failure"), j("verify", "failure")], () => false)).toBe("failure");
+    expect(runConclusion([j("a", "failure", false), j("verify", "success")], () => false)).toBe("success");
+  });
+
+  test("verdict job names keep the contract's characters", () => {
+    expect(runnerName("test-cli", { part: "1/3" }, true)).toBe("test-cli.1-3");
+    expect(runnerName("typecheck", { key: "web", programs: "web" }, true)).toBe("typecheck.web-web");
+    expect(runnerName("lint", {}, false)).toBe("lint");
+  });
+
+  test("a secret is masked in its parts and encodings", () => {
+    const url = "postgresql://role:pa55word-xyz@127.0.0.1:5440/db?sslmode=disable";
+    const forms = maskForms({ DATABASE_URL: url, KEY: SECRET });
+    expect(mask(`u=${url} pw=pa55word-xyz enc=${encodeURIComponent(SECRET)} hex=${Buffer.from(SECRET).toString("hex")}`, forms)).toBe("u=*** pw=*** enc=*** hex=***");
+    expect(maskForms({ REGION: "us-west-2" }, (n) => n === "REGION")).toEqual([]);
+  });
+
+  test("a mirrored job's hash is Union's: its definition with keys sorted", () => {
+    expect(jobHash({ b: 1, a: { d: 2, c: 3 } })).toBe(jobHash({ a: { c: 3, d: 2 }, b: 1 }));
+    expect(jobHash({ a: 1 })).toMatch(/^[0-9a-f]{12}$/);
+  });
+});
+
+describe("runnerCpus", () => {
+  test("splits the host's cores evenly between a run's concurrent runners, none shared", () => {
+    expect([0, 1, 2, 3].map((r) => runnerCpus(r, 4, 16))).toEqual(["0-3", "4-7", "8-11", "12-15"]);
+    expect(runnerCpus(2, 3, 16)).toBe("10-14");
+  });
+  test("on a host with hyperthreads each runner gets whole cores, both siblings, never a core another runner uses", () => {
+    // Eight cores, siblings n and n+8 (EC2's numbering): four runners of four vCPUs take two cores each.
+    const cores = Array.from({ length: 8 }, (_, i) => [i, i + 8]);
+    expect([0, 1, 2, 3].map((r) => runnerCpus(r, 4, cores))).toEqual(["0,1,8,9", "2,3,10,11", "4,5,12,13", "6,7,14,15"]);
+    // A share that is not whole cores falls back to consecutive CPUs.
+    expect(runnerCpus(1, 3, cores)).toBe("5-9");
+  });
+  test("a single runner, or more runners than cores, keeps the whole host", () => {
+    expect(runnerCpus(0, 1, 16)).toBeUndefined();
+    expect(runnerCpus(0, 8, 4)).toBeUndefined();
+  });
+});
+
+describe("cast ci run into a verdict directory a run already used", () => {
+  test("the second run's logs hold only its own lines", async () => {
+    const f = fixture("repo-again");
+    const toml = path.join(tmp, "ci.toml");
+    writeFileSync(toml, 'repository = "o/fixture"\nparallel_jobs = 2\n[skip_steps]\n"Install tmux" = "the host has it"\n[secrets.TOKEN]\njobs = ["work"]\n');
+    const out = path.join(tmp, "out-again");
+    const deps = { readVault: async () => ({}), record: async () => ({ written: false }), repositoryOf: () => "o/fixture", log: () => {} };
+    const opts = { repo: f.dir, unsandboxed: true, out, record: false, config: toml, os: "linux" as const };
+    await runCi(f.head, opts, deps);
+    await runCi(f.head, opts, deps);
+    const log = readFileSync(path.join(out, "jobs", "work.1.log"), "utf-8");
+    expect(log.match(/##\[group\]codecast CI:/g)?.length).toBe(1);
+  }, 120_000);
+});
+
+describe("what a run will not trust from the commit", () => {
+  test("a job id outside GitHub's rule (one that could reach outside the log directory) is refused", async () => {
+    const { badJobIds } = await import("./run.js");
+    expect(badJobIds(["test", "test-web", "_x", "a_b-2"])).toEqual([]);
+    expect(badJobIds(["../etc/passwd", "a/b", "1job", "", "x y"])).toEqual(["../etc/passwd", "a/b", "1job", "", "x y"]);
+  });
+
+  test("checkout config that would make the runner's git run a command is found", async () => {
+    const { plantedGitConfig } = await import("./executor.js");
+    expect(plantedGitConfig(["core.repositoryformatversion", "core.bare", "remote.origin.url", "remote.origin.fetch", "extensions.worktreeconfig"])).toEqual([]);
+    expect(plantedGitConfig(["core.fsmonitor", "filter.x.smudge", "diff.y.textconv", "alias.st", "include.path", "includeIf.gitdir:/x.path", "credential.helper", "core.sshCommand"]).length).toBe(8);
+  });
+});
+
+describe("a hand-written job follows the commit's ci.yml", () => {
+  test("a step standing in for a ci.yml step that the commit removed is left out; others stay", async () => {
+    const { mirroredSteps } = await import("./run.js");
+    const steps = [
+      { name: "Install", run: "bun install", ci: "Install dependencies" },
+      { name: "Tripwires", run: "bun tripwires", ci: "Agent tripwires" },
+      { name: "Ours only", run: "./extra.sh" },
+    ];
+    const job = { steps: [{ name: "Install dependencies" }, { name: "CI checks" }] };
+    const { kept, dropped } = mirroredSteps(steps, job);
+    expect(kept.map((s) => s.name)).toEqual(["Install", "Ours only"]);
+    expect(dropped.map((s) => s.name)).toEqual(["Tripwires"]);
+  });
+});
+
+describe("a dispatched workflow (a release), run with its inputs", () => {
+  const RELEASE_YML = `
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run: { type: boolean, default: false }
+      source_commit: { type: string, default: "" }
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' || inputs.dry_run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: \${{ inputs.source_commit || github.sha }}
+      - name: Inputs and event
+        run: |
+          set -euo pipefail
+          test "\${{ github.event_name }}" = workflow_dispatch
+          test "\${{ inputs.dry_run }}" = true
+          test "$(git rev-parse HEAD)" = "\${{ inputs.source_commit }}"
+          test "$(git remote get-url origin)" = "$SOURCE_REPO"
+      - name: Publish
+        if: \${{ !inputs.dry_run }}
+        run: exit 7
+`;
+  const f = fixture("dispatch");
+  const g = (...a: string[]) => sh("git", ["-C", f.dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a]).out;
+  writeFileSync(path.join(f.dir, ".github", "workflows", "release.yml"), RELEASE_YML);
+  g("add", ".");
+  g("commit", "-qm", "release workflow");
+  const tip = g("rev-parse", "HEAD");
+
+  const dispatch = async (inputs: Record<string, string>) => {
+    const cfg = parseCiConfig({ repository: "o/fixture", jobs: { build: { env: { SOURCE_REPO: path.join(f.dir, ".git") } } } });
+    if ("problems" in cfg) throw new Error(cfg.problems.join("; "));
+    const out = path.join(tmp, `out-dispatch-${Object.keys(inputs).join("-")}`);
+    return runCommit({
+      repository: "o/fixture", sha: tip, event: "workflow_dispatch", workflow: ".github/workflows/release.yml", inputs,
+      source: path.join(f.dir, ".git"), out, id: `${tip.slice(0, 12)}-d1`, host: "test-host", lane: "linux",
+      config: cfg.config, secrets: {}, executor: new LocalExecutor(cfg.config, path.join(tmp, "home-dispatch")), masker: new Masker(),
+    });
+  };
+
+  test("the workflow's own file runs on workflow_dispatch with typed inputs, its checkout step moving to the source", async () => {
+    const r = await dispatch({ dry_run: "true", source_commit: f.head });
+    if (!r.triggered) throw new Error(r.why);
+    expect(r.verdict.jobs.map((j) => [j.name, j.conclusion])).toEqual([["build", "success"]]);
+    expect(r.verdict.kind).toBe("main");
+  }, 60_000);
+
+  test("an input the workflow does not declare is the runner's refusal, never a run", async () => {
+    const r = await dispatch({ dry_run: "true", publish_everything: "yes" });
+    if (!r.triggered) throw new Error(r.why);
+    expect(r.verdict.conclusion).toBe("infra");
+  }, 60_000);
+});

@@ -463,7 +463,8 @@ export async function stampRoomWordsPublic(
 // A people room is DELIBERATELY not checked against its key's users, at any
 // size: a live `dm:` huddle of three admits a fourth teammate exactly as a
 // 1:1 admits a third. That is the decided product — there is no principled
-// line at two people, and a group wanting privacy locks the room. Do not
+// line at two people. A people huddle starts private by default (calls.joinRoom),
+// which shuts this door; one its starter opened to the team admits walk-ins. Do not
 // "fix" this by requiring parsed.users.includes(userId); that rule lives one
 // layer down, in authorizeRoomMembership, where it still governs history and
 // the authority to ring people in.
