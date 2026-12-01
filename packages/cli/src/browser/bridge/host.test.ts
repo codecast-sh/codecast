@@ -421,6 +421,15 @@ describe("bridge host auth", () => {
     const hz = await fetch(`http://127.0.0.1:${h.port}/healthz`);
     expect(await hz.text()).toMatch(/^cast-bridge/);
   });
+
+  // A cloud host reaches a laptop's bridge through its link, a reverse forward from a port of its own, and dials the
+  // socket /json/version names: this bridge's own port there was refused (connect ECONNREFUSED 127.0.0.1:41729, Dec 1).
+  test("/json/version names the socket at the address the client asked, a laptop link's port included", async () => {
+    const h = await freshHost();
+    const linked = await fetch(`http://127.0.0.1:${h.port}/json/version?token=${TOKEN}`, { headers: { host: "127.0.0.1:42851" } });
+    expect(linked.status).toBe(200);
+    expect(((await linked.json()) as any).webSocketDebuggerUrl).toBe(`ws://127.0.0.1:42851/devtools/browser/${TOKEN}`);
+  });
 });
 
 describe("bridge host as a CDP endpoint", () => {
@@ -444,6 +453,38 @@ describe("bridge host as a CDP endpoint", () => {
     const ver = await conn.send("Browser.getVersion");
     expect(ver.userAgent).toBe("FakeChrome/1");
     conn.close();
+  });
+
+  // A cloud host drives its laptop's Chrome through the laptop link: a reverse forward from a port of the host's own
+  // to this bridge, the only way it can reach it. Discovery and the CDP socket both have to go through that forward;
+  // the socket named at this bridge's own port was refused on Dec 1 (connect ECONNREFUSED 127.0.0.1:41729).
+  test("a client that reaches the bridge through a forward from a link port discovers and drives a tab through it", async () => {
+    const h = await freshHost();
+    await new FakeExtension([]).connect(h.port);
+    let carried = 0;
+    const forward = net.createServer((client) => {
+      carried++;
+      const upstream = net.connect(h.port, "127.0.0.1");
+      client.pipe(upstream).pipe(client);
+      client.on("error", () => upstream.destroy());
+      upstream.on("error", () => client.destroy());
+    });
+    let linkPort = 0;
+    for (let p = 42_000 + Math.floor(Math.random() * 7_000); !linkPort && p < 50_000; p++) {
+      linkPort = await new Promise<number>((resolve) => {
+        forward.once("error", () => resolve(0));
+        forward.listen(p, "127.0.0.1", () => resolve(p));
+      });
+    }
+    try {
+      const conn = await CdpConnection.fromPort(cdpEndpoint(linkPort));
+      const { targetId } = await conn.send("Target.createTarget", { url: "https://agent.example/" });
+      expect(targetId).toBeTruthy();
+      expect(carried).toBeGreaterThanOrEqual(2);
+      conn.close();
+    } finally {
+      forward.close();
+    }
   });
 
   test("a socket that names a session discovers only that session's tabs; sharing is an explicit grant", async () => {
