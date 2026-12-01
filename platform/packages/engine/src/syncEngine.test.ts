@@ -48,6 +48,28 @@ describe("collection recipe", () => {
     expect(draft.items).toBe(items);
   });
 
+  it("commits the table a transform returns, built from the one it was handed", () => {
+    const engine = createSyncEngine(makeConfig({
+      items: {
+        transform: (_draft, table) => {
+          const next = { ...table };
+          delete next[OTHER_SERVER_ID];
+          return next;
+        },
+      },
+    }));
+    const draft = draftOf();
+    engine.syncTable(draft, "items", [{ _id: SERVER_ID, updated_at: 1 }, { _id: OTHER_SERVER_ID, updated_at: 1 }]);
+    expect(Object.keys(draft.items)).toEqual([SERVER_ID]);
+  });
+
+  it("keeps the merged table when a transform returns nothing", () => {
+    const engine = createSyncEngine(makeConfig({ items: { transform: () => {} } }));
+    const draft = draftOf();
+    engine.syncTable(draft, "items", [{ _id: SERVER_ID, updated_at: 1 }]);
+    expect(Object.keys(draft.items)).toEqual([SERVER_ID]);
+  });
+
   it("keeps the selected row when the payload no longer carries it", () => {
     const engine = createSyncEngine(makeConfig({ items: { keepSelected: "currentId" } }));
     const prevRow = { _id: SERVER_ID, updated_at: 1 };

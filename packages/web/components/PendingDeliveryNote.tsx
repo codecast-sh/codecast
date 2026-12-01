@@ -10,6 +10,12 @@ import { HostWakeNote } from "./HostWakeStatus";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { HostWake } from "../hooks/useHostWake";
+import { useDevices } from "./DeviceBadge";
+import { useInboxStore } from "../store/inboxStore";
+import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
+import { strandedMoveTarget } from "../lib/machinePicker";
+import { requestSessionMove } from "../lib/sessionCommands";
+import { deviceDisplayName } from "@codecast/shared/contracts";
 
 /** A Cast session waiting on the person's cloud machine to come up for the
  *  first time (convex/castMachines.ts): no device owns it yet, so the steps
@@ -84,6 +90,20 @@ export function PendingDeliveryNote({
   const launch = useCastMachineLaunch(ownerDeviceId);
   const wake = hostWake ?? launch;
   const [copied, setCopied] = useState(false);
+  // A dead laptop keeps its sessions until a person moves them (sd-213), so
+  // the note that says the message is stuck carries that move. Without it the
+  // only way out was a command to run on the very machine that is gone.
+  const { devices } = useDevices();
+  const localDeviceId = useInboxStore(localDeviceIdOf);
+  const projectPath = useInboxStore((s) => {
+    if (!conversationId) return null;
+    const row = (s.conversations as Record<string, any>)[conversationId] ?? (s.sessions as Record<string, any>)[conversationId];
+    return (row?.project_path as string | undefined) ?? null;
+  });
+  // Offered once the machine reads offline (10 min), not while it is merely
+  // quiet: a laptop that dozed for a minute should keep its session.
+  const moveTarget = health.kind === "offline" ? strandedMoveTarget(devices, { ownerDeviceId, localDeviceId, projectPath }) : null;
+  const [moving, setMoving] = useState(false);
   // This app is the one cut off: the roster it holds stopped moving when the
   // link dropped, so every machine in it reads as quiet or asleep, and the
   // message may not have left this device at all. Say that, before any verdict
@@ -123,6 +143,22 @@ export function PendingDeliveryNote({
           {copied ? "copied!" : copy.command}
         </button>
       </span>
+      {moveTarget && conversationId && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setMoving(true);
+            void requestSessionMove(conversationId, { device_id: moveTarget.device_id, is_remote: false, label: deviceDisplayName(moveTarget) })
+              .catch(() => setMoving(false));
+          }}
+          disabled={moving}
+          data-testid="pending-message-move"
+          className="px-1.5 py-px rounded border border-sol-blue/40 text-sol-blue hover:bg-sol-blue/10 transition-colors disabled:opacity-60"
+        >
+          {moving ? `Moving to ${deviceDisplayName(moveTarget)}…` : `Move to ${deviceDisplayName(moveTarget)}`}
+        </button>
+      )}
       {onCancel && (
         <button
           type="button"

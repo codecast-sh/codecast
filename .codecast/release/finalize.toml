@@ -1,0 +1,43 @@
+# The CLI release's publishing half on codecast's own machines: `cast ci run <sha> --workflow
+# .github/workflows/finalize-cli-release.yml --config .codecast/release/finalize.toml` on a Linux CI pool host, started
+# by scripts/cut-cli-release.sh once the macOS half is green. Its CI gate is codecast's own verdict (the driver hands it
+# in as ci_verdict). Schema: packages/shared/contracts/ciConfig.ts. A dispatched run is never recorded as CI.
+
+repository = "codecast-sh/codecast"
+name = "codecast-release-finalize"
+workflow = ".github/workflows/finalize-cli-release.yml"
+
+[vars]
+CLI_RELEASE_RUNNER = "codecast"
+
+# The codecast GitHub App (2712850) on codecast-sh (installation 105761679): contents write, for the version commit,
+# the tag and the GitHub release. Minted per run, an hour long; the key never reaches the job.
+[secrets.GITHUB_APP_PRIVATE_KEY]
+vault = "github-app-private-key"
+jobs = []
+
+[secrets.GITHUB_TOKEN]
+github_app = { id = 2712850, installation = 105761679, key_secret = "GITHUB_APP_PRIVATE_KEY" } # ggignore: names another secret entry, holds no value
+jobs = ["finalize"]
+
+[secrets.R2_ACCESS_KEY_ID]
+vault = "cli-release-r2-access-key-id"
+jobs = ["finalize"]
+
+[secrets.R2_SECRET_ACCESS_KEY]
+vault = "cli-release-r2-secret-access-key"
+jobs = ["finalize"]
+
+[secrets.R2_ENDPOINT]
+vault = "r2-endpoint"
+jobs = ["finalize"]
+
+# The Ed25519 key latest.json is signed with (docs/architecture/release-signing.md). Where it lives is decided in
+# sd-5228; the names are the vault's.
+[secrets.RELEASE_MANIFEST_SIGNING_KEY]
+vault = "cli-release-manifest-signing-key"
+jobs = ["finalize"]
+
+[secrets.RELEASE_MANIFEST_KEY_ID]
+vault = "cli-release-manifest-key-id"
+jobs = ["finalize"]
