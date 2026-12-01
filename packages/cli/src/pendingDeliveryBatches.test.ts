@@ -35,12 +35,15 @@ test("a stalled conversation does not block a human message in another conversat
   const first = dispatch(rows);
   await Bun.sleep(0);
   expect(calls).toEqual([["first", "second"], ["background"]]);
+  // A push for the stalled conversation is held, not delivered alongside it…
   await dispatch([rows[0]]);
   expect(calls).toHaveLength(2);
   release();
   await first;
-  await dispatch([rows[0]]);
+  // …and is delivered once the stalled delivery ends (ct-104077).
   expect(calls).toHaveLength(3);
+  await dispatch([rows[0]]);
+  expect(calls).toHaveLength(4);
 });
 
 test("overlapping scans share one concurrency limit", async () => {
