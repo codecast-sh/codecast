@@ -2,10 +2,11 @@
 // panel above the composer, the inbox card, the fleet tile, the mobile row. The
 // wording of "how old is this, and how far has the thread moved since" is decided
 // here once, so no two surfaces can disagree about whether a state still counts
-// as current — and a state that has gone STALE reads as absent everywhere: a
-// pinned line the thread has long run past is worse than no line, so it is
-// hidden rather than shown dimmed. It comes back the moment the agent rewrites
-// it (`cast state` resets the counters); the CLI still prints it to the agent.
+// as current — and a state the thread has run far past reads as absent
+// everywhere: a pinned line hundreds of messages behind is worse than no line,
+// so it is hidden rather than shown dimmed. Age alone only dims it
+// (threadStateFreshness). It comes back the moment the agent
+// rewrites it (`cast state` resets the counters); the CLI still prints it.
 
 import {
   threadStateFreshness,

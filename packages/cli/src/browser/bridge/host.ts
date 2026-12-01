@@ -72,7 +72,7 @@ import { COOKIE_READS, filterCookieReply, methodRefusal, needsScope, scopeRefusa
 import { checkUrl, isInternalUrl, loadMachinePolicy, loadSitePolicy, type SitePolicy } from "../policy.js";
 import { humanInput } from "../humanInput.js";
 import { hashHostToken, matchHostClient, newHostClient, scopedSession, visibleSessions, type HostClients } from "./hostClients.js";
-import { extensionProfiles } from "./chromeProfiles.js";
+import { extensionProfiles, profileRef } from "./chromeProfiles.js";
 import { LEGACY_LINK_KEY, Links, TabIds, type ExtLink } from "./links.js";
 import { currentBuild, formatBuild, shouldReplaceHost } from "./hostBuild.js";
 import { fetchBridge, RETIRING_HEADER } from "./retiring.js";
@@ -2371,7 +2371,7 @@ export async function runBridgeHost(): Promise<void> {
       profiles: fileReader(pairingPath(), () => readPairing().profiles),
       revokedProfiles: fileReader(pairingPath(), () => readPairing().revoked),
       pinnedProfile: pinned,
-      profileName: (dir) => extensionProfiles().all.find((p) => p.dir === dir)?.name,
+      profileName: (dir) => extensionProfiles().all.find((p) => profileRef(p) === dir)?.name,
       onProfile: log,
       onRetire: () => { void shutdown(`retired for a newer cast (this host is build ${build})`); },
     });

@@ -29,7 +29,8 @@ const { startNavTrail } = await import("../../../lib/navTrailRecorder");
 const { placeSection } = await import("../../../lib/navPlace");
 const { ModernNavView, RegistryNavSection } = await import("../../sidebar/ModernNav");
 
-const SESSION = "jx70000000000000000000000000000s1";
+// A real session's id is 32 characters; any other length reads as a new session's local stub.
+const SESSION = "jx7000000000000000000000000000s1";
 const host = document.createElement("div");
 document.body.append(host);
 let root: ReturnType<typeof createRoot> | null = null;

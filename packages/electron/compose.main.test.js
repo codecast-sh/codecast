@@ -75,3 +75,14 @@ test("Enter after summoning with the agent dock holding the keyboard steps out: 
   assert.equal(rig.electron.app.hides, 1);
   assert.equal(dock.did("focus").length, 0);
 });
+
+test("the palette floats over fullscreen windows instead of taking a fullscreen space of its own", () => {
+  const rig = loadWithChord();
+  const palette = summonCompose(rig);
+
+  assert.equal(palette.options.fullscreenable, false);
+  if (process.platform === "darwin") assert.equal(palette.options.type, "panel");
+  const [[on, opts]] = palette.did("setVisibleOnAllWorkspaces");
+  assert.equal(on, true);
+  assert.equal(opts.visibleOnFullScreen, true);
+});

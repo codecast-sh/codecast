@@ -67,7 +67,7 @@ Each has a page at codecast.sh/features/<slug> (`packages/web/app/(marketing)/fe
 | Flows | Every change takes the same path: pull request, CI and review, merge, deploy; it asks a person only when the change edits CI | /features/flows |
 | Decisions | One queue for the calls only a person can make, answerable from the phone | /features/decisions |
 | Pull requests | A PR is owned by the session that opened it; review comments and red checks wake it | /features/pull-requests |
-| Browser | Agents drive your own Chrome in a background tab | /features/browser |
+| Browser | Agents drive your own Chrome, Brave or Edge in a background tab | /features/browser |
 | Computer | Agents use native Mac apps through the accessibility tree | /features/computer |
 | Publish | A URL for anything an agent makes: report, dashboard, mockup | /features/publish |
 | Calls | Team calls transcribed by speaker; agents read them and file what was agreed | /features/calls |

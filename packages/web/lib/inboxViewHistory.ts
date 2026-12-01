@@ -11,6 +11,8 @@
 // re-apply in `withApplyingViewHistory` so those same setters don't push
 // again (and don't record a recents visit) while history is driving them.
 
+import type { InboxViewMode } from "../store/clientPrefsTypes";
+
 export type InboxViewSnapshot = {
   bucket: string | null;
   project: string | null;
@@ -23,7 +25,7 @@ export type InboxViewSnapshot = {
   extras?: Array<{ id: string; exclude: boolean }>;
   // Shift-added project terms beyond the head chip (store extraProjectFilters).
   projectExtras?: Array<{ id: string; path: string | null; exclude: boolean }>;
-  mode: "grouped" | "recent" | "time" | "bucket";
+  mode: InboxViewMode;
 };
 
 let applying = false;
