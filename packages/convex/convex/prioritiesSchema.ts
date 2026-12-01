@@ -123,8 +123,8 @@ export const priorityTables = {
     // Whether a pair has finished an ok run (priorityPassRun hasOkRun): one indexed read, however many runs it has.
     .index("by_user_workspace_status", ["user_id", "workspace", "status"]),
 
-  // The one pending pass of a (person, workspace) that their activity asked
-  // for (lib/priorityPassSchedule.ts). `token` names the job that owns it (a
+  // The one pending pass of a (person, workspace) that the daily pass or a
+  // correction asked for (lib/priorityPassSchedule.ts). `token` names the job that owns it (a
   // fire holding another stands down) and is cleared when the pass starts;
   // `since` is when the burst it waits on began.
   priority_pass_schedules: defineTable({

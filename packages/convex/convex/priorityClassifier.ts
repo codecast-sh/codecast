@@ -17,7 +17,6 @@ import { linkSession } from "./lib/priorityLinks";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { classifierOn, classifierReads, classifierWorkspaces, rerunUnassigned } from "./lib/priorityClassifierHook";
 import { notMaterial } from "./lib/priorityFixSessions";
-import { passSoon } from "./lib/priorityPassSchedule";
 import {
   CLASSIFIER_CAPS,
   classifierPriorities,
@@ -175,12 +174,9 @@ export const settle = internalMutation({
     };
     if (args.skip) return done("skipped", { error: args.skip });
     if (args.error || !args.choice) return done("error", { error: args.error ?? "no choice" });
+    // None of the person's priorities holds it: the next daily pass reads it (lib/priorityPassSchedule).
+    if (args.choice === "new") return done("new");
     const conv = await ctx.db.get(row.conversation_id);
-    if (args.choice === "new") {
-      // None of the person's priorities holds it: the pass of the session's own workspace, which reads it, runs soon, so a new priority shows while the session runs.
-      if (conv) await passSoon(ctx, row.user_id, await sessionVisibility(ctx).workspaceOf(conv));
-      return done("new");
-    }
     const { priority: shortId, step } = args.choice;
     const p = await ctx.db.query("priorities").withIndex("by_short_id", (q) => q.eq("short_id", shortId)).first();
     if (!p || !conv || p.status !== "active" || String(p.user_id) !== String(row.user_id)) return done("skipped", { error: `${shortId} is not an active priority of theirs` });

@@ -171,7 +171,7 @@ import {
 import { formatSlugAsTitle, generateShareToken, isNonEmptyMessage } from "./lib/conversationBasics";
 import { inheritLink, mappedMilestone, sessionEvidence, unnamedMilestone, type ServesOutcome } from "./lib/priorityLinks";
 import { askRecheck } from "./lib/priorityRecheck";
-import { pinsAskForPass, prioritiesOn, prioritiesPossibleFor, sessionActivity } from "./lib/priorityPassSchedule";
+import { personDriven, prioritiesOn, prioritiesPossibleFor } from "./lib/priorityPassSchedule";
 import { askClassifier } from "./lib/priorityClassifierHook";
 import { parseServesHint } from "@codecast/shared/contracts/priorities";
 export { generateShareToken, isNonEmptyMessage };
@@ -12395,21 +12395,19 @@ export async function performSetThreadState(
   });
   // The pin keeps only the latest; this keeps the trail the priorities pass reads,
   // one row per change of words, status or what it says it serves (an agent
-  // re-pinning the same ones adds nothing), and each change asks for the
-  // owner's pass unless a role or a machine wrote it (lib/priorityPassSchedule).
+  // re-pinning the same ones adds nothing).
   const changed = text !== conv.thread_state || status !== conv.thread_state_status;
   const newServes = !changed && !!serves && (serves !== (await ctx.db.query("thread_state_events").withIndex("by_conversation_at", (q) => q.eq("conversation_id", conv._id)).order("desc").first())?.serves);
   if (changed || newServes) {
     await ctx.db.insert("thread_state_events", { conversation_id: conv._id, user_id: conv.user_id, at, text, status, ...(serves ? { serves } : {}) });
-    if (pinsAskForPass(conv)) await sessionActivity(ctx, conv);
     // A first pin places the session under a milestone, or asks again after a "new" (lib/priorityClassifierHook).
     await askClassifier(ctx, conv, "pin");
   }
   // A pin declaring done is evidence for the milestone the session is mapped to (lib/priorityLinks).
   const serves_outcome = status === "done" ? await sessionEvidence(ctx, conv, at, serves) : null;
   // A new done pin on a milestone the pass judges asks for it to be judged again (lib/priorityRecheck), once per burst,
-  // under the pass ask's guards: never a re-pin of the same words, nor a worker's, station's, role's or trigger's pin.
-  if (status === "done" && (changed || newServes) && pinsAskForPass(conv)) await askRecheck(ctx, conv, { kind: "done_pin", at });
+  // never for a re-pin of the same words, nor a worker's, station's, role's or trigger's pin.
+  if (status === "done" && (changed || newServes) && personDriven(conv)) await askRecheck(ctx, conv, { kind: "done_pin", at });
   // A `blocked` declaration from a HIDDEN session is a claim on the user's
   // eyes — the same claim `cast trigger complete --needs-attention` makes,
   // cleared the same way (agentTasks.completeTaskRun). If the session is

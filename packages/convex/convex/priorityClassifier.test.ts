@@ -5,7 +5,7 @@
 // milestone's tasks, plan and project; it never reads a role's seat or a
 // machine's run; it writes through linkSession as the classifier's, under the
 // person and known links and at the pass's strength, so the pass may revise
-// it; a fork takes its parent's strength; a "new" asks for a pass soon; a pass that creates a priority or
+// it; a fork takes its parent's strength; a pass that creates a priority or
 // milestone asks again about what it left; and the calibration replay asks as
 // live would, when live would.
 import { describe, expect, setDefaultTimeout, setSystemTime, afterEach, test } from "bun:test";
