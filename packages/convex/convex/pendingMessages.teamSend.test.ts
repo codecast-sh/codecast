@@ -17,6 +17,7 @@ import {
   planDeadSessionRevive,
   sendStatusFor,
 } from "./pendingMessages";
+import { findOwnableConversation } from "./lib/sessionTell";
 
 // ── In-memory Convex-ish DB ──────────────────────────────────────────────────
 // A small fake `ctx.db` that's faithful enough to run the REAL send / poll / claim / heal code
@@ -308,6 +309,13 @@ describe("a short id shared by several sessions", () => {
     tables.pending_messages.push({ _id: "pm0", conversation_id: "convPen", from_conversation_id: "convBobTwin", content: "<session-message from=\"jxtwin0\">hi</session-message>", status: "delivered", created_at: 1 });
     await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", from: "jxpenpl", body: "answer" });
     expect(tables.pending_messages.at(-1)!.conversation_id).toBe("convBobTwin");
+  });
+
+  test("cast own resolves a shared short id to your own session over a newer teammate's", async () => {
+    const { ctx, tables } = await twins();
+    tables.conversations.push({ _id: "convBobTwin", user_id: "uBob", team_id: "tA", short_id: "jxtwin0", session_id: "sess-bobtwin", is_private: false, status: "active" });
+    expect((await findOwnableConversation(ctx as any, "uAlice" as any, "jxtwin0"))._id).toBe("convTwin");
+    expect((await findOwnableConversation(ctx as any, "uBob" as any, "jxtwin0"))._id).toBe("convBobTwin");
   });
 
   test("cast send --status reads the same session a send reaches", async () => {

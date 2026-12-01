@@ -5,7 +5,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { Id } from "./_generated/dataModel";
 import { getAuthenticatedActor, getAuthenticatedUserId } from "./pendingMessages";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { buildShareUpdate, checkConversationAccess } from "./privacy";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { requireTeamFeature } from "./lib/teamFeatureGuard";
@@ -266,7 +266,7 @@ async function reparentSessionCore(
   const conversation = args.target.kind === "user" || args.target.kind === "owners"
     ? await resolveOwnableConversation(ctx, authUserId, args.session_id)
     : known ? ((await mayFileUnderRole(known.row)) ? known.row : null)
-    : await findConversationByAnyRefWhere(ctx, args.session_id, mayFileUnderRole);
+    : await findConversationByAnyRefWhere(ctx, args.session_id, mayFileUnderRole, callerFirst(authUserId));
   if (!conversation) throw new Error("Session not found, or you are not one of its owners");
   // A standing session IS a seat; it reports to no seat (org-roles-standing.md
   // T1). Filed under a role it would count as that role's hand, be interrupted

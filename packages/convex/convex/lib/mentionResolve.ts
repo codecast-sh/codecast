@@ -20,7 +20,7 @@ import { entityMentionRegex } from "@codecast/shared/entities";
 import { emailLocalHandle } from "../chatText";
 import { liveRoleByHandle } from "./orgAccess";
 import { workspaceAnchorFor } from "../anchors";
-import { findConversationByAnyRefWhere } from "../conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "../conversationSessionLookup";
 import { canSendProductMessage } from "../pendingMessages";
 import { installationsForTeam } from "./slackOutbound";
 
@@ -215,6 +215,7 @@ export async function resolveChatMentions(
         ctx as any,
         handle,
         (candidate) => canSendProductMessage(ctx as any, senderId, candidate),
+        callerFirst(senderId),
       );
       if (conversation && !seen.has(String(conversation._id))) {
         seen.add(String(conversation._id));

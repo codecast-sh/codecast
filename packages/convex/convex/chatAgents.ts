@@ -14,7 +14,7 @@ import { MAX_CHANNEL_AGENTS, channelAgentRows } from "./chatAccess";
 import { canSendProductMessage } from "./pendingMessages";
 import { isTeamMember } from "./privacy";
 import { liveRoleByHandle } from "./lib/orgAccess";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 
 type Agent =
   | { kind: "role"; id: Id<"org_roles">; short_id: string; label: string }
@@ -49,7 +49,7 @@ async function resolveAgent(
     return roleAgent(role);
   }
 
-  const conversation = await findConversationByAnyRefWhere(ctx as any, trimmed, (c) => canSendProductMessage(ctx, userId, c));
+  const conversation = await findConversationByAnyRefWhere(ctx as any, trimmed, (c) => canSendProductMessage(ctx, userId, c), callerFirst(userId));
   if (conversation) {
     const owner = (conversation as any).user_id as Id<"users">;
     // Its replies go out as the person who runs it, who must be able to post here.
