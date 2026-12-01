@@ -17,7 +17,7 @@ import { internalAction, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { runModelCall } from "./modelCalls";
-import { mergePriorities, priorityPassRequest, type MergePlan, type PassPriority, type PassTask, type PriorityPassInput } from "./lib/priorityPass";
+import { mergePriorities, priorityPassRequest, type MergePlan, type PassPriority, type PassTask, type PassUnfiled, type PriorityPassInput } from "./lib/priorityPass";
 import { parsePriorityPassOutput } from "./lib/priorityPassParse";
 import type { PriorityStep } from "@codecast/shared/contracts/priorities";
 import { LATE_MARGIN_MS, MINUTE, type PassInputs } from "./priorityPassInputs";
@@ -41,6 +41,8 @@ export type EvalState = {
   tasks: PassTask[];
   /** The last pri-N given out in memory. */
   next_id: number;
+  /** Sessions read and left unassigned, newest first (a local replay's recent-unfiled block). */
+  unfiled?: PassUnfiled[];
 };
 
 export type EvalChunk = { cursor_at: number; read_to: number; sessions: string[]; output: EvalOutput; dropped: string[]; plan: MergePlan; cost_usd: number };
@@ -66,6 +68,7 @@ export function applyPlanInMemory(state: EvalState, plan: MergePlan, input: Prio
   const known = new Map<string, { title: string; last_active: number }>();
   for (const p of state.priorities) for (const s of p.sessions) known.set(s.id, s);
   for (const s of input.sessions) known.set(s.id, s);
+  for (const s of input.unfiled ?? []) if (!known.has(s.id)) known.set(s.id, s);
   const byId = new Map(state.priorities.map((p) => [p.short_id, { ...p, sessions: [...p.sessions] }]));
   const ids = new Map<string, string>();
   let next_id = state.next_id;
@@ -102,13 +105,14 @@ export function applyPlanInMemory(state: EvalState, plan: MergePlan, input: Prio
  * stored back by conversation id. A conversation the chunk did not name keeps
  * its id as its name.
  */
-function chunkNames(read: PassInputs) {
+export function chunkNames(read: PassInputs) {
   const byConv = new Map(Object.entries(read.conversations).map(([name, id]) => [String(id), name]));
   const toConv = (name: string) => String(read.conversations[name] ?? name);
   const toName = (conv: string) => byConv.get(conv) ?? conv;
   const refs = (steps: PriorityStep[], f: (id: string) => string) => steps.map((st) => ({ ...st, refs: st.refs.map((r) => (r.kind === "session" ? { ...r, id: f(r.id) } : r)) }));
   return {
     toConv,
+    toName,
     shown: (priorities: PassPriority[]): PassPriority[] => priorities.map((p) => ({ ...p, steps: refs(p.steps, toName), sessions: p.sessions.map((x) => ({ ...x, id: toName(x.id) })) })),
     stored: (plan: MergePlan): MergePlan => ({
       ...plan,

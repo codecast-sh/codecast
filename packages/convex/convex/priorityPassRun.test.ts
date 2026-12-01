@@ -59,6 +59,28 @@ describe("inputs", () => {
     expect(personal.input.sessions.map((s: any) => s.id)).toEqual(["jx7mine"]);
     expect(personal.cursor_at).toBeLessThan(w.now - 13 * DAY);
   });
+
+  test("unfiled: the person's recent sessions here that no priority holds and this pass does not read anew; a replay shows none", async () => {
+    const w = await world();
+    const { seat, held } = await w.t.run(async (ctx) => {
+      const role = await ctx.db.insert("org_roles", { team_id: w.acme, title: "Head of Evals", created_at: 1 } as any);
+      const base = { user_id: w.ana, agent_type: "claude_code", started_at: w.now - DAY, updated_at: w.now - H, message_count: 3, status: "active", team_id: w.acme, is_private: false, team_visibility: "full" };
+      const seat = await ctx.db.insert("conversations", { ...base, session_id: "jx7seat", short_id: "jx7seat", title: "Seat", standing_role_id: role } as any);
+      const p = await ctx.db.insert("priorities", { user_id: w.ana, workspace: w.team, short_id: "pri-1", title: "Evals", summary: "", status: "active", ai_rank: 1, steps: [], first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 } as any);
+      const held = await ctx.db.insert("conversations", { ...base, session_id: "jx7held", short_id: "jx7held", title: "Held", priority_id: p } as any);
+      // No pin and nothing the person typed: no pass ever read it.
+      await ctx.db.insert("conversations", { ...base, session_id: "jx7bare", short_id: "jx7bare", title: "Bare" } as any);
+      await ctx.db.patch(w.oldConv, { thread_state: "Old grader notes", idle_summary: "ignored while a pin stands" } as any);
+      return { seat, held };
+    });
+    await w.send(w.ana, w.teamConv, w.now - H, "get grader faults under ten percent");
+    const { input, conversations } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
+    // Not jx7team (read anew), the role's seat, the held session, one no pass read, another person's or another workspace's.
+    expect(input.unfiled).toEqual([{ id: "jx7old", title: "Session jx7old", last_active: w.now - H, gist: "Old grader notes" }]);
+    expect(conversations.jx7old).toBe(w.oldConv);
+    expect([seat, held].map(String)).not.toContain(conversations.jx7old);
+    expect((await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team, now: w.now })).input.unfiled).toEqual([]);
+  });
 });
 
 describe("runPass", () => {

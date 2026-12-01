@@ -512,19 +512,20 @@ test("phone, Daylight and desktop: the list's own width picks the layout", async
   }
 }, 60_000);
 
-test("the page paints from the store over the list's answer, and says how far behind past six hours", async () => {
+test("the page paints from the store over the list's answer, and says how far behind past a day and two hours", async () => {
   answers["priorities:history"] = HISTORY;
   answers["priorities:list"] = listOf(ROWS);
-  answers["priorities:timing"] = { behind_by_ms: 8 * HOUR, next_pass_at: null };
+  answers["priorities:timing"] = { behind_by_ms: 30 * HOUR, next_pass_at: null };
   const late = await mount(<PrioritiesPage />);
   try {
     expect(describeFailures(late)).toBe("");
     expect(order(late.container)).toEqual(["pri-1", "pri-2", "pri-3", "pri-4", "pri-5"]);
-    expect(late.container.querySelector("[data-priorities-behind]")!.textContent).toBe("Behind by 8h");
+    expect(late.container.querySelector("[data-priorities-behind]")!.textContent).toBe("Behind by 30h");
   } finally {
     await late.unmount();
   }
-  answers["priorities:timing"] = { behind_by_ms: 2 * HOUR, next_pass_at: null };
+  // A day behind is on time for a daily pass.
+  answers["priorities:timing"] = { behind_by_ms: 20 * HOUR, next_pass_at: null };
   const onTime = await mount(<PrioritiesPage />);
   try {
     expect(onTime.container.querySelector("[data-priorities-behind]")).toBeNull();

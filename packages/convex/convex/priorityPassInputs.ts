@@ -18,7 +18,8 @@ import { notMaterial } from "./lib/priorityFixSessions";
 import { isRunLog, parseRoomKey } from "@codecast/shared/contracts";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { PRIORITY_PASS_CAPS, type PassCall, type PassCorrection, type PassPriority, type PassSession, type PassTask, type PriorityPassInput } from "./lib/priorityPass";
+import { PRIORITY_PASS_CAPS, type PassCall, type PassCorrection, type PassPriority, type PassSession, type PassTask, type PassUnfiled, type PriorityPassInput } from "./lib/priorityPass";
+import { personDriven } from "./lib/priorityPassSchedule";
 
 export const DAY = 86_400_000;
 export const MINUTE = 60_000;
@@ -50,6 +51,14 @@ const CALLS_READ = 30;
 /** A call started this long before the cursor can still have ended after it. */
 const CALL_LONGEST_MS = DAY;
 const INITIATIVES_READ = 200;
+/** The person's most recently updated sessions one pass looks through for those no priority holds; the prompt keeps fewer (PRIORITY_PASS_CAPS.unfiled). */
+const UNFILED_SCAN = 300;
+/**
+ * The newest typed messages read per unpinned unfiled session to find the person's last one (a teammate's can sit on
+ * top), and how many such sessions one pass reads them for: at most 120 rows of up to 8 KB.
+ */
+const UNFILED_SENDS_READ = 3;
+const UNFILED_SEND_PROBES = 40;
 /** The newest runs read for the cursor and the failures in a row. */
 const RECENT_RUNS = 30;
 /** A reservation older than this belongs to a run that died (an action stops at 10 minutes). */
@@ -634,6 +643,32 @@ export const passInputs = internalQuery({
       if (t && t.workspace === args.workspace) step_tasks.push({ short_id: t.short_id, title: t.title, status: t.status });
     }
 
+    // The person's recent sessions here that no priority holds and this pass does not read anew, newest first: across a
+    // few of them the pass can see an initiative no single day shows. As the replay measured it (priorities-forward
+    // unfiledAfter): only sessions a pass read, so ones with a pin or a message the person typed, each told by its pin,
+    // else the last thing they typed there. A replay (`now`) shows none: what holds a session
+    // now is not what held it then.
+    const unfiled: PassUnfiled[] = [];
+    if (args.now === undefined) {
+      const recent: Doc<"conversations">[] = await ctx.db
+        .query("conversations")
+        .withIndex("by_user_updated", (q: any) => q.eq("user_id", args.user_id).gte("updated_at", now - PRIORITY_PASS_CAPS.unfiled_days * DAY))
+        .order("desc")
+        .take(UNFILED_SCAN);
+      let probes = UNFILED_SEND_PROBES;
+      for (const c of recent) {
+        if (unfiled.length >= PRIORITY_PASS_CAPS.unfiled) break;
+        if (c.priority_id || touched.has(String(c._id)) || !personDriven(c) || !(await convOf(c._id))) continue;
+        // A pinned session is told by its pin; only one without a pin reads its typed messages (each up to 8 KB).
+        const typed = c.thread_state || probes-- <= 0
+          ? null
+          : ((await ctx.db.query("user_sends").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", c._id)).order("desc").take(UNFILED_SENDS_READ)) as Doc<"user_sends">[]).find((s) => String(s.user_id) === String(args.user_id));
+        if (!c.thread_state && !typed) continue;
+        const gist = c.thread_state || typed?.text || "";
+        unfiled.push({ id: await names.name(c), title: c.title ?? "", last_active: c.thread_state_at ?? typed?.timestamp ?? c.updated_at, gist: gist.slice(0, PRIORITY_PASS_CAPS.unfiled_gist_chars) });
+      }
+    }
+
     const goals: Doc<"initiatives">[] = await ctx.db.query("initiatives").withIndex("by_workspace", (q: any) => q.eq("workspace", args.workspace)).take(INITIATIVES_READ);
     const initiatives = goals.filter((g) => g.status === "active" || g.status === "planned").map((g) => ({ short_id: g.short_id, title: g.title }));
 
@@ -654,6 +689,7 @@ export const passInputs = internalQuery({
         sessions,
         calls,
         corrections: corrections.input,
+        unfiled,
       },
       conversations: names.ids,
       cursor_at,
