@@ -554,11 +554,9 @@ crons.cron(
   {}
 );
 
-// Each person's priorities follow their work: their activity schedules a pass
-// (priorityPassSchedule.ts). This daily sweep is the safety net for what no
-// hook sees, such as typed messages in a session that never pinned or a
-// session that left its workspace (priorityPassSweep.ts).
-crons.cron("priority pass safety sweep", "50 10 * * *", (internal as any).priorityPassSweep.sweep, {});
+// Each person's priorities pass runs once a day, for every pair with new work
+// (priorityPassSweep.ts; its DAILY_PASS_UTC names this time for the list's "Next pass").
+crons.cron("priorities daily pass", "50 10 * * *", (internal as any).priorityPassSweep.sweep, {});
 
 crons.interval(
   // Pin trail rows older than 30 days (prioritiesSchema.ts): the priorities

@@ -1,5 +1,5 @@
-// The one pending pass per (person, workspace) that their activity asks for
-// (lib/priorityPassSchedule.ts has the timing and the hooks' side). `request`
+// The one pending pass per (person, workspace) that the daily pass or a
+// correction asks for (lib/priorityPassSchedule.ts has the timing). `request`
 // writes the pair's row and its job; `fire` starts the pass once it is due
 // and the pair's spend allows it (passAllowedAt), else waits.
 
@@ -7,7 +7,7 @@ import { v } from "convex/values";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { PASS_DEBOUNCE_MS, PASS_SOON_MS, nextPassDue, passOn, pending, scheduleRow } from "./lib/priorityPassSchedule";
+import { PASS_DEBOUNCE_MS, nextPassDue, passOn, pending, scheduleRow } from "./lib/priorityPassSchedule";
 import { DAY, MINUTE, RESERVATION_TTL_MS } from "./priorityPassInputs";
 import { PRIORITY_PASS_DAILY_USD, isPaidRun, runsOfDay } from "./priorityPassRun";
 
@@ -89,17 +89,9 @@ export async function scheduledPassAt(ctx: { db: any }, userId: Id<"users">, wor
  * needs the feature on where it would write. Returns when it is due, or null
  * when nothing changed.
  */
-async function requestPass(ctx: { db: any; scheduler: any }, userId: Id<"users">, workspace: string, delayMs: number, soon = false): Promise<number | null> {
+async function requestPass(ctx: { db: any; scheduler: any }, userId: Id<"users">, workspace: string, delayMs: number): Promise<number | null> {
   const now = Date.now();
   const row = await scheduleRow(ctx, userId, workspace);
-  // A "soon" ask moves a pass pending later to now + delayMs: a new job and token, so the later job stands down when it fires.
-  if (soon && pending(row, now) && now + delayMs < row.due_at) {
-    const token = now;
-    const due_at = now + delayMs;
-    await ctx.scheduler.runAt(due_at, self.fire, { user_id: userId, workspace, token });
-    await ctx.db.patch(row._id, { due_at, token });
-    return due_at;
-  }
   const next = nextPassDue(row, now, delayMs);
   if (!next) return null;
   if (pending(row, now)) {
@@ -115,11 +107,10 @@ async function requestPass(ctx: { db: any; scheduler: any }, userId: Id<"users">
   return next.due_at;
 }
 
-/** What a hook asks for: a pass PASS_DEBOUNCE_MS after this activity (passActivity), or PASS_SOON_MS and earlier than one pending (passSoon). */
+/** What a correction asks for: a pass PASS_DEBOUNCE_MS after the person's last one (passActivity). */
 export const request = internalMutation({
-  args: { ...pair, soon: v.optional(v.boolean()) },
-  handler: async (ctx, args): Promise<number | null> =>
-    requestPass(ctx, args.user_id, args.workspace, args.soon ? PASS_SOON_MS : PASS_DEBOUNCE_MS, !!args.soon),
+  args: pair,
+  handler: async (ctx, args): Promise<number | null> => requestPass(ctx, args.user_id, args.workspace, PASS_DEBOUNCE_MS),
 });
 
 /** The pair's job: stands down when another job owns the row, waits while the pass is not due or the gap holds it, else starts the pass. */
@@ -141,7 +132,7 @@ export const fire = internalMutation({
   },
 });
 
-/** Passes for many pairs (the daily sweep, a feature turned on), `stagger_ms` apart from now. */
+/** Passes for many pairs (the daily pass, a feature turned on), `stagger_ms` apart from now. */
 export const requestMany = internalMutation({
   args: { pairs: v.array(v.object(pair)), stagger_ms: v.number() },
   handler: async (ctx, args): Promise<void> => {

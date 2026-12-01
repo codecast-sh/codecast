@@ -32,10 +32,10 @@ export function passDue(meta: PriorityListMeta, now: number): boolean {
   return meta.next_pass_at != null && meta.next_pass_at <= now;
 }
 
-/** Under this the pass is on time and the header says nothing. */
-export const BEHIND_SHOWN_MS = 6 * 3_600_000;
+/** Under this the pass is on time and the header says nothing: it runs once a day, so a day's lag plus its run is normal. */
+export const BEHIND_SHOWN_MS = 26 * 3_600_000;
 
-/** "Behind by 8h" once the pass is more than six hours late, else null. */
+/** "Behind by 30h" once the pass is more than a day and two hours late, else null. */
 export function behindLabel(ms: number | null | undefined): string | null {
   if (ms == null || ms <= BEHIND_SHOWN_MS) return null;
   return `Behind by ${Math.floor(ms / 3_600_000)}h`;

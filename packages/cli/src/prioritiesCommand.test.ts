@@ -126,9 +126,9 @@ describe("cast priorities on the wire", () => {
     await h.run();
     expect(h.logs).toEqual(["No priorities yet — the first pass runs in 2h."]);
     h.logs.length = 0;
-    h.answer = (p) => (p === "/cli/teams" ? roster : { priorities: FIXTURE.slice(0, 1), own_truncated: false, teammates_truncated: false, behind_by_ms: 8 * HOUR + 5 * 60_000, next_pass_at: now });
+    h.answer = (p) => (p === "/cli/teams" ? roster : { priorities: FIXTURE.slice(0, 1), own_truncated: false, teammates_truncated: false, behind_by_ms: 30 * HOUR + 5 * 60_000, next_pass_at: now });
     await h.run();
-    expect(h.logs[0]).toBe("Behind by 8h: the pass has not caught up with your newest work.");
+    expect(h.logs[0]).toBe("Behind by 30h: the pass has not caught up with your newest work.");
     h.logs.length = 0;
     h.answer = (p) => (p === "/cli/teams" ? roster : { priorities: [], own_truncated: false, teammates_truncated: false, behind_by_ms: HOUR, next_pass_at: now });
     await h.run();

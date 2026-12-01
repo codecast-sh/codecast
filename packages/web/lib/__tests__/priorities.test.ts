@@ -308,10 +308,11 @@ describe("the pass's timing", () => {
     expect(passDue({ next_pass_at: null, behind_by_ms: null }, 5)).toBe(false);
   });
 
-  test("the header says behind only past six hours", () => {
+  test("the header says behind only past a day and two hours (the pass runs once a day)", () => {
     expect(behindLabel(undefined)).toBeNull();
-    expect(behindLabel(6 * 3_600_000)).toBeNull();
-    expect(behindLabel(8.5 * 3_600_000)).toBe("Behind by 8h");
+    expect(behindLabel(23 * 3_600_000)).toBeNull();
+    expect(behindLabel(26 * 3_600_000)).toBeNull();
+    expect(behindLabel(30.5 * 3_600_000)).toBe("Behind by 30h");
   });
 
   test("the next pass reads as a time today, with its weekday on another day, and not once it has passed", () => {
