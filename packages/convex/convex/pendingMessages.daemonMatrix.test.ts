@@ -37,7 +37,7 @@ function createDb(seed: Record<string, Rec[]>) {
       Object.assign(row, patch);
     },
     query(table: string) {
-      const constraints: Array<{ field: string; op: "eq" | "gt"; val: any }> = [];
+      const constraints: Array<{ field: string; op: "eq" | "gt" | "lt"; val: any }> = [];
       const q: any = {
         eq(field: string, val: any) {
           constraints.push({ field, op: "eq", val });
@@ -47,13 +47,17 @@ function createDb(seed: Record<string, Rec[]>) {
           constraints.push({ field, op: "gt", val });
           return q;
         },
+        lt(field: string, val: any) {
+          constraints.push({ field, op: "lt", val });
+          return q;
+        },
       };
       const run = () =>
         (tables[table] ?? []).filter((r) =>
           constraints.every((c) =>
             c.op === "eq"
               ? String(r[c.field]) === String(c.val)
-              : (r[c.field] ?? -Infinity) > c.val,
+              : c.op === "gt" ? (r[c.field] ?? -Infinity) > c.val : (r[c.field] ?? Infinity) < c.val,
           ),
         );
       return {

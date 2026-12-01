@@ -3115,6 +3115,11 @@ export default defineSchema({
     // Optional only for backward compat with rows created before this field existed (backfilled
     // to from_user_id, which they're equal to); enqueuePendingMessage always sets it on new rows.
     owner_user_id: v.optional(v.id("users")),
+    // The device that delivers this row as it was queued: its conversation's owner_device_id, or "none" for an unowned
+    // conversation (pendingMessageWrites.ts). A daemon reads its own rows through it before any other device's, since
+    // the account's 500 oldest rows read whole let one device's stuck backlog hide every other device's messages
+    // (Dec 1). A hint for the read only: the live conversation decides who delivers. Unset on rows from before it.
+    target_device_id: v.optional(v.string()),
     // The sender's own conversation, captured so the cron can tell the sending session when a
     // cross-user message can't be delivered (the "remote not responding" feedback path).
     from_conversation_id: v.optional(v.id("conversations")),
@@ -3239,6 +3244,7 @@ export default defineSchema({
     // The daemon polls by the TARGET owner (owner_user_id), not the sender, so a teammate's
     // message lands in the right daemon's queue. Replaces by_user_status for delivery routing.
     .index("by_owner_status", ["owner_user_id", "status"])
+    .index("by_owner_status_device", ["owner_user_id", "status", "target_device_id"])
     // Lets the global retryStuckMessages cron read ONLY the handful of non-terminal
     // rows instead of `.filter()`-scanning the entire table (which read-conflicts
     // with every addMessages pending-write → OCC stampede → 60s sync timeouts).

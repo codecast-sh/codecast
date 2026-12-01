@@ -328,12 +328,14 @@ const createDeliverCtx = (rows: Array<Record<string, any>>, convs: Record<string
       },
       query(_table: string) {
         return {
-          withIndex(indexName: string, builder: (q: any) => unknown) {
+          // Matches every field the range names, whichever index it reads.
+          withIndex(_indexName: string, builder: (q: any) => unknown) {
             const eqs: Record<string, any> = {};
-            const q = { eq(field: string, value: any) { eqs[field] = value; return q; } };
+            const lts: Record<string, any> = {};
+            const q = { eq(field: string, value: any) { eqs[field] = value; return q; }, lt(field: string, value: any) { lts[field] = value; return q; } };
             builder(q);
-            const keyField = indexName === "by_owner_status" ? "owner_user_id" : "from_user_id";
-            const matching = () => rows.filter((r) => r[keyField] === eqs[keyField] && r.status === eqs.status);
+            const matching = () => rows.filter((r) =>
+              Object.entries(eqs).every(([f, v]) => r[f] === v) && Object.entries(lts).every(([f, v]) => r[f] !== undefined && r[f] < v));
             return {
               async collect() {
                 return matching();
@@ -401,17 +403,21 @@ describe("collectDeliverableForOwner", () => {
   // cost track the pending backlog, so a backend brownout (which grows the backlog) was
   // exactly when the query timed out — wedging the daemon's subscription in a permanent
   // server-side error state. The scan is bounded now; a deep backlog drains in waves.
-  test("bounds the scan so a deep backlog cannot make the query un-executable", async () => {
-    const rows = Array.from({ length: 600 }, (_, i) => ({
-      _id: `m${i}`, conversation_id: `c${i}`, from_user_id: "u1", owner_user_id: "u1", status: "pending",
+  // Each read is bounded on its own: this device's rows by the device they were queued for (200), and rows from
+  // before that stamp through the small account-wide read (50). Index order is oldest first in both.
+  test("bounds every read so a deep backlog cannot make the query un-executable: it drains in waves, oldest first", async () => {
+    const backlog = (stamp?: string) => Array.from({ length: 600 }, (_, i) => ({
+      _id: `m${i}`, conversation_id: `c${i}`, from_user_id: "u1", owner_user_id: "u1", status: "pending", ...(stamp ? { target_device_id: stamp } : {}),
     }));
-    const convs = Object.fromEntries(rows.map((r) => [r.conversation_id, { _id: r.conversation_id, user_id: "u1" }]));
-    const { ctx } = createDeliverCtx(rows, convs);
+    const read = (rows: Array<Record<string, any>>) => collectDeliverableForOwner(
+      createDeliverCtx(rows, Object.fromEntries(rows.map((r) => [r.conversation_id, { _id: r.conversation_id, user_id: "u1" }]))).ctx as any, "u1" as any, "dev1");
 
-    const out = await collectDeliverableForOwner(ctx as any, "u1" as any, "dev1");
-    expect(out.length).toBe(500);
-    // Index order = oldest first, so the oldest slice delivers first.
-    expect(out[0]._id).toBe("m0");
+    const own = await read(backlog("dev1"));
+    expect(own.length).toBe(200);
+    expect(own[0]._id).toBe("m0");
+    const unstamped = await read(backlog());
+    expect(unstamped.length).toBe(50);
+    expect(unstamped[0]._id).toBe("m0");
   });
 
   // ct-56547: a conversation takes one message at a time, so the daemon gets
