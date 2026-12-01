@@ -569,6 +569,14 @@ export function topVisibleIndexFromRects(
   return { topVisibleIndex, visible };
 }
 
+// The timeline row the navigator measures from: the top visible row, except at
+// the end of the feed, where nothing scrolls the last rows up to the top, so
+// the bottom visible row stands in and the newest prompt on screen is current.
+export function navigatorReferenceIndex(topVisibleIndex: number, visible: Set<number>, atEnd: boolean): number {
+  if (!atEnd || visible.size === 0) return topVisibleIndex;
+  return Math.max(topVisibleIndex, ...visible);
+}
+
 // Navigator current = the latest navigator row at or above the top visible
 // timeline row. Unlike the sticky banner, this stays set when that row is
 // itself on screen — the list has to highlight what the reader is looking at,
