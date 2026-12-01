@@ -120,6 +120,9 @@ export type PendingEntry = {
   // the follower's value here until that write is echoed, acknowledged or
   // refused. It protects the value, never the row: it goes with its row.
   mirror?: true;
+  // A mirror's follower: the outbox owner of the window whose write it holds. When that window is gone and no
+  // outbox row on disk carries the write, nothing can send it any more, and the mirror goes (departed owner).
+  origin?: string;
   // An acknowledgement the app recorded on the lock (codecast: the sync-log
   // positions its write was acknowledged at). The app retires such a lock
   // itself, when its cursor passes that position; the engine never settles it
@@ -188,6 +191,8 @@ export type ActionTeeMeta = {
   recreated?: Array<{ key: string; id: string; ts: number }>;
   /** Locks of this window's writes that were just acknowledged (a follower forwards them to its host). */
   acked?: Array<{ key: string; id: string; field: string; lock: string; at?: number | string }>;
+  /** Locks of this window's writes it settled with no acknowledgement, a newer write having taken the cells (a follower forwards them so its host releases its mirrors). */
+  settled?: Array<{ key: string; id: string; field: string; lock: string }>;
   /** Cells the write names with no lock (same-value edits, forced or no-op): no window mirrors them. */
   unlocked?: Array<{ storeKey: string; recordId: string; field: string }>;
 };
@@ -213,6 +218,8 @@ export type ReplicatedWrite = {
   /** Rows the host has had no server push of since it booted (ReplicationUpdate.unconfirmed). */
   unconfirmed?: string[];
   heldBase?: Record<string, Record<string, unknown>>;
+  /** The outbox owner of the follower whose write this is (a mut relayed to the host). */
+  owner?: string;
 };
 
 export type ActionFieldLock = {
@@ -751,6 +758,12 @@ export type PlatformStoreInternals = {
   _applyReplicatedFields: (u: ReplicatedWrite) => void;
   /** Replication, host: a follower's write was acknowledged; its mirrored locks land. */
   _notePeerAck: (acks: Array<{ key: string; id: string; field: string; lock: string; at?: number | string }>) => void;
+  /** Replication, host: a follower settled these locks with no acknowledgement; the mirrors held for them go. */
+  _notePeerSettled: (settled: Array<{ key: string; id: string; field: string; lock: string }>) => void;
+  /** A follower window closed: its mirrors that no outbox row carries go. */
+  _notePeerGone: (owner: string) => void;
+  /** This window's outbox owner id, which a follower names on its writes. */
+  _outboxOwnerOf: () => string;
   /** Replication: a window's create of these rows needed a retry; this window's writes of them after it go again. */
   _noteRecreated: (rows: Array<{ key: string; id: string; ts: number }>) => void;
   /** Replication: the highest stamp the host's stream has carried (a snapshot); this window stamps past it. */

@@ -179,13 +179,19 @@ export type ReplicationMessage =
    *  rebroadcasts) so the origin can skip re-applying its own write. */
   | ({ type: "update"; hostId: string; seq: number; origin: string; updates: ReplicationUpdate[]; act?: true } & Shaped)
   /** A follower's own optimistic write, offered to the host to apply + relay. */
-  | ({ type: "mut"; from: string; updates: ReplicationUpdate[] } & Shaped)
+  | ({ type: "mut"; from: string; updates: ReplicationUpdate[]; owner?: string } & Shaped)
+  | { type: "bye"; from: string; owner: string }
   /** A follower's write was acknowledged: the host lands its mirrored locks. */
   | ({ type: "ack"; from: string; acks: ReplicationAck[] } & Shaped)
+  /** A follower settled locks of its writes with no acknowledgement (a newer write took the cells): the host releases its mirrors of them. */
+  | ({ type: "settle"; from: string; settled: ReplicationSettle[] } & Shaped)
   /** A window's create of these rows needed a retry before it landed: every
    *  window re-parks its writes of them made after the create. A follower
    *  posts it to the host, which relays it (`from` names the origin). */
   | ({ type: "recreated"; from: string; rows: Array<{ key: string; id: string; ts: number }>; hostId?: string } & Shaped);
+
+/** One lock a follower settled without an acknowledgement. */
+export type ReplicationSettle = { key: string; id: string; field: string; lock: string };
 
 /** One acknowledged lock of a follower's write, at the row version the ack named. */
 export type ReplicationAck = { key: string; id: string; field: string; lock: string; at?: number | string };

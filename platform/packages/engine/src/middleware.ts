@@ -12,6 +12,7 @@ import {
   emptySharded,
   isSharded,
   lockOf,
+  forEachLock,
   setLock,
   lockRowId,
   normalizeSharded,
@@ -494,6 +495,12 @@ export const STORAGE_WATCHDOG_MAX_TIMER_LAG_MS = 2_000;
 export const STORAGE_WATCHDOG_RECHECK_MS = 1_000;
 
 export const CURRENT_OUTBOX_OPERATION_SCHEMA_VERSION = 1;
+
+/** Process-wide counts for soak streams (shared on globalThis across engine module instances): drain holds made by the
+ *  args-named create rule, re-puts of rows whose put failed, mirrors dropped for a departed follower, and live sends
+ *  held behind older rows. */
+export const engineStats: { argCreateHolds: number; failedReputs: number; departedMirrors: number; heldLiveSends: number } =
+  ((globalThis as any).__engineStats ??= { argCreateHolds: 0, failedReputs: 0, departedMirrors: 0, heldLiveSends: 0 });
 
 export class UnsupportedOutboxOperationSchemaError extends Error {
   constructor(readonly entryId: string, readonly schemaVersion: number) {
@@ -1360,6 +1367,18 @@ export function mutativeMiddleware(
     // it in `after` without waiting for it (settledInOrder): they do not land
     // after it. Bounded; only recent sends can still be replayed.
     const overtakenIds = new Set<string>();
+    // Rows retired without being delivered (overtaken, superseded, too stale): they own no cell (ownsCell), and their
+    // writer entries are dropped so the index never carries a row that will not be sent. Bounded.
+    const undeliveredIds = new Set<string>();
+    const dropUnsentWriter = (id: string) => {
+      undeliveredIds.add(id);
+      for (const old of undeliveredIds) {
+        if (undeliveredIds.size <= 1024) break;
+        undeliveredIds.delete(old);
+      }
+      const r = knownRows.get(id);
+      if (r) forgetWriter(r.ts, r.cells, id);
+    };
     const noteOvertaken = (id: string) => {
       overtakenIds.add(id);
       for (const old of overtakenIds) {
@@ -1375,7 +1394,15 @@ export function mutativeMiddleware(
       for (const c of cells) {
         const list = cellWriters.get(c) ?? [];
         cellWriters.delete(c);
-        cellWriters.set(c, [...list.slice(-7), elems?.has(c) ? elemWriter : writer]);
+        // Bounded to the newest writers by stamp, never by arrival: registering a dead page's older rows after
+        // this page's own newer writes evicted those, and an older row's send then found no later owner of the
+        // cell (soak 135906).
+        let next = [...list, elems?.has(c) ? elemWriter : writer];
+        if (next.length > 8) {
+          const oldest = next.reduce((o, w) => (isLater(o, w) ? w : o));
+          next = next.filter((w) => w !== oldest);
+        }
+        cellWriters.set(c, next);
       }
       for (const c of cellWriters.keys()) {
         if (cellWriters.size <= 4096) break;
@@ -1389,6 +1416,20 @@ export function mutativeMiddleware(
         else cellWriters.delete(c);
       }
     };
+    // Whether a later write `w` owns cell `c` of row `id` (whose patches are `mine`): the one rule every path that
+    // takes a cell off an older row asks (laterOwned at send, the drain's stale scan on disk), so they cannot drift
+    // apart (RC30b 366, RC32 100760, RC33 869). A write owns nothing when:
+    // - it restates this row's own value: a same-value cell, a peer's unlocked one (`same`) or a forced one, makes no
+    //   older write of that value stale (254);
+    // - its row will never be sent: overtaken (its reversal already on the server) or retired undelivered. Such a row
+    //   delivers nothing, so it must not strand the older write's cell (RC33 869: an undone row dropped whole as
+    //   overtaken kept owning its forced cells through a stripped writer entry).
+    const ownsCell = (w: { id?: string; same?: string }, id: string, mine: Record<string, Record<string, any>> | undefined, c: string): boolean => {
+      if (w.id !== undefined && w.id !== id && (overtakenIds.has(w.id) || undeliveredIds.has(w.id))) return false;
+      if (w.same !== undefined) return cellJSON(mine, c) !== w.same;
+      if (w.id !== undefined && w.id !== id && forcedOf.get(w.id)?.has(c) && sameCellValue(mine, knownRows.get(w.id)?.patches, c)) return false;
+      return true;
+    };
     const laterOwned = (ts: number, id: string, cells: ReadonlySet<string>, local = true): Set<string> => {
       const out = new Set<string>();
       const me = { ts, local, id };
@@ -1397,8 +1438,7 @@ export function mutativeMiddleware(
       // here: it makes no older locked write of that value stale (RC30b 366).
       // A forced cell of another value still does (outbox1 35).
       const mine = knownRows.get(id)?.patches;
-      const restates = (w: CellWriter, c: string) => (w.same !== undefined ? cellJSON(mine, c) === w.same : w.id !== undefined && w.id !== id && !!forcedOf.get(w.id)?.has(c) && sameCellValue(mine, knownRows.get(w.id)?.patches, c));
-      for (const c of cells) if (cellWriters.get(c)?.some((w) => isLater(w, me) && !heldBehind(w) && !w.elem && !w.peer && !restates(w, c))) out.add(c);
+      for (const c of cells) if (cellWriters.get(c)?.some((w) => isLater(w, me) && !heldBehind(w) && !w.elem && !w.peer && ownsCell(w, id, mine, c))) out.add(c);
       return out;
     };
     const replayAction = platformConfig.undo?.replayAction;
@@ -1454,6 +1494,7 @@ export function mutativeMiddleware(
     // row never carried (local state awaiting another echo) is not touched.
     const sentCells = new Map<string, { wrote: Set<string>; sent: Set<string>; locks: readonly ActionFieldLock[] }>();
     function noteSent(id: string, raw: Record<string, Record<string, any>> | undefined, patches: Record<string, Record<string, any>> | undefined) {
+      (globalThis as any).__engineHoldHook?.({ ev: "send", id });
       const known = knownRows.get(id);
       sentCells.delete(id);
       sentCells.set(id, { wrote: new Set([...cellsOf(raw), ...(known?.cells ?? [])]), sent: cellsOf(patches), locks: known?.locks ?? [] });
@@ -1642,6 +1683,38 @@ export function mutativeMiddleware(
       for (const id of earlier) if (!urgentRows.has(id)) urgentRows.set(id, 0);
       urgentRows.set(writer, 1);
     };
+    // The row ids a row's action args name (every string in them, bounded). A write of a row its page never
+    // held records no cell for it, as its state diff touched nothing there, but the call the server runs from
+    // its args still writes that row (100405: a deleteMany named a row whose create, made on a page that had
+    // left, was still on disk unsent; hoisted ahead of the create, the delete found nothing and the create
+    // then made the row again). Such a write waits behind the older unsent create of a row it names, as one
+    // whose cells show the row does.
+    const argIdsMemo = new WeakMap<object, ReadonlySet<string>>();
+    const argIdsOf = (e: OutboxEntry): ReadonlySet<string> => {
+      const args = e.args as unknown;
+      if (args === null || typeof args !== "object") return typeof args === "string" ? new Set([args]) : new Set();
+      let ids = argIdsMemo.get(args as object);
+      if (ids) return ids;
+      const out = new Set<string>();
+      const walk = (v: unknown, depth: number) => {
+        if (out.size >= 4096) return;
+        if (typeof v === "string") { out.add(v); return; }
+        if (v === null || typeof v !== "object" || depth > 6) return;
+        if (Array.isArray(v)) { for (const x of v) walk(x, depth + 1); return; }
+        for (const k in v as Record<string, unknown>) walk((v as Record<string, unknown>)[k], depth + 1);
+      };
+      walk(args, 0);
+      ids = out;
+      argIdsMemo.set(args as object, ids);
+      return ids;
+    };
+    // Whether `creator` creates, unconfirmed by the server, a row `named` names.
+    // Only a create in a collection the waiting row itself writes counts: ids are unique per collection, not across them
+    // (soak 300041: a doc edit naming doc "k" was held behind an unrelated create of task "k", and a newer edit of its doc
+    // overtook it). A row with no locks names no collection, so it keeps waiting on any create its args name.
+    const storesOf = (e: OutboxEntry): ReadonlySet<string> => new Set((knownRows.get(e.id)?.locks ?? e.locks ?? []).map((l) => l.storeKey));
+    const createsNamedRow = (creatorLocks: readonly ActionFieldLock[] | undefined, named: ReadonlySet<string>, stores: ReadonlySet<string>): boolean =>
+      named.size > 0 && (creatorLocks ?? []).some((l) => l.membership === "include" && (stores.size === 0 || stores.has(l.storeKey)) && named.has(l.recordId) && !serverHoldsRow(l));
     // The cells a row writes, for drain order: its patch cells, and a key per
     // field lock, so a collection whose writes carry no patch (args-only,
     // ct-100597) still shows which rows write the same field.
@@ -1667,7 +1740,13 @@ export function mutativeMiddleware(
         if (i > 0) {
           for (;;) {
             const mine = cellsOfRow(left[i]);
-            const j = left.findIndex((o, k) => k < i && shares(mine, cellsOfRow(o)));
+            let j = left.findIndex((o, k) => k < i && shares(mine, cellsOfRow(o)));
+            if (j < 0) {
+              const named = argIdsOf(left[i]);
+              const stores = storesOf(left[i]);
+              j = left.findIndex((o, k) => k < i && createsNamedRow(knownRows.get(o.id)?.locks ?? o.locks, named, stores));
+              if (j >= 0) engineStats.argCreateHolds++;
+            }
             if (j < 0) break;
             i = j;
           }
@@ -1681,7 +1760,9 @@ export function mutativeMiddleware(
     const creatorsOnDisk = (entry: OutboxEntry, rows: ReadonlyMap<string, OutboxEntry>): string[] => {
       const me = knownRows.get(entry.id);
       const myRows = new Set([...(me?.cells ?? cellsOf(entry.patches))].map(rowCellOf));
-      if (myRows.size === 0) return [];
+      const named = argIdsOf(entry);
+      const stores = storesOf(entry);
+      if (myRows.size === 0 && named.size === 0) return [];
       const self = me ?? { ts: entry.ts, local: entry.owner === outboxOwner };
       const out: string[] = [];
       for (const id of rows.keys()) {
@@ -1689,6 +1770,7 @@ export function mutativeMiddleware(
         const r = knownRows.get(id);
         if (!r || !isLater(self, r)) continue;
         if ((r.locks ?? []).some((l) => { const table = l.membership === "include" ? groupCtx.tableMap[l.storeKey]?.table : undefined; return !!table && myRows.has(`${table}\u0000${l.recordId}`) && !serverHoldsRow(l); })) out.push(id);
+        else if (createsNamedRow(r.locks, named, stores)) { out.push(id); engineStats.argCreateHolds++; }
       }
       return out;
     };
@@ -1697,6 +1779,38 @@ export function mutativeMiddleware(
     // delivered: it is never sent again (F36) and holds nothing. A lock this
     // window no longer holds (a newer write took the cell) shows no landing,
     // so the row is not taken as delivered on that account.
+    // Per drain pass (keyed by its row list): each cell to the rows of other live windows that write it and are
+    // not sent, built once, so the hold costs a lookup per cell, not a scan of the outbox per row (a 164-row
+    // per-row edit over a 500-row outbox: ~40 ms per pass by scan in Chrome, ~0.2 ms with the index).
+    const unsentByCell = new WeakMap<readonly OutboxEntry[], Map<string, OutboxEntry[]>>();
+    const heldByOlderElsewhere = (entry: OutboxEntry, ts: number, all: readonly OutboxEntry[], live: ReadonlySet<string> | null): boolean => {
+      if (live === null) return false;
+      let index = unsentByCell.get(all);
+      if (!index) {
+        index = new Map();
+        for (const o of all) {
+          if (o.owner === undefined || o.owner === outboxOwner || !live.has(o.owner) || o.sentAt !== undefined || o.acked) continue;
+          // Keyed by row, so a create's row cell meets an edit of a field of that row; shares() then decides.
+          const rows = new Set([...cellsOf(o.patches)].map(rowCellOf));
+          for (const r of rows) { const list = index.get(r); if (list) list.push(o); else index.set(r, [o]); }
+        }
+        unsentByCell.set(all, index);
+      }
+      if (index.size === 0) return false;
+      const me = { ts, id: entry.id };
+      const mine = cellsOf(entry.patches);
+      const seen = new Set<string>();
+      for (const r of new Set([...mine].map(rowCellOf))) {
+        for (const o of index.get(r) ?? []) {
+          if (seen.has(o.id)) continue;
+          seen.add(o.id);
+          if (o.id === entry.id || o.owner === entry.owner || retiredOutboxIds.has(o.id) || ackedOutboxIds.has(o.id) || inFlightOutboxIds.has(o.id)) continue;
+          if (!shares(mine, cellsOf(o.patches))) continue;
+          if (isLater(me, { ts: knownRows.get(o.id)?.ts ?? o.ts, id: o.id })) return true;
+        }
+      }
+      return false;
+    };
     const deliveredByLanding = (entry: OutboxEntry): boolean => {
       if (entry.owner === outboxOwner) return false;
       // A row never sent (no sentAt): a landing read off the server for it
@@ -1731,8 +1845,14 @@ export function mutativeMiddleware(
         // A create's include lock this window no longer holds, on a row a
         // server push delivered to this page: the server holds it, and the
         // create did what it came to do. A row known only from a local stub or
-        // the shared cache is no landing (rowConfirmed).
-        return l.membership === "include" && rowConfirmed(l.storeKey, l.recordId) && rowOf((state as any)[l.storeKey], l.recordId) !== undefined;
+        // the shared cache is no landing (rowConfirmed). Only an action whose
+        // whole effect is that its rows exist (a deduplicated create, or a
+        // declared restore) is delivered by the row being there, as for a row
+        // never sent: an upsert or any action carrying more in its args may
+        // have reached the server only as the row another writer made, and its
+        // own call must still go (RC33 soak 604: a killed host's note edit,
+        // its text in the args, retired because the note existed).
+        return l.membership === "include" && (dedupedCreateActions.has(entry.action) || restoreActions.has(entry.action)) && rowConfirmed(l.storeKey, l.recordId) && rowOf((state as any)[l.storeKey], l.recordId) !== undefined;
       });
     };
     const retireOutboxEntry = async (
@@ -1846,12 +1966,15 @@ export function mutativeMiddleware(
     const waitsOnCreate = (entry: OutboxEntry, onDisk: ReadonlySet<string>): boolean => {
       const me = knownRows.get(entry.id);
       const myRows = new Set([...(me?.cells ?? cellsOf(entry.patches))].map(rowCellOf));
-      if (myRows.size === 0) return false;
+      const named = argIdsOf(entry);
+      const stores = storesOf(entry);
+      if (myRows.size === 0 && named.size === 0) return false;
       const self = me ?? { ts: entry.ts, local: entry.owner === outboxOwner };
       for (const id of onDisk) {
         if (id === entry.id || retiredOutboxIds.has(id)) continue;
         const r = knownRows.get(id);
         if (!r || !isLater(self, r)) continue;
+        if (createsNamedRow(r.locks, named, stores)) { engineStats.argCreateHolds++; return true; }
         for (const l of r.locks ?? []) {
           if (l.membership !== "include") continue;
           const table = groupCtx.tableMap[l.storeKey]?.table;
@@ -2332,7 +2455,7 @@ export function mutativeMiddleware(
             // mirror that names none keeps the held lock's id, so its ack or
             // refusal still retires it (RC23, seed 6 8.done).
             const mirrorLock = lock ?? (locked ? held!.lock : undefined);
-            put({ ...keptFields, type: "field", value, ts, ...(mirrorLock !== undefined ? { lock: mirrorLock } : {}), ...(kept?.base !== undefined ? { base: kept.base } : base !== undefined ? { base } : {}), mirror: true });
+            put({ ...keptFields, type: "field", value, ts, ...(mirrorLock !== undefined ? { lock: mirrorLock } : {}), ...(kept?.base !== undefined ? { base: kept.base } : base !== undefined ? { base } : {}), mirror: true, ...(u.owner !== undefined ? { origin: u.owner } : {}) });
             if (mirrorLock !== undefined) bounded(mirrorTs, mirrorLock, ts);
           }
         }
@@ -2353,6 +2476,75 @@ export function mutativeMiddleware(
         if (entry?.type === "field" && entry.lock === a.lock && !entry.landed) hits.push({ store: a.key, id: a.id, key: k, entry, ...(a.at !== undefined ? { at: a.at } : {}) });
       }
       if (landOnAck) writeLanded(hits);
+    };
+    // A follower settled locks of its writes with no acknowledgement: the
+    // mirrors held for them go. The cell takes the newest server value the
+    // mirror hid, unless a newer write of this window's own holds it (a
+    // forced same-value cell, say), whose own send decides it.
+    const notePeerSettled = (settled: ReadonlyArray<{ key: string; id: string; field: string; lock: string }>) => {
+      const state = get();
+      const hits: Array<{ store: string; id: string; key: string; entry: PendingEntry }> = [];
+      const unguess: Array<{ store: string; id: string; key: string; entry: PendingEntry }> = [];
+      for (const s of settled) {
+        const k = `${s.key}:${s.id}:${s.field}`;
+        const entry = lockOf(state, s.key, s.id, k);
+        if (entry?.type !== "field" || !entry.mirror || entry.lock !== s.lock) continue;
+        hits.push({ store: s.key, id: s.id, key: k, entry });
+        const table = groupCtx.tableMap[s.key]?.table;
+        const at = mirrorTs.get(s.lock) ?? entry.ts ?? -Infinity;
+        const ownLater = !!table && (cellWriters.get(`${table}\u0000${s.id}\u0000${s.field}`) ?? []).some((w) => !w.peer && w.ts > at);
+        if (entry.seen?.length && !ownLater) unguess.push({ store: s.key, id: s.id, key: k, entry: { ...entry, seen: entry.seen } });
+      }
+      if (hits.length === 0) return;
+      if (unguess.length > 0) unguessCells(unguess);
+      writeLocks(hits.map((h) => ({ ...h, next: undefined })));
+    };
+    // A follower that is gone (it said goodbye, or its owner lock is no longer held) can never send a write
+    // that no outbox row on disk carries: the mirrors held for such writes go, and the cell takes the server's
+    // value (the newest the mirror saw, else the one it was planted over), which every replica then takes from
+    // this host. Left, the mirror showed the departed window's write to every window as the server's value,
+    // and a new window or a reload took it at the server's version, where no later push replaced it (soak
+    // 100584). A write an outbox row still carries keeps its mirror until a window adopts the row and sends it.
+    const departedOwners = new Set<string>();
+    const sweepDepartedMirrors = (live: ReadonlySet<string> | null, rows: readonly OutboxEntry[]) => {
+      const gone = (o: string) => o !== outboxOwner && (departedOwners.has(o) || (live !== null && !live.has(o)));
+      const state = get();
+      let carried: Set<string> | null = null;
+      const carriedCells = () => {
+        const out = new Set<string>();
+        for (const e of rows) {
+          if (e.acked || retiredOutboxIds.has(e.id) || ackedOutboxIds.has(e.id)) continue;
+          for (const c of cellsOf(e.patches)) out.add(c);
+          for (const l of e.locks ?? []) out.add(`lock\u0000${l.key}`);
+        }
+        return out;
+      };
+      const hits: Array<{ store: string; id: string; key: string; entry: PendingEntry }> = [];
+      for (const store of watchedCollections) {
+        const table = groupCtx.tableMap[store]?.table;
+        if (!table) continue;
+        forEachLock(state, store, (k, entry) => {
+          if (entry?.type !== "field" || !entry.mirror || entry.origin === undefined || !gone(entry.origin)) return;
+          const first = k.indexOf(":"), last = k.lastIndexOf(":");
+          if (first < 0 || last <= first) return;
+          const id = k.slice(first + 1, last), field = k.slice(last + 1);
+          carried ??= carriedCells();
+          if (carried.has(`${table}\u0000${id}\u0000${field}`) || carried.has(`lock\u0000${k}`)) return;
+          hits.push({ store, id, key: k, entry });
+        });
+      }
+      if (hits.length === 0) return;
+      engineStats.departedMirrors += hits.length;
+      unguessCells(hits);
+      writeLocks(hits.map((h) => ({ ...h, next: undefined })));
+    };
+    const notePeerGone = (owner: string) => {
+      if (owner === outboxOwner) return;
+      departedOwners.add(owner);
+      for (const old of departedOwners) { if (departedOwners.size <= 1024) break; departedOwners.delete(old); }
+      const load = outboxLoadFn;
+      if (!load) { sweepDepartedMirrors(null, []); return; }
+      void Promise.resolve(load()).then((rows) => sweepDepartedMirrors(null, withMemoryRows(rows)), () => {});
     };
     const notePeerWrite = (updates: ReadonlyArray<ReplicatedWrite>, allPlaced: boolean) => {
       // Lamport: this window's next stamps sort after the peer's write.
@@ -2607,6 +2799,22 @@ export function mutativeMiddleware(
     };
     const settleGuessed = (all: ReadonlyArray<{ store: string; id: string; key: string; entry: PendingEntry }>) => {
       const hits = all.filter((h) => !appRetires(h.entry));
+      // A follower's lock settled here with no acknowledgement (a newer write
+      // took the cell) is still mirrored on the host, where nothing else
+      // releases it: the server never echoes a value it was not sent, so the
+      // mirror would shield the cell from the server's value for good (soak
+      // RC30b mid promote-km 366). The host is told, and releases it.
+      if (actionTeeFn && !landOnAck) {
+        const settled = hits.filter((h) => h.entry.type === "field" && !h.entry.mirror && h.entry.lock !== undefined && h.id !== "")
+          .map((h) => ({ key: h.store, id: h.id, field: h.key.slice(h.key.lastIndexOf(":") + 1), lock: h.entry.lock! }));
+        if (settled.length > 0) {
+          try {
+            actionTeeFn("_settle", [], get(), { settled });
+          } catch (error) {
+            console.error("[local-first] failed to forward settled locks", error);
+          }
+        }
+      }
       return landOnAck ? writeLanded(hits) : writeLocks(hits.map((h) => ({ ...h, next: undefined })));
     };
     // Replace lock entries in whichever home holds them; the change persists
@@ -3345,6 +3553,41 @@ export function mutativeMiddleware(
         void enqueueOutbox(enqueue, entry).then(() => enqueueRetries.delete(entry.id), () => {});
       }, ENQUEUE_RETRY_MS[n]);
     };
+    // This page's rows whose put failed go to disk again once storage takes a
+    // write of this page's: the timed retries can all fall inside the outage,
+    // and a row never on disk dies with the page (soak 101252, 100405). Oldest
+    // first, each under its own stamp, so the disk keeps the order they were
+    // made in. Only after a put succeeds: while storage keeps failing nothing
+    // is attempted beyond the writes the page makes anyway.
+    let reputtingFailed = false;
+    const reputFailedRows = (enqueue: OutboxEnqueueFn) => {
+      if (reputtingFailed || memoryRows.size === 0 || outboxEnqueueFn !== enqueue) return;
+      const rows = [...memoryRows.values()]
+        .filter((e) => e.owner === outboxOwner && !retiredOutboxIds.has(e.id) && !ackedOutboxIds.has(e.id))
+        .sort((a, b) => (storedTs.get(a.id) ?? a.ts) - (storedTs.get(b.id) ?? b.ts) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      if (rows.length === 0) return;
+      reputtingFailed = true;
+      void (async () => {
+        try {
+          for (const e of rows) {
+            if (memoryRows.get(e.id) !== e || outboxEnqueueFn !== enqueue || retiredOutboxIds.has(e.id) || ackedOutboxIds.has(e.id)) continue;
+            engineStats.failedReputs++;
+            await enqueueOutbox(enqueue, e);
+          }
+        } catch {
+          // Storage failed again: the rest wait for the next put that succeeds.
+        } finally {
+          reputtingFailed = false;
+        }
+      })();
+    };
+    const afterStorageOk = <A extends unknown[], R>(fn: (...args: A) => R) => (...args: A): R => {
+      const out = fn(...args);
+      const kick = () => { const enqueue = outboxEnqueueFn; if (enqueue) reputFailedRows(enqueue); };
+      if (out && typeof (out as { then?: unknown }).then === "function") (out as unknown as Promise<unknown>).then(kick, () => {});
+      else kick();
+      return out;
+    };
     const enqueueOutbox = async (enqueue: OutboxEnqueueFn, entry: OutboxEntry) => {
       markOutboxDirty();
       pendingOutboxEnqueues++;
@@ -3398,6 +3641,7 @@ export function mutativeMiddleware(
         // window's row, its writers and its stamp on disk take it (F39).
         if (typeof stored === "number" && entry.owner === outboxOwner) adoptDiskStamp(entry.id, stored);
         trimForcedOnDisk(entry);
+        if (entry.owner === outboxOwner) reputFailedRows(enqueue);
         settled = true;
         if (tripped) {
           overdueEnqueues--;
@@ -3585,6 +3829,7 @@ export function mutativeMiddleware(
         const all = withMemoryRows(await capturedLoad());
         noteFirstRead(all);
         { const dead = deadOwnersIn(all, live); if (dead.size > 0) await settleAdoptions(dead); }
+        sweepDepartedMirrors(live, all);
         // Without a lock manager (live === null) liveness is unknown: a row
         // another owner parked after this page's first read came from a window
         // alive in this page's lifetime, and is left to it. Replaying it here
@@ -3625,7 +3870,7 @@ export function mutativeMiddleware(
               if (later === entry || later.owner === entry.owner) continue;
               const lr = knownRows.get(later.id);
               if (!lr || !isLater(lr, r)) continue;
-              for (const c of wholeCells(lr.cells, lr.patches)) if (r.cells.has(c) && c !== rowCellOf(c) && !(forcedOf.get(later.id)?.has(c) && sameCellValue(r.patches, lr.patches, c))) owned.add(c);
+              for (const c of wholeCells(lr.cells, lr.patches)) if (r.cells.has(c) && c !== rowCellOf(c) && ownsCell({ id: later.id }, entry.id, r.patches, c)) owned.add(c);
             }
             if (owned.size > 0) stale.push([entry.id, r, owned]);
           }
@@ -3666,6 +3911,7 @@ export function mutativeMiddleware(
           // when that send failed.
           if (liveSends.get(entry.id)?.overtaken || overtakenIds.has(entry.id)) {
             releaseRefusedLocks(entry.action, entry.locks ?? [], undefined, entry.id);
+            dropUnsentWriter(entry.id);
             void retireOutboxEntry(entry.id, null);
             return false;
           }
@@ -3678,6 +3924,7 @@ export function mutativeMiddleware(
               `[store] dropping ${Math.round((Date.now() - entry.ts) / 86_400_000)}d-old parked "${entry.action}" — too stale to replay`,
               entry.args,
             );
+            dropUnsentWriter(entry.id);
             void retireOutboxEntry(entry.id, null);
             return false;
           }
@@ -3858,6 +4105,7 @@ export function mutativeMiddleware(
           // Overtaken while an earlier row of this pass was on the wire.
           if (overtakenIds.has(entry.id)) {
             releaseRefusedLocks(entry.action, entry.locks ?? [], undefined, entry.id);
+            dropUnsentWriter(entry.id);
             void retireOutboxEntry(entry.id, null);
             continue;
           }
@@ -3887,6 +4135,19 @@ export function mutativeMiddleware(
             if (deliveredByLanding(entry)) {
               onDisk.delete(entry.id);
               void retireOutboxEntry(entry.id, null);
+              continue;
+            }
+            // Cross-window write order (RC33 soak 587): an older row of one of
+            // this row's cells that another live window wrote and has not sent
+            // goes first, so the cell's writes leave in the order they were made
+            // whichever window drains first (an offline setTags and later
+            // pushTags of the array in other tabs). The hold ends when that row
+            // is sent, retired or refused (it leaves the unsent set), when its
+            // window dies (its rows go to adoption, which sends in stamp order).
+            // A dead page's row never holds it (only a live window's), so a page
+            // that is gone and unadopted never strands it (RC29 103814).
+            if (heldByOlderElsewhere(entry, known?.ts ?? entry.ts, all, live)) {
+              undelivered.add(entry.id);
               continue;
             }
             urgentRows.delete(entry.id);
@@ -4121,7 +4382,12 @@ export function mutativeMiddleware(
       const holdCells = realCellsOf(outboxId, writes);
       const behindHeld = heldOverlapping(holdCells, elementCellsOf(grouped));
       if (behindHeld.length > 0) after = [...new Set([...(after ?? []), ...behindHeld])];
-      if (behindHeld.length > 0) noteHeldBehind(outboxId, behindHeld);
+      if (behindHeld.length > 0) {
+        engineStats.heldLiveSends++;
+        noteHeldBehind(outboxId, behindHeld);
+        // A soak harness may time holds (in ops); nothing in production sets the hook.
+        (globalThis as any).__engineHoldHook?.({ ev: "hold", id: outboxId, page: outboxOwner, adopted: behindHeld.some((b) => !knownRows.get(b)?.mine), behind: behindHeld.length });
+      }
       if (superseded.length > 0) {
         after = [...new Set([...(after ?? []), ...superseded])];
         reverses = [...new Set([...(reverses ?? []), ...superseded])];
@@ -4447,6 +4713,7 @@ export function mutativeMiddleware(
           // Its reversal is already on the server: a replay of this row would
           // land after it and undo the undo, so the row goes.
           if (e instanceof DispatchOvertakenError) {
+            dropUnsentWriter(outboxId);
             await retireOutboxEntry(outboxId, enqueued);
             void drainOutbox(false);
           }
@@ -4970,6 +5237,9 @@ export function mutativeMiddleware(
     wrapped._notePeerWrite = (updates: Updates, allPlaced: boolean) => notePeerWrite(updates, allPlaced);
     wrapped._applyReplicatedFields = (u: ReplicatedWrite) => applyReplicatedFields(u);
     wrapped._notePeerAck = (acks: Parameters<typeof notePeerAck>[0]) => notePeerAck(acks);
+    wrapped._notePeerSettled = (settled: Parameters<typeof notePeerSettled>[0]) => notePeerSettled(settled);
+    wrapped._notePeerGone = (owner: string) => notePeerGone(owner);
+    wrapped._outboxOwnerOf = () => outboxOwner;
     wrapped._noteSnapshotRows = (updates: Updates) => holdUnwrittenLocks(updates, true);
     wrapped._noteHeldRows = (updates: Updates) => holdUnwrittenLocks(updates);
     wrapped._noteRelayedRows = (updates: Updates) => noteRelayedRows(updates);
@@ -5009,9 +5279,12 @@ export function mutativeMiddleware(
       // the previous one's, never sent under the next account.
       if (enqueue !== outboxEnqueueFn) memoryRows.clear();
       outboxEnqueueFn = enqueue;
-      outboxRemoveFn = remove;
+      // Any write the outbox store takes (a removal, a rewrite) shows storage working again: rows whose put
+      // failed go to disk then too, not only after the next new row's put (100405: the only later write was a
+      // rewrite of an older row).
+      outboxRemoveFn = remove ? afterStorageOk(remove) : null;
       outboxLoadFn = load;
-      outboxUpdateFn = update ?? null;
+      outboxUpdateFn = update ? afterStorageOk(update) : null;
       markOutboxDirty();
       // Read the outbox now, before the first write: the stamp counter moves
       // past every row an earlier page left, so this page's writes are

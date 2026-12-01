@@ -41,6 +41,7 @@ export {
   STORAGE_WATCHDOG_MAX_TIMER_LAG_MS,
   STORAGE_WATCHDOG_RECHECK_MS,
   CURRENT_OUTBOX_OPERATION_SCHEMA_VERSION,
+  engineStats,
   type MiddlewareOptions,
 
   type GroupPatchesContext,

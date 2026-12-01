@@ -188,7 +188,7 @@ export function createReplicationHost(opts: ReplicationHostOptions): Replication
     if (stopped) return;
     // A peer that shards differently would misread this host's state (and
     // this host its writes): it gets no snapshot and its muts are dropped.
-    if ((msg.type === "hello" || msg.type === "mut" || msg.type === "ack" || msg.type === "recreated") && shapeOf(msg) !== shape) return;
+    if ((msg.type === "hello" || msg.type === "mut" || msg.type === "ack" || msg.type === "settle" || msg.type === "recreated") && shapeOf(msg) !== shape) return;
     if (msg.type === "recreated") {
       if (msg.hostId !== undefined) return; // a relay of this host's own
       opts.getState()?._noteRecreated?.(msg.rows);
@@ -198,6 +198,16 @@ export function createReplicationHost(opts: ReplicationHostOptions): Replication
     if (msg.type === "ack") {
       // A follower's write was acknowledged: the mirrors held for it land.
       opts.getState()?._notePeerAck?.(msg.acks);
+      return;
+    }
+    if (msg.type === "bye") {
+      // A follower closed: its mirrors that no outbox row carries go.
+      opts.getState()?._notePeerGone?.(msg.owner);
+      return;
+    }
+    if (msg.type === "settle") {
+      // A follower settled locks with no acknowledgement: the mirrors held for them go.
+      opts.getState()?._notePeerSettled?.(msg.settled);
       return;
     }
     if (msg.type === "hello") {
@@ -256,7 +266,7 @@ export function createReplicationHost(opts: ReplicationHostOptions): Replication
         const rest: ReplicationUpdate[] = [];
         for (const u of msg.updates) {
           const { fields, locks: _locks, release: _release, ...plain } = u;
-          if ((fields || u.release) && typeof store?._applyReplicatedFields === "function") store._applyReplicatedFields(u);
+          if ((fields || u.release) && typeof store?._applyReplicatedFields === "function") store._applyReplicatedFields(msg.owner !== undefined ? { ...u, owner: msg.owner } : u);
           else if (fields) plain.upserts = [...(plain.upserts ?? []), ...mergedRows(store, u.key, fields)];
           if (plain.upserts?.length || plain.removes?.length || plain.hasValue) rest.push(plain);
         }
@@ -757,17 +767,35 @@ export function createReplicationFollower(opts: ReplicationFollowerOptions): Rep
   });
 
   requestSnapshot();
+  // This window's outbox owner, named on its writes and in its goodbye, so the host can tell when the window
+  // that made a mirrored write is gone.
+  const ownerId = (): string | undefined => {
+    try {
+      const id = opts.getState()?._outboxOwnerOf?.();
+      return typeof id === "string" ? id : undefined;
+    } catch {
+      return undefined;
+    }
+  };
 
   return {
     mutTee(_actionName, patches, state, meta) {
       if (stopped) return;
       if (meta?.acked?.length) channel.post({ type: "ack", from: selfId, acks: meta.acked });
+      if (meta?.settled?.length) channel.post({ type: "settle", from: selfId, settled: meta.settled });
       if (meta?.recreated?.length) channel.post({ type: "recreated", from: selfId, rows: meta.recreated });
       const updates = buildMutUpdates(patches, state, isReplicated, opts.isMutRowKey ?? opts.isCollectionKey, meta);
-      if (updates.length > 0) channel.post({ type: "mut", from: selfId, updates });
+      if (updates.length > 0) {
+        const owner = ownerId();
+        channel.post({ type: "mut", from: selfId, updates, ...(owner !== undefined ? { owner } : {}) });
+      }
     },
     synced: () => inbox.synced(),
     stop() {
+      if (!stopped) {
+        const owner = ownerId();
+        if (owner !== undefined) channel.post({ type: "bye", from: selfId, owner });
+      }
       stopped = true;
       if (helloTimer) clearTimeout(helloTimer);
       unsubscribe();
