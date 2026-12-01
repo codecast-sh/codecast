@@ -17,7 +17,7 @@ import { Spacing, themedStyles, useActiveScheme, useTheme } from '@/constants/Th
 import { plainMarks, stickyPaper, BOARD_INK } from '@/components/artifacts/artifactColors';
 import { buildBoardColumn, foldLabel, imageThumb, pageRow, type ColumnGroup, type ColumnItem } from '@/lib/calls/boardColumn';
 
-export function BoardColumn({ docId, header }: { docId: string; header?: React.ReactNode }) {
+export function BoardColumn({ docId }: { docId: string }) {
   const elements = useLiveElements(docId) as ArtifactElement[];
   const cards = useMemo(() => buildBoardColumn(elements), [elements]);
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
@@ -30,7 +30,6 @@ export function BoardColumn({ docId, header }: { docId: string; header?: React.R
     });
   return (
     <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
-      {header}
       {cards.length === 0 && <Text style={styles.empty}>Nothing on the board yet</Text>}
       {cards.map((c) =>
         c.kind === 'loose' ? (

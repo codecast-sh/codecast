@@ -20,6 +20,7 @@ import { MessageIdentity } from "../lib/conversationBlockContexts";
 import { PAGE_AGENT_LABELS } from "@codecast/shared/contracts";
 import { useNativeBrowserPane } from "../hooks/useNativeBrowserPane";
 import { copyToClipboard } from "../lib/utils";
+import { CopyLinkButton } from "./CopyLinkButton";
 import { isDesktop } from "../lib/desktop";
 import { openBrowserPane } from "../lib/stage";
 import { pageEmbedSrc, pageFrameSrc, pageShareUrl } from "../lib/publishedPageUrls";
@@ -54,28 +55,6 @@ const api = _api as any;
 
 const HEADER_ACTION =
   "flex items-center gap-1 text-meta text-sol-text-dim hover:text-sol-blue transition-colors";
-
-/** Copy a page's share URL. */
-function CopyLinkButton({ url, title, className }: { url: string; title: string; className?: string }) {
-  return (
-    <button
-      type="button"
-      onClick={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        void copyToClipboard(url).then(
-          () => toast.success("Link copied"),
-          () => toast.error("Couldn't copy link"),
-        );
-      }}
-      className={className}
-      title={title}
-      aria-label={title}
-    >
-      <Link2 className="h-3 w-3" />
-    </button>
-  );
-}
 
 /** "Open in a pane", in the two sizes this file needs: a strip button in the
  *  card header, and a quiet sibling glyph on the inline pill. `native` asks

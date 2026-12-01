@@ -37,7 +37,6 @@ import { closeDetail, reviewedKill } from '@/lib/sessionVerbs';
 import { useInboxPlacement } from '@/hooks/useInboxPlacement';
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from 'expo-haptics';
-import { ComposeButton } from '@/components/session/ComposeButton';
 import { InboxLensBar } from '@/components/inbox/InboxLensBar';
 import { AreaBar } from '@/components/nav/AreaBar';
 import { LivePulse } from '@/components/calls/LiveRooms';
@@ -714,7 +713,6 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
             <Feather name="search" size={19} color={Theme.text} />
           </TouchableOpacity>
         )}
-        <ComposeButton />
       </RNView>
 
       {!isSearching && (panel ? <InboxLensBar stacked accessory={<DecisionsBadge />} /> : <InboxLensBar />)}

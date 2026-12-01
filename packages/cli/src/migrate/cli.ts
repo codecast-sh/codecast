@@ -110,8 +110,9 @@ export function registerMigrateCommand(program: Command): void {
     .option("--wait <minutes>", "How long to wait for a mid-turn session to finish before interrupting it", "10")
     .option("--concurrency <n>", "Sessions transferred in parallel", "2")
     .option("--bring <path...>", "Also bring these repositories or folders to the host (cast migrate rehearse names the ones a session works in)")
+    .option("--leave-files", "Back from a cloud host: bring the conversation and leave the host checkout's files there, for a checkout other sessions also change")
     .option("--json", "Machine-readable")
-    .action(async (sessions: string[], opts: { to: string; label?: string; from?: string; project?: string; all?: boolean; dryRun?: boolean; wait: string; concurrency: string; bring?: string[]; json?: boolean }) => {
+    .action(async (sessions: string[], opts: { to: string; label?: string; from?: string; project?: string; all?: boolean; dryRun?: boolean; wait: string; concurrency: string; bring?: string[]; leaveFiles?: boolean; json?: boolean }) => {
       const { client, token, api } = await convexClient();
       const devices: any[] = await client.query(api.devices.listDevices, { api_token: token });
       const to = await pickOwnDevice(devices, opts.to, "--to", teamMachines(client, api, token));
@@ -132,6 +133,7 @@ export function registerMigrateCommand(program: Command): void {
         wait_for_idle_ms: Math.max(0, Number(opts.wait) || 0) * 60_000,
         concurrency: Number(opts.concurrency) || 2,
         ...(opts.bring?.length ? { bring_paths: opts.bring.map((p) => path.resolve(p)) } : {}),
+        ...(opts.leaveFiles ? { leave_files: true } : {}),
         dry_run: !!opts.dryRun,
       });
       if (opts.json) { console.log(JSON.stringify(res, null, 2)); if (!res.batch_id && !res.dry_run) process.exit(1); return; }
