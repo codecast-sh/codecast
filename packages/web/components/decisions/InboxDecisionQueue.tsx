@@ -2,12 +2,12 @@
 
 import { useMemo } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { ChevronRight } from "lucide-react";
 import { getProjectName, type InboxSession, type SessionDecisionItem } from "../../store/inboxStore";
 import { useInboxStore } from "../../store/inboxStore";
 import { useCollectionRows } from "../../hooks/useCollectionRows";
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
-import { useDecisionQueueCursor } from "../../lib/decisionQueueCursor";
 import { SectionHeader } from "../inbox/SectionHeader";
 import { askedOfViewer, isStackedAsk, type QueueItem } from "../../lib/decisionQueue";
 import { WorkspaceTile } from "../identity/WorkspaceTile";
@@ -24,15 +24,16 @@ import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { priorityCardAsk } from "../../lib/priorityCardDecision";
 
 // The inbox panel's Decisions section IS the decision queue: one row per
-// decision waiting on the viewer, numbered in the order the stepper walks
-// them, grouped under the session that asked. Its count, the sidebar's and
-// the stepper's "2 of 32" are the same number (useDecisionQueue().length),
-// and the row the stepper is on is lit. Advisory asks (the agent already
-// went ahead on a default) are not in the queue; they fold into one row. Each
-// asking session leads with the rank and title of the viewer's priority it
-// serves; in the inbox's Priorities view the queue itself is in rank order
-// (useDecisionQueue, store/priorityOrder sortQueueByPriority), so the rows'
-// numbers, the order they show and the stepper's walk agree.
+// decision waiting on the viewer, grouped under the session that asked. Its
+// count and the sidebar's are the same number (useDecisionQueue().length).
+// A row opens the decision's page (/decisions/<id>), the one place a decision
+// is read and answered, and the row whose page is open is lit. A terminal
+// question or permission prompt has no page; its row opens the session.
+// Advisory asks (the agent already went ahead on a default) are not in the
+// queue; they fold into one row. Each asking session leads with the rank and
+// title of the viewer's priority it serves; in the inbox's Priorities view
+// the queue itself is in rank order (useDecisionQueue, store/priorityOrder
+// sortQueueByPriority), so the rows' numbers and the order they show agree.
 
 const advisoryWhere = (d: SessionDecisionItem) => d.status === "pending" && !d.trial && !isStackedAsk(d);
 // A priority card is its person's, not its session's question: it lists on
@@ -62,8 +63,9 @@ const whereOf = (session?: InboxSession, recorded?: string): Where | undefined =
 const flowOf = (session: InboxSession | undefined, runId: string | undefined) =>
   session?.flow_run_id ? { runId: session.flow_run_id, name: session.flow_name ?? undefined } : runId ? { runId } : undefined;
 
-const stepHref = (conversationId: string, key?: string) =>
-  `/decisions?s=${conversationId}${key ? `&d=${encodeURIComponent(key)}` : ""}`;
+// The decision's page, for an authored decision; a terminal prompt has none.
+const decisionRef = (item: QueueItem) => (item.source === "decide" ? item.shortId ?? item.decisionId ?? null : null);
+const openRef = (pathname: string | null) => pathname?.match(/^\/decisions\/([^/?#]+)/)?.[1]?.toLowerCase() ?? null;
 
 export function InboxDecisionQueue({
   collapsed,
@@ -83,7 +85,7 @@ export function InboxDecisionQueue({
   onSelectSession: (session: InboxSession, e?: React.MouseEvent) => void;
   /** The inbox's chip filter, by the asking session: under a chip the section
    *  lists only the decisions of sessions that pass it. Each keeps its place
-   *  number in the whole queue, the one the stepper walks. */
+   *  number in the whole queue. */
   matches?: (conversationId: string) => boolean;
   /** Where a session stands in the viewer's priority order: its chip. */
   priorityPlaceOf?: (s: InboxSession) => PriorityStanding;
@@ -99,7 +101,9 @@ export function InboxDecisionQueue({
   };
   const numbered = useMemo(() => fullQueue.map((item, i) => ({ item, n: i + 1 })).filter(({ item }) => !matches || matches(item.conversationId)), [fullQueue, matches]);
   const queue = useMemo(() => numbered.map(({ item }) => item), [numbered]);
-  const cursor = useDecisionQueueCursor();
+  // The decision whose page is open, by the address: its row is lit.
+  const open = openRef(usePathname());
+  const cursor = open ? queue.find((i) => [i.shortId, i.decisionId].some((r) => r?.toLowerCase() === open))?.key ?? null : null;
   const now = useCoarseNow(60_000);
   const meId = useInboxStore((s) => s.currentUser?._id as string | undefined);
   const showAgent = useInboxStore((s) => s.clientState.ui?.show_agent_icon !== false);
@@ -163,7 +167,7 @@ export function InboxDecisionQueue({
             <div key={g.key} data-mc="card" data-active={lit ? "true" : undefined} data-decision-queue-priority-card
               className={`relative overflow-hidden py-2 pl-3 pr-3 transition-colors ${lit ? ACTIVE_CARD_CLASS : "hover:bg-sol-bg-alt/80"}`}>
               <Link
-                href={stepHref(item.conversationId, item.key)}
+                href={decisionRef(item) ? `/decisions/${decisionRef(item)}` : "/decisions"}
                 data-decision-queue-row={n}
                 data-here={lit ? "true" : undefined}
                 className={`flex items-baseline gap-2 min-w-0 py-0.5 text-ui no-underline ${lit ? "text-sol-text font-medium" : "text-sol-text-muted hover:text-sol-text"}`}
@@ -175,31 +179,44 @@ export function InboxDecisionQueue({
             </div>
           );
         }
+        const first = g.asks.map(({ item }) => decisionRef(item)).find(Boolean);
         return (
-          <QueueCard key={g.key} id={g.conversationId} lit={lit} row={g.session} title={g.title} where={g.where} flow={g.flow} href={stepHref(g.conversationId)} showAgent={showAgent} rank={rankOf(g.conversationId, g.session)}>
+          <QueueCard
+            key={g.key}
+            id={g.conversationId}
+            lit={lit}
+            row={g.session}
+            title={g.title}
+            where={g.where}
+            flow={g.flow}
+            href={first ? `/decisions/${first}` : undefined}
+            onSelect={g.session ? (e) => onSelectSession(g.session!, e) : undefined}
+            showAgent={showAgent}
+            rank={rankOf(g.conversationId, g.session)}
+          >
             {g.asks.map(({ item, n }) => {
               const here = cursor ? item.key === cursor : lit && n === g.asks[0].n;
-              return (
-                <Link
-                  key={item.key}
-                  href={stepHref(g.conversationId, item.key)}
-                  data-decision-queue-row={n}
-                  data-here={here ? "true" : undefined}
-                  className={`flex items-baseline gap-2 min-w-0 py-0.5 text-ui no-underline ${here ? "text-sol-text font-medium" : "text-sol-text-muted hover:text-sol-text"}`}
-                >
+              const ref = decisionRef(item);
+              const rowClass = `flex w-full items-baseline gap-2 min-w-0 py-0.5 text-left text-ui no-underline ${here ? "text-sol-text font-medium" : "text-sol-text-muted hover:text-sol-text"}`;
+              const content = (
+                <>
                   <span className={`w-5 shrink-0 text-center tabular-nums font-mono text-mark ${here ? "text-sol-cyan" : "text-sol-text-dim"}`}>{n}</span>
                   <span className="truncate">{item.source === "permission" ? `Permission: ${item.question}` : item.question}</span>
                   {item.heldByRole && <span className="shrink-0 text-meta text-sol-text-dim">lead</span>}
                   <span className="ml-auto shrink-0 pl-1 tabular-nums text-meta text-sol-text-dim" title={`Asked ${new Date(item.createdAt).toLocaleString()}`} data-decision-queue-age>{compactAge(now - item.createdAt)}</span>
-                </Link>
+                </>
               );
+              const data = { "data-decision-queue-row": n, "data-here": here ? "true" : undefined };
+              return ref || !item.session
+                ? <Link key={item.key} href={ref ? `/decisions/${ref}` : "/decisions"} {...data} className={rowClass}>{content}</Link>
+                : <button key={item.key} type="button" onClick={(e) => onSelectSession(item.session!, e)} {...data} className={rowClass}>{content}</button>;
             })}
           </QueueCard>
         );
       })}
       {hidden > 0 && !collapsed && (
         <Link
-          href="/decisions?mode=step"
+          href="/decisions"
           data-decision-queue-more={hidden}
           className="mx-1.5 flex items-center justify-between rounded-lg px-3 py-1.5 text-[12px] text-sol-text-muted hover:text-sol-text hover:bg-sol-bg-alt no-underline"
         >
@@ -239,7 +256,7 @@ export function InboxDecisionQueue({
 // One asking session, drawn the way the rail draws a session card: the same
 // frame and ground (data-session-id under the rail, data-mc for Modern), the
 // workspace tile leading the title, and the open card's treatment when it is
-// the session on screen or holds the decision the stepper is on.
+// the session on screen or holds the decision whose page is open.
 function QueueCard({ id, lit, row, title, where, flow, href, onSelect, showAgent, rank, children }: {
   id: string;
   lit: boolean;
