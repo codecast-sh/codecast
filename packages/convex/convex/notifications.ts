@@ -27,7 +27,7 @@ import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { doorOf, sharedOwnersReads, withOwnersAudit } from "./lib/ownersAudit";
 import { canAccessConversation, canAccessDoc, canAccessPlan, canAccessTask } from "./lib/access";
 import { checkConversationAccess, teamReadLevel } from "./privacy";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
 import { answersToParent, isAgentSpawnedConversation } from "./ccAccountsShared";
 import {
@@ -1229,7 +1229,7 @@ export const releaseDeadParentChildren = internalMutation({
 // session, named by from_session) or a person who owns the session may.
 export async function performPassWaitUp(ctx: any, userId: Id<"users">, session: string, fromSession?: string, opts: { tokenId?: Id<"api_tokens"> } = {}): Promise<{ short_id: string }> {
   const readable = async (c: any) => (await checkConversationAccess(ctx, userId, c)) !== "denied";
-  const conv = await findConversationByAnyRefWhere(ctx, session, readable);
+  const conv = await findConversationByAnyRefWhere(ctx, session, readable, callerFirst(userId));
   if (!conv) throw new Error(`No session found for "${session}"`);
   const model = await agentOwnerFor(ctx, conv);
   if (!model) throw new Error("Passing a wait up needs the session owners feature on the session's team");

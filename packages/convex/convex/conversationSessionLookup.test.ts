@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { findConversationBySessionReference, findConversationByAnyRef, findConversationByAnyRefWhere, otherShortIdMatches, resolveConversationRefRanked } from "./conversationSessionLookup";
+import { callerFirst, findConversationBySessionReference, findConversationByAnyRef, findConversationByAnyRefWhere, otherShortIdMatches, resolveConversationRefRanked } from "./conversationSessionLookup";
 
 const createLookupCtx = ({
   conversationsBySessionId = {},
@@ -385,5 +385,15 @@ describe("shared short ids", () => {
     expect(await otherShortIdMatches(ctx(), "jx78gqj0", older)).toEqual([]);
     expect(await otherShortIdMatches(ctx(), older._id, older)).toEqual([]);
     expect(await otherShortIdMatches(ctx(), "c280d57c-uuid", older)).toEqual([]);
+  });
+
+  test("a lookup that accepts teammates' sessions ranked callerFirst picks the caller's own over a newer teammate's", async () => {
+    const mine = { _id: "jx7fw61zj31faez9", user_id: "user-1", short_id: "jx7fw61" };
+    const theirs = { _id: "jx7fw61jkyk3ejtz", user_id: "user-2", short_id: "jx7fw61" };
+    const lookup = createLookupCtx({ conversationsByShortId: { jx7fw61: [mine, theirs] } });
+    const anyone = async () => true;
+    expect(await findConversationByAnyRefWhere(lookup, "jx7fw61", anyone)).toEqual(theirs);
+    expect(await findConversationByAnyRefWhere(lookup, "jx7fw61", anyone, callerFirst("user-1"))).toEqual(mine);
+    expect(await findConversationByAnyRefWhere(lookup, "jx7fw61j", anyone, callerFirst("user-1"))).toEqual(theirs);
   });
 });
