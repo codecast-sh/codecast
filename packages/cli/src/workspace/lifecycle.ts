@@ -20,7 +20,7 @@
 
 import { execFileAsync, execSync } from "../proc.js";
 import { execFileSync } from "../proc.js";
-import { execFileSyncToFile, execFileToFile } from "../worktreeLegacy.js";
+import { execFileSyncToFile, execFileToFile, halfMadeWorktree, ownCheckout } from "../worktreeLegacy.js";
 import { randomUUID } from "node:crypto";
 import { WIP_REF_PREFIX, WIP_SNAPSHOT_SUBJECT } from "../wipSnapshot.js";
 import * as fs from "node:fs";
@@ -910,7 +910,8 @@ async function createGitWorktree(repoRoot: string, name: string, branch: string,
   }
 
   if (fs.existsSync(worktreePath)) {
-    // Already exists — assume previous successful creation. Ensure branch matches.
+    // Made before, unless a killed `git worktree add` left the folder without its .git link (worktreeLegacy.ts ownCheckout).
+    if (!ownCheckout(worktreePath)) throw new Error(halfMadeWorktree(worktreePath, name));
     return { path: worktreePath, branch };
   }
 

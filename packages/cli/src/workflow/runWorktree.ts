@@ -59,7 +59,13 @@ export async function restoreRunWorktree(cwd: string, name: string, branch: stri
   // The root `cast ws path` resolves from a station's directory, so the checkout lands where it looks.
   const repoRoot = git("rev-parse", "--show-toplevel");
   const { readState } = await import("../workspace/contract.js");
-  if (fs.existsSync(readState(repoRoot, name)?.path ?? path.join(repoRoot, ".codecast", "worktrees", name))) return "present";
+  const tree = readState(repoRoot, name)?.path ?? path.join(repoRoot, ".codecast", "worktrees", name);
+  if (fs.existsSync(tree)) {
+    // A folder a killed `git worktree add` left is no worktree: git run in it reaches this checkout.
+    const { halfMadeWorktree, ownCheckout } = await import("../worktreeLegacy.js");
+    if (!ownCheckout(tree)) throw new Error(halfMadeWorktree(tree, name));
+    return "present";
+  }
   const has = (ref: string) => { try { git("show-ref", "--verify", "--quiet", ref); return true; } catch { return false; } };
   if (!has(`refs/heads/${branch}`)) {
     const { ARCHIVE_REF_PREFIX } = await import("../land/prune.js");

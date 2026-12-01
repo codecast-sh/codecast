@@ -63,6 +63,14 @@ describe("a resumed run's worktree", () => {
     expect(git(tree(), "rev-parse", "--abbrev-ref", "HEAD")).toBe(BRANCH);
   });
 
+  // Union ct-104207: killed `git worktree add`s left folders with no .git link under .codecast/worktrees, and git run
+  // in one reset the line host's main checkout. Such a folder is no worktree to put a run back in.
+  test("a folder left without its .git link is refused, never taken for the run's worktree", async () => {
+    git(repoRoot, "worktree", "remove", "--force", tree());
+    fs.mkdirSync(path.join(tree(), "server"), { recursive: true });
+    await expect(restoreRunWorktree(repoRoot, NAME, BRANCH)).rejects.toThrow("half-made worktree");
+  });
+
   test("with neither the branch nor an archive of it, there is nothing to put back", async () => {
     git(repoRoot, "worktree", "remove", "--force", tree());
     git(repoRoot, "branch", "-D", BRANCH);
