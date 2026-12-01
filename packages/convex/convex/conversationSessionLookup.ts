@@ -172,6 +172,14 @@ export const findConversationByAnyRefWhere = async (
   return null;
 };
 
+// The rank for a lookup that also accepts teammates' sessions: the caller's
+// own come first. A short id collides across people, and newest-first alone
+// lets a teammate's newer session take a command meant for the caller's own.
+export const callerFirst =
+  (authUserId: { toString(): string } | string) =>
+  (conversation: LookupRecord): number =>
+    hasMatchingUser(conversation, authUserId) ? 0 : 1;
+
 // Own-only resolver: the conversation must belong to the authenticated user. This is the
 // default for every caller except `cast send`'s target lookup (which is team-aware).
 export const findConversationByAnyRef = async (
