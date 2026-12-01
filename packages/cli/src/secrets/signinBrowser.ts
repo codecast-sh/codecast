@@ -20,6 +20,7 @@ import { browserCookies, localCookiesForHost } from "../browser/credentials.js";
 import { CdpConnection, listTargetsVia, type CdpClient, type CdpEndpoint } from "../browser/cdp.js";
 import { readState } from "../browser/instance.js";
 import { listRealProfiles, chromeUserDataRoot } from "../browser/profile.js";
+import { bridgeProfile } from "../browser/bridge/realChrome.js";
 import { pickLaptopProfile } from "../cloud/browserSync.js";
 import { cliFetch } from "../cliHttp.js";
 import { defaultConfigDir } from "../config/configDir.js";
@@ -196,11 +197,12 @@ export function captureFromChrome(host: string): Captured {
   if (isRemoteDevice()) return { error: "This is a cloud host, which has no Chrome of the person's: save the sign-in from a laptop" };
   const state = readState();
   const profiles = state?.sourceProfile ? [] : listRealProfiles("chrome");
-  const source = pickLaptopProfile(state, profiles);
-  const profile = profiles.find((p) => p.dir === source.profileDir)?.name || source.profileDir;
+  const paired = state?.sourceProfile ? null : bridgeProfile();
+  const source = pickLaptopProfile(state, profiles, paired);
+  const profile = (paired ?? profiles.find((p) => p.dir === source.profileDir))?.name || source.profileDir;
   const root = chromeUserDataRoot(source.channel);
   if (!root) return { error: "No Chrome profile on this machine: sign in through the agent browser instead (cast vault save-signin <site>)" };
-  const read = localCookiesForHost(root, host, source.profileDir);
+  const read = localCookiesForHost(root, host, source.profileDir, source.channel);
   if (read.reason) {
     return {
       error: /Keychain/.test(read.reason)

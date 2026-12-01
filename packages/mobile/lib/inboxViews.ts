@@ -9,8 +9,8 @@ import type { InboxViewMode } from '@codecast/web/store/inboxStore';
 
 export function inboxViewOptions({ hasPriorities, hasLabels, hasPlans }: { hasPriorities: boolean; hasLabels: boolean; hasPlans: boolean }): Array<{ key: InboxViewMode; label: string }> {
   return [
-    { key: 'grouped', label: 'By status' },
     ...(hasPriorities ? [{ key: 'priorities' as const, label: 'By priority' }] : []),
+    { key: 'grouped', label: 'By status' },
     { key: 'recent', label: 'By updated' },
     { key: 'time', label: 'By created' },
     ...(hasLabels ? [{ key: 'bucket' as const, label: 'By label' }] : []),
@@ -18,8 +18,8 @@ export function inboxViewOptions({ hasPriorities, hasLabels, hasPlans }: { hasPr
   ];
 }
 
-/** The bar's segments: Status, Priorities (while it is on), Recent, then the view in use when it is none of them. */
+/** The bar's segments: Priorities (while it is on), Status, Recent, then the view in use when it is none of them. */
 export function lensSegments(viewMode: InboxViewMode, hasPriorities: boolean): InboxViewMode[] {
-  const everyday: InboxViewMode[] = ['grouped', ...(hasPriorities ? ['priorities' as const] : []), 'recent', 'time'];
+  const everyday: InboxViewMode[] = [...(hasPriorities ? ['priorities' as const] : []), 'grouped', 'recent', 'time'];
   return everyday.includes(viewMode) ? everyday : [...everyday, viewMode];
 }

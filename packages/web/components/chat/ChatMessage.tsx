@@ -31,6 +31,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { RoundStrip } from "./RoundStrip";
 import { HandToAgentReview } from "./HandToAgent";
 import { isConvexId } from "../../lib/entityLinks";
+import { ReactionEmojiField } from "./ReactionEmojiField";
 // One chat message.
 //
 // The row is a two column grid: a fixed gutter (--ch-gutter in chat.css) and the body. When a message
@@ -98,10 +99,6 @@ export function relativeReplyTime(ts: number, now: number): string {
 
 /** Reactions the toolbar shows directly, one tap each, no picker. */
 export const TOOLBAR_REACTIONS = ["👍", "👎", "❤️"];
-
-/** The rest of the one-tap set, behind the toolbar's picker. Small on purpose:
- *  a full picker is a different surface. */
-export const QUICK_REACTIONS = ["🎉", "👀", "🚀", "😄"];
 
 export type ChatMessageProps = {
   message: ChatMessageView;
@@ -638,18 +635,8 @@ export const ChatMessage = memo(function ChatMessage({
           )}
 
           {pickerOpen && (
-            <div ref={placeToolsPopover} className="ch-emoji-picker" role="menu" aria-label="React">
-              {QUICK_REACTIONS.map((emoji) => (
-                <button
-                  key={emoji}
-                  type="button"
-                  className="ch-emoji-picker-item"
-                  title={`React ${emoji}`}
-                  onClick={() => react(emoji)}
-                >
-                  {emoji}
-                </button>
-              ))}
+            <div ref={placeToolsPopover} className="ch-emoji-picker">
+              <ReactionEmojiField onPick={react} />
             </div>
           )}
 

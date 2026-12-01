@@ -3,7 +3,7 @@
 // server's own read of the row, so a close the client guessed wrong never cuts
 // a turn off or drops a wake. Both sides only gather facts and ask the shared
 // closeInFlightReason. Pure reads, no writes.
-import { closeInFlightReason, deriveLiveAt, HEARTBEAT_ALIVE_MS, isLoopFresh, openTasksVouchForWaiting, rowHeartbeatAliveAt, type InFlightFacts } from "@codecast/shared/contracts";
+import { closeInFlightReason, deriveLiveAt, HEARTBEAT_ALIVE_MS, isLoopFresh, openTasksHoldingClose, openTasksVouchForWaiting, rowHeartbeatAliveAt, type InFlightFacts } from "@codecast/shared/contracts";
 import { cascadeTakesDownRow, NESTED_GROUP_SCAN, type HoldFacts } from "@codecast/shared/contracts/closeCascade";
 import { isBlockedConversation, isCurrentBlock, nestParentIdOf } from "../ccAccountsShared";
 import { closeInFlightOf, nestedInFlightFrom, type CloseFacts, type NestedInFlight } from "@codecast/shared/contracts/closeKind";
@@ -171,7 +171,7 @@ export async function inFlightFactsOnServer(ctx: { db: any }, conv: any, now: nu
       open_tasks_at: managed.open_tasks_at ?? null,
     }, now);
     turnLive = !live.is_idle;
-    openBackgroundWork = openTasksVouchForWaiting(managed.open_tasks_at, managed.open_tasks?.length ?? 0, rowHeartbeatAliveAt(managed, now));
+    openBackgroundWork = openTasksVouchForWaiting(managed.open_tasks_at, openTasksHoldingClose(managed.open_tasks, conv).length, rowHeartbeatAliveAt(managed, now));
     awaitingInput = live.awaiting_input || managed.agent_status === "permission_blocked";
     if (!turnLive && !awaitingInput) {
       const newest = await ctx.db

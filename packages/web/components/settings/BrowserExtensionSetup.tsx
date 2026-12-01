@@ -8,16 +8,16 @@ import { SettingsSection } from "./ui";
 export function BrowserExtensionSetup() {
   return (
     <SettingsSection
-      title="Chrome extension"
+      title="Browser extension"
       icon={Chrome}
-      description="Let agents use the sites you’re signed into, in their own tabs in your Chrome."
+      description="Let agents use the sites you’re signed into, in their own tabs in your Chrome, Brave or Edge."
       padded
     >
       <ol className="space-y-5 text-sm">
         <li className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="text-sol-text">1. Add Codecast to Chrome</p>
-            <p className="mt-1 text-xs text-sol-text-muted">Install in the Chrome profile you want your agents to use.</p>
+            <p className="text-sol-text">1. Add Codecast to your browser</p>
+            <p className="mt-1 text-xs text-sol-text-muted">Install from the Chrome Web Store in the Chrome, Brave or Edge profile you want your agents to use.</p>
           </div>
           <Button variant="secondary" size="sm" asChild>
             <a href={BROWSER_EXTENSION_STORE_URL} target="_blank" rel="noopener noreferrer">
@@ -36,8 +36,8 @@ export function BrowserExtensionSetup() {
         </li>
       </ol>
       <p className="mt-4 text-xs leading-relaxed text-sol-text-muted">
-        Requires desktop Chrome and codecast on the same computer. Repeat on each computer you use.
-        Chrome updates the extension automatically.{" "}
+        Requires desktop Chrome, Brave or Edge and codecast on the same computer. Repeat on each computer you use.
+        The browser updates the extension automatically.{" "}
         <Link href="/documentation/browser" className="text-sol-cyan hover:underline">Setup guide</Link>
       </p>
     </SettingsSection>

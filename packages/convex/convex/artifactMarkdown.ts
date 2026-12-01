@@ -161,17 +161,21 @@ export const MD_THEME_CSS = `
 .md pre { position: relative; margin: 1.5em 0; padding: 1.05em 1.2em; background: var(--md-card);
   border: 1px solid var(--md-line); border-radius: 10px; overflow-x: auto; font-size: .8em; line-height: 1.65;
   -webkit-overflow-scrolling: touch; tab-size: 2; }
-.md pre code { display: block; font-size: 1em; background: none; padding: 0; white-space: pre; color: var(--md-ink); }
+/* Long lines wrap by default; the Wrap toggle (.nowrap) puts them back on one scrolling line. */
+.md pre code { display: block; font-size: 1em; background: none; padding: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--md-ink); }
+.md pre.nowrap code { white-space: pre; overflow-wrap: normal; }
 .md pre[data-lang] { padding-top: 2.3em; }
 .md pre[data-lang]::before { content: attr(data-lang); position: absolute; top: 10px; left: 1.5em; color: var(--md-dim);
   font: 500 .8em/1 ${MONO}; pointer-events: none; }
-.md pre .copy { all: unset; position: absolute; top: 6px; right: 8px; cursor: pointer; color: var(--md-mut);
+.md pre .tools { position: absolute; top: 6px; right: 8px; display: flex; gap: 4px; opacity: 0; transition: opacity .15s ease; }
+.md pre .tools button { all: unset; cursor: pointer; color: var(--md-mut);
   font: 500 .8em/1 ${SANS}; padding: 5px 8px; border-radius: 6px;
-  background: var(--md-raise); border: 1px solid var(--md-line); opacity: 0; transition: opacity .15s ease, color .15s ease; }
-.md pre:hover .copy, .md pre .copy:focus-visible, .md pre .copy.done { opacity: 1; }
-.md pre .copy:hover { color: var(--md-head); }
-.md pre .copy.done { color: var(--md-accent); border-color: color-mix(in srgb, var(--md-accent) 45%, transparent); }
-@media (hover: none) { .md pre .copy { opacity: 1; } }
+  background: var(--md-raise); border: 1px solid var(--md-line); transition: color .15s ease; }
+.md pre:hover .tools, .md pre .tools:focus-within, .md pre .tools:has(.done) { opacity: 1; }
+.md pre .tools button:hover { color: var(--md-head); }
+.md pre .tools button:focus-visible { box-shadow: 0 0 0 2px var(--md-accent); }
+.md pre .tools .wrap[aria-pressed=true], .md pre .copy.done { color: var(--md-accent); border-color: color-mix(in srgb, var(--md-accent) 45%, transparent); }
+@media (hover: none) { .md pre .tools { opacity: 1; } }
 .md blockquote { margin: 1.4em 0; padding: .1em 0 .1em 1.1em; border-left: 2px solid var(--md-quote); color: var(--md-mut); }
 .md blockquote p { margin-bottom: .7em; }
 .md blockquote > :last-child { margin-bottom: 0; }
@@ -256,6 +260,11 @@ const MD_SCRIPT = `<script>(function(){
   var pres=document.querySelectorAll(".md pre");
   Array.prototype.forEach.call(pres,function(pre){
     var code=pre.querySelector("code"); if(!code) return;
+    var tools=document.createElement("div"); tools.className="tools";
+    var w=document.createElement("button"); w.type="button"; w.className="wrap"; w.textContent="Wrap";
+    w.setAttribute("aria-pressed","true"); w.setAttribute("aria-label","Wrap long lines");
+    w.addEventListener("click",function(){
+      var on=pre.classList.toggle("nowrap"); w.setAttribute("aria-pressed",on?"false":"true"); });
     var b=document.createElement("button"); b.type="button"; b.className="copy"; b.textContent="Copy";
     b.setAttribute("aria-label","Copy code");
     var t=null;
@@ -270,7 +279,7 @@ const MD_SCRIPT = `<script>(function(){
       if(navigator.clipboard&&navigator.clipboard.writeText){ navigator.clipboard.writeText(text).then(done,fallback); }
       else fallback();
     });
-    pre.appendChild(b);
+    tools.appendChild(w); tools.appendChild(b); pre.appendChild(tools);
   });
 
   var d=document.documentElement;
@@ -337,7 +346,7 @@ ${MD_THEME_BOOT}
     padding: clamp(16px, 5vh, 48px) calc(20px + env(safe-area-inset-right)) calc(96px + env(safe-area-inset-bottom)) calc(20px + env(safe-area-inset-left)); }
   /* The document is a sheet on the page: one hairline, a soft lift, the
      card radius of the app's Modern style. */
-  main { max-width: 46rem; margin: 0 auto; background: var(--md-bg);
+  main { max-width: 56rem; margin: 0 auto; background: var(--md-bg);
     border: 1px solid var(--md-line); border-radius: 14px; box-shadow: var(--md-shadow);
     padding: clamp(36px, 6vw, 64px) clamp(28px, 7vw, 76px) clamp(40px, 6vw, 72px);
     animation: md-rise .6s cubic-bezier(.2,.7,.2,1) both; }
@@ -368,7 +377,7 @@ ${MD_THEME_BOOT}
      as one surface, with no page around it and no outline of its own. */
   :root[data-embed], :root[data-embed] body { background: var(--md-bg); }
   :root[data-embed] body { min-height: 0; padding: 0; }
-  :root[data-embed] main { max-width: 44rem; border: 0; border-radius: 0; box-shadow: none; animation: none;
+  :root[data-embed] main { max-width: 54rem; border: 0; border-radius: 0; box-shadow: none; animation: none;
     padding: clamp(28px, 5.5vw, 56px) clamp(24px, 6vw, 56px) clamp(36px, 6vw, 64px); }
   /* A codecast window framing the page owns its theme. */
   :root[data-theme-host] .md-theme { display: none; }
@@ -384,7 +393,7 @@ ${MD_THEME_BOOT}
     :root { --md-page: #fff; --md-bg: #fff; --md-ink: #000; --md-head: #000; --md-card: #fff; }
     body { padding: 0; }
     main { max-width: none; padding: 0; border: 0; box-shadow: none; animation: none; }
-    .md .anchor, .md .copy, .md-theme { display: none !important; }
+    .md .anchor, .md pre .tools, .md-theme { display: none !important; }
     .md pre, .md blockquote, .md .tbl, .md img { break-inside: avoid; }
     main.md .tbl { width: auto; max-width: none; margin-left: 0; transform: none; }
     .md a { color: inherit; text-decoration: none; }

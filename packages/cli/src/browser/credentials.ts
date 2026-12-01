@@ -46,6 +46,7 @@ import * as path from "node:path";
 import type { PageSession } from "./instance.js";
 import { CdpConnection } from "./cdp.js";
 import { chromeUserDataRoot, cookieDbPath, keepsOwnLogin, type ChromeChannel } from "./profile.js";
+import { CHROMIUM_BROWSERS } from "./chromiumBrowsers.js";
 
 export { cookieDbPath };
 
@@ -68,12 +69,12 @@ const KDF_ROUNDS = 1003;
 const KDF_LEN = 16;
 const AES_IV = Buffer.alloc(16, 0x20); // sixteen spaces
 
-/** One key per Keychain entry: Chrome and Chromium keep different ones. */
+/** One key per Keychain entry: each browser keeps its own. */
 const cachedKeys = new Map<string, Buffer>();
 
-/** Chromium keeps its key under its own name; every Google Chrome channel shares one. */
+/** Each browser keeps its key under its own name; every Google Chrome channel shares one. */
 function safeStorageEntry(channel: ChromeChannel): { service: string; account: string } {
-  return channel === "chromium" ? { service: "Chromium Safe Storage", account: "Chromium" } : { service: "Chrome Safe Storage", account: "Chrome" };
+  return CHROMIUM_BROWSERS[channel].safeStorage;
 }
 
 /**

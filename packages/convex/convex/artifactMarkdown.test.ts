@@ -53,6 +53,14 @@ describe("artifactMarkdown", () => {
     expect(html).toContain('querySelectorAll(".md pre")');
   });
 
+  test("code blocks wrap by default and carry a wrap toggle", async () => {
+    const html = await renderMarkdownDocument("```\nx\n```", "t");
+    expect(html).toContain("white-space: pre-wrap");
+    expect(html).toContain(".md pre.nowrap code { white-space: pre;");
+    expect(html).toContain('w.className="wrap"');
+    expect(html).toContain('pre.classList.toggle("nowrap")');
+  });
+
   test("the theme is chosen in <head>, before the first paint, and the page carries its toggle", async () => {
     const html = await renderMarkdownDocument("# T", "t");
     expect(html.indexOf('setAttribute("data-theme"')).toBeLessThan(html.indexOf("</head>"));
