@@ -124,7 +124,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   scrollToMessage?: (messageId: string) => void;
 }) {
   const {
-    messages, needsMessages, poll, recentText, question, options, permissions, isPermissionCard, isInfraDialog,
+    messages, needsMessages, poll, recentText, precedingText, question, options, permissions, isPermissionCard, isInfraDialog,
     answer: answerItem, gated, answerFreeText: answerItemFreeText, dismiss: dismissItem,
   } = useDecisionAnswer(item);
   const answerDecision = useInboxStore((s) => s.answerDecision);
@@ -553,7 +553,10 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const showRecent = !item.contextMd && !!recentText && !hosted;
   const showThreadState = !item.contextMd && !recentText && !!session?.thread_state;
   const showUnreadable = needsMessages && !poll && !isPermissionCard && !isInfraDialog;
-  const contextBlock = (card || detail || reasoning || showRecent || showThreadState || item.reportSlug || showUnreadable) ? (
+  // The sheet covers the thread, so the agent's message just before the ask
+  // (often the table the choice rests on) is drawn in it, foldable.
+  const showPreceding = full && !!precedingText && !hosted;
+  const contextBlock = (card || detail || reasoning || showRecent || showThreadState || showPreceding || item.reportSlug || showUnreadable) ? (
     <div className="decision-sheet-context min-w-0 space-y-4" data-reveal-span>
       {/* The headline above already says the change and its cause. */}
       {card && <ChangeCardView card={card} density="inline" change={false} recommend={!richControls} summarized={cardBar} />}
@@ -572,6 +575,14 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
             <MarkdownRenderer content={recentText!} />
           </div>
         </div>
+      )}
+      {showPreceding && (
+        <details open data-decision-preceding>
+          <summary className="cursor-pointer select-none text-mark uppercase tracking-wide text-sol-text-dim mb-1">the agent's message before this</summary>
+          <div className="text-sm text-sol-text-muted border-l-2 border-sol-border pl-3 overflow-x-auto">
+            <MarkdownRenderer content={precedingText!} />
+          </div>
+        </details>
       )}
       {showThreadState && (
         <div className="text-sm text-sol-text-muted border-l-2 border-sol-border pl-3 whitespace-pre-wrap">{session!.thread_state}</div>

@@ -39,6 +39,14 @@ export function useDecisionAnswer(item: QueueItem | null) {
 
   const poll = useMemo(() => (needsMessages ? openQuestionFromMessages(messages as any[]) : null), [needsMessages, messages]);
   const recentText = useMemo(() => (needsMessages ? lastAssistantText(messages as any[]) : undefined), [needsMessages, messages]);
+  // What the agent said just before a `cast decide`: the card's context often
+  // points at it ("the table is in my message above"), and the open sheet
+  // covers the thread that holds it.
+  const createdAt = item?.createdAt;
+  const precedingText = useMemo(
+    () => (item?.source === "decide" && createdAt !== undefined ? lastAssistantText(messages as any[], createdAt) : undefined),
+    [item?.source, createdAt, messages]
+  );
 
   // The session title is WHO is asking, never WHAT: a poll card shows no
   // question until the poll is readable from the transcript.
@@ -89,5 +97,5 @@ export function useDecisionAnswer(item: QueueItem | null) {
     else resolveSessionQuestion(item.conversationId);
   }, [item, answerDecision, resolveSessionQuestion]);
 
-  return { messages, needsMessages, poll, recentText, question, options, permissions, isPermissionCard, isInfraDialog, answer, gated, answerFreeText, dismiss };
+  return { messages, needsMessages, poll, recentText, precedingText, question, options, permissions, isPermissionCard, isInfraDialog, answer, gated, answerFreeText, dismiss };
 }

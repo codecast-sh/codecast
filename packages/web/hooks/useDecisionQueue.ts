@@ -54,13 +54,16 @@ export function openQuestionFromMessages(raw: any[] | undefined): {
   return null;
 }
 
-/** The most recent assistant prose — context for a poll with no authored payload. */
-export function lastAssistantText(raw: any[] | undefined): string | undefined {
+/** The most recent assistant prose — context for a poll with no authored
+ *  payload. With `before`, the last said at or before that moment: what an
+ *  agent wrote just ahead of its `cast decide`, which the card often rests on. */
+export function lastAssistantText(raw: any[] | undefined, before?: number): string | undefined {
   if (!raw?.length) return undefined;
   const messages = chronological(raw);
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (m.role !== "assistant") continue;
+    if (before !== undefined && (m.timestamp ?? 0) > before) continue;
     const text = (m.content ?? "").trim();
     if (text) return text;
   }

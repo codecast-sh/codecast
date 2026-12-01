@@ -85,3 +85,27 @@ test("the sheet shows the agent message posted just before the decision", async 
 
   await act(() => root.unmount());
 });
+
+test("with no agent message before the ask, the sheet draws no such section", async () => {
+  useInboxStore.setState({
+    messages: {
+      c1: [
+        { _id: "m1", role: "user", content: "where do the deals stand?", timestamp: asked - 120_000 },
+        // Said after the ask: not what the card rests on.
+        { _id: "m3", role: "assistant", content: "Waiting on your answer.", timestamp: asked + 5_000 },
+      ],
+    },
+  } as any);
+
+  const pane = document.createElement("div");
+  document.body.appendChild(pane);
+  const root = createRoot(pane);
+  await act(() => root.render(<MemoryRouter><SessionDecisionCard item={item} stepper={null} /></MemoryRouter>));
+
+  const sheet = pane.querySelector(".decision-sheet");
+  expect(sheet).not.toBeNull();
+  expect(sheet!.querySelector("[data-decision-preceding]")).toBeNull();
+  expect(sheet!.textContent).not.toContain("Waiting on your answer.");
+
+  await act(() => root.unmount());
+});
