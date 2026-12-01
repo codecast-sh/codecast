@@ -1,9 +1,9 @@
 // The priorities pass, run (lib/priorityPass.ts is its pure core): for one
 // person in one workspace, read what they touched since the last pass
 // (priorityPassInputs.ts), ask the model once, and write the plan. reserve
-// holds the pair, runPass asks, applyPlan writes atomically. The person's
-// activity schedules it (priorityPassSchedule.ts), a daily sweep catches what
-// no hook saw (priorityPassSweep.ts); `cast priorities run` calls runNow.
+// holds the pair, runPass asks, applyPlan writes atomically. It runs once a
+// day (priorityPassSweep.ts), after a correction (priorityPassSchedule.ts),
+// and when `cast priorities run` calls runNow.
 //
 // A run that reads more than one prompt holds moves the cursor to the last
 // session it read and chains another run for the rest. A run that finds
@@ -30,7 +30,7 @@ import { askRerun } from "./lib/priorityClassifierHook";
 import { recheckSpentToday } from "./lib/priorityRecheck";
 import { recomputeStepDone, settleStatus } from "./lib/priorityLinks";
 import { stepKeyMark } from "./lib/priorityGroup";
-import { PRIORITY_PASS_CAPS, PRIORITY_PASS_MODEL, mergePriorities, priorityPassRequest, type MergePlan, type PriorityPassInput, type PriorityWrite } from "./lib/priorityPass";
+import { PRIORITY_PASS_CAPS, PRIORITY_PASS_MODEL, mergePriorities, priorityPassRequest, unfiledGist, type MergePlan, type PriorityPassInput, type PriorityWrite } from "./lib/priorityPass";
 import { stepKeyMax, holdPersonSteps, isPersonHeld, withPersonFields } from "./lib/priorityPassSteps";
 import { SESSION_PAGE, clearDeadStepKeysNow, moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
 import { parsePriorityPassOutput } from "./lib/priorityPassParse";
@@ -325,16 +325,53 @@ export const releaseStrays = internalMutation({
  * it started writes nothing (null) and records the cursor it started from:
  * its plan was made from what that run has since changed.
  */
+/** Unfiled rows of a pair one write prunes once they pass PRIORITY_PASS_CAPS.unfiled_days. */
+const UNFILED_PRUNE = 100;
+
+/**
+ * The sessions a run read, as its plan left them: one it left with no
+ * priority joins (or refreshes) the pair's unfiled list, one it filed leaves
+ * it (priority_unfiled). Rows past the unfiled window are pruned here.
+ */
+async function recordUnfiled(ctx: MutationCtx, userId: Id<"users">, workspace: string, read: Array<{ session: string; at: number; title: string; gist: string }>, filed: string[], conversations: Record<string, Id<"conversations">>, now: number): Promise<void> {
+  const rowOf = async (id: Id<"conversations">) =>
+    (await ctx.db.query("priority_unfiled").withIndex("by_conversation", (q) => q.eq("conversation_id", id)).collect()).find((r) => String(r.user_id) === String(userId) && r.workspace === workspace);
+  // Read anew, or filed from the list it showed: as the plan left it.
+  const touched = [...read.map((s) => ({ name: s.session, s })), ...filed.filter((name) => !read.some((s) => s.session === name)).map((name) => ({ name, s: null }))];
+  for (const { name, s } of touched) {
+    const id = conversations[name];
+    const conv = id ? await ctx.db.get(id) : null;
+    if (!conv) continue;
+    const row = await rowOf(conv._id);
+    if (conv.priority_id) {
+      if (row) await ctx.db.delete(row._id);
+      continue;
+    }
+    if (!s) continue;
+    const fields = { at: s.at, title: s.title, gist: s.gist };
+    if (row) await ctx.db.patch(row._id, fields);
+    else await ctx.db.insert("priority_unfiled", { user_id: userId, workspace, conversation_id: conv._id, ...fields });
+  }
+  const old = await ctx.db
+    .query("priority_unfiled")
+    .withIndex("by_user_workspace_at", (q) => q.eq("user_id", userId).eq("workspace", workspace).lt("at", now - PRIORITY_PASS_CAPS.unfiled_days * DAY))
+    .take(UNFILED_PRUNE);
+  for (const r of old) await ctx.db.delete(r._id);
+}
+
 export const applyPlan = internalMutation({
   args: {
-    ...runRowArgs, from_cursor: v.number(), plan: v.any(), conversations: v.optional(v.record(v.string(), v.id("conversations"))), strays: v.optional(v.array(v.id("conversations"))), corrections: v.optional(v.array(v.id("priority_corrections"))), superseded: v.optional(v.array(v.id("priority_corrections"))),
+    ...runRowArgs, from_cursor: v.number(), plan: v.any(),
+    /** The sessions this run read, by the names the input gave them: those it leaves unfiled join the next passes' unfiled list. */
+    read_sessions: v.optional(v.array(v.object({ session: v.string(), at: v.number(), title: v.string(), gist: v.string() }))),
+    conversations: v.optional(v.record(v.string(), v.id("conversations"))), strays: v.optional(v.array(v.id("conversations"))), corrections: v.optional(v.array(v.id("priority_corrections"))), superseded: v.optional(v.array(v.id("priority_corrections"))),
     /** The priority cards experiment is on: a card answered since this run started supersedes it. */
     cards_on: v.optional(v.boolean()),
     /** Behind the experiment, the run's merges (lib/priorityCardPass mergeCardDraft): `plan` is the run without them, and this card holds them, posted in this same write. */
     card: v.optional(v.any()),
   },
   handler: async (ctx, args): Promise<Counts | null> => {
-    const { plan, from_cursor, conversations, strays, corrections, superseded, card, cards_on, ...run } = args;
+    const { plan, from_cursor, conversations, strays, corrections, superseded, card, cards_on, read_sessions, ...run } = args;
     const recent = await recentRuns(ctx, args.user_id, args.workspace);
     // A priority card the person answered since this run started wrote rows this plan was not made from: superseded too.
     if (recent.some((r) => r.status === "ok" && r.finished_at > args.started_at) || (cards_on && (await cardAnsweredSince(ctx, args.user_id, args.workspace, args.started_at)))) {
@@ -343,6 +380,7 @@ export const applyPlan = internalMutation({
     }
     const { counts, created } = await writePlan(ctx, { user_id: args.user_id, workspace: args.workspace }, plan as MergePlan, { conversations, strays });
     const now = Date.now();
+    await recordUnfiled(ctx, args.user_id, args.workspace, read_sessions ?? [], (plan as MergePlan).sessions.map((s) => s.session), conversations ?? {}, now);
 
     const run_id = await settleRun(ctx, { ...run, status: "ok", counts });
     // The run's merges, on a card left without the ones an open card already holds.
@@ -708,7 +746,8 @@ async function pass(ctx: any, args: PassArgs): Promise<PassResult> {
   // A plan that fails to land still cost the call: record it (the day's ceiling counts it), and a repeat failure steps the cursor past after FAILURES_BEFORE_STEP.
   let counts: Counts | null;
   try {
-    counts = await ctx.runMutation(self.applyPlan, { ...base, run_id, cursor_at: readTo, from_cursor: cursor_at, cost_usd: reply.cost_usd, plan: written, conversations: read.conversations, strays: read.strays, corrections: read.corrections, superseded: read.superseded, ...(gate.cards ? { cards_on: true } : {}), ...card });
+    const read_sessions = input.sessions.map((s) => ({ session: s.id, at: s.last_active, title: s.title.slice(0, 200), gist: unfiledGist(s) }));
+    counts = await ctx.runMutation(self.applyPlan, { ...base, run_id, cursor_at: readTo, from_cursor: cursor_at, cost_usd: reply.cost_usd, plan: written, read_sessions, conversations: read.conversations, strays: read.strays, corrections: read.corrections, superseded: read.superseded, ...(gate.cards ? { cards_on: true } : {}), ...card });
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     return fail(`applying the plan failed: ${message}`.slice(0, 500), !TRANSIENT_APPLY_ERRORS.test(message));

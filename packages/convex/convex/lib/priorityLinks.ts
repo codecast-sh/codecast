@@ -43,7 +43,7 @@ import { activeGroup } from "./priorityGroup";
 import { sessionVisibility } from "./prioritySessionVisibility";
 import { askRecheck } from "./priorityRecheck";
 import { moveSessionCount } from "./prioritySessionCount";
-import { isWorker, passActivity, passOn, pinsAskForPass, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
+import { isWorker, passOn, personDriven, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
 import { classifierReads } from "./priorityClassifierHook";
 import { readerFor } from "./priorityAccess";
 
@@ -250,11 +250,8 @@ export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Prom
  * owner and of the people whose sessions link it, and, for a task pulled from
  * a call, among every active priority there, in the task's workspace (the only workspace whose pass can
  * name it, wherever those sessions are).
- * Each of those people's pass there is asked for (lib/priorityPassSchedule),
- * unless the session that made the change is a machine's (a role's seat, a
- * trigger's run, a workflow's): those come round the clock (pinsAskForPass).
  */
-export async function taskStatusChanged(ctx: Ctx & { scheduler?: any }, task: Pick<Doc<"tasks">, "_id" | "short_id" | "user_id" | "workspace" | "conversation_ids" | "created_from_conversation" | "from_call">, acting?: Conv | Id<"conversations"> | null): Promise<void> {
+export async function taskStatusChanged(ctx: Ctx & { scheduler?: any }, task: Pick<Doc<"tasks">, "_id" | "short_id" | "user_id" | "workspace" | "conversation_ids" | "created_from_conversation" | "from_call">): Promise<void> {
   const workspace = task.workspace;
   if (!workspace || !(await prioritiesOn(ctx, workspace))) return;
   const rail: Array<{ conversation_id: Id<"conversations"> }> = await ctx.db
@@ -264,19 +261,13 @@ export async function taskStatusChanged(ctx: Ctx & { scheduler?: any }, task: Pi
   const sessions = await sessionsOf(ctx, [...(task.conversation_ids ?? []), task.created_from_conversation, ...rail.map((r) => r.conversation_id)]);
   const places = [task.user_id, ...sessions.map((c) => c.user_id)].map((user) => ({ user, workspace }));
   const named = await stepsNaming(ctx, places, { kind: "task", id: task.short_id });
-  // A task pulled from a call: milestones on anyone else's active priority here that name it, and their owners' passes.
+  // A task pulled from a call: milestones on anyone else's active priority here that name it.
   for (const p of task.from_call ? await workspaceActivePriorities(ctx, workspace) : []) {
     if (named.some((n) => String(n.priority) === String(p._id))) continue;
     const keys = p.steps.filter((st) => st.refs.some((r) => r.kind === "task" && r.id === task.short_id)).map((st) => st.key);
-    if (!keys.length) continue;
     for (const key of keys) named.push({ priority: p._id, key });
-    places.push({ user: p.user_id, workspace });
   }
   for (const { priority, key } of named) await recomputeStepDone(ctx, priority, key);
-  // The acting session, read only now that priorities is on here (a caller may hand its id).
-  const actor: Conv | null = typeof acting === "string" ? await ctx.db.get(acting) : acting ?? null;
-  if (actor && !pinsAskForPass(actor)) return;
-  for (const { user } of places) await passActivity(ctx, user, workspace);
 }
 
 /**
@@ -302,9 +293,6 @@ export async function pullRequestMoved(ctx: Ctx & { scheduler?: any }, pr: Doc<"
   if (pr.state === "merged") for (const c of sessions) await askRecheck(ctx, c, { kind: "pr_merged", at: pr.merged_at ?? Date.now(), ref: `${pr.repository}#${pr.number}` });
 }
 
-/** A person drives it: not a role's seat, a trigger's run, a workflow's, a worker or a subagent. */
-const personDriven = pinsAskForPass;
-
 /**
  * What a done pin naming its session's milestone did: closed it, or why not.
  * `decided_by`: the milestone closes with its tasks or pull requests, never a
@@ -327,7 +315,7 @@ export async function sessionEvidence(ctx: Ctx, conv: Conv | null, at: number, s
   // With priorities off where the priority is, a pin closes nothing and says nothing.
   if (!p || !step || serves !== `${p.short_id}/${step.key}` || !(await prioritiesOn(ctx, p.workspace))) return null;
   if (isWorker(conv)) return { refused: "worker" };
-  if (!pinsAskForPass(conv)) return { refused: "machine" };
+  if (!personDriven(conv)) return { refused: "machine" };
   if (step.refs.some((r) => r.kind === "task")) return { decided_by: "tasks" };
   if (step.refs.some((r) => r.kind === "pr")) return { decided_by: "pull_requests" };
   if (step.done_set_by === "person") return { refused: step.done ? "done" : "person" };

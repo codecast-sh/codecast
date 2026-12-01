@@ -25,6 +25,7 @@ function knownRefs(input: PriorityPassInput): Set<string> {
     for (const t of s.tasks) known.add(`task:${t.short_id}`);
     for (const pr of s.prs) known.add(`pr:${pr.ref}`);
   }
+  for (const s of input.unfiled ?? []) known.add(`session:${s.id}`);
   return known;
 }
 
@@ -59,7 +60,7 @@ export function parsePriorityPassOutput(raw: unknown, input: PriorityPassInput):
   const setAside = new Set(input.priorities.filter((p) => p.status === "set_aside").map((p) => p.short_id));
   const personDone = new Set(input.priorities.filter((p) => p.status_set_by === "person").map((p) => p.short_id));
   const initiatives = new Set(input.initiatives.map((i) => i.short_id));
-  const sessions = new Set([...input.sessions.map((s) => s.id), ...input.priorities.flatMap((p) => p.sessions.map((s) => s.id))]);
+  const sessions = new Set([...input.sessions.map((s) => s.id), ...input.priorities.flatMap((p) => p.sessions.map((s) => s.id)), ...(input.unfiled ?? []).map((s) => s.id)]);
   const refs = knownRefs(input);
 
   const proposals: PriorityProposal[] = [];

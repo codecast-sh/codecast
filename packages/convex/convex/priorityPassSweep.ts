@@ -1,11 +1,10 @@
-// The priorities safety sweep (crons.ts, daily): which (person, workspace)
-// pairs get a pass that no activity asked for (priorityPassSchedule.ts asks on
-// pins, answers, task closes and corrections). It finds what no hook sees:
-// typed messages in a session that never pinned, a session that left its
-// workspace, a priority that needs a rewrite, a correction no pass has read,
-// a chain cut short. The cron reads the teams in pages and fans out one sweep
-// per team with the feature on, so no one read covers every team; each team's
-// sweep probes its members' pairs within its own caps.
+// The daily priorities pass (crons.ts; once a day, sd-5382): which (person,
+// workspace) pairs get a pass today. A pair gets one when it has new work
+// since its cursor (typed messages or pins), a session that left its
+// workspace, a priority that needs a rewrite or a correction no pass has read.
+// The cron reads the teams in pages and fans out one sweep per team with the
+// feature on, so no one read covers every team; each team's sweep probes its
+// members' pairs within its own caps.
 
 import { v } from "convex/values";
 import { internalAction, internalQuery } from "./functions";
@@ -19,8 +18,16 @@ import { scheduledPassAt } from "./priorityPassSchedule";
 
 /** (person, workspace) pairs one team's sweep runs; the rest wait for the next sweep. */
 export const SWEEP_MAX_PAIRS = 40;
-/** The sweep runs once a day (crons.ts). */
+/** The sweep runs once a day (crons.ts), at this time UTC: night in the Americas. */
 export const SWEEP_EVERY_MS = 24 * 60 * 60_000;
+export const DAILY_PASS_UTC = { hour: 10, minute: 50 };
+
+/** When the next daily pass starts after `now`. */
+export function nextDailyPass(now: number): number {
+  const d = new Date(now);
+  const today = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), DAILY_PASS_UTC.hour, DAILY_PASS_UTC.minute);
+  return today > now ? today : today + SWEEP_EVERY_MS;
+}
 /**
  * A team's sweep looks for strays among a pair's newest SWEEP_STRAY_PER_PAIR
  * priorities, a few sessions each (the pass reads as many), and among
@@ -46,7 +53,7 @@ type Pair = { user_id: Id<"users">; workspace: string };
 /**
  * When a person's pass in a workspace runs, for the list: how far its cursor
  * lags now (null before any run settled), and the next pass (now while one is
- * running, else the one their activity scheduled, else null).
+ * running, else the one a correction scheduled, else the next daily pass).
  */
 export async function passTiming(ctx: { db: any }, userId: Id<"users">, workspace: string, now: number): Promise<{ behind_by_ms: number | null; next_pass_at: number | null }> {
   const state = await cursorState(ctx, userId, workspace);
@@ -56,7 +63,7 @@ export async function passTiming(ctx: { db: any }, userId: Id<"users">, workspac
     .order("desc")
     .first();
   const running = latest?.status === "running" && latest.started_at > now - RESERVATION_TTL_MS;
-  return { behind_by_ms: state ? Math.max(0, now - state.cursor_at) : null, next_pass_at: running ? now : await scheduledPassAt(ctx, userId, workspace, now) };
+  return { behind_by_ms: state ? Math.max(0, now - state.cursor_at) : null, next_pass_at: running ? now : ((await scheduledPassAt(ctx, userId, workspace, now)) ?? nextDailyPass(now)) };
 }
 
 const flagged = async (ctx: { db: any }, team: Doc<"teams"> | null): Promise<boolean> =>
