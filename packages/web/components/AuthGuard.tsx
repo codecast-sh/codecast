@@ -25,7 +25,13 @@ function refreshPending(): boolean {
   }
 }
 
-function RedirectUnsignedIn({ to }: { to: string }) {
+/** The sign-in form, carrying the page the visitor asked for so a sign-in
+ *  lands them back on it (app/login/page.tsx follows `return_to`). */
+function signInHref(here: string): string {
+  return `/login?return_to=${encodeURIComponent(here)}`;
+}
+
+function RedirectUnsignedIn() {
   const router = useRouter();
   useMountEffect(() => {
     if (oauthJustFailed()) {
@@ -39,10 +45,11 @@ function RedirectUnsignedIn({ to }: { to: string }) {
         timer = window.setTimeout(settle, SIGNED_OUT_SETTLE_MS);
         return;
       }
-      // Where the person was, so the landing page can send them back if
-      // auth returns (lib/authReturn).
-      noteAuthLeave(`${window.location.pathname}${window.location.search}${window.location.hash}`);
-      router.push(to);
+      const here = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      // Where the person was, so a landing page can send them back if auth
+      // returns (lib/authReturn).
+      noteAuthLeave(here);
+      router.push(signInHref(here));
     };
     timer = window.setTimeout(settle, SIGNED_OUT_SETTLE_MS);
     return () => window.clearTimeout(timer);
@@ -60,7 +67,7 @@ function RedirectUnsignedIn({ to }: { to: string }) {
  * @platform/auth/web's; the loader and the redirect are codecast's.
  *
  * guestOk: render children for unauthenticated visitors instead of
- * redirecting home — for routes that do their own access resolution
+ * redirecting to sign-in — for routes that do their own access resolution
  * (public share links).
  *
  * blankSignedOut: render NOTHING while signed out or loading, instead of the
@@ -84,7 +91,7 @@ export function AuthGuard({
       guestOk={guestOk}
       useLocalAuth={useLocalAuth}
       loading={blankSignedOut ? null : <AppLoader />}
-      unauthenticated={blankSignedOut ? null : <RedirectUnsignedIn to="/" />}
+      unauthenticated={blankSignedOut ? null : <RedirectUnsignedIn />}
     >
       {children}
     </LocalFirstAuthGuard>
