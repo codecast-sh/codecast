@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "send" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -489,6 +489,65 @@ async function setupAppend(): Promise<Bench> {
   };
 }
 
+// Sending from the composer: the open conversation's 200 cached messages on
+// screen over a cache of 7,000 sessions, a typed prompt in the box, then Enter
+// as React hands it to the composer, until the sent prompt is drawn. The
+// keydown handler is the frame a person waits on: it may not force the
+// browser to lay out the page (keydownLayoutReads counts the reads the key
+// makes before it returns: React renders a discrete event's update and runs its
+// layout effects inside the same task).
+async function setupSend(): Promise<Bench> {
+  // Chrome (web and desktop) sizes the box with CSS field-sizing; the Safari
+  // fallback that measures the box per change is not what this holds. Read
+  // once, as composerLayout loads.
+  (globalThis as any).CSS = { supports: (prop: string) => prop === "field-sizing" };
+  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  await seedStore(7000);
+  const a = convId(1);
+  useInboxStore.getState().setMessages(a, messages(a, 200), { hasMoreAbove: true, initialized: true });
+  mount();
+  await render(<InboxConversation sessionId={a} isIdle autoFocusInput={false} />);
+  await until(() => host.textContent!.includes(`Last line of answer 199 in ${a.slice(-6)}`), `conversation ${a} to paint`);
+  await settle();
+  const box = () => host.querySelector("textarea[data-composer-field]") as HTMLTextAreaElement;
+  await until(() => !!box(), "the composer to draw");
+  const props = (el: Element) => (el as any)[Object.keys(el).find((k) => k.startsWith("__reactProps"))!];
+  const type = async (text: string) => {
+    await act(async () => {
+      const ta = box();
+      Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value")!.set!.call(ta, text);
+      props(ta).onChange?.({ target: ta, currentTarget: ta, nativeEvent: new w.Event("input") });
+    });
+    await settle();
+  };
+  let n = 0;
+  let keydownReads = 0;
+  let keydownSites: string[] = [];
+  return {
+    run: async () => {
+      const text = `Sent prompt ${n++}: look again`;
+      await type(text);
+      const report = await measure(async () => {
+        const before = layoutReads.length;
+        // Synchronous, as a discrete event is: React renders the send and runs
+        // its layout effects before the keydown task ends.
+        act(() => {
+          const ta = box();
+          props(ta).onKeyDown?.({ key: "Enter", code: "Enter", target: ta, currentTarget: ta, nativeEvent: new w.KeyboardEvent("keydown", { key: "Enter" }), preventDefault() {}, stopPropagation() {}, isPropagationStopped: () => false, isDefaultPrevented: () => true, isComposing: false, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, repeat: false });
+        });
+        keydownSites = layoutReads.slice(before);
+        keydownReads = keydownSites.length;
+        await until(() => host.textContent!.includes(text) && box().value === "", "the sent prompt to draw");
+        await settle();
+      });
+      report.counts.keydownLayoutReads = keydownReads;
+      report.detail.keydownLayoutReads = tally(keydownSites);
+      return report;
+    },
+    reset: async () => { await settle(); },
+  };
+}
+
 // The inbox's session list over a cache of 5,000 sessions, the size a busy
 // account holds. The panel caps what it draws (GLOBAL_CARD_BUDGET), so the
 // cost that grows with the cache is the walk over every row.
@@ -766,6 +825,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "palette-idle": () => setupPalette("idle"),
   switch: setupSwitch,
   append: setupAppend,
+  send: setupSend,
   "inbox-load": () => setupInboxLoad(),
   "inbox-heartbeat": () => setupInboxHeartbeat(),
   "inbox-load-modern": () => setupInboxLoad(true),

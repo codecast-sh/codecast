@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "send", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -78,6 +78,18 @@ await test("append", "a message arriving in an open conversation writes the stor
       // and fetches no history.
       convexQueries: 0, convexActions: 0, convexMutations: 0, convexSubscribes: 0, asked: [],
     });
+  }
+});
+
+await test("send", "pressing Enter to send beside a 200-message transcript reads no layout before the key's task ends", async () => {
+  await setup("send");
+  for (const r of await twice()) {
+    // React renders a discrete event's update and runs its layout effects in
+    // the keydown's own task: a layout read there, against the page the send
+    // just changed (the box emptied, the prompt appended), makes the browser
+    // lay out the whole transcript before the frame can paint (ct-104404:
+    // 470 ms on Enter, 23 ms of it forced layout). Read geometry after paint.
+    expect({ keydownLayoutReads: r.counts.keydownLayoutReads, sites: r.detail.keydownLayoutReads }).toEqual({ keydownLayoutReads: 0, sites: [] });
   }
 });
 
