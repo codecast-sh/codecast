@@ -1760,11 +1760,13 @@ export async function startBridgeHost(opts: {
       switch (url.pathname) {
         case "/json/version":
         case "/json/version/":
+          // The socket at the address the caller asked (isLoopbackHost passed it): a cloud host reaches this bridge
+          // through its laptop link on a port of its own, where this bridge's port is nothing to dial.
           return json(200, {
             Browser: `Chrome (cast bridge, extension ${defaultLink()?.meta.version ?? "?"})`,
             "Protocol-Version": "1.3",
             "User-Agent": defaultLink()?.meta.userAgent ?? "",
-            webSocketDebuggerUrl: withSession(`ws://127.0.0.1:${port}/devtools/browser/${callerToken}`, {
+            webSocketDebuggerUrl: withSession(`ws://${req.headers.get("host") ?? `127.0.0.1:${port}`}/devtools/browser/${callerToken}`, {
               port, session: url.searchParams.get("session") || undefined, profile: url.searchParams.get("profile") || undefined,
             }),
           });
