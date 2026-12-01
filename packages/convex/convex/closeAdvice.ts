@@ -365,9 +365,10 @@ const featureOn = (ctx: any, conv: any) => workspaceHasFeature(ctx, { team_id: c
 export const closeAdviceInput = internalQuery({
   args: { session: v.string(), api_token: v.optional(v.string()), now: v.number() },
   handler: async (ctx, args): Promise<CloseAdviceInput> => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
     const canRead = await readerOf(ctx, args.api_token);
-    if (!canRead) throw new Error("Not authenticated");
-    const conv: any = await findConversationByAnyRefWhere(ctx, args.session, (c: any) => canRead("conversations", c));
+    if (!userId || !canRead) throw new Error("Not authenticated");
+    const conv: any = await findConversationByAnyRefWhere(ctx, args.session, (c: any) => canRead("conversations", c), callerFirst(userId));
     if (!conv) throw new Error(`No session found for "${args.session}"`);
     const ids = { short_id: conv.short_id ?? String(conv._id).slice(0, 7), conversation_id: String(conv._id) };
     if (!(await featureOn(ctx, conv))) return { ...ids, off: conv.team_id ? "team" : "personal" };

@@ -21,7 +21,7 @@ import { isScopeless, scopeIds } from "./lib/orgScope";
 import { collectOrgSessions, requireWorkspaceCaller, resolveScope, sessionsInScope } from "./org";
 import { sessionsOwnedBy, tasksOwnedBy } from "./lib/orgOwnership";
 import { performRehomeSessions, type RehomeResult } from "./sessionOwnership";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { activitySessionsFromScan, latestEventAnywhere, readActivityCommits, readWorkTasks, reposFromScan, roleActivity, slimWorkTasks, type WorkTasks } from "./orgHealth";
 import { activityPlanOf, computeOrgActivity, isLandedCommit, landingFor, namedTextOf, namesRecord, recordWords, type OrgActivity, type RecordRef } from "./lib/orgActivity";
 import { canAccessChannel, teamRoomsAndDms } from "./chatAccess";
@@ -1060,8 +1060,8 @@ export async function applyRole(ctx: Ctx, userId: Id<"users">, boundary: Boundar
   // reports_to, the parent is the person who runs the session, not whoever
   // accepts the proposal (org-roles-run-work.md R2; the card promises naming
   // changes nothing about how it works).
-  const reports_to = p.seat && !p.reports_to?.trim() ? await seatOwnerOf(ctx, p.seat.existing) : await resolveReportsTo(ctx, userId, boundary, p.reports_to);
-  const role = await performCreateRole(ctx, userId, { name: p.name, handle, team_id: boundary.team_id, scope, reports_to, charter, tenure: p.tenure, avatar: p.avatar, host_user_id: p.seat ? await seatRunnerOf(ctx, p.seat.existing) : undefined });
+  const reports_to = p.seat && !p.reports_to?.trim() ? await seatOwnerOf(ctx, userId, p.seat.existing) : await resolveReportsTo(ctx, userId, boundary, p.reports_to);
+  const role = await performCreateRole(ctx, userId, { name: p.name, handle, team_id: boundary.team_id, scope, reports_to, charter, tenure: p.tenure, avatar: p.avatar, host_user_id: p.seat ? await seatRunnerOf(ctx, userId, p.seat.existing) : undefined });
   // The switch the person approved on the card, when it differs from the hire default.
   if (p.trust && p.trust !== role.trust) await performSetTrust(ctx, userId, { role_id: String(role._id), trust: p.trust, human_decision: opts.human_decision });
   if (p.caps) await performSetCaps(ctx, userId, { role_id: String(role._id), hands: p.caps.hands_per_day, wakes: p.caps.wakes_per_day, tokens: p.caps.tokens_per_day, cards: p.caps.cards, human_decision: opts.human_decision });
@@ -1362,17 +1362,18 @@ export async function applyAdopt(ctx: Ctx, userId: Id<"users">, boundary: Bounda
 class SeatTakenError extends Error {}
 /** The person who runs a session named as a seat: its owner, else the user
  *  who started it. Throws when nothing answers to the ref, so a role is never
- *  created for a session nobody can find. */
-async function seatOwnerOf(ctx: Ctx, ref: string): Promise<{ kind: "user"; user_id: Id<"users"> }> {
-  const conv = await findConversationByAnyRefWhere(ctx, ref.trim(), async () => true);
+ *  created for a session nobody can find. A shared short id resolves to the
+ *  caller's own first, as requireAdoptable seats it. */
+async function seatOwnerOf(ctx: Ctx, userId: Id<"users">, ref: string): Promise<{ kind: "user"; user_id: Id<"users"> }> {
+  const conv = await findConversationByAnyRefWhere(ctx, ref.trim(), async () => true, callerFirst(userId));
   if (!conv) throw new Error(`Session not found: ${ref.trim()}`);
   return { kind: "user", user_id: (conv.owner_user_id ?? conv.user_id) as Id<"users"> };
 }
 /** Who runs the session a role is named on: the role's host (R2). The
  *  runner, not an added owner: the standing session acts under the runner's
  *  token, and the host is who the role's own writes are checked against. */
-async function seatRunnerOf(ctx: Ctx, ref: string): Promise<Id<"users">> {
-  const conv = await findConversationByAnyRefWhere(ctx, ref.trim(), async () => true);
+async function seatRunnerOf(ctx: Ctx, userId: Id<"users">, ref: string): Promise<Id<"users">> {
+  const conv = await findConversationByAnyRefWhere(ctx, ref.trim(), async () => true, callerFirst(userId));
   if (!conv) throw new Error(`Session not found: ${ref.trim()}`);
   return conv.user_id as Id<"users">;
 }

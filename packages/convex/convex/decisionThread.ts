@@ -216,7 +216,7 @@ async function mentionsIn(ctx: Ctx, row: DecisionRow, userId: Id<"users">, conte
   const named = teamId ? await resolveChatMentions(ctx as any, teamId, content, userId) : { users: [], roles: [], sessions: [] };
   const sessions = new Map<string, Doc<"conversations">>();
   for (const c of named.sessions) sessions.set(String(c._id), c);
-  for (const c of await resolveSessionMentions(ctx as any, content, (conv) => canSendProductMessage(ctx, userId, conv))) sessions.set(String(c._id), c);
+  for (const c of await resolveSessionMentions(ctx as any, content, (conv) => canSendProductMessage(ctx, userId, conv), userId)) sessions.set(String(c._id), c);
   // A role is asked through its standing session.
   for (const role of named.roles) {
     const standing = (await reachableRole(ctx, role._id))?.standing;

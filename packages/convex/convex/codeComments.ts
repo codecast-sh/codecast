@@ -268,7 +268,7 @@ async function fanOutCodeComment(
   // Sessions named in the comment: the comment arrives as a message, exactly
   // as `cast send` would deliver it, gated by the writer's send access.
   const sessions = await resolveSessionMentions(ctx, comment.content, (conversation) =>
-    canSendProductMessage(ctx, opts.actorId, conversation));
+    canSendProductMessage(ctx, opts.actorId, conversation), opts.actorId);
   for (const conversation of sessions) {
     await enqueuePendingMessage(ctx, conversation, opts.actorId, {
       content: buildCodeCommentPrompt({

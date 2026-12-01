@@ -1488,7 +1488,7 @@ export async function performStaff(
   const seatAnchor = existing?.anchor_id ? await ctx.db.get(existing.anchor_id) : null;
   const already_existed = !!seatAnchor && seatAnchor.status !== "decommissioned";
   if (already_existed && args.adopt_conversation_id) {
-    const named = await findConversationByAnyRefWhere(ctx, args.adopt_conversation_id, async () => true);
+    const named = await findConversationByAnyRefWhere(ctx, args.adopt_conversation_id, async () => true, callerFirst(userId));
     if (!named || String(named._id) !== String(seatAnchor.conversation_id)) {
       throw new Error("The Head of People already runs in another session; retire it first to use this one");
     }
@@ -1522,7 +1522,7 @@ export async function performStaff(
       }
     }
     if (adoptId) {
-      const adopting = await findConversationByAnyRefWhere(ctx, adoptId, async () => true);
+      const adopting = await findConversationByAnyRefWhere(ctx, adoptId, async () => true, callerFirst(userId));
       previousTitle = adopting?.title ?? null;
     }
   }
