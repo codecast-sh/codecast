@@ -20,7 +20,7 @@ import { entityMentionRegex } from "@codecast/shared/entities";
 import { emailLocalHandle } from "../chatText";
 import { liveRoleByHandle } from "./orgAccess";
 import { workspaceAnchorFor } from "../anchors";
-import { callerFirst, findConversationByAnyRefWhere } from "../conversationSessionLookup";
+import { findConversationByAnyRefWhere } from "../conversationSessionLookup";
 import { canSendProductMessage } from "../pendingMessages";
 import { installationsForTeam } from "./slackOutbound";
 
@@ -215,7 +215,6 @@ export async function resolveChatMentions(
         ctx as any,
         handle,
         (candidate) => canSendProductMessage(ctx as any, senderId, candidate),
-        callerFirst(senderId),
       );
       if (conversation && !seen.has(String(conversation._id))) {
         seen.add(String(conversation._id));
@@ -279,19 +278,17 @@ export function sessionRefsIn(content: string): string[] {
 }
 
 /** The sessions a message names that pass `accept` (the caller's own rule:
- *  may the writer send to it, may the reader see it). A short id several
- *  accepted sessions share resolves to `callerId`'s own first. Unknown
- *  references are dropped, never an error: a mention is prose. */
+ *  may the writer send to it, may the reader see it). Unknown references are
+ *  dropped, never an error: a mention is prose. */
 export async function resolveSessionMentions(
   ctx: ReadCtx,
   content: string,
   accept: (conversation: Doc<"conversations">) => boolean | Promise<boolean>,
-  callerId: Id<"users">,
 ): Promise<Doc<"conversations">[]> {
   const out: Doc<"conversations">[] = [];
   const seen = new Set<string>();
   for (const ref of sessionRefsIn(content)) {
-    const conversation = await findConversationByAnyRefWhere(ctx as any, ref, accept as any, callerFirst(callerId));
+    const conversation = await findConversationByAnyRefWhere(ctx as any, ref, accept as any);
     if (!conversation || seen.has(String(conversation._id))) continue;
     seen.add(String(conversation._id));
     out.push(conversation as Doc<"conversations">);

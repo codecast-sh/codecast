@@ -27,7 +27,7 @@ import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { doorOf, sharedOwnersReads, withOwnersAudit } from "./lib/ownersAudit";
 import { canAccessConversation, canAccessDoc, canAccessPlan, canAccessTask } from "./lib/access";
 import { checkConversationAccess, teamReadLevel } from "./privacy";
-import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
 import { answersToParent, isAgentSpawnedConversation } from "./ccAccountsShared";
 import {
@@ -1229,13 +1229,13 @@ export const releaseDeadParentChildren = internalMutation({
 // session, named by from_session) or a person who owns the session may.
 export async function performPassWaitUp(ctx: any, userId: Id<"users">, session: string, fromSession?: string, opts: { tokenId?: Id<"api_tokens"> } = {}): Promise<{ short_id: string }> {
   const readable = async (c: any) => (await checkConversationAccess(ctx, userId, c)) !== "denied";
-  const conv = await findConversationByAnyRefWhere(ctx, session, readable, callerFirst(userId));
+  const conv = await findConversationByAnyRefWhere(ctx, session, readable);
   if (!conv) throw new Error(`No session found for "${session}"`);
   const model = await agentOwnerFor(ctx, conv);
   if (!model) throw new Error("Passing a wait up needs the session owners feature on the session's team");
   if (!model.agent) throw new Error("No agent owns it: its waits already reach its people");
   const personOwner = !!(await sessionOwnerRow(ctx, conv._id, userId));
-  const sender = fromSession?.trim() ? await findConversationByAnyRefWhere(ctx, fromSession.trim(), readable, callerFirst(userId)) : null;
+  const sender = fromSession?.trim() ? await findConversationByAnyRefWhere(ctx, fromSession.trim(), readable) : null;
   // The sender must be a session the caller runs: the agent owner's own
   // session acting, never one they can merely read.
   const isAgent = !!sender && String(sender.user_id) === String(userId) && (model.agent.kind === "session"

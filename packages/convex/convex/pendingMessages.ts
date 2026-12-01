@@ -17,7 +17,7 @@ import { verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { HOSTED_IMAGE_REFUSAL, HOSTED_INPUT_MAX_CHARS, type WakeCause } from "@codecast/shared/contracts/assistant";
-import { callerFirst, findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { checkConversationAccess, standsWithRunner } from "./privacy";
 import { hasGrantedSendAccess } from "./collab";
 import { ackAssignmentOnEngage, addSessionOwnerRow, conversationHasHumanStarter, listSessionOwnerIds, listSessionPartyIds, syncPrimaryOwnerCache } from "./sessionOwners";
@@ -974,10 +974,9 @@ const ledBy = (c: any, leadId: string): boolean =>
 // a session learns its lead's and its correspondents' ids from the
 // `<session-message from>` header, so a colliding short id resolves to the
 // candidate nearest the sender: its own lead, then its own worker, then one
-// that wrote to it, then the caller's own sessions, then the newest. Newest
-// alone sent 117 workers' reports meant for the Marketplaces lead to a newer
-// reviewer sharing its prefix (week of 2026-11-17), and woke a teammate's
-// killed session with a notice meant for the caller's own (jx7fw61, 2026-11-30).
+// that wrote to it, then the newest. Newest alone sent 117 workers' reports
+// meant for the Marketplaces lead to a newer reviewer sharing its prefix
+// (week of 2026-11-17).
 async function resolveSendTarget(ctx: { db: any }, authUserId: Id<"users">, to: string, sender: any | null): Promise<{ target: any | null; role: boolean }> {
   const roleTarget = await standingSessionForHandle(ctx, authUserId, to);
   if (roleTarget) return { target: (await canSendProductMessage(ctx, authUserId, roleTarget)) ? roleTarget : null, role: true };
@@ -987,14 +986,13 @@ async function resolveSendTarget(ctx: { db: any }, authUserId: Id<"users">, to: 
     async (conversation) =>
       await canSendProductMessage(ctx, authUserId, conversation)
         || (!!sender && await wroteTo(ctx, conversation, sender) && await standsWithRunner(ctx, authUserId, conversation.user_id)),
-    async (conversation) => {
-      if (sender) {
+    sender
+      ? async (conversation) => {
         if (ledBy(sender, String(conversation._id))) return 0;
         if (ledBy(conversation, String(sender._id))) return 1;
-        if (await wroteTo(ctx, conversation, sender)) return 2;
+        return (await wroteTo(ctx, conversation, sender)) ? 2 : 3;
       }
-      return 3 + callerFirst(authUserId)(conversation);
-    },
+      : undefined,
   );
   return { target, role: false };
 }
@@ -2016,7 +2014,7 @@ export const cliQueue = query({
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Not authenticated");
     const conv = await findConversationByAnyRefWhere(ctx, args.session, async (c) =>
-      (await checkConversationAccess(ctx, userId, c as any)) !== "denied", callerFirst(userId));
+      (await checkConversationAccess(ctx, userId, c as any)) !== "denied");
     if (!conv) throw new Error(`No session found for "${args.session}" (you can only read sessions you can see)`);
     const rows = await ctx.db
       .query("pending_messages")

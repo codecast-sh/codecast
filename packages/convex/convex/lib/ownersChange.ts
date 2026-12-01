@@ -9,7 +9,7 @@ import { addSessionOwnerRow, ownersModelOn, removeSessionOwnerRow, sessionOwnerF
 import { applyOwnersChangeTo, mayEditOwners, ownersChangeRefusal, ownersLeftRefusal, ownersOf, type OwnersChange } from "@codecast/shared/contracts/sessionOwners";
 import { rehandWait } from "./inboxOwners";
 import type { ReparentSessionTarget } from "../sessionOwnership";
-import { callerFirst, findConversationByAnyRefWhere } from "../conversationSessionLookup";
+import { findConversationByAnyRefWhere } from "../conversationSessionLookup";
 import { checkConversationAccess } from "../privacy";
 import { isClosedSession } from "@codecast/shared/contracts";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
@@ -203,7 +203,7 @@ export const ADOPT_CHAIN_CAP = 50;
 // sessions answering each other). Adopting itself, or the parent it already
 // has, is the shared rule's refusal.
 export async function adoptableParentId(ctx: { db: any }, authUserId: Id<"users">, conversation: any, ref: string): Promise<string> {
-  const target: any = await findConversationByAnyRefWhere(ctx, ref, async (c) => (await checkConversationAccess(ctx as any, authUserId, c as any)) !== "denied", callerFirst(authUserId));
+  const target: any = await findConversationByAnyRefWhere(ctx, ref, async (c) => (await checkConversationAccess(ctx as any, authUserId, c as any)) !== "denied");
   if (!target) throw new Error(`No session you can read matches "${ref}"`);
   if (String(target._id) === String(conversation._id)) return String(target._id);
   if (target.inbox_killed_at) throw new Error("That session was killed; it cannot take workers");

@@ -43,7 +43,7 @@ import { assertMayDropOwnRoute, isOwnerOnlyRoom, ownRouteAdder } from "./callRoo
 import { isTeamMember } from "./privacy";
 import { teamHasFeature } from "./teamFeatures";
 import { performSessionSend } from "./pendingMessages";
-import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import {
   agentSpokenNames,
   HEARTBEAT_ALIVE_MS,
@@ -2247,7 +2247,7 @@ export const linkExcerpt = mutation({
     if (!t || !(await canReadCall(ctx, userId, t))) throw new Error("Call not found");
     const conv = await findConversationByAnyRefWhere(ctx, args.conversation, (c: any) =>
       canAccessConversation(ctx, userId, c),
-    callerFirst(userId));
+    );
     if (!conv) throw new Error("Session not found");
     await linkCallSession(ctx, t._id, conv._id as Id<"conversations">, userId, {
       from_seq: Math.min(args.from_seq, args.to_seq),

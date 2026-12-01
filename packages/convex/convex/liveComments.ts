@@ -95,7 +95,7 @@ export async function notifyLiveComments(
     // naming another stays prose: agents do not start each other from comments.
     // Only someone who may edit the artifact: the agent works with their rights, and a viewer's agent could change nothing.
     if (caller.kind === "person" && !c.sent_to && mayEdit) {
-      const sessions = await resolveSessionMentions(ctx, c.text, (conv) => canSendProductMessage(ctx, caller.userId, conv), caller.userId);
+      const sessions = await resolveSessionMentions(ctx, c.text, (conv) => canSendProductMessage(ctx, caller.userId, conv));
       for (const conv of sessions.slice(0, 3)) {
         named = true;
         const brief = askAgentBrief({

@@ -22,7 +22,7 @@ import { cloudPlacementFor,
 import { enqueueCloudSpawn } from "./cloudPlacement";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
 import { onFreshApiErrorPark } from "./accountSwitch";
-import { callerFirst, findConversationBySessionReference, resolveConversationRefRanked, findConversationByAnyRefWhere, findConversationByAnyRef, otherShortIdMatches } from "./conversationSessionLookup";
+import { findConversationBySessionReference, resolveConversationRefRanked, findConversationByAnyRefWhere, findConversationByAnyRef, otherShortIdMatches } from "./conversationSessionLookup";
 import { applyHideTransition, cascadeHideToNestedChildren } from "./cleanup";
 import { paginationOptsValidator } from "convex/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -12340,7 +12340,7 @@ export const cliRenameSession = mutation({
     const conv = await findConversationByAnyRefWhere(ctx, args.session, async (c) => {
       const access = await checkConversationAccess(ctx, userId, c);
       return access === "owner" || access === "team";
-    }, callerFirst(userId));
+    });
     if (!conv) {
       throw new Error(
         `No session found for "${args.session}" (you can rename your own sessions and sessions shared with your team)`
