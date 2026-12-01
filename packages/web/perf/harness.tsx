@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "inbox-clock" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -593,6 +593,25 @@ async function setupInboxHeartbeat(modern = false, owners = false): Promise<Benc
   };
 }
 
+// An idle inbox over the 5,000-session cache while its coarse clocks tick
+// (ct-104395): nothing arrives and nobody types, so a tick that moves no time
+// the cards show must cost nothing. The clocks are frozen and each run fires
+// every one of them once by hand, at the instant real time already holds, so
+// no drawn relative time can change.
+async function setupInboxClock(): Promise<Bench> {
+  freezeCoarseClocks(w);
+  const { frozenTicks } = await import("./clocks");
+  const { show } = await inboxPanel();
+  await show();
+  return {
+    run: () => measure(async () => {
+      await act(async () => { for (const t of frozenTicks) t.fn(); });
+      await settle();
+    }),
+    reset: () => settle(),
+  };
+}
+
 // A push of the visible cards' owners reads (listOwnersFor), as fresh objects
 // a decoded push is, saying what the store already holds: it may write
 // nothing and re-render nothing. Its follow-up changes one card's owners.
@@ -774,6 +793,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "inbox-heartbeat-owners": () => setupInboxHeartbeat(false, true),
   "inbox-owners-push": setupInboxOwnersPush,
   "inbox-priorities-pref": () => setupInboxPrioritiesPref(lent),
+  "inbox-clock": setupInboxClock,
   diff: setupDiff,
 };
 

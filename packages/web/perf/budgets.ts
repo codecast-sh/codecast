@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "inbox-clock", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -114,6 +114,15 @@ await test("inbox-heartbeat", "a rename that arrives through the feed reaches it
   });
   await reset();
   expect(document.querySelector(`[data-session-id="${id}"] [data-sv-title]`)?.textContent).toBe("Renamed by the server");
+});
+
+await test("inbox-clock", "a coarse clock tick on an idle 5,000-session inbox re-renders nothing when no shown time changes", async () => {
+  await setup("inbox-clock");
+  for (const r of await twice()) {
+    // ct-104395: an idle page froze every 30 s (up to 1.7 s) because the
+    // clock's tick re-rendered every subscriber and re-placed whole lists.
+    expect({ ...pick(r, ["storeWrites", "commits", "domMutations", "layoutReads"]), rendered: r.detail.rendered }).toEqual({ storeWrites: 0, commits: 0, domMutations: 0, layoutReads: 0, rendered: [] });
+  }
 });
 
 // The Modern style draws its own card (ModernSessionCardView) and section
