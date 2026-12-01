@@ -18,7 +18,8 @@ import { notMaterial } from "./lib/priorityFixSessions";
 import { isRunLog, parseRoomKey } from "@codecast/shared/contracts";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { PRIORITY_PASS_CAPS, type PassCall, type PassCorrection, type PassPriority, type PassSession, type PassTask, type PriorityPassInput } from "./lib/priorityPass";
+import { PRIORITY_PASS_CAPS, type PassCall, type PassCorrection, type PassPriority, type PassSession, type PassTask, type PassUnfiled, type PriorityPassInput } from "./lib/priorityPass";
+import { personDriven } from "./lib/priorityPassSchedule";
 
 export const DAY = 86_400_000;
 export const MINUTE = 60_000;
@@ -50,6 +51,8 @@ const CALLS_READ = 30;
 /** A call started this long before the cursor can still have ended after it. */
 const CALL_LONGEST_MS = DAY;
 const INITIATIVES_READ = 200;
+/** The person's most recently updated sessions one pass looks through for those no priority holds; the prompt keeps fewer (PRIORITY_PASS_CAPS.unfiled). */
+const UNFILED_SCAN = 300;
 /** The newest runs read for the cursor and the failures in a row. */
 const RECENT_RUNS = 30;
 /** A reservation older than this belongs to a run that died (an action stops at 10 minutes). */
@@ -634,6 +637,23 @@ export const passInputs = internalQuery({
       if (t && t.workspace === args.workspace) step_tasks.push({ short_id: t.short_id, title: t.title, status: t.status });
     }
 
+    // The person's recent sessions here that no priority holds and this pass does not read anew, newest first: across a
+    // few of them the pass can see an initiative no single day shows. A replay (`now`) shows none: what holds a session
+    // now is not what held it then.
+    const unfiled: PassUnfiled[] = [];
+    if (args.now === undefined) {
+      const recent: Doc<"conversations">[] = await ctx.db
+        .query("conversations")
+        .withIndex("by_user_updated", (q: any) => q.eq("user_id", args.user_id).gte("updated_at", now - PRIORITY_PASS_CAPS.unfiled_days * DAY))
+        .order("desc")
+        .take(UNFILED_SCAN);
+      for (const c of recent) {
+        if (unfiled.length >= PRIORITY_PASS_CAPS.unfiled) break;
+        if (c.priority_id || touched.has(String(c._id)) || !personDriven(c) || !(await convOf(c._id))) continue;
+        unfiled.push({ id: await names.name(c), title: c.title ?? "", last_active: c.thread_state_at ?? c.updated_at, gist: (c.thread_state || c.idle_summary || c.first_prompt || "").slice(0, PRIORITY_PASS_CAPS.unfiled_gist_chars) });
+      }
+    }
+
     const goals: Doc<"initiatives">[] = await ctx.db.query("initiatives").withIndex("by_workspace", (q: any) => q.eq("workspace", args.workspace)).take(INITIATIVES_READ);
     const initiatives = goals.filter((g) => g.status === "active" || g.status === "planned").map((g) => ({ short_id: g.short_id, title: g.title }));
 
@@ -654,6 +674,7 @@ export const passInputs = internalQuery({
         sessions,
         calls,
         corrections: corrections.input,
+        unfiled,
       },
       conversations: names.ids,
       cursor_at,

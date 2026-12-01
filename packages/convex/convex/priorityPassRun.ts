@@ -1,9 +1,9 @@
 // The priorities pass, run (lib/priorityPass.ts is its pure core): for one
 // person in one workspace, read what they touched since the last pass
 // (priorityPassInputs.ts), ask the model once, and write the plan. reserve
-// holds the pair, runPass asks, applyPlan writes atomically. The person's
-// activity schedules it (priorityPassSchedule.ts), a daily sweep catches what
-// no hook saw (priorityPassSweep.ts); `cast priorities run` calls runNow.
+// holds the pair, runPass asks, applyPlan writes atomically. It runs once a
+// day (priorityPassSweep.ts), after a correction (priorityPassSchedule.ts),
+// and when `cast priorities run` calls runNow.
 //
 // A run that reads more than one prompt holds moves the cursor to the last
 // session it read and chains another run for the rest. A run that finds

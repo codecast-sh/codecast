@@ -7,6 +7,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { internal } from "./_generated/api";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { HISTORY_SESSION_DAYS_CAP, OWN_LINKED } from "./priorityRead";
+import { nextDailyPass } from "./priorityPassSweep";
 import { countSessionSend } from "./lib/sessionSendDaily";
 import { sessionListedToTeam, sessionSharedWithTeam } from "./lib/prioritySessionVisibility";
 import type { Id } from "./_generated/dataModel";
@@ -88,11 +89,11 @@ describe("reads", () => {
     };
     const before = await meta();
     expect(before.behind_by_ms).toBeNull();
-    // Nothing asked for a pass yet: none is pending.
-    expect(before.next_pass_at).toBeNull();
+    // Nothing asked for a pass: the next is the daily one.
+    expect(before.next_pass_at).toBe(nextDailyPass(Date.now()));
     await t.run((ctx) => ctx.db.insert("priority_pass_runs", { user_id: ada, workspace: ws, started_at: NOW - 9 * 3_600_000, finished_at: NOW - 9 * 3_600_000, status: "ok", cursor_at: NOW - 8 * 3_600_000, model: "m", counts: { created: 0, updated: 0, merged: 0, mapped_sessions: 0 } }));
     expect(Math.floor((await meta()).behind_by_ms! / 3_600_000)).toBe(8);
-    // Activity schedules one: the list says when it runs.
+    // A correction schedules one: the list says when it runs.
     const due = await t.mutation((internal as any).priorityPassSchedule.request, { user_id: ada, workspace: ws });
     expect(due).toBeGreaterThan(Date.now());
     expect((await meta()).next_pass_at).toBe(due);
