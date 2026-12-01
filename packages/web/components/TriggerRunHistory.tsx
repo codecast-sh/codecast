@@ -120,10 +120,15 @@ export function TriggerRunList({
   onOpened,
   ensureInboxRoute,
   onOpenRun,
+  triggerId,
   className,
 }: {
   runs: TriggerRun[];
   now: number;
+  // The trigger these runs belong to (its page passes it): the run's
+  // conversation opens focused on it, so its strip names this trigger and
+  // links back even when that conversation holds several.
+  triggerId?: string;
   // Marks runs living in the conversation the user is already viewing — they
   // still click (scroll to the trigger), the chip just says where they are.
   currentConversationId?: string | null;
@@ -176,6 +181,9 @@ export function TriggerRunList({
                 onClick={(e) => {
                   e.stopPropagation();
                   if (onOpenRun) return onOpenRun(run);
+                  if (triggerId) {
+                    useInboxStore.getState().setTriggerStripRequest({ convId: run._id, taskId: triggerId, expand: false, nonce: Date.now() });
+                  }
                   openRunInStore(run);
                   if (ensureInboxRoute) router.push(`/inbox?s=${run._id}`);
                   onOpened?.();

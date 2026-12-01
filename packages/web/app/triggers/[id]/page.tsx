@@ -636,7 +636,7 @@ export default function TriggerDetailPage() {
                         : "."}
                     </div>
                   ) : (
-                    <TriggerRunList runs={runs} now={now} ensureInboxRoute />
+                    <TriggerRunList runs={runs} now={now} triggerId={taskId} ensureInboxRoute />
                   )}
                 </div>
               </div>

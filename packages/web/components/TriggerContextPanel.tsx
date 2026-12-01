@@ -170,6 +170,16 @@ export function TriggerContextPanel({
   const showRuns = !!focused && !!runs && (runs.length > 1 || (runs.length === 1 && runs[0]._id !== conversationId))
     && (expanded || isRunOf(focused, conversationId, sessionId, agentTaskId));
 
+  // The way back: on a run of the focused trigger, or its home conversation
+  // where inject runs land, the trigger's own page is one visible click away
+  // while the strip rests collapsed. A sibling of the chip, never inside it:
+  // the chip is a <button>. Loops have no page.
+  const backTo =
+    focused && !focusedIsLoop &&
+    (isRunOf(focused, conversationId, sessionId, agentTaskId) || focused.originating_conversation_id === conversationId)
+      ? focused
+      : null;
+
   return (
     <div data-cc-context-panel className="contents">
       {multi ? (
@@ -196,6 +206,17 @@ export function TriggerContextPanel({
           agentTaskId={agentTaskId}
           onToggle={() => setExpanded((e) => !e)}
         />
+      )}
+      {backTo && (
+        <ShortcutTooltip label={`Open the page of the trigger "${taskDisplayTitle(backTo)}"`}>
+          <Link
+            href={`/triggers/${backTo.short_id ?? backTo._id}`}
+            className="inline-flex items-center gap-1 flex-shrink-0 self-center px-1.5 py-px rounded border border-sol-cyan/40 bg-sol-cyan/10 text-meta text-sol-cyan hover:bg-sol-cyan/20 transition-colors"
+          >
+            {backTo.short_id ?? "trigger"}
+            <ArrowUpRight className="w-3 h-3" />
+          </Link>
+        </ShortcutTooltip>
       )}
 
       {(showRuns || expanded) && (
