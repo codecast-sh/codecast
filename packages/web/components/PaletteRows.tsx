@@ -1,4 +1,4 @@
-import { FolderGit2, Map as MapIcon, Clock, Waypoints, Cpu, Link as LinkIcon, ListTodo, Newspaper, Radar, Network, KeyRound, Rocket, User } from "lucide-react";
+import { FolderGit2, Map as MapIcon, Clock, Waypoints, Workflow, Cpu, Link as LinkIcon, ListTodo, Newspaper, Radar, Network, KeyRound, Rocket, User } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { Command as CommandPrimitive } from "cmdk";
 import { SessionGlyph, SessionIdentityLine } from "./identity";
@@ -68,7 +68,11 @@ export function NavIcon({ type, className }: { type: string; className?: string 
       return <svg className={c} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" /></svg>;
     case "clock":
       return <Clock className={c} />;
+    // Workflows and Flows read almost alike, so each keeps the icon the rail
+    // draws for it: Workflow for workflows, Waypoints for Flows.
     case "workflow":
+      return <Workflow className={c} />;
+    case "flow":
       return <Waypoints className={c} />;
     // The Org screen, drawn as the rail draws it.
     case "network":

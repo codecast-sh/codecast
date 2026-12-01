@@ -76,7 +76,7 @@ export const NAV_PAGES: ReadonlyArray<{
   { label: "Workflows", path: "/routines", icon: "workflow", keywords: "orchestration runs graph dot gates routines", secondary: true },
   { label: "Trial", path: "/trial", icon: "file", keywords: "trial cards agentwatch line runs stop at the card review answer what would ship", secondary: true, feature: "line" },
   { label: "Expectations", path: "/expectations", icon: "file", keywords: "expectations how the product should behave rules behavior spec quoted sources proposals findings breaks judges", secondary: true },
-  { label: "Flows", path: "/flows", icon: "workflow", keywords: "flows line findings problems signals causes build cards watch shipped factory throughput owners", secondary: true, feature: "line" },
+  { label: "Flows", path: "/flows", icon: "flow", keywords: "flows line findings problems signals causes build cards watch shipped factory throughput owners", secondary: true, feature: "line" },
   { label: "Flow settings", path: "/flows/settings", icon: "settings", keywords: "flow line profile finders principles prompting commands check prove eval ship size budget watch days cards cap stations steps prompts customize line.toml", secondary: true, feature: "line" },
   { label: "Live Sessions", path: "/sessions", icon: "session", keywords: "running machines devices liveness", secondary: true },
   { label: "Resources", path: "/resources", icon: "session", keywords: "cpu memory activity monitor load pressure processes offload cloud", secondary: true },
