@@ -123,16 +123,19 @@ function AgentsAction({ variant, label, onAct }: ActionProps) {
   const choice = useAgentFeatureChoice();
   const features = useAvailableAgentFeatures();
   const { onlineLocals } = useDevices();
-  const machine = onlineLocals.length === 0
+  // Only a machine online and reporting its setup receives the press now
+  // (applyAgentFeatures); any other press is kept for the next one to connect.
+  const receiving = onlineLocals.filter((d) => d.settings);
+  const machine = receiving.length === 0
     ? "Next machine to connect"
-    : onlineLocals.length === 1 ? deviceDisplayName(onlineLocals[0]) : `${onlineLocals.length} machines`;
+    : receiving.length === 1 ? deviceDisplayName(receiving[0]) : `${receiving.length} machines`;
   return (
     <ConsequentialSwitch
       on={false}
       ledger={featuresAllLedger({ group: "Agent", machine, names: features.map((f) => f.name) })}
       onTurnOn={() => {
         choice.commit(true);
-        toast.success(onlineLocals.length ? `Agent features on for ${machine}` : "Agent features turn on when your computer connects");
+        toast.success(receiving.length ? `Agent features on for ${machine}` : "Agent features turn on when your computer connects");
         onAct?.();
       }}
       onTurnOff={() => {}}

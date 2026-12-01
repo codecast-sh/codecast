@@ -28,6 +28,7 @@ export function useSetupProgress(): { steps: SetupStep[]; done: number; total: n
     (s) => s.clientState.ui?.active_team_id,
     (s) => s.clientState.dismissed?.has_used_desktop,
     (s) => s.clientStateInitialized,
+    (s) => s.clientState.ui?.agent_features_pending,
   ]);
   const { devices } = useDevices();
   const features = useAvailableAgentFeatures();
@@ -35,10 +36,15 @@ export function useSetupProgress(): { steps: SetupStep[]; done: number; total: n
 
   const team = focusTeam(s.teams, s.clientState.ui?.active_team_id);
   const usesDesktop = !!s.clientState.dismissed?.has_used_desktop;
+  const pending = s.clientState.ui?.agent_features_pending;
 
   return useMemo(() => {
     const reporting = devices.filter((d) => !d.is_remote && d.settings);
-    const agentsOn = features.filter((f) => reporting.some((d) => snippetEnabledOn(d.settings, f))).length;
+    // A feature kept for the next machine to connect (agent_features_pending,
+    // what Turn on all stores when no machine is online and reporting) counts
+    // as on: the person chose it, and usePendingAgentFeatures delivers it.
+    const kept = new Set(pending?.slugs ?? []);
+    const agentsOn = features.filter((f) => kept.has(f.slug) || reporting.some((d) => snippetEnabledOn(d.settings, f))).length;
     const teamFacts: SetupTeamFacts | null = team
       ? {
           _id: String(team._id),
@@ -69,7 +75,7 @@ export function useSetupProgress(): { steps: SetupStep[]; done: number; total: n
       team,
       ready: !!user && !!s.clientStateInitialized,
     };
-  }, [user, devices, features, readiness, team, usesDesktop, s.clientStateInitialized]);
+  }, [user, devices, features, readiness, team, usesDesktop, s.clientStateInitialized, pending]);
 }
 
 /** Close the meter for a week. */
