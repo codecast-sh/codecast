@@ -6,9 +6,13 @@
  * starts a blank session for a conversation with none; they made worktrees by hand, and git run where those were
  * half made reset the main checkout to origin/main three times on Dec 1 (Union ct-104207).
  *
- * So a start records which worktree its conversation runs in before making it, a start that cannot make it is
- * refused, and a delivery or resume never runs that conversation anywhere but inside that worktree: it holds the
- * message until the conversation is started again.
+ * Line-5's log for one of them (ct-73144) shows no start at all: delivery waited 12 s for a start_session, found no
+ * session to resume, and "Started fresh session ... in /home/ubuntu/work/union-mobile/outreach".
+ *
+ * So the run's runner, on the machine its hand runs on, records which worktree the hand runs in as soon as it spawns
+ * it (runner.ts spawnHand), as a start does before making one; a start that cannot make it is refused; and a delivery
+ * or resume never runs that conversation anywhere but inside that worktree: it holds the message until the
+ * conversation is started again.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";

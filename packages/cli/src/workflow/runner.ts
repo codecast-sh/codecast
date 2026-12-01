@@ -1324,10 +1324,9 @@ async function spawnHand(
     // at once, never in the work queue (workflow_station): a queued hand reads quiet and HandWatch kills it.
     device: deviceId(), workflow_station: true,
     ...(worktreeName ? { isolated: true, worktree_name: worktreeName } : {}),
-    // The review station is the task's reviewer, not the running role's hand
-    // (the-line.md L3): no spawner, so the server files it under no role, and
-    // review_for_task so it counts against the role's caps and its approve is
-    // the outside verdict the independence rule accepts.
+    // The review station is the task's reviewer, not the running role's hand (the-line.md L3): no spawner, so the
+    // server files it under no role, and review_for_task so it counts against the role's caps and its approve is the
+    // outside verdict the independence rule accepts.
     ...(node.reviewer && context["task_id"]
       ? { review_for_task: context["task_id"] }
       : options.spawnerSession ? { spawner_session: options.spawnerSession } : {}),
@@ -1337,6 +1336,7 @@ async function spawnHand(
     context["last_error"] = "spawn failed";
     return null;
   }
+  if (worktreeName) (await import("../isolatedStart.js")).recordIsolatedStart(spawned.conversation_id, worktreeName);
   return { conversationId: spawned.conversation_id, shortId: spawned.short_id || spawned.conversation_id.slice(0, 7) };
 }
 
