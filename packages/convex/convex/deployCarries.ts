@@ -23,6 +23,7 @@ import { internal } from "./_generated/api";
 import { workspaceKeyHasFeature } from "./lib/teamFeatureGuard";
 import { HANDED_EXIT } from "@codecast/shared/contracts/mergeOff";
 import { deployStopOf } from "@codecast/shared/contracts/deployStop";
+import { distinctShortRef } from "./conversationSessionLookup";
 
 /** How far back merges are read for the waiting set and a marker's carries. */
 const MERGE_WINDOW_MS = 90 * DAY;
@@ -460,7 +461,7 @@ async function tellStoppedSession(ctx: any, run: Doc<"workflow_runs">, task: Doc
   const content = `${named} is over: ${/^Live:/.test(line) ? line : `Live. ${line}`} ${how} Nothing more is waiting on this session for it.`;
   // From the run, as its runner's own messages are: its session when it has one, else the run by the name the runner
   // signs with (runSender.ts).
-  const from = subject ? subject.short_id ?? String(subject._id).slice(0, 7) : "unknown";
+  const from = subject ? await distinctShortRef(ctx, subject) : "unknown";
   const tell = { content: formatSessionMessage(from, content, subject ? {} : { name: runSenderName(flow, task?.short_id) }), client_id: `run:${run._id}:live`, from_user_id: run.user_id };
   const told = await stopHeardBy(ctx, run, task);
   const subjectHeard = !!subject && !!told && String(told._id) === String(subject._id);

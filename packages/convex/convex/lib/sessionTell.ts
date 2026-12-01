@@ -7,7 +7,7 @@
 // other than pendingMessages.
 import { isClosedHidden, isClosedSession } from "@codecast/shared/contracts";
 import type { Id } from "../_generated/dataModel";
-import { callerFirst, findConversationByAnyRefWhere } from "../conversationSessionLookup";
+import { callerFirst, distinctShortRef, findConversationByAnyRefWhere } from "../conversationSessionLookup";
 import { checkConversationAccess, isVisibilityShareable, teamVisibleConvTeam } from "../privacy";
 import { effectiveMembershipVisibility } from "../teamVisibility";
 import { enqueuePendingMessage, formatSessionMessage } from "../pendingMessages";
@@ -82,7 +82,7 @@ export async function tellSession(
   const actor = batch ? batch.actor : await ctx.db.get(authUserId);
   const fromRef = fromSession?.trim();
   const sender = batch ? batch.sender : fromRef ? await findOwnableConversation(ctx, authUserId, fromRef) : null;
-  const fromShortId = sender ? (sender.short_id ?? sender._id.toString().slice(0, 7)) : "unknown";
+  const fromShortId = sender ? await distinctShortRef(ctx, sender) : "unknown";
   return sayIntoSession(ctx, authUserId, conversation, {
     content: formatSessionMessage(fromShortId, body, { name: opts.name ?? personName(actor), ...(opts.intent ? { intent: opts.intent } : {}) }),
     client_id: `reparent:${conversation._id}:${moveKey}:${Date.now()}`,
