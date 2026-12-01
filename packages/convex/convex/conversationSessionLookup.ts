@@ -172,6 +172,26 @@ export const findConversationByAnyRefWhere = async (
   return null;
 };
 
+// The shortest prefix of `conversation`'s id that no other conversation's id
+// starts with: its short id when nothing shares it, else one or more characters
+// longer (jx7fw61j). A session names itself this way in the
+// <session-message from> header, so a reply by that ref reaches it and not a
+// session that shares its short id.
+export const distinctShortRef = async (ctx: LookupCtx, conversation: LookupRecord): Promise<string> => {
+  const id = String(conversation._id);
+  const short = conversation.short_id ?? id.slice(0, 7);
+  const others = (await ctx.db
+    .query("conversations")
+    .withIndex("by_short_id", (q: any) => q.eq("short_id", short))
+    .take(16))
+    .map((c: LookupRecord) => String(c._id))
+    .filter((other: string) => other !== id && other.startsWith(short));
+  if (!others.length || !id.startsWith(short)) return short;
+  let n = short.length;
+  while (n < id.length && others.some((other: string) => other.startsWith(id.slice(0, n)))) n++;
+  return id.slice(0, n);
+};
+
 // The rank for a lookup that also accepts teammates' sessions: the caller's
 // own come first. A short id collides across people, and newest-first alone
 // lets a teammate's newer session take a command meant for the caller's own.

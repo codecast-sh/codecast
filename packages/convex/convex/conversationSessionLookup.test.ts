@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { callerFirst, findConversationBySessionReference, findConversationByAnyRef, findConversationByAnyRefWhere, otherShortIdMatches, resolveConversationRefRanked } from "./conversationSessionLookup";
+import { callerFirst, distinctShortRef, findConversationBySessionReference, findConversationByAnyRef, findConversationByAnyRefWhere, otherShortIdMatches, resolveConversationRefRanked } from "./conversationSessionLookup";
 
 const createLookupCtx = ({
   conversationsBySessionId = {},
@@ -395,5 +395,17 @@ describe("shared short ids", () => {
     expect(await findConversationByAnyRefWhere(lookup, "jx7fw61", anyone)).toEqual(theirs);
     expect(await findConversationByAnyRefWhere(lookup, "jx7fw61", anyone, callerFirst("user-1"))).toEqual(mine);
     expect(await findConversationByAnyRefWhere(lookup, "jx7fw61j", anyone, callerFirst("user-1"))).toEqual(theirs);
+  });
+
+  test("distinctShortRef names a session by its short id, or the shortest prefix no twin shares", async () => {
+    const a = { _id: "jx7fw61zj31faez9", user_id: "user-1", short_id: "jx7fw61" };
+    const b = { _id: "jx7fw61jkyk3ejtz", user_id: "user-2", short_id: "jx7fw61" };
+    const c = { _id: "jx7fw61jq0000000", user_id: "user-2", short_id: "jx7fw61" };
+    const alone = { _id: "jx7solo0aaaaaaaa", user_id: "user-1", short_id: "jx7solo" };
+    const lookup = createLookupCtx({ conversationsByShortId: { jx7fw61: [a, b, c], jx7solo: [alone] } });
+    expect(await distinctShortRef(lookup, alone)).toBe("jx7solo");
+    expect(await distinctShortRef(lookup, a)).toBe("jx7fw61z");
+    expect(await distinctShortRef(lookup, b)).toBe("jx7fw61jk");
+    expect(await findConversationByAnyRef(lookup, await distinctShortRef(lookup, b), "user-2")).toEqual(b);
   });
 });
