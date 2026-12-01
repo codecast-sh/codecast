@@ -9,7 +9,7 @@
 // and Minimal's [data-sv-nav] rules keep to the classic rail.
 
 import { memo, Suspense, useRef, type ReactNode, type Ref } from "react";
-import { PhoneCall, Plus } from "lucide-react";
+import { CornerUpLeft, PhoneCall, Plus } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { useAnyWorkspaceFeature, useCallsAvailable, useTeamFeature, useWorkspaceFeature, useWorkspaceFeatureState } from "../../lib/teamFeatures";
 import { FOLDERS_HEADING, type NavGates } from "../../lib/navRegistry";
@@ -22,6 +22,8 @@ import { useThreadUnread } from "../../hooks/useThreadsSync";
 import { useLiveRoomCount } from "../../hooks/useLiveRoomCount";
 import { usePoppedOut } from "../../hooks/usePoppedOut";
 import { useRailLevel } from "../../hooks/useRailLevel";
+import { useLastConversation } from "../../hooks/useLastConversation";
+import { hostedTitle } from "../../lib/conversationTitle";
 import { NavCount, NeedsInputCount, RailHeading, SectionRow, type SectionRowSpec } from "./navPrimitives";
 import { ChatDrillList, ChatNavRow } from "./ChatNav";
 import { SidebarDrillStack } from "./SidebarDrill";
@@ -54,6 +56,31 @@ type RowProps = { isActive: boolean; isNarrow: boolean; onMobileClose?: () => vo
 /** The sessions that need you: the session rail's Questions and Needs You,
  *  mine-scoped (useNeedsInputCount, over wake signatures, never the raw
  *  sessions map). Silent at zero. */
+/** The Chat level's way back: the conversation the tab showed last, one
+ *  click away, since the level hides the session list (ct-104050). */
+const ChatReturnRow = memo(function ChatReturnRow({ id, current, onMobileClose }: { id: string; current: boolean; onMobileClose?: () => void }) {
+  const title = useInboxStore((s) => hostedTitle(s.conversations[id], s.sessions[id], () => null));
+  const name = title || "Conversation";
+  const href = `/conversation/${id}`;
+  return (
+    <div data-chat-return="" className="mb-1">
+      <SectionRow
+        row={{
+          id: "chat-return",
+          name,
+          href,
+          path: href,
+          title: current ? name : `Back to ${name}`,
+          active: current,
+          icon: <CornerUpLeft className="w-3.5 h-3.5 shrink-0 text-sol-text-dim" aria-hidden="true" />,
+          onSelect: () => onMobileClose?.(),
+        }}
+        className="pl-2"
+      />
+    </div>
+  );
+});
+
 export const ModernInboxRow = memo(function ModernInboxRow({ isActive, isNarrow, onMobileClose }: RowProps) {
   const needs = useNeedsInputCount();
   return <RegistryNavSection id="inbox" isActive={isActive} isNarrow={isNarrow} onMobileClose={onMobileClose} badge={needs > 0 ? <NavCount n={needs} tone={NEEDS_YOU} /> : undefined} />;
@@ -190,6 +217,9 @@ export function ModernSidebar({
   const chatDrills = drillOn && chatOn && !chatAway && !peek;
   const tasksDrill = drillOn && !workAway && taskViewItems.length > 0;
   const drill = useRailLevel<"chat" | "tasks" | "more">(isChat ? "chat" : isTasks ? "tasks" : null, { chat: chatDrills, tasks: tasksDrill, more: drillOn });
+  // The Chat level replaces the session list, so it leads back to the
+  // conversation the person left.
+  const lastConversation = useLastConversation(pathname);
   // The "More" crumb above a page that lives there opens this level
   // (components/nav/PlaceCrumbs).
   const openMore = useRef(() => {});
@@ -279,7 +309,10 @@ export function ModernSidebar({
         peek={<NeedsYouPeek />}
         onBack={drill.back}
         pane={drill.shown === "chat" ? (
-          <ChatDrillList pathname={pathname} onMobileClose={onMobileClose} />
+          <>
+            {lastConversation.id && <ChatReturnRow id={lastConversation.id} current={lastConversation.current} onMobileClose={onMobileClose} />}
+            <ChatDrillList pathname={pathname} onMobileClose={onMobileClose} />
+          </>
         ) : drill.shown === "tasks" ? (
           <>
             <RailHeading label="Saved views" isNarrow={false} />
