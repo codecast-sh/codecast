@@ -2,8 +2,10 @@
 // its sources, the live flow's lanes and the pipeline header's counts. The
 // feeder hands the query's answer to the store as one row keyed by its
 // workspace; the reader paints from the store. The query is named by
-// reference, so a deployment without it answers an error the feeder keeps to
-// itself, and the surfaces it feeds stay empty.
+// reference, so a deployment without it answers an error; the feeder hands
+// that error (and whether the query has answered) to the shell, so a surface
+// with no cached row can tell "not here yet" and "could not load" from "none".
+import { useMemo } from "react";
 import { makeFunctionReference } from "convex/server";
 import type { FlowMap } from "@codecast/shared/contracts/flowMap";
 import { useSyncCollection } from "./useSyncCollection";
@@ -35,8 +37,18 @@ export function useFlowMapRow(space: string | null | undefined): FlowMap | null 
   return rows[0] ?? null;
 }
 
-/** Feeder and reader: the workspace's flow map, or null before it answers (or where nobody has rolled one up). */
-export function useFlowMap(space: string | null | undefined): FlowMap | null {
-  useSyncCollection("flowMaps", FOR_TEAM, space ? { workspace: space } : "skip", { select: asRows });
-  return useFlowMapRow(space);
+/**
+ * Where the feeder stands, for a surface whose store holds no row: `ready` once
+ * the query has answered (an answer of null means nobody has rolled a map up),
+ * `error` when it failed. A surface handed no feed treats the map as not here yet.
+ */
+export type FlowMapFeed = { ready: boolean; error?: Error; retry: () => void };
+
+/** Feeder and reader: the workspace's flow map (null before it answers, or where nobody has rolled one up) and its feed. */
+export function useFlowMap(space: string | null | undefined): { map: FlowMap | null; feed: FlowMapFeed } {
+  const { ready, error, retry } = useSyncCollection("flowMaps", FOR_TEAM, space ? { workspace: space } : "skip", { select: asRows });
+  // No workspace subscribes nothing: nothing is on its way, so the store's answer is the whole answer.
+  const answered = ready || !space;
+  const feed = useMemo<FlowMapFeed>(() => ({ ready: answered, error, retry }), [answered, error, retry]);
+  return { map: useFlowMapRow(space), feed };
 }

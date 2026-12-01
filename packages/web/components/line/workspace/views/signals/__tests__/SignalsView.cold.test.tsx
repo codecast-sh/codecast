@@ -42,13 +42,13 @@ const props = {
   href: () => "/flows?view=signals",
 } as any;
 
-async function mount(flowMaps: Record<string, unknown>) {
+async function mount(flowMaps: Record<string, unknown>, flowMapFeed?: unknown) {
   useInboxStore.setState({ currentUser: { _id: "u1", name: "Me" }, flowMaps } as any);
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  await act(async () => { root.render(React.createElement(SignalsView, props)); });
-  const out = { empty: !!host.querySelector("[data-signals-empty]"), setup: !!host.querySelector(`a[href="${SETUP_HREF}"]`), text: host.textContent ?? "" };
+  await act(async () => { root.render(React.createElement(SignalsView, { ...props, flowMapFeed })); });
+  const out = { error: !!host.querySelector("[data-signals-error]"), table: host.querySelector("[data-signals]")?.getAttribute("data-signals") ?? null, empty: !!host.querySelector("[data-signals-empty]"), setup: !!host.querySelector(`a[href="${SETUP_HREF}"]`), text: host.textContent ?? "" };
   await act(async () => { root.unmount(); });
   host.remove();
   return out;
@@ -66,4 +66,24 @@ test("a flow map that arrived with no sources still offers setup", async () => {
   const got = await mount({ [WS]: none });
   expect(got.empty).toBe(true);
   expect(got.setup).toBe(true);
+});
+
+test("a feeder that answered with no map offers setup", async () => {
+  const got = await mount({}, { ready: true, retry() {} });
+  expect(got.empty).toBe(true);
+  expect(got.setup).toBe(true);
+});
+
+test("a feeder error with no cached map says the sources could not load, not 'no sources'", async () => {
+  const got = await mount({}, { ready: false, error: new Error("Could not find public function"), retry() {} });
+  expect(got.error).toBe(true);
+  expect(got.empty).toBe(false);
+  expect(got.setup).toBe(false);
+});
+
+test("a cached map with sources paints its table before the query answers, and through an error", async () => {
+  const src = { key: "sdk:a", name: "codecast-web", group: "events", state: "flowing", lastAt: Date.now(), today: 1, normal: 1, days: [], route: "filed", outcomes: { total: 0 }, unfiled: 0, escapes: 0, opens: {} };
+  const map = { _id: WS, workspace: WS, rolledAt: Date.now(), sources: [src], lanes: [], header: {}, off: { running: 0, stalled: 0, steps: [] } };
+  expect((await mount({ [WS]: map })).table).toBe("1");
+  expect((await mount({ [WS]: map }, { ready: false, error: new Error("down"), retry() {} })).table).toBe("1");
 });

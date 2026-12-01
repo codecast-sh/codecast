@@ -69,7 +69,7 @@ function opensOf(s: FlowMapSource, ops: ReadonlyMap<string, OpsSourceRow>): Line
   return null;
 }
 
-const SignalsList = memo(function SignalsList({ space, select, href, workspace }: LineViewProps) {
+const SignalsList = memo(function SignalsList({ space, select, href, workspace, flowMapFeed }: LineViewProps) {
   const map = useFlowMapRow(space);
   const opsRows = useOpsSources();
   const ops = useMemo(() => new Map(opsRows.map((o) => [o._id, o])), [opsRows]);
@@ -77,6 +77,9 @@ const SignalsList = memo(function SignalsList({ space, select, href, workspace }
   const openOps = useOpenInOps();
   // The one health reading per event source (ops/sourceHealth.ts): a row whose source needs a fix says so with the fix.
   const health = useSourceHealthMap();
+  // With no map in the store, only the query's answer says there are none: before it, or when it failed, nothing is known.
+  if (!map && flowMapFeed?.error) return <div className="lw-empty" data-signals-error><b>Sources could not be loaded</b><button type="button" className="lw-link" onClick={flowMapFeed.retry}>Try again</button></div>;
+  if (!map && !flowMapFeed?.ready) return <div className="lw-empty" data-signals-cold aria-busy="true"><b>Loading sources</b></div>;
   if (!map || !map.sources.length) return <div className="lw-empty" data-signals-empty><b>No sources counted yet</b><Link className="lw-link" href={SETUP_HREF}>Connect a source</Link></div>;
   const now = workspace.now;
   return (

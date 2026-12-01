@@ -6,6 +6,7 @@
 import type { LineModel } from "../../../../lib/line/lineModel";
 import type { LineSelection, LineSelectionPatch } from "../../../../lib/line/lineWorkspaceUrl";
 import type { LineSelect, LineWorkspace } from "../../../../hooks/useLineWorkspace";
+import type { FlowMapFeed } from "../../../../hooks/useFlowMap";
 
 export type LineViewProps = {
   model: LineModel;
@@ -22,4 +23,6 @@ export type LineViewProps = {
   pinned?: boolean;
   /** The workspace the app reads (the header's switcher); null while none holds a problem. */
   space?: string | null;
+  /** Whether the workspace's flow map has answered or failed (the shell feeds it); absent reads as not answered yet. */
+  flowMapFeed?: FlowMapFeed;
 };

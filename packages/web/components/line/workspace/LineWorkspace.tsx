@@ -138,7 +138,7 @@ export function LineWorkspace({ projectId: pinned = null, embedded, Frame, space
   const live = useLiveFlow(space?.key ?? null);
   const liveKey = live?.flow.slug ? processKeyOf(live.flow.slug) : null;
   const ws = useLineWorkspace(projectId, address.graph ?? liveKey ?? lastProcess, address.case ?? runCase, { pinned: !!pinned, everySpace: true });
-  const flowMap = useFlowMap(space?.key ?? null);
+  const { map: flowMap, feed: flowMapFeed } = useFlowMap(space?.key ?? null);
   const trialSpaces = useLineSpaceKeys();
   const { refs } = ws;
   const selection = useMemo(() => (address.case ? { ...address, case: refs.id(address.case) } : address), [address, refs]);
@@ -364,7 +364,7 @@ export function LineWorkspace({ projectId: pinned = null, embedded, Frame, space
                   {/* An open step is a page of its own (LJ8.6), in place of the view it was opened from. */}
                   {drawerOpen && !stepSlides
                     ? <StepPage model={model} workspace={ws} selection={drawerSelection} select={select} href={href} pinned={!!pinned} />
-                    : <View model={model} workspace={ws} selection={selection} select={select} href={href} pinned={!!pinned} drawerOpen={slideOpen} space={space?.key ?? null} />}
+                    : <View model={model} workspace={ws} selection={selection} select={select} href={href} pinned={!!pinned} drawerOpen={slideOpen} space={space?.key ?? null} flowMapFeed={flowMapFeed} />}
                 </div>
               )}
             </main>
