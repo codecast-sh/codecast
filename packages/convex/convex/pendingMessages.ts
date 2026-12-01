@@ -17,7 +17,7 @@ import { verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { HOSTED_IMAGE_REFUSAL, HOSTED_INPUT_MAX_CHARS, type WakeCause } from "@codecast/shared/contracts/assistant";
-import { callerFirst, findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, distinctShortRef, findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { checkConversationAccess, standsWithRunner } from "./privacy";
 import { hasGrantedSendAccess } from "./collab";
 import { ackAssignmentOnEngage, addSessionOwnerRow, conversationHasHumanStarter, listSessionOwnerIds, listSessionPartyIds, syncPrimaryOwnerCache } from "./sessionOwners";
@@ -746,7 +746,7 @@ export async function tellRole(
   if (!fields.content.startsWith("<")) {
     const from = fields.from_conversation_id ? await ctx.db.get(fields.from_conversation_id) : null;
     rest.content = from
-      ? formatSessionMessage(from.short_id ?? String(from._id).slice(0, 7), fields.content)
+      ? formatSessionMessage(await distinctShortRef(ctx, from), fields.content)
       : formatSessionMessage("unknown", fields.content, { name: "codecast" });
   }
   return await enqueuePendingMessage(ctx, conversation, from_user_id ?? conversation.user_id, rest);
@@ -973,11 +973,16 @@ const ledBy = (c: any, leadId: string): boolean =>
 // that wrote to the sender. A short id is 7 characters and collides often, and
 // a session learns its lead's and its correspondents' ids from the
 // `<session-message from>` header, so a colliding short id resolves to the
-// candidate nearest the sender: its own lead, then its own worker, then one
-// that wrote to it, then the caller's own sessions, then the newest. Newest
-// alone sent 117 workers' reports meant for the Marketplaces lead to a newer
-// reviewer sharing its prefix (week of 2026-11-17), and woke a teammate's
-// killed session with a notice meant for the caller's own (jx7fw61, 2026-11-30).
+// candidate nearest the sender: its own lead, then its own worker, then the
+// caller's own sessions, then a teammate's; among either, one that wrote to the
+// sender first, then the newest. Newest alone sent 117 workers' reports meant
+// for the Marketplaces lead to a newer reviewer sharing its prefix (week of
+// 2026-11-17), and woke a teammate's killed session with a notice meant for the
+// caller's own (jx7fw61, 2026-11-30). Having written to the sender never lifts
+// a teammate's session over the caller's own: the wrong session writing back
+// is how a collision surfaces, and it would pin the prefix to it from then on.
+// A reply needs no rank: a sender whose short id is shared names itself by a
+// longer prefix in its header (distinctShortRef), and that ref picks it.
 async function resolveSendTarget(ctx: { db: any }, authUserId: Id<"users">, to: string, sender: any | null): Promise<{ target: any | null; role: boolean }> {
   const roleTarget = await standingSessionForHandle(ctx, authUserId, to);
   if (roleTarget) return { target: (await canSendProductMessage(ctx, authUserId, roleTarget)) ? roleTarget : null, role: true };
@@ -988,12 +993,10 @@ async function resolveSendTarget(ctx: { db: any }, authUserId: Id<"users">, to: 
       await canSendProductMessage(ctx, authUserId, conversation)
         || (!!sender && await wroteTo(ctx, conversation, sender) && await standsWithRunner(ctx, authUserId, conversation.user_id)),
     async (conversation) => {
-      if (sender) {
-        if (ledBy(sender, String(conversation._id))) return 0;
-        if (ledBy(conversation, String(sender._id))) return 1;
-        if (await wroteTo(ctx, conversation, sender)) return 2;
-      }
-      return 3 + callerFirst(authUserId)(conversation);
+      if (sender && ledBy(sender, String(conversation._id))) return 0;
+      if (sender && ledBy(conversation, String(sender._id))) return 1;
+      const wrote = !!sender && await wroteTo(ctx, conversation, sender);
+      return 2 + 2 * callerFirst(authUserId)(conversation) + (wrote ? 0 : 1);
     },
   );
   return { target, role: false };
@@ -1158,7 +1161,7 @@ export async function performSessionSend(
     const sender = ownSender;
     senderConversation = sender;
     if (sender) {
-      fromShortId = sender.short_id ?? sender._id.toString().slice(0, 7);
+      fromShortId = await distinctShortRef(ctx, sender);
       fromConversationId = sender._id;
     } else if (/^jx[a-z0-9]{5,}$/i.test(fromRef)) {
       fromShortId = fromRef.slice(0, 7);
