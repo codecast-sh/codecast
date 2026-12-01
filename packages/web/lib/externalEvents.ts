@@ -467,7 +467,9 @@ export const SHEPHERD_STATE_STYLE: Record<string, { label: string; phrase: strin
   review_pending: { label: "review", phrase: "waiting for a review", accent: "yellow" },
   changes_requested: { label: "changes", phrase: "has changes to make", accent: "orange" },
   ci_pending: { label: "ci", phrase: "waiting on checks", accent: "yellow" },
-  ci_red: { label: "ci red", phrase: "fixing failed checks", accent: "red" },
+  // Red checks alone say nobody is fixing them; prFace says "fixing failed
+  // checks" only for a PR whose shepherd was handed them (pr_status.fixing).
+  ci_red: { label: "ci red", phrase: "checks failed", accent: "red" },
   behind: { label: "behind", phrase: "branch is behind its base", accent: "orange" },
   conflicts: { label: "conflicts", phrase: "has merge conflicts to resolve", accent: "red" },
   approved: { label: "approved", phrase: "approved", accent: "green" },

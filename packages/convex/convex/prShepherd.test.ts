@@ -322,6 +322,24 @@ describe("refreshConversationPrStatus", () => {
     expect(ctx.db._tables.conversations[0].pr_status.number).toBe(12);
   });
 
+  test("red checks read as being fixed in the same mutation that wakes the shepherd", async () => {
+    const ctx = context();
+    await patchPullRequest(ctx, PR, { checks_state: "failure" });
+    const conv = () => ctx.db._tables.conversations[0];
+    expect(conv().pr_status).toMatchObject({ state: "ci_red" });
+    expect(conv().pr_status.fixing).toBeUndefined();
+    expect((await wakeShepherd(ctx, PR, "check_failed")).woken).toBe(true);
+    expect(conv().pr_status).toMatchObject({ state: "ci_red", fixing: true });
+  });
+
+  test("red checks on a paused shepherd do not read as being fixed", async () => {
+    const ctx = context({ pull_requests: [pullRequest({ shepherd_enabled: false })] });
+    await patchPullRequest(ctx, PR, { checks_state: "failure" });
+    await wakeShepherd(ctx, PR, "check_failed");
+    expect(ctx.db._tables.conversations[0].pr_status).toMatchObject({ state: "ci_red" });
+    expect(ctx.db._tables.conversations[0].pr_status.fixing).toBeUndefined();
+  });
+
   test("a session shepherding nothing carries no stale pull request", async () => {
     const ctx = context({ pull_requests: [] });
     ctx.db._tables.conversations[0].pr_status = { pr_id: PR, repository: "r", number: 1, state: "open", at: 1 };

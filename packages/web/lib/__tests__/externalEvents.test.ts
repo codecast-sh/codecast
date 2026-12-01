@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { prFace } from "../prStateGlyph";
 import {
   DEFAULT_EXTERNAL_EVENT_STYLE,
   accentVar,
@@ -191,6 +192,13 @@ describe("paths", () => {
 });
 
 describe("shepherd states", () => {
+  it("says red checks are being fixed only when the shepherd was handed them", () => {
+    expect(prFace("ci_red").phrase).toBe("checks failed");
+    expect(prFace("ci_red", undefined, false).phrase).toBe("checks failed");
+    expect(prFace("ci_red", undefined, true).phrase).toBe("fixing failed checks");
+    expect(prFace("ci_pending", undefined, true).phrase).toBe("waiting on checks");
+  });
+
   it("colors each state the reader must act on", () => {
     expect(shepherdStyle("ci_red").accent).toBe("red");
     expect(shepherdStyle("approved").accent).toBe("green");

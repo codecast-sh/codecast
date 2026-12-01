@@ -55,8 +55,9 @@ const OWN: Record<string, { accent: ExternalEventAccent; phrase: string }> = {
 
 const TONE_ACCENT: Record<DeployTone, ExternalEventAccent> = { green: "green", yellow: "yellow", red: "red", orange: "orange", muted: "muted", dim: "muted" };
 
-/** A state's face. A merged one with its deploy reach read says how far it got until it is live. */
-export function prFace(state: string | null | undefined, reach?: ReachState | null): PrFace {
+/** A state's face. A merged one with its deploy reach read says how far it got until it is live. Red checks read as
+ *  being fixed only with `fixing`, the shepherd's word that it was handed them (pr_status.fixing). */
+export function prFace(state: string | null | undefined, reach?: ReachState | null, fixing?: boolean): PrFace {
   const key = state || "open";
   const glyph = PR_STATE_GLYPH[key] ?? {};
   const style = OWN[key] ?? shepherdStyle(key);
@@ -66,7 +67,7 @@ export function prFace(state: string | null | undefined, reach?: ReachState | nu
     Pr: glyph.pr ?? GitPullRequest,
     After: glyph.after,
     accent: style.accent,
-    phrase: style.phrase,
+    phrase: key === "ci_red" && fixing ? "fixing failed checks" : style.phrase,
     settled: key === "closed",
     mark: `pr.${life}`,
     afterMark: glyph.after ? (key === "ci_red" ? "pr.failing" : `pr.${key}`) : undefined,

@@ -177,3 +177,19 @@ export function foldShepherdState(pr: ShepherdPrState): string {
   if (pr.review_decision === "approved") return "approved";
   return "ready";
 }
+
+/**
+ * Whether the shepherd has been handed the PR's red checks: it is on, and a
+ * wake reached its trigger after the PR went red. Red checks alone say nothing
+ * about anyone fixing them (no shepherd, a paused one, a wake still retrying),
+ * so a surface claims "fixing failed checks" only on this.
+ */
+export function shepherdFixingChecks(pr: {
+  shepherd_state?: string;
+  shepherd_enabled?: boolean;
+  shepherd_state_at?: number;
+  shepherd_last_wake_at?: number;
+}): boolean {
+  if (pr.shepherd_state !== "ci_red" || pr.shepherd_enabled !== true) return false;
+  return pr.shepherd_last_wake_at != null && pr.shepherd_last_wake_at >= (pr.shepherd_state_at ?? Infinity);
+}

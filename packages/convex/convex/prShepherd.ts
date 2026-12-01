@@ -8,6 +8,7 @@ import { insertTask, patchTask } from "./agentTasks";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { recordExternalEvent } from "./externalEvents";
 import { foldChecksState, foldShepherdState, isTaskLinkable, prUrl } from "./lib/gitRefs";
+import { shepherdFixingChecks } from "@codecast/shared/contracts";
 import { QUIET_REASONS, TERMINAL_REASONS, buildWakePrompt, isCurrentWakeReason, pickWakeReason, type CommentLine } from "./lib/prWakePrompt";
 import { syncPullRequestSessions } from "./lib/prSessions";
 import { pullRequestMoved } from "./lib/priorityLinks";
@@ -177,6 +178,9 @@ export async function refreshConversationPrStatus(
     number: chosen.number,
     title: chosen.title,
     state: chosen.shepherd_state ?? foldShepherdState(chosen),
+    // Red checks the shepherd was handed, so a chip may say they are being
+    // fixed. wakeShepherd refreshes this row in the mutation that wakes it.
+    ...(shepherdFixingChecks(chosen) ? { fixing: true } : {}),
     at: Date.now(),
   };
   const current = conversation.pr_status;
@@ -184,6 +188,7 @@ export async function refreshConversationPrStatus(
     current &&
     String(current.pr_id) === String(next.pr_id) &&
     current.state === next.state &&
+    (current.fixing === true) === (next.fixing === true) &&
     current.title === next.title;
   if (same) return;
 

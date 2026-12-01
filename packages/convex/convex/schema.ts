@@ -1494,6 +1494,8 @@ export default defineSchema({
       number: v.number(),
       title: v.optional(v.string()),
       state: v.string(),
+      // ci_red only: the shepherd was handed the failure (shepherdFixingChecks).
+      fixing: v.optional(v.boolean()),
       at: v.number(),
     })),
     // Harness /loop state, folded from the message stream at ingest (see

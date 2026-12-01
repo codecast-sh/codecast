@@ -659,6 +659,8 @@ export type PrStatus = {
   number: number;
   title?: string;
   state: string;
+  /** ci_red only: the shepherd was handed the failure, so the chip may say it is being fixed. */
+  fixing?: boolean;
   at: number;
 };
 
@@ -3746,7 +3748,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     // The PR chip on the card: its state is what the reader acts on, so a
     // change of state must wake the card. The rest of pr_status cannot change
     // without it (a new PR carries a new number and a new state).
-    s.pr_status ? `${s.pr_status.number}:${s.pr_status.state}` : "",
+    s.pr_status ? `${s.pr_status.number}:${s.pr_status.state}:${s.pr_status.fixing ? 1 : 0}` : "",
     // An agent's pane offer paints the card's globe glyph. Written once by
     // `cast browser pane` and once more when the reader acts on it — never on
     // heartbeats.

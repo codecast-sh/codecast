@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useAction } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { toast } from "sonner";
+import { shepherdFixingChecks } from "@codecast/shared/contracts";
 import {
   Check,
   CircleDot,
@@ -253,7 +254,9 @@ function ShepherdControl({
 }) {
   const [picking, setPicking] = useState(false);
   const bound = pr.shepherd_conversation_id as string | undefined;
-  const style = shepherdStyle(pr.shepherd_state);
+  const base = shepherdStyle(pr.shepherd_state);
+  // Red checks read as being fixed only once the shepherd was handed them.
+  const style = shepherdFixingChecks(pr) ? { ...base, phrase: "fixing failed checks" } : base;
   const awake = pr.shepherd_enabled === true;
   const open = prStateKey(pr) === "open" || prStateKey(pr) === "draft";
 

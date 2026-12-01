@@ -35,7 +35,7 @@ export function PrStatusChip(props: ChipProps) {
   const { status, size = "card", className = "", hover, plain = false, reach } = props;
   if (!status) return null;
   if (size === "panel" && status.state === "merged" && reach === undefined) return <ReachedChip {...props} />;
-  const face = prFace(status.state, reach);
+  const face = prFace(status.state, reach, status.fixing);
   const { Pr, After, accent } = face;
   const icon = size === "panel" ? "w-3 h-3" : "w-2.5 h-2.5";
   const href = prPath({ repository: status.repository, number: status.number });

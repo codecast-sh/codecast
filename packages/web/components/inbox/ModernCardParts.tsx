@@ -93,7 +93,7 @@ export function ModernBranchChip({ session, showBranch, className = "" }: { sess
   if (pr) {
     const href = prPath({ repository: pr.repository, number: pr.number });
     // The face every pull request wears (lib/prStateGlyph): what it waits on is a glyph after the number, the words its tooltip.
-    const face = prFace(pr.state);
+    const face = prFace(pr.state, undefined, pr.fixing);
     const { Pr, After } = face;
     const title = `${pr.repository} #${pr.number}${pr.title ? ` — ${pr.title}` : ""}\n${face.phrase}`;
     const body = (

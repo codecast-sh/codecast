@@ -1382,6 +1382,7 @@ export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow,
     number: number;
     title?: string;
     state: string;
+    fixing?: boolean;
     at: number;
   } | null;
   loop_state?: Pick<LoopState, "status" | "wakeup_at" | "fired_at" | "event_at"> | null;
