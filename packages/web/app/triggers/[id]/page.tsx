@@ -29,7 +29,7 @@ import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useInboxStore } from "../../../store/inboxStore";
 import { useTriggers, useSyncTriggerHistory } from "../../../hooks/useSyncTriggers";
-import { TriggerRunList, useTriggerRuns } from "../../../components/TriggerRunHistory";
+import { TriggerRunList, useTriggerRunHistoryState } from "../../../components/TriggerRunHistory";
 import { TriggerPromptView } from "../../../components/TriggerPromptView";
 import { entityQueryArgs } from "../../../lib/entityDisplay";
 import {
@@ -200,7 +200,7 @@ export default function TriggerDetailPage() {
   const modern = useIsModernStyle();
 
   const taskId = trigger?._id;
-  const runs = useTriggerRuns(taskId ?? null);
+  const { runs, behind: runsBehind } = useTriggerRunHistoryState(taskId ?? null, trigger?.last_run_at);
 
   if (!id || trigger === undefined) {
     return (
@@ -636,7 +636,17 @@ export default function TriggerDetailPage() {
                         : "."}
                     </div>
                   ) : (
-                    <TriggerRunList runs={runs} now={now} ensureInboxRoute />
+                    <>
+                      {runsBehind && t.last_run_at && (
+                        <div
+                          className={`pb-2 mb-1 border-b border-sol-border/30 text-meta ${runsBehind === "unlisted" ? "text-sol-orange" : "text-sol-text-dim"}`}
+                        >
+                          {runsBehind === "refreshing" ? "Refreshing · last fired " : "Last firing not listed · "}
+                          {fmtDuration(Math.max(0, now - t.last_run_at))} ago
+                        </div>
+                      )}
+                      <TriggerRunList runs={runs} now={now} ensureInboxRoute />
+                    </>
                   )}
                 </div>
               </div>

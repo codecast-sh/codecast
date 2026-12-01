@@ -175,16 +175,23 @@ export function useSyncTriggerRuns(taskId: string | null | undefined) {
 
 const runSig = (r: any) => `${r.status}|${r.title}|${r.idle_summary ?? ""}|${r.kind}|${r.source ?? ""}|${r.precheck_command ?? ""}|${r.precheck_output ?? ""}`;
 
-/** Reader: one trigger's runs, newest first, from the store. Pass null to
- *  skip (a collapsed row costs no query). Returns undefined only while the
- *  cache is empty AND the first answer is in flight. */
-export function useTriggerRuns(taskId: string | null | undefined): any[] | undefined {
+/** Reader: one trigger's runs, newest first, from the store, and whether the
+ *  live list has answered (`live`). Cached rows paint before it does, so a
+ *  surface that compares the list against the trigger's own record reads
+ *  `live` to tell a list still refreshing from one that lacks runs. Pass null
+ *  to skip (a collapsed row costs no query). `runs` is undefined only while
+ *  the cache is empty AND the first answer is in flight. */
+export function useTriggerRunHistory(taskId: string | null | undefined): { runs: any[] | undefined; live: boolean } {
   const { ready } = useSyncTriggerRuns(taskId);
   const where = useMemo(() => (taskId ? (r: any) => r.task_id === taskId : () => false), [taskId]);
   const runs = useCollectionRows<any>("agentTaskRuns", { where, sig: runSig, sort: newestFirst });
-  if (!taskId) return undefined;
-  if (runs.length > 0) return runs;
-  return ready ? runs : undefined;
+  if (!taskId) return { runs: undefined, live: false };
+  if (runs.length > 0) return { runs, live: ready };
+  return { runs: ready ? runs : undefined, live: ready };
+}
+
+export function useTriggerRuns(taskId: string | null | undefined): any[] | undefined {
+  return useTriggerRunHistory(taskId).runs;
 }
 
 /**

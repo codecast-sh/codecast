@@ -16,7 +16,7 @@
 
 import { Fragment, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useTriggerRuns as useStoreTriggerRuns } from "../hooks/useSyncTriggers";
+import { useTriggerRuns as useStoreTriggerRuns, useTriggerRunHistory } from "../hooks/useSyncTriggers";
 import { ArrowUpRight } from "lucide-react";
 import { fmtClock, fmtDuration } from "./triggerCadence";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
@@ -49,6 +49,24 @@ export type TriggerRun = {
 // surface is collapsed) so closed rows cost no query.
 export function useTriggerRuns(taskId: string | null | undefined): TriggerRun[] | undefined {
   return useStoreTriggerRuns(taskId) as TriggerRun[] | undefined;
+}
+
+// A firing listed within this long of the trigger's last_run_at is that
+// firing: a spawned run's conversation is created a moment after it fires.
+const LISTED_SLACK_MS = 15 * 60_000;
+
+// A schedule's run history with how it stands against the trigger's own
+// record of its last firing. `behind` is set when that firing is not the
+// newest listed run: "refreshing" while the live list has not answered (the
+// cache painted first), "unlisted" once it has and still lacks it.
+export function useTriggerRunHistoryState(
+  taskId: string | null | undefined,
+  lastRunAt: number | undefined,
+): { runs: TriggerRun[] | undefined; behind: null | "refreshing" | "unlisted" } {
+  const { runs, live } = useTriggerRunHistory(taskId);
+  const newest = runs?.[0]?.created_at;
+  const isBehind = !!runs && runs.length > 0 && !!lastRunAt && newest !== undefined && newest < lastRunAt - LISTED_SLACK_MS;
+  return { runs: runs as TriggerRun[] | undefined, behind: isBehind ? (live ? "unlisted" : "refreshing") : null };
 }
 
 // Navigate to a run's trigger message through the store's atomic deep-link
