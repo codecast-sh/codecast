@@ -127,8 +127,10 @@ test('complete prefix survives later exhaustion and incomplete optional title is
   });
 });
 
-test('real malformed tail records keep parser diagnostics and malformed primary input rejects', async () => {
+test('real malformed tail records keep parser diagnostics, and a malformed line that starts the window is set aside', async () => {
   const log = spyOn(console, 'warn').mockImplementation(() => {});
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'f3-quarantine-')), savedDir = process.env.CODECAST_DIR;
+  process.env.CODECAST_DIR = state;
   try {
     await fixture(prefix() + '{native malformed}\n' + row({ type: 'summary', summary: 'after malformed' }), async job => {
       const result = await readIngestJob(job);
@@ -136,10 +138,53 @@ test('real malformed tail records keep parser diagnostics and malformed primary 
       expect(log.mock.calls.flat().join('\n')).toContain('Failed to parse session line');
     });
     await fixture('{native malformed}\n', async job => {
-      const result = await outcome(readIngestJob(job));
-      expect('error' in result && result.error instanceof SyntaxError).toBe(true);
+      const result = await readIngestJob(job);
+      expect(result.messages).toEqual([]);
+      expect(result.bytesConsumed).toBe(19);
+      expect(result.metadata.warnings[0]).toStartWith(`skipped a line that will never parse at byte 0 (19 bytes, kept in ${path.join(state, 'quarantine', 'metadata-fixture@0.jsonl')}): `);
+      expect(fs.readFileSync(path.join(state, 'quarantine', 'metadata-fixture@0.jsonl'), 'utf8')).toBe('{native malformed}\n');
     });
-  } finally { log.mockRestore(); }
+  } finally {
+    log.mockRestore();
+    if (savedDir === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = savedDir;
+    fs.rmSync(state, { recursive: true, force: true });
+  }
+});
+
+// A writer cut off mid-record (killed, or out of disk), then appended to by the next one, leaves a line that never
+// parses. Refusing every window over it stopped the session's sync for good, and the retry logged a stack each time:
+// 25,475 times on one line host on Dec 1. This record is cut inside a two-byte character, so its bytes are not UTF-8.
+test('a torn line ends the window before it, then is skipped alone and kept byte for byte, and the lines after it sync', async () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'f3-quarantine-')), savedDir = process.env.CODECAST_DIR;
+  process.env.CODECAST_DIR = state;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'f3-torn-line-')), file = path.join(root, 'transcript.jsonl');
+  const before = Buffer.from(assistant('before the tear 1') + assistant('before the tear 2'));
+  const cut = Buffer.from(assistant(`cut short ${'\u00e9'.repeat(40)}`));
+  const torn = Buffer.concat([cut.subarray(0, cut.indexOf(Buffer.from('\u00e9')) + 41), Buffer.from(assistant('appended after the tear'))]);
+  const after = Buffer.from(assistant('after the tear'));
+  fs.writeFileSync(file, Buffer.concat([before, torn, after]));
+  const log = spyOn(console, 'warn').mockImplementation(() => {});
+  const read = (offset: number) => readIngestJob({ client: 'claude', file, offset, sessionId: 'torn-fixture', generation: randomUUID(), identity: ingestIdentity(fs.statSync(file)) });
+  try {
+    expect(torn.toString('utf8')).toContain('\ufffd');
+    const first = await read(0);
+    expect(first.messages.map(m => m.content)).toEqual(['before the tear 1', 'before the tear 2']);
+    expect(first.bytesConsumed).toBe(before.length);
+    const second = await read(before.length);
+    expect(second.messages).toEqual([]);
+    expect(second.bytesConsumed).toBe(torn.length);
+    const kept = path.join(state, 'quarantine', `torn-fixture@${before.length}.jsonl`);
+    expect(second.metadata.warnings[0]).toStartWith(`skipped a line that will never parse at byte ${before.length} (${torn.length} bytes, kept in ${kept}): `);
+    expect(fs.readFileSync(kept).equals(torn)).toBe(true);
+    const third = await read(before.length + torn.length);
+    expect(third.messages.map(m => m.content)).toEqual(['after the tear']);
+    expect(third.bytesConsumed).toBe(after.length);
+  } finally {
+    log.mockRestore();
+    if (savedDir === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = savedDir;
+    fs.rmSync(state, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('optional title EACCES preserves primary data and head EACCES remains a refusal', async () => {

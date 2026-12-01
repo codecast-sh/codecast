@@ -8,6 +8,7 @@ import * as localParsers from '../../parser.js';
 import * as localCursorParser from '../../cursorChatParser.js';
 import { configureDaemonWorkers, closeDaemonWorkers, ingestWorkerHost } from '../bridge.js';
 import { loadScaledMs } from '../../test-helpers/machineLoad.js';
+import { codecastPath } from '../../codecastDir.js';
 const enabled = process.argv[2] === 'true', home = process.env.HOME!;
 console.error('F3_FIXTURE_PROCESS '+JSON.stringify({pid:process.pid,ppid:process.ppid,mode:process.argv[3],enabled}));
 async function closeFixtureWorkers() {
@@ -227,9 +228,12 @@ try {
   const before=getPosition(a);fs.appendFileSync(a,'{"type":"user"');await claude(a,'claude');assert.equal(getPosition(a),before);
   fs.writeFileSync(a,claudeLine('rotated','rotation'));await claude(a,'claude');assert.equal(rows.get('rotated').content,'rotation');
   fs.writeFileSync(a+'.new',claudeLine('replacement','same-path replaced with larger content'));fs.renameSync(a+'.new',a);await claude(a,'claude');assert.ok(rows.has('replacement'));
-  const invalid=file('invalid',claudeLine('unsent','must not consume')+'{broken}\n');
-  await assert.rejects(claude(invalid,'invalid'));assert.equal(getPosition(invalid),0);assert.ok(!rows.has('unsent'));
-  fs.writeFileSync(invalid,claudeLine('unsent','must not consume'));await claude(invalid,'invalid');assert.ok(rows.has('unsent'));
+  // A line that never parses (a writer cut off mid-record, then appended to) no longer holds its session (Dec 1): the
+  // lines before it ingest, it is set aside byte for byte under quarantine/, and the lines after it ingest too.
+  const sent=claudeLine('sent','before the tear'),torn='{broken}\n';
+  const invalid=file('invalid',sent+torn+claudeLine('after','after the tear'));
+  await claude(invalid,'invalid');assert.equal(getPosition(invalid),fs.statSync(invalid).size);assert.ok(rows.has('sent'));assert.ok(rows.has('after'));
+  assert.equal(fs.readFileSync(codecastPath('quarantine',`invalid@${Buffer.byteLength(sent)}.jsonl`),'utf8'),torn);
   const c=file('cursor','user:\nhello cursor\n\nassistant:\nreply cursor\n','.txt');
   await cursor(c,'cursor');assert.equal(getPosition(c),fs.statSync(c).size);
   const codexText=JSON.stringify({type:'session_meta',payload:{id:'codex',cwd:home}})+'\n'+JSON.stringify({type:'turn_context',payload:{model:'model-before'}})+'\n'+JSON.stringify({type:'response_item',timestamp:'2026-09-05T12:00:00.000Z',payload:{type:'message',role:'assistant',content:[{type:'output_text',text:'codex answer'}]}})+'\n';
