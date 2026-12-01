@@ -13,10 +13,10 @@ import { Option, type Command } from "commander";
 import {
   acquireRootCheckout,
   acquireWorkspace,
+  destroyWorkspace,
   healWorkspace,
   listWorkspaces,
   readWorkspaceState,
-  releaseWorkspace,
   startWorkspaceBrowser,
   stopAllWorkspaceBrowsers,
   stopWorkspaceBrowser,
@@ -362,12 +362,15 @@ export function registerWorkspaceCommand(program: Command): void {
   // cast workspace destroy <name>
   // -----------------------------------------------------------------------
   ws.command("destroy <name>")
-    .description("Tear down a workspace: run teardown, remove worktree, drop state")
+    .description("Tear down a workspace: run teardown, remove worktree, drop state; with no record, remove the folder at its name")
     .action(async (name: string) => {
       const repoRoot = findRepoRoot();
-      await releaseWorkspace(repoRoot, name);
+      const how = await destroyWorkspace(repoRoot, name).catch((err: Error) => {
+        console.error(`destroy failed: ${err.message}`);
+        process.exit(1);
+      });
       await publishWorktrees(repoRoot);
-      console.log(`destroyed: ${name}`);
+      console.log(how === "released" ? `destroyed: ${name}` : `destroyed: ${name} (no workspace record; its folder went to the trash)`);
     });
 
   registerPoolCommands(ws);

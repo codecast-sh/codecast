@@ -426,6 +426,26 @@ export async function releaseWorkspace(repoRoot: string, name: string): Promise<
   return withWorkspaceOperation(repoRoot, name, () => releaseWorkspaceUnlocked(repoRoot, name));
 }
 
+/**
+ * `cast ws destroy`: a workspace's release, or, when it has no record, the folder at its name under the worktrees root,
+ * moved to the trash as a release moves a recorded tree (its branch stays). A folder can outlive its record or never have
+ * had one (a hand's own `git worktree add`): a Union line host kept 24, 17 half made, where git reaches this checkout.
+ * A name with neither fails, so a destroy never says it removed what it never touched.
+ */
+export async function destroyWorkspace(repoRoot: string, name: string): Promise<"released" | "unrecorded"> {
+  return withWorkspaceOperation(repoRoot, name, async (): Promise<"released" | "unrecorded"> => {
+    if (readState(repoRoot, name)) return releaseWorkspaceUnlocked(repoRoot, name).then(() => "released" as const);
+    const root = path.join(repoRoot, WORKTREES_DIR);
+    const tree = path.join(root, name);
+    if (path.dirname(tree) !== root || name.startsWith("_")) throw new Error(`'${name}' is not a workspace name`);
+    if (!fs.existsSync(tree)) throw new Error(`no workspace record for '${name}', and no folder at ${tree}`);
+    moveToTrash(tree);
+    await execFileAsync("git", ["worktree", "prune"], { cwd: repoRoot });
+    void sweepTrash(root);
+    return "unrecorded";
+  });
+}
+
 async function releaseWorkspaceUnlocked(repoRoot: string, name: string): Promise<void> {
   const state = setState(repoRoot, name, "destroying");
   if (!state) return; // nothing to release
