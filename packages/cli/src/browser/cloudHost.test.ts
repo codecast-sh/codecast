@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { instanceNameTag, NEW_HOST_LOGINS, patchHost, readHosts, registryLockPath, resolveCloudHost, toRemoteHost, upsertHost, writeHosts, type CloudHost } from "./cloudHost";
+import { credentialPushHosts, instanceNameTag, NEW_HOST_LOGINS, reachableRemoteHosts, patchHost, readHosts, registryLockPath, resolveCloudHost, toRemoteHost, upsertHost, writeHosts, type CloudHost } from "./cloudHost";
 
 let dir: string, prev: string | undefined;
 const base: CloudHost = { id: "i-1", provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", address: "1.1.1.1", forwardAgent: true, idleStopMinutes: 20 };
@@ -145,5 +145,23 @@ describe("resolveCloudHost — the default skips a host reserved for one job", (
     expect(resolveCloudHost("i-1").id).toBe("i-1");
     patchHost("i-2", { reservedFor: "evals" });
     expect(() => resolveCloudHost()).toThrow("every registered cloud host is reserved for one job (i-1: Acme line, i-2: evals)");
+  });
+});
+
+describe("credential pushes skip CI machines", () => {
+  const h = (id: string, address: string, reservedFor?: string): CloudHost =>
+    ({ id, provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", address, platform: "linux", ...(reservedFor ? { reservedFor } : {}) });
+  const hosts = [h("i-dev", "10.0.0.1"), h("i-ci", "10.0.0.2", "ci: codecast-sh/codecast pool"), h("i-evals", "10.0.0.3", "evals")];
+
+  test("only a ci: reservation is left out", () => {
+    expect(credentialPushHosts(hosts).map((x) => x.id)).toEqual(["i-dev", "i-evals"]);
+  });
+
+  test("the reachable set a push walks never reaches a CI host", async () => {
+    const probed: string[] = [];
+    const reach = async (r: { address: string }) => { probed.push(r.address); return true; };
+    const out = await reachableRemoteHosts([], reach, credentialPushHosts(hosts));
+    expect(out.map((r) => r.address).sort()).toEqual(["10.0.0.1", "10.0.0.3"]);
+    expect(probed).not.toContain("10.0.0.2");
   });
 });
