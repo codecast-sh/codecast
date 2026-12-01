@@ -2,6 +2,9 @@ import type { Id } from "./_generated/dataModel";
 
 type DbCtx = { db: any };
 
+/** A row queued for a conversation no device owns yet (schema pending_messages.target_device_id). */
+export const UNOWNED_TARGET_DEVICE = "none";
+
 export type PendingMessageDeliveryAllocation = {
   protocolVersion: number;
   deliveryId: string;
@@ -116,6 +119,7 @@ async function insertPendingMessageRow(
   const conversation = await ctx.db.get(fields.conversationId);
   return await ctx.db.insert("pending_messages", {
     conversation_id: fields.conversationId,
+    target_device_id: conversation?.owner_device_id || UNOWNED_TARGET_DEVICE,
     kill_generation: conversation?.pending_kill_generation ?? 0,
     from_user_id: fields.fromUserId,
     owner_user_id: fields.ownerUserId,

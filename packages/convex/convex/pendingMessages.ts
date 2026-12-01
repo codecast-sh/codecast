@@ -26,7 +26,7 @@ import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversatio
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
-import { composerChannel, insertEnqueuedPendingMessage, releaseQueuedRows, reviveConversationOnDelivery } from "./pendingMessageWrites";
+import { composerChannel, insertEnqueuedPendingMessage, releaseQueuedRows, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, sessionMessageIntentOf, trustedAgentStatus, restoreFrameTags, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -1910,20 +1910,20 @@ export async function collectDeliverableForOwner(
   // the subscription that would have drained the backlog. Delivering the oldest
   // slice re-fires the reactive query as rows leave "pending", so a deep backlog
   // drains in waves instead of wedging.
-  const DELIVERABLE_SCAN_CAP = 500;
-  const [byOwner, bySender] = await Promise.all([
-    ctx.db
-      .query("pending_messages")
-      .withIndex("by_owner_status", (q: any) =>
-        q.eq("owner_user_id", ownerUserId).eq("status", "pending")
-      )
-      .take(DELIVERABLE_SCAN_CAP),
-    ctx.db
-      .query("pending_messages")
-      .withIndex("by_user_status", (q: any) =>
-        q.eq("from_user_id", ownerUserId).eq("status", "pending")
-      )
-      .take(DELIVERABLE_SCAN_CAP),
+  //
+  // This device's and unowned conversations' rows are read first, by the device each was queued for (target_device_id):
+  // read as the account's 500 oldest, one device's stuck backlog hid every other device's messages (Dec 1). Small
+  // account-wide reads still find rows from before the stamp or for a conversation moved since. At most 400 rows.
+  const scan = (index: string, field: string, take: number, device?: string) => ctx.db
+    .query("pending_messages")
+    .withIndex(index, (q: any) => {
+      const range = q.eq(field, ownerUserId).eq("status", "pending");
+      return device === undefined ? range : range.eq("target_device_id", device);
+    })
+    .take(take);
+  const reads = await Promise.all([
+    scan("by_owner_status_device", "owner_user_id", 200, deviceId), scan("by_owner_status_device", "owner_user_id", 100, UNOWNED_TARGET_DEVICE),
+    scan("by_owner_status", "owner_user_id", 50), scan("by_user_status", "from_user_id", 50),
   ]);
 
   // DPM-02: this query reads pending rows and their conversations only. Owner
@@ -1932,17 +1932,29 @@ export async function collectDeliverableForOwner(
   // refires on fleet heartbeats.
   const owned = [];
   const seen = new Set<string>();
-  for (const message of [...byOwner, ...bySender]) {
+  const conversations = new Map<string, Promise<any>>();
+  for (const message of reads.flat()) {
     const key = message._id.toString();
     if (seen.has(key)) continue;
     seen.add(key);
-    const conversation = await ctx.db.get(message.conversation_id);
+    const id = String(message.conversation_id);
+    if (!conversations.has(id)) conversations.set(id, ctx.db.get(message.conversation_id));
+    const conversation = await conversations.get(id);
     if (!conversation) continue;
     if (canSee(message, conversation, ownerUserId, deviceId)) {
       // Stamped here so delivery can refuse a leftover Codex app-server thread
       // after an in-place switch. The conversation row is already loaded.
       owned.push({ ...message, conversation_agent_type: conversation.agent_type ?? null });
     }
+  }
+  // A row queued before the stamp, or for a device the conversation has left, can be older than all of these: each
+  // conversation asks for a pending row older than its oldest, so it still goes in order (finding none reads nothing).
+  const oldest = new Map<string, any>();
+  for (const m of owned) if (!oldest.has(String(m.conversation_id)) || m._creationTime < oldest.get(String(m.conversation_id))._creationTime) oldest.set(String(m.conversation_id), m);
+  for (const [id, head] of oldest) {
+    const [older] = await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) =>
+      q.eq("conversation_id", head.conversation_id).eq("status", "pending").lt("_creationTime", head._creationTime)).take(1);
+    if (older && canSee(older, await conversations.get(id), ownerUserId, deviceId)) owned.push({ ...older, conversation_agent_type: head.conversation_agent_type });
   }
   return headOfEachQueue(owned);
 }
@@ -2477,6 +2489,27 @@ export const retryStuckMessages = internalAction({
     if (failed) {
       console.warn(`retryStuckMessages: ${failed} of ${groups.length} conversation(s) left for the next pass: ${String(firstError).slice(0, 300)}`);
     }
+  },
+});
+
+/** One page of rows in a status (pending by default), counted by owner user, the device owning each row's conversation
+ *  and status, with the oldest created_at per group and no text: whether a device holds the 500+ stuck rows that hid
+ *  every other device's messages on Dec 1. A staff read (run.sh): pass continueCursor back until isDone; add pages. */
+export const pendingBacklogPage = internalQuery({
+  args: { status: v.optional(v.string()), cursor: v.optional(v.union(v.string(), v.null())), numItems: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const status = args.status ?? "pending";
+    const page = await ctx.db.query("pending_messages").withIndex("by_status", (q) => q.eq("status", status as any))
+      .paginate({ cursor: args.cursor ?? null, numItems: Math.max(1, Math.min(Math.floor(args.numItems ?? 200), 500)) });
+    const devices = new Map<string, string>(), groups = new Map<string, { owner_user_id: string; owner_device_id: string; status: string; count: number; oldest_created_at: number }>();
+    for (const row of page.page) {
+      const conv = String(row.conversation_id);
+      if (!devices.has(conv)) devices.set(conv, ((await ctx.db.get(row.conversation_id)) as any)?.owner_device_id || "none");
+      const owner = String(row.owner_user_id ?? row.from_user_id), group = groups.get(`${owner} ${devices.get(conv)}`) ?? { owner_user_id: owner, owner_device_id: devices.get(conv)!, status, count: 0, oldest_created_at: Infinity };
+      group.count++; group.oldest_created_at = Math.min(group.oldest_created_at, row.created_at ?? row._creationTime);
+      groups.set(`${owner} ${group.owner_device_id}`, group);
+    }
+    return { groups: [...groups.values()], isDone: page.isDone, continueCursor: page.continueCursor };
   },
 });
 
