@@ -34,6 +34,7 @@ import {
   type SubagentCaps,
   type SubagentOutcome,
 } from "@codecast/shared/contracts";
+import { distinctShortRef } from "./conversationSessionLookup";
 
 /** Everything a queued row needs to start later exactly as it would have now. */
 export interface QueuedStart {
@@ -278,7 +279,7 @@ async function recordMergeBack(ctx: any, worker: any, parent: any, status: Merge
   // the message would bring back a session someone retired.
   if (!note || !parent || parent.inbox_killed_at || parent.status === "completed") return;
   await enqueuePendingMessage(ctx, parent, parent.user_id, {
-    content: formatSessionMessage(worker.short_id ?? String(worker._id).slice(0, 7), note),
+    content: formatSessionMessage(await distinctShortRef(ctx, worker), note),
     from_conversation_id: worker._id,
   });
 }
