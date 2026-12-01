@@ -94,7 +94,7 @@ describe("call stage pins", () => {
     expect(pins.map((p: any) => [p.ref, p.doc_type, p.readable])).toEqual([[`doc:${first}`, "board", true]]);
   });
 
-  test("board view gets the call's board, made if needed, and writes no pin or thread line", async () => {
+  test("opening the board gets the call's board, made if needed, and writes no pin or thread line", async () => {
     const { t, ids, as } = await world();
     const pinRows = () => t.run(async (ctx) => await ctx.db.query("call_stage_pins").collect());
     const pinnedLines = () => t.run(async (ctx) => (await ctx.db.query("call_chat_messages").collect()).filter((m: any) => m.event === "stage_pinned"));
@@ -103,7 +103,7 @@ describe("call stage pins", () => {
     expect(board!.doc_type).toBe("board");
     expect(await pinRows()).toEqual([]);
     expect(await pinnedLines()).toEqual([]);
-    // Once the room has pinned it, opening board view leaves that pin as it was.
+    // Once the room has pinned it, opening the board leaves that pin as it was.
     await as(ids.ana).mutation(api.callStage.pinCallBoard, { room_key: ids.room });
     const [before] = await pinRows();
     const again = await as(ids.ben).mutation(api.callStage.openCallBoard, { room_key: ids.room });

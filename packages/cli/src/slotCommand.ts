@@ -40,15 +40,16 @@ export async function runSlotRun(command: string[], o: { name: string; wait?: st
     printHint(`run it again later, or see who holds ${o.name}: cast slot ls`);
     process.exit(EXIT_BUSY);
   }
-  const child = spawn(command[0]!, command.slice(1), { stdio: "inherit" });
   // A signal goes on to the command, and its place is given back once the command has ended, so a second holder never
-  // starts beside one still winding down; a command that outlives the grace is killed.
+  // starts beside one still winding down; a command that outlives the grace is killed. The handlers go on before the
+  // spawn: a signal that lands between the two would otherwise end cast and leave the command running without a place.
   let grace: ReturnType<typeof setTimeout> | undefined;
   const forward = (sig: NodeJS.Signals) => () => {
     child.kill(sig);
     grace ??= setTimeout(() => child.kill("SIGKILL"), CHILD_GRACE_MS);
   };
   for (const sig of SIGNALS) process.on(sig, forward(sig));
+  const child = spawn(command[0]!, command.slice(1), { stdio: "inherit" });
   const code = await new Promise<number>((resolve) => {
     child.on("error", (err) => { console.error(`cast slot run: ${err.message}`); resolve(127); });
     child.on("exit", (status, signal) => resolve(status ?? 128 + ((signal && osConstants.signals[signal]) || 0)));
