@@ -36,8 +36,9 @@ export const HERDR_END_GRACE_MS = 3 * 60_000;
 
 function replyHint(content: string, fromConversationId?: string): string {
   const open = content.match(SESSION_MESSAGE_OPEN_TAG)?.[0];
-  const from = fromConversationId?.slice(0, 7);
-  if (!from || !open?.startsWith(`<session-message from="${from}"`) || / intent="(inform|done)"/.test(open)) return "";
+  // The header names the sender by its short id, or a longer prefix when another session shares it.
+  const from = open?.match(/^<session-message from="([^"]+)"/)?.[1];
+  if (!from || !fromConversationId?.startsWith(from) || / intent="(inform|done)"/.test(open!)) return "";
   return `\nIf this needs an answer: cast send ${from} "..."`;
 }
 

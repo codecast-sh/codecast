@@ -59,6 +59,12 @@ describe("hand-off and ack", () => {
     expect(wrapForHandoff(frame, 1, DANA)).toBe(`<<<<<<\n${frame}\n[1 image(s) not delivered]\nIf this needs an answer: cast send jx7abcd "..."\n>>>>>>`);
   });
 
+  test("a sender named by a longer prefix (its short id is shared) is answered by that prefix", () => {
+    const frame = formatSessionMessage("jx7abcdq", "ping", { name: "Dana" });
+    expect(wrapForHandoff(frame, 0, DANA)).toBe(`<<<<<<\n${frame}\nIf this needs an answer: cast send jx7abcdq "..."\n>>>>>>`);
+    expect(wrapForHandoff(frame, 0, "jx7abcdz00000000")).toBe(`<<<<<<\n${frame}\n>>>>>>`);
+  });
+
   test("no line on --fyi or --done, on codecast's receipts, or on a message with no session frame", () => {
     const silent: Array<[string, string?]> = [
       [formatSessionMessage("jx7abcd", "fyi", { name: "Dana", intent: "inform" }), DANA],
