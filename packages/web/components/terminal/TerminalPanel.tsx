@@ -107,18 +107,20 @@ export function TerminalPanel() {
     [defaultCwd],
   );
 
-  // Resolve the endpoint on first open (and on retry). On success, restore
-  // tabs for tmux sessions that survived a reload; if none, open a fresh one.
-  const resolve = useCallback(
-    async (force?: boolean) => {
-      setEp({ phase: "resolving" });
-      const endpoint = await getTerminalEndpoint(convex, { force });
-      if (!endpoint) {
-        setEp({ phase: "unavailable", reason: unreachableReason(lastDiscoveryFailure()) });
+  // Build the terminals for a ready endpoint: restore a tab for each tmux
+  // session that survived a reload, or open a fresh shell if none did. Only
+  // runs with the dock open: each tab is a large-scrollback xterm, and
+  // building them into the hidden panel froze the page on load (ct-104318).
+  const restoring = useRef(false);
+  const restoreTabs = useCallback(
+    async (endpoint: TerminalEndpoint) => {
+      if (restoring.current) return;
+      if (restoredOnce.current) {
+        if (listTabs().length === 0) openShellTab(endpoint);
         return;
       }
-      setEp({ phase: "ready", endpoint });
-      if (!restoredOnce.current) {
+      restoring.current = true;
+      try {
         const existing = await probeEndpoint(endpoint);
         if (existing === null) {
           setEp({ phase: "unavailable", reason: "Terminal sessions are temporarily unavailable. Retry in a moment." });
@@ -135,16 +137,30 @@ export function TerminalPanel() {
           }
         }
         if (listTabs().length === 0) openShellTab(endpoint);
-      } else if (listTabs().length === 0) {
-        openShellTab(endpoint);
+      } finally {
+        restoring.current = false;
       }
     },
-    [convex, openShellTab],
+    [openShellTab],
   );
 
-  // Connect as soon as the panel mounts (TerminalDock warms it while closed),
-  // so opening the dock shows a live shell instead of a spinner. A warm-up
-  // that found no daemon tries again when someone actually opens the dock.
+  // Resolve the daemon's endpoint (on mount and on retry).
+  const resolve = useCallback(
+    async (force?: boolean) => {
+      setEp({ phase: "resolving" });
+      const endpoint = await getTerminalEndpoint(convex, { force });
+      if (!endpoint) {
+        setEp({ phase: "unavailable", reason: unreachableReason(lastDiscoveryFailure()) });
+        return;
+      }
+      setEp({ phase: "ready", endpoint });
+    },
+    [convex],
+  );
+
+  // Find the daemon as soon as the panel mounts (TerminalDock warms it while
+  // closed), so opening the dock skips discovery. A warm-up that found no
+  // daemon tries again when someone actually opens the dock.
   useWatchEffect(() => {
     if (!started.current) {
       started.current = true;
@@ -153,6 +169,12 @@ export function TerminalPanel() {
       void resolve(true);
     }
   }, [open, resolve]);
+
+  // Terminals are built only once the dock is open and the daemon is found.
+  const readyEndpoint = ep.phase === "ready" ? ep.endpoint : null;
+  useWatchEffect(() => {
+    if (open && readyEndpoint && listTabs().length === 0) void restoreTabs(readyEndpoint);
+  }, [open, readyEndpoint, restoreTabs]);
 
   // Opening the dock moves typing into the terminal. Also runs when the first
   // tab lands after a cold open, so keystrokes never stay in the composer.
