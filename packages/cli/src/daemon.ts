@@ -300,7 +300,8 @@ import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { harnessRefreshDue, markHarnessRefreshed } from "./harnessRefreshStamp.js";
 import { decideSourceRestart, type SourceRestartState } from "./sourceRestart.js";
 import { sweepHostDisk } from "./hostDiskSweep.js";
-import { diskFullFailReason, diskFullHold, freeDiskShare } from "./diskFull.js";
+import { diskFullHold, freeDiskShare } from "./diskFull.js";
+import { blankStartRefusal, isolatedWorktree, resumableIn } from "./isolatedStart.js";
 import { createWorktreeLegacy, type WorktreeResult } from "./worktreeLegacy.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { decideEscape, turnLooksActive } from "./escapeInterrupt.js";
@@ -708,7 +709,7 @@ async function resolveResumeCwdOrRefuse(opts: {
         }
       : undefined,
   });
-  if (local) return local;
+  if (local) return resumableIn(conversationId, local) ? local : null;
   const recorded = opts.cwdOverride || opts.recordedCwd;
   return conversationId && recorded ? fetchFolderFromPeers(conversationId, recorded) : null;
 }
@@ -7737,27 +7738,17 @@ async function executeRemoteCommand(
         let worktreeResult: WorktreeResult | null = null;
 
         if (isolated && cwd) {
-          const gitRoot = (() => {
-            try {
-              return execSync("git rev-parse --show-toplevel", {
-                cwd, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"],
-              }).trim();
-            } catch { return null; }
-          })();
-          if (gitRoot) {
-            const wtName = worktreeName || `session-${shortId}`;
-            const made = await createWorktree(gitRoot, wtName);
-            // An isolated session never works in the main checkout: a line hand
-            // there edits and commits on the checkout's own branch. A worktree
-            // that cannot be made fails the start, and the run's station fails
-            // with why. A full disk also stops the machine taking line runs
-            // (diskFull.ts).
-            if ("error" in made) {
-              error = diskFullFailReason(gitRoot, `could not make worktree ${wtName}: ${made.error}`) ?? `could not make worktree ${wtName}: ${made.error}`;
-              log(`[WORKTREE] start refused: ${error}`);
-              if (conversationId) syncServiceRef?.setSessionError(conversationId, error).catch(() => {});
-              break;
-            }
+          // An isolated session never works in the main checkout (isolatedStart.ts): a worktree that cannot be made, or
+          // a checkout that cannot be read, fails the start, and the run's station fails with why. A full disk also
+          // stops the machine taking line runs (diskFull.ts).
+          const made = await isolatedWorktree(cwd, worktreeName || `session-${shortId}`, conversationId, createWorktree);
+          if (made && "error" in made) {
+            error = made.error;
+            log(`[WORKTREE] start refused: ${error}`);
+            if (conversationId) syncServiceRef?.setSessionError(conversationId, error).catch(() => {});
+            break;
+          }
+          if (made) {
             worktreeResult = made;
             cwd = worktreeResult.worktreePath;
             log(`[WORKTREE] Created isolated worktree: ${worktreeResult.worktreeName} at ${cwd}`);
@@ -27795,6 +27786,12 @@ async function startFreshSessionForDelivery(
   if (verdict.kind === "held") {
     logDelivery(`Not starting a fresh session for conv=${conversationId.slice(0, 12)}: its start_session is still running`);
     throw new PendingDeliveryHeldError();
+  }
+  // Blank in its checkout, an isolated hand works outside its worktree: held until the conversation starts again.
+  const isolatedOnly = blankStartRefusal(conversationId);
+  if (isolatedOnly) {
+    syncServiceRef?.setSessionError(conversationId, `Not started: ${isolatedOnly}. Start it again to send its message.`).catch(() => {});
+    throw new BlankStartHoldError("claude", isolatedOnly);
   }
 
   // Before spawning ANOTHER blank session, consult tmux for a live one already
