@@ -2350,8 +2350,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // target at its last chunk, and the same ↑/↓ (or ⌥K/⌥J) then walk the
     // quotable chunks across replies; ↓ past the last one lands back here.
     // Reached from the top rung of whatever sits above the text — the image
-    // strip, then the queue — and from the caret at the very start of the
-    // text (matching how those rungs take ↑). ⌥K / ⌥↑ climb from anywhere.
+    // strip, then the queue — and from an empty composer (matching how those
+    // rungs take ↑). ⌥K / ⌥↑ climb from anywhere.
     const climbIntoTranscript = () => {
       if (!enterReviewFromComposer()) return false;
       leaveStripSelection();
@@ -2490,7 +2490,11 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       }
     }
 
-    if (e.key === "ArrowUp" && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+    // A bare ↑ climbs into the transcript only from an empty composer. With a draft
+    // underway the caret can sit at 0 (Home, ⌘↑, a click at the front), and climbing
+    // there hands the keyboard to review mode, where the next c / n / e / Enter of the
+    // reply quotes a chunk instead of typing (ct-104098). ⌥↑ still climbs from any draft.
+    if (e.key === "ArrowUp" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !messageRef.current) {
       const textarea = textareaRef.current;
       if (textarea && textarea.selectionStart === 0 && textarea.selectionEnd === 0 && climbIntoTranscript()) {
         e.preventDefault();
