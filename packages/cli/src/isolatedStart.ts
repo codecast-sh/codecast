@@ -7,7 +7,7 @@
  * half made reset the main checkout to origin/main three times on Dec 1 (Union ct-104207).
  *
  * Line-5's log for one of them (ct-73144) shows no start at all: delivery waited 12 s for a start_session, found no
- * session to resume, and "Started fresh session ... in /home/ubuntu/work/union-mobile/outreach".
+ * session to resume, and "Started fresh session ... in the run's main checkout".
  *
  * So the run's runner, on the machine its hand runs on, records which worktree the hand runs in as soon as it spawns
  * it (runner.ts spawnHand), as a start does before making one; a start that cannot make it is refused; and a delivery

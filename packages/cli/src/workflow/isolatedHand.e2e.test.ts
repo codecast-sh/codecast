@@ -1,7 +1,7 @@
 // A line station's isolated hand runs only in its own worktree (isolatedStart.ts, Union ct-104207). The runner, on the
 // machine the hand runs on, records that worktree as it spawns the hand, so a delivery that finds the hand unstarted
 // holds its brief instead of starting it blank in the run's checkout: on Dec 1 line-5's daemon never ran a start for
-// ct-73144's Build, and delivery started the hand in /home/ubuntu/work/union-mobile/outreach. The real runner on a
+// ct-73144's Build, and delivery started the hand in the run's main checkout. The real runner on a
 // real git checkout; the harness is changeFlow.testkit.ts.
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
