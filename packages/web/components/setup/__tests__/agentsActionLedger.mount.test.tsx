@@ -47,6 +47,6 @@ test("Agents step: with some features already on, the review offers only the one
     await click('[data-setup-action="agents"]');
     assert.equal(q('[data-switch-figure="capabilities added"]')!.textContent, String(off),
       `${alreadyOn.length} of ${available.length} features are already on, so the press adds ${off}`);
-    assert.match(q("[data-switch-confirm]")!.textContent!, new RegExp(`Turn on ${off}\\b`));
+    assert.match(q("[data-switch-confirm]")!.textContent!, new RegExp(`Turn on ${off}(?!\\d)`));
   } finally { await done(); }
 }, 120_000);

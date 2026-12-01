@@ -16,6 +16,7 @@ import { ConsequentialSwitch } from "../consequential/ConsequentialSwitch";
 import { featuresAllLedger, shareInFullLedger } from "../consequential/ledgers";
 import { useAgentFeatureChoice, useAvailableAgentFeatures } from "../../hooks/useAgentFeatureChoice";
 import { useSetupFeatures } from "../../hooks/useSetupFeatures";
+import { snippetEnabledOn } from "../../lib/newSnippets";
 import { useOsPermission } from "../../hooks/useOsPermissions";
 import { requestOsPermission } from "../../lib/osPermissions";
 import { teamVisibilityOption } from "../../lib/teamVisibility";
@@ -122,14 +123,18 @@ function ShareFullAction({ team, variant, label, onAct }: ActionProps & { team: 
 function AgentsAction({ variant, label, onAct }: ActionProps) {
   const choice = useAgentFeatureChoice();
   const features = useAvailableAgentFeatures();
-  const { onlineLocals } = useDevices();
+  const { devices, onlineLocals } = useDevices();
+  // Off by the checklist row's own count (useSetupProgress): on when any
+  // local machine reporting settings has it, so the review names what changes.
+  const reporting = devices.filter((d) => !d.is_remote && d.settings);
+  const off = features.filter((f) => !reporting.some((d) => snippetEnabledOn(d.settings, f)));
   const machine = onlineLocals.length === 0
     ? "Next machine to connect"
     : onlineLocals.length === 1 ? deviceDisplayName(onlineLocals[0]) : `${onlineLocals.length} machines`;
   return (
     <ConsequentialSwitch
       on={false}
-      ledger={featuresAllLedger({ group: "Agent", machine, names: features.map((f) => f.name) })}
+      ledger={featuresAllLedger({ group: "Agent", machine, names: off.map((f) => f.name) })}
       onTurnOn={() => {
         choice.commit(true);
         toast.success(onlineLocals.length ? `Agent features on for ${machine}` : "Agent features turn on when your computer connects");
