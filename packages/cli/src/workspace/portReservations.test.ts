@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { withPortReservations } from "./portReservations.js";
+import { withPortReservations, withWorkspaceOperation, workspaceOperationFile } from "./portReservations.js";
 import { acquireLock, releaseLock } from "../capabilities/lock.js";
 
 let root: string;
@@ -34,6 +34,13 @@ function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => { resolve = done; });
   return { promise, resolve };
+}
+
+/** A process that led its own group (as a station does) and has exited. */
+async function deadLeader(): Promise<number> {
+  const child = Bun.spawn([process.execPath, "-e", "process.exit(0)"], { stdout: "ignore", stderr: "ignore", detached: true });
+  expect(await child.exited).toBe(0);
+  return child.pid;
 }
 
 describe("reservation-specific lock", () => {
@@ -183,13 +190,6 @@ describe("reservation-specific lock", () => {
     }
     expect(fs.existsSync(lock)).toBe(false);
   });
-
-  /** A process that led its own group (as a station does) and has exited. */
-  async function deadLeader(): Promise<number> {
-    const child = Bun.spawn([process.execPath, "-e", "process.exit(0)"], { stdout: "ignore", stderr: "ignore", detached: true });
-    expect(await child.exited).toBe(0);
-    return child.pid;
-  }
 
   test("a dead owner that led its group and left nothing running is reclaimed, and the caller enters", async () => {
     const pid = await deadLeader();
@@ -412,4 +412,94 @@ describe("reservation-specific lock", () => {
     expect(fs.existsSync(lock)).toBe(false);
   });
 
+});
+
+describe("a workspace's operation file", () => {
+  const HOUR = 60 * 60_000;
+  const file = (name: string) => workspaceOperationFile(fs.realpathSync(root), name);
+  const enter = (name: string) => withWorkspaceOperation(root, name, async () => "entered");
+  /** An operation file as an owner left it, the operation begun `ago` ms ago. */
+  function leftBy(name: string, owner: Record<string, unknown>, ago = 0): string {
+    const at = file(name);
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    fs.writeFileSync(at, JSON.stringify({ token: "dead-holder", ...owner }));
+    const began = new Date(Date.now() - ago);
+    fs.utimesSync(at, began, began);
+    return at;
+  }
+  /** A living group led by a process other than this one. */
+  async function inLivingGroup<T>(fn: (group: number) => Promise<T>): Promise<T> {
+    const leader = Bun.spawn(["sleep", "60"], { stdout: "ignore", stderr: "ignore", detached: true });
+    try {
+      return await fn(leader.pid);
+    } finally {
+      leader.kill("SIGKILL");
+      await leader.exited;
+    }
+  }
+
+  test("records its owner's process group and start time, and is gone once the operation ends", async () => {
+    const owner = await withWorkspaceOperation(root, "ws", async () => JSON.parse(fs.readFileSync(file("ws"), "utf8")));
+    const group = Number(Bun.spawnSync(["ps", "-o", "pgid=", "-p", String(process.pid)]).stdout.toString().trim());
+    expect(owner).toMatchObject({ pid: process.pid, pgid: group, started: expect.any(String) });
+    expect(fs.existsSync(file("ws"))).toBe(false);
+  });
+
+  test("a live owner keeps its workspace", async () => {
+    leftBy("ws", { pid: process.pid }, 2 * HOUR);
+    await expect(enter("ws")).rejects.toThrow(`workspace 'ws' has an operation in progress (pid ${process.pid})`);
+  });
+
+  test("a dead owner that led its group and left nothing running is freed at once, and the caller enters", async () => {
+    const pid = await deadLeader();
+    leftBy("ws", { pid, pgid: pid });
+    expect(await enter("ws")).toBe("entered");
+    expect(fs.existsSync(file("ws"))).toBe(false);
+  });
+
+  test("a dead owner whose child still runs in its group keeps its workspace, however old, until the child ends", async () => {
+    const owner = Bun.spawn(["/bin/bash", "-c", "sleep 60 >/dev/null 2>&1 & echo $!"], { stdout: "pipe", stderr: "ignore", detached: true });
+    const survivor = Number((await new Response(owner.stdout).text()).trim());
+    await owner.exited;
+    try {
+      // As this cast records it, and as an older cast did, with no group: one the pid led is counted the same way.
+      for (const owned of [{ pid: owner.pid, pgid: owner.pid }, { pid: owner.pid }]) {
+        const at = leftBy("ws", owned, 2 * HOUR);
+        await expect(enter("ws")).rejects.toThrow(`workspace 'ws' has an interrupted operation; inspect remaining child processes before removing ${at}`);
+      }
+    } finally {
+      process.kill(survivor, "SIGKILL");
+    }
+    for (let i = 0; i < 200; i++) {
+      try { process.kill(-owner.pid, 0); } catch { break; }
+      await Bun.sleep(25);
+    }
+    expect(await enter("ws")).toBe("entered");
+  });
+
+  test("an older cast's file, naming only a dead pid, holds for an hour after the operation began, then is freed", async () => {
+    const pid = await deadLeader();
+    leftBy("ws", { pid }, HOUR - 60_000);
+    await expect(enter("ws")).rejects.toThrow("interrupted operation");
+    leftBy("ws", { pid }, HOUR + 60_000);
+    expect(await enter("ws")).toBe("entered");
+  });
+
+  test("a dead owner inside another's living group holds for an hour after the operation began, then is freed", async () => {
+    const pid = await deadLeader();
+    await inLivingGroup(async (group) => {
+      leftBy("ws", { pid, pgid: group }, HOUR - 60_000);
+      await expect(enter("ws")).rejects.toThrow("interrupted operation");
+      leftBy("ws", { pid, pgid: group }, HOUR + 60_000);
+      expect(await enter("ws")).toBe("entered");
+    });
+  });
+
+  test("an owner whose pid now names a process started at another time is gone", async () => {
+    // This process stands in for whatever was handed the dead owner's pid.
+    await inLivingGroup(async (group) => {
+      leftBy("ws", { pid: process.pid, pgid: group, started: "Mon Jan 1 00:00:00 2001" }, HOUR + 60_000);
+      expect(await enter("ws")).toBe("entered");
+    });
+  });
 });
