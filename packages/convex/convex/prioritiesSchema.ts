@@ -123,8 +123,25 @@ export const priorityTables = {
     // Whether a pair has finished an ok run (priorityPassRun hasOkRun): one indexed read, however many runs it has.
     .index("by_user_workspace_status", ["user_id", "workspace", "status"]),
 
-  // The one pending pass of a (person, workspace) that their activity asked
-  // for (lib/priorityPassSchedule.ts). `token` names the job that owns it (a
+  // A session a pass read and left with no priority (priorityPassRun
+  // applyPlan), for the next passes' list of recent unfiled sessions
+  // (priorityPassInputs): one row per session, as of the last pass that read
+  // it, dropped once it is filed and pruned past PRIORITY_PASS_CAPS.unfiled_days.
+  priority_unfiled: defineTable({
+    user_id: v.id("users"),
+    workspace: v.string(),
+    conversation_id: v.id("conversations"),
+    /** The session's last activity the pass read. */
+    at: v.number(),
+    title: v.string(),
+    /** Its pin, else the last thing the person typed, else its opening prompt, as that pass read it. */
+    gist: v.string(),
+  })
+    .index("by_user_workspace_at", ["user_id", "workspace", "at"])
+    .index("by_conversation", ["conversation_id"]),
+
+  // The one pending pass of a (person, workspace) that the daily pass or a
+  // correction asked for (lib/priorityPassSchedule.ts). `token` names the job that owns it (a
   // fire holding another stands down) and is cleared when the pass starts;
   // `since` is when the burst it waits on began.
   priority_pass_schedules: defineTable({

@@ -1,34 +1,27 @@
-// When a person's priorities pass runs (Priorities v2 design doc, Backend
-// shape 6): soon after their activity, never on a clock. A pin change (a
-// session going done included), an answered decision card, a task closing or
-// reopening and a correction each ask for a pass in that (person, workspace);
-// priorityPassSchedule.ts holds the one job per pair that a burst of asks
-// coalesces into.
+// When a person's priorities pass runs: once a day (sd-5382), from the daily
+// pass (priorityPassSweep.ts) for each (person, workspace) with new work.
+// Replaying November, a pass that read a day of work at once matched the
+// reference lists better and cost half as much as one after every burst of
+// activity. Between passes the classifier (lib/priorityClassifier.ts) files
+// new sessions under the priorities that exist; a brand-new priority waits
+// for the next day's pass. A correction the person writes asks for a pass of
+// its own (passActivity), PASS_DEBOUNCE_MS after their last one and no later
+// than PASS_MAX_WAIT_MS after their first; priorityPassSchedule.ts holds the
+// one job per pair those asks coalesce into.
 //
-// The pass runs PASS_DEBOUNCE_MS after the last ask of a burst, and no later
-// than PASS_MAX_WAIT_MS after its first, so steady activity cannot hold it off
-// for good; a classifier's "new" asks with PASS_SOON_MS instead, so a new
-// priority shows while its session runs. Automatic passes of one pair start
-// only when a token bucket of dollars, refilled at 80% of the daily
-// ceiling a day, holds one more (priorityPassSchedule.ts passAllowedAt;
-// priorityPassRun PRIORITY_PASS_DAILY_USD, $5 a pair): dear passes spread
-// through the day instead of spending it by noon. Measured on
-// prod (Nov 25-26, 26 incremental runs): $0.01 to $0.24 a run, median $0.07,
-// mean $0.10; the heaviest pair's runs cost about $0.20 each and a 3-hour
-// sweep's chain of six cost $1.25, which reached the ceiling in a day. Pins
-// from a role's standing session, a trigger's run, a workflow or a worker ask
-// for nothing (pinsAskForPass): they come round the clock. An agent account
-// (users.is_bot) gets no pass at all (decision qd7eghs: nobody reads it).
+// Automatic passes of one pair start only when a token bucket of dollars,
+// refilled at 80% of the daily ceiling a day, holds one more
+// (priorityPassSchedule.ts passAllowedAt; priorityPassRun
+// PRIORITY_PASS_DAILY_USD, $5 a pair). An agent account (users.is_bot) gets
+// no pass at all (decision qd7eghs: nobody reads it).
 //
-// Leaf: the hot paths call passActivity / sessionActivity, which read the
-// pair's row (and, for a session, its workspace; with no row, whether the
-// feature is on) and schedule the write only when the pair's pending pass
-// would move.
+// Leaf: the correction write calls passActivity, which reads the pair's row
+// (with no row, whether the feature is on) and schedules the write only when
+// the pair's pending pass would move.
 
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { isRunLog } from "@codecast/shared/contracts";
-import { sessionVisibility } from "./prioritySessionVisibility";
 import { isStandingSession } from "./orgOwnership";
 import { parseWorkspaceKey } from "./accessKeys";
 import { teamHasFeature, workspaceHasFeature } from "./teamFeatureGuard";
@@ -36,11 +29,6 @@ import { isTeamMember } from "../privacy";
 
 const MINUTE = 60_000;
 export const PASS_DEBOUNCE_MS = 10 * MINUTE;
-/**
- * A classifier's "new" (a session none of the person's priorities holds) asks for a pass this soon: just past the
- * pass's LATE_MARGIN_MS (priorityPassInputs), which reads only activity that old, so the pass sees the session that asked.
- */
-export const PASS_SOON_MS = 6 * MINUTE;
 export const PASS_MAX_WAIT_MS = 30 * MINUTE;
 /** A pending pass moved by less than this stays as it is: a burst of pins writes the row about once a minute. */
 export const PASS_DUE_SLACK_MS = MINUTE;
@@ -78,7 +66,7 @@ export function nextPassDue(row: PassSchedule | null, now: number, delayMs: numb
 const askedIn = new WeakMap<object, Set<string>>();
 
 /**
- * Activity in the pair: their pass runs after it settles (priorityPassSchedule.request
+ * A correction in the pair: their pass runs after the person's corrections settle (priorityPassSchedule.request
  * writes the job). A context with no scheduler (a write helper's bare `{ db }`) asks for nothing.
  */
 export async function passActivity(ctx: { db: any; scheduler?: any }, userId: Id<"users">, workspace: string): Promise<void> {
@@ -96,36 +84,19 @@ export async function passActivity(ctx: { db: any; scheduler?: any }, userId: Id
   await ctx.scheduler.runAfter(0, (internal as any).priorityPassSchedule.request, { user_id: userId, workspace } satisfies Pair);
 }
 
-/**
- * A classifier read a session none of the pair's priorities holds: their pass
- * runs PASS_SOON_MS from now, earlier than any pass pending later, so the new
- * priority shows while the session runs (priorityPassSchedule.request `soon`).
- */
-export async function passSoon(ctx: { db: any; scheduler?: any }, userId: Id<"users">, workspace: string): Promise<void> {
-  if (!ctx.scheduler || !(await prioritiesOn(ctx, workspace)) || (await isBot(ctx, userId))) return;
-  await ctx.scheduler.runAfter(0, (internal as any).priorityPassSchedule.request, { user_id: userId, workspace, soon: true });
-}
-
-/** Activity in a session: its owner's pass in the workspace it counts in. A workflow's run log is never pass input. */
-export async function sessionActivity(ctx: { db: any; scheduler?: any }, conv: Doc<"conversations">): Promise<void> {
-  if (isRunLog(conv) || !ctx.scheduler || !(await prioritiesPossibleFor(ctx, conv))) return;
-  await passActivity(ctx, conv.user_id, await sessionVisibility(ctx).workspaceOf(conv));
-}
-
 /** A worker another session started (`cast spawn`, a role's hand included), or a Task-tool subagent: a plan handoff or a fork (parent_message_uuid) is the person's own session from there. */
 export const isWorker = (c: Pick<Doc<"conversations">, "is_subagent" | "parent_conversation_id" | "parent_message_uuid">): boolean =>
   !!c.is_subagent || (!!c.parent_conversation_id && !c.parent_message_uuid);
 
 /**
- * Whether a session's pins ask for a pass: not a role's standing session, a
+ * Whether a person drives the session: not a role's standing session, a
  * trigger's run, a workflow's run log or one of its station agents, nor a
- * worker (the sessions a known link or a done pin never counts either,
- * lib/priorityLinks). A person's own session that ran a workflow carries its
- * run id too, and still asks. A role's recurring output, and its hands', never
- * drives priorities; what the person typed there still counts, and the daily
- * sweep (priorityPassSweep.ts) finds it.
+ * worker (the sessions a known link or a done pin never counts,
+ * lib/priorityLinks). A
+ * person's own session that ran a workflow carries its run id too, and still
+ * counts.
  */
-export const pinsAskForPass = (conv: Pick<Doc<"conversations">, MachineFields | "is_subagent" | "parent_conversation_id" | "parent_message_uuid">): boolean => !machineSession(conv) && !isWorker(conv);
+export const personDriven = (conv: Pick<Doc<"conversations">, MachineFields | "is_subagent" | "parent_conversation_id" | "parent_message_uuid">): boolean => !machineSession(conv) && !isWorker(conv);
 
 type MachineFields = "standing_role_id" | "anchor_id" | "agent_task_id" | "workflow_run_id" | "is_workflow_primary" | "is_workflow_sub";
 

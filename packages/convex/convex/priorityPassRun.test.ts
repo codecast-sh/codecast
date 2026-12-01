@@ -3,10 +3,10 @@
 // and after its cursor, it skips where the feature is off, a failed reply
 // leaves the cursor where it was, what it writes is that person's alone, and
 // the person's own places and tiers survive the next pass.
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import type { MergePlan } from "./lib/priorityPass";
 import { LATE_MARGIN_MS, sessionNames } from "./priorityPassInputs";
-import { PRIORITY_PASS_CAPS, type PassSession, type PriorityPassInput } from "./lib/priorityPass";
+import { PRIORITY_PASS_CAPS, priorityPassRequest, type PassSession, type PriorityPassInput } from "./lib/priorityPass";
 import { PRIORITY_PASS_DAILY_USD, PRIORITY_PASS_FIRST_USD, applyPlan, catchUpSpent, fittingPrefix, hasOkRun, runBlocker } from "./priorityPassRun";
 import { DAY, H, pass, proposal, stubModel, world } from "./priorityPassRun.testkit";
 import { api, internal } from "./_generated/api";
@@ -17,6 +17,7 @@ const pri = (api as any).priorities;
 setDefaultTimeout(60_000);
 
 const model = stubModel();
+afterEach(() => setSystemTime());
 
 describe("inputs", () => {
   test("only the person's own sessions in this workspace, touched after the cursor, with their tasks, pull requests, pins and goals", async () => {
@@ -58,6 +59,45 @@ describe("inputs", () => {
     const personal = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: `user:${w.ana}` });
     expect(personal.input.sessions.map((s: any) => s.id)).toEqual(["jx7mine"]);
     expect(personal.cursor_at).toBeLessThan(w.now - 13 * DAY);
+  });
+
+  test("unfiled: the sessions earlier passes read and left with no priority, not one read anew or filed since; a replay shows none", async () => {
+    const w = await world();
+    await w.send(w.ana, w.teamConv, w.now - 2 * H, "get grader faults under ten percent");
+    await w.send(w.ana, w.oldConv, w.now - 90 * 60_000, "look at the old grader notes");
+    await w.send(w.ben, w.benConv, w.now - H, "ben's work");
+    // The first pass reads both of Ana's sessions and files neither.
+    expect((await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).status).toBe("ok");
+    const rows = await w.t.run((ctx) => ctx.db.query("priority_unfiled").collect());
+    expect(rows.map((r) => [String(r.conversation_id), r.gist]).sort()).toEqual([
+      [String(w.oldConv), "look at the old grader notes"],
+      [String(w.teamConv), "Grader faults at 14%"],
+    ].sort());
+
+    // A day on, Ana works in jx7team again: the next pass reads it anew, and shows jx7old as unfiled, told by what she typed there.
+    setSystemTime(new Date(w.now + DAY));
+    await w.send(w.ana, w.teamConv, w.now + DAY - H, "faults at 8%");
+    const { input, conversations } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
+    expect(input.sessions.map((s: any) => s.id)).toEqual(["jx7team"]);
+    expect(input.unfiled).toEqual([{ id: "jx7old", title: "Session jx7old", last_active: w.now - 90 * 60_000, gist: "look at the old grader notes" }]);
+    expect(conversations.jx7old).toBe(w.oldConv);
+    expect(priorityPassRequest(input).req.prompt).toContain("look at the old grader notes");
+    // A replay shows none.
+    expect((await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team, now: w.now + DAY })).input.unfiled).toEqual([]);
+
+    // The pass files jx7old under a new priority: it leaves the list.
+    model.reply = () => JSON.stringify({ priorities: [proposal({ sessions: [{ session: "jx7team", step: "s1" }, { session: "jx7old", step: "s1" }] })], unassigned: [] });
+    expect((await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).status).toBe("ok");
+    expect((await w.conversation(w.oldConv))?.priority_id).toBeDefined();
+    expect(await w.t.run((ctx) => ctx.db.query("priority_unfiled").collect())).toEqual([]);
+
+    // Past the window, a row is pruned by the pair's next write.
+    await w.t.run((ctx) => ctx.db.insert("priority_unfiled", { user_id: w.ana, workspace: w.team, conversation_id: w.oldConv, at: w.now - 20 * DAY, title: "x", gist: "x" }));
+    setSystemTime(new Date(w.now + 2 * DAY));
+    await w.send(w.ana, w.teamConv, w.now + 2 * DAY - H, "faults at 6%");
+    model.reply = () => JSON.stringify({ priorities: [], unassigned: [] });
+    expect((await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).status).toBe("ok");
+    expect((await w.t.run((ctx) => ctx.db.query("priority_unfiled").collect())).filter((r) => r.at < w.now)).toEqual([]);
   });
 });
 

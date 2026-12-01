@@ -15,10 +15,10 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-/** Under this the pass is on time and `ls` says nothing. */
-const BEHIND_SHOWN_MS = 6 * 3_600_000;
+/** Under this the pass is on time and `ls` says nothing: it runs once a day, so a day's lag plus its run is normal. */
+const BEHIND_SHOWN_MS = 26 * 3_600_000;
 
-/** "Behind by 8h" once the pass lags more than six hours, else null. */
+/** "Behind by 30h" once the pass lags more than a day and two hours, else null. */
 export function behindLine(ms: number | null | undefined): string | null {
   return ms != null && ms > BEHIND_SHOWN_MS ? `Behind by ${Math.floor(ms / 3_600_000)}h: the pass has not caught up with your newest work.` : null;
 }

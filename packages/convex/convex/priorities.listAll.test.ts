@@ -7,6 +7,7 @@ import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { nextDailyPass } from "./priorityPassSweep";
 
 setDefaultTimeout(60_000);
 
@@ -32,7 +33,7 @@ test("a list of every workspace carries each row's owner's face; timing answers 
   expect(all.priorities.map((r: any) => r.short_id).sort()).toEqual(["pri-1", "pri-2"]);
   expect(all.priorities.every((r: any) => r.owner_image === "https://faces.test/ada.png")).toBe(true);
   expect(Math.floor((await as.query(pri.timing, { workspace: ws })).behind_by_ms / HOUR)).toBe(8);
-  expect(await as.query(pri.timing, { workspace: `user:${ada}` })).toEqual({ behind_by_ms: null, next_pass_at: null });
+  expect(await as.query(pri.timing, { workspace: `user:${ada}` })).toEqual({ behind_by_ms: null, next_pass_at: nextDailyPass(Date.now()) });
   // A workspace the viewer does not hold times nothing.
   expect(await as.query(pri.timing, { workspace: "team:nobody" })).toEqual({ behind_by_ms: null, next_pass_at: null });
 });
