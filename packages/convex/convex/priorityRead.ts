@@ -6,18 +6,15 @@ import { verifyApiToken } from "./apiTokens";
 import { accessStampFor, authorizedFor } from "./lib/accessKeys";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { rankSourceOf } from "@codecast/shared/contracts/priorities";
-import { FEATURE, TEAMMATE_SESSIONS, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
+import { FEATURE, REF_JUDGE_BUDGET, TEAMMATE_SESSIONS, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { activeGroup, positionOf, positionsOf } from "./lib/priorityGroup";
 import { passTiming } from "./priorityPassSweep";
-import { isSessionOwner } from "./sessionOwners";
-import { mayBeTeamOwned } from "./lib/viewerTriage";
 import { rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
 import { isSettleVerdictCurrent } from "@codecast/shared/contracts";
 import { attributePlans, isClosedSession, isWorkflowSession, orderSessions, type PlanFacts } from "@codecast/shared/contracts/priorityDerive";
 import type { PriorityCorrection, PriorityDetail, PriorityLinkedSession, PriorityLinkWhy, PriorityList, PriorityMilestoneLinks, PriorityPlanRef, PriorityRow, PrioritySession, PrioritySessionState, PriorityStatus, PriorityStep } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { planFactsOf } from "./lib/priorityLinks";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 
 export const DAY = 86_400_000;
 /** Sessions a list shows per priority, and how many of the owner's mapped sessions it reads to count them before the pass stored a count ("50+" past that). */
@@ -54,8 +51,6 @@ const SHOW_SESSIONS = 200;
 const LINK_MAPPED_READ = 10;
 const LINK_TASK_SESSIONS = 2;
 const LINK_STEP_SESSIONS = 6;
-/** The most of the viewer's co-owned sessions a list reads in one go to tell which linked sessions are theirs. */
-const VIEWER_OWNED_READ = 500;
 /** A linked session's last activity, to the 10 minutes: a heartbeat or a streamed message re-runs the list but leaves its answer as it was. */
 const LINK_ACTIVE_ROUND_MS = 10 * 60_000;
 /** The most of today's unassigned sessions a history names. */
@@ -259,30 +254,13 @@ function linkReads(ctx: Ctx, r: Reader): LinkReads {
     };
   };
   const listed = byConv((c) => r.listed(c));
-  // The sessions the viewer co-owns, in one read when they are few, so a teammate's sessions cost no read each; past VIEWER_OWNED_READ, one read per session.
-  let owned: Promise<Set<string> | null> | undefined;
-  const ownedIds = () => (owned ??= ctx.db.query("session_owners").withIndex("by_user", (q: any) => q.eq("user_id", r.viewer)).take(VIEWER_OWNED_READ + 1)
-    .then((rows: Doc<"session_owners">[]) => (rows.length > VIEWER_OWNED_READ ? null : new Set(rows.map((o) => String(o.conversation_id))))));
-  const mine = byConv(async (c) => {
-    const viewer = String(r.viewer);
-    if (String(c.user_id) === viewer || String(c.owner_user_id ?? "") === viewer) return true;
-    const ids = await ownedIds();
-    if (ids?.has(String(c._id))) return true;
-    // A team's share is a row of the team's (sessionOwnerRow): only a session a team may own needs that read.
-    return (!ids || mayBeTeamOwned(c)) && isSessionOwner(ctx, c._id, r.viewer, c);
-  });
   const convs = memo(async (ref): Promise<Doc<"conversations"> | null> => {
     const id = ctx.db.normalizeId("conversations", ref);
     return id ? await ctx.db.get(id) : await ctx.db.query("conversations").withIndex("by_short_id", (q: any) => q.eq("short_id", ref)).first();
   });
-  // A step's session ref is the priority owner's own conversation; it was stored unshared then (storedSessionId), so oldest first.
-  const ownedConvs = memo((key): Promise<Doc<"conversations"> | null> => {
-    const [owner, ref] = key.split(" ");
-    return findConversationByAnyRefWhere(ctx, ref, (c) => String(c.user_id) === owner, (c) => c._creationTime);
-  });
   return {
     conv: convs,
-    ownedConv: (ref, owner) => ownedConvs(`${owner} ${ref}`),
+    ownedConv: r.ownedConv,
     task: memo((shortId) => ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", shortId)).first()),
     plan: memo(async (id): Promise<LinkPlan | null> => {
       const plan: Doc<"plans"> | null = await ctx.db.get(id as Id<"plans">);
@@ -290,7 +268,7 @@ function linkReads(ctx: Ctx, r: Reader): LinkReads {
       return { ...planFactsOf(plan), current: plan.current_session_id ? String(plan.current_session_id) : null };
     }),
     listed,
-    mine,
+    mine: r.owns,
     // Corrections are their owner's alone: no one else learns one is waiting.
     pending: async (p) => {
       if (!isOwner(r.viewer, p)) return new Set();
@@ -481,7 +459,7 @@ export async function visiblePriorities(ctx: Ctx, r: Reader, workspace: string |
  * before done, quiet and set aside, each in rank order.
  */
 export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?: string; status?: PriorityStatus; all?: boolean }): Promise<PriorityList> {
-  const r = await readerFor(ctx, viewer);
+  const r = await readerFor(ctx, viewer, { refBudget: REF_JUDGE_BUDGET });
   const { rows, own_truncated, teammates_truncated } = await visiblePriorities(ctx, r, args.workspace, args.status, !!args.all);
   const people = await owners(ctx, rows);
   // The viewer's own positions come from their whole group, as positionOf, the pin line and a move read them. A teammate's are numbered 1..n in the owner's order over the rows this list judged readable for that owner and workspace, so numbering reads nothing more (positionOf says when a page's number differs).
@@ -503,15 +481,19 @@ export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?:
   const byRank = (a: Priority, b: Priority) => at(a) - at(b) || a.workspace.localeCompare(b.workspace) || String(a.user_id).localeCompare(String(b.user_id));
   const linkedOf = (own: boolean, most: number) => rows.filter((p) => isOwner(viewer, p) === own && p.status === "active").sort(byRank).slice(0, most).map((p) => String(p._id));
   const fullLinks = new Set([...linkedOf(true, OWN_LINKED), ...linkedOf(false, TEAMMATE_LINKED)]);
+  // Steps judged in rank order (every #1, then each #2), so the ref budget (REF_JUDGE_BUDGET) runs out on the lowest-ranked teammates' priorities.
+  const stepsOf = new Map<string, PriorityStep[]>();
+  for (const p of [...rows].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || byRank(a, b))) stepsOf.set(String(p._id), await r.stepsFor(p));
   const out: PriorityRow[] = [];
   const reads = linkReads(ctx, r);
   const now = Date.now();
   for (const p of rows) {
-    const steps = await r.stepsFor(p);
+    const steps = stepsOf.get(String(p._id))!;
     // Links on every active priority, a teammate's too: the rows whose milestones show a state. Full `links` for OWN_LINKED of the viewer's own and TEAMMATE_LINKED teammates' (the read cap); the rest `mapped_links`, so a client never takes them for full ones.
     const full = fullLinks.has(String(p._id));
     const linked = p.status === "active" ? await linksFor(r, reads, p, steps, now, full) : null;
     const row = rowFor(viewer, p, ownerOf(people, p), positions.get(String(p._id)) ?? null, steps, await mappedSessions(r, p, listRead(viewer, p)), await correctionPending(ctx, viewer, p), LIST_SESSIONS);
+    if (r.stepsCut(p)) row.milestones_cut = true;
     out.push(!linked ? row : full ? { ...row, ...linked } : { ...row, mapped_links: linked.links });
   }
   return { priorities: out, own_truncated, teammates_truncated, ...(args.workspace ? await passTiming(ctx, viewer, args.workspace, Date.now()) : { behind_by_ms: null, next_pass_at: null }) };
