@@ -3,17 +3,18 @@
 // owns, escalated and blocking first; Team is every open decision of the
 // workspace with its owner, Unassigned a group of its own; Unassigned,
 // Escalated and Answered are the same list cut another way. Mine also keeps
-// the card-by-card ways of answering: the cards (stacks, scopes, "Waiting in a
-// terminal") and the stepper (`?mode=step`, or `?s=<conversation>` from an
-// inbox card). /decisions/<id> opens a decision over the list. Team carries
-// the admins' area controls: Change areas and Share out (DecisionAreas).
+// the cards (stacks, scopes, "Waiting in a terminal"). /decisions/<id> opens a
+// decision beside the list: the one place a decision is read and answered,
+// whether it was opened from here, the inbox or a link. Team carries the
+// admins' area controls: Change areas and Share out (DecisionAreas).
 import { useCallback, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { BookOpen, LayoutList, Newspaper, Rows3, StepForward } from "lucide-react";
+import { BookOpen, LayoutList, Newspaper, Rows3 } from "lucide-react";
 import { DetailSplitLayout } from "../DetailSplitLayout";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { SegmentedToggle } from "../SegmentedToggle";
-import { DecisionQueue } from "../DecisionQueue";
+import { useDecisionQueue } from "../../hooks/useDecisionQueue";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { DecisionQueueList } from "./DecisionQueueList";
 import { DecisionDocument } from "./DecisionDocument";
 import { DecisionList } from "./DecisionList";
@@ -25,6 +26,7 @@ import { useDecisionRows } from "../../hooks/useDecisionRows";
 import { useSyncTeamDecisions, useSyncTeamLineDecisions } from "../../hooks/useSyncSessionDecisions";
 import { isFlowDecision } from "../../lib/decisions/decisionRows";
 import type { SessionDecisionItem } from "../../store/inboxStore";
+import type { QueueItem } from "../../lib/decisionQueue";
 import { modernButton } from "../ui/modernLook";
 
 const routeOf = (d: SessionDecisionItem) => `/decisions/${d.short_id ?? d._id}`;
@@ -78,12 +80,6 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
         items={[{ key: "feed", label: "Feed", icon: Newspaper }, { key: "list", label: "List", icon: LayoutList }]} />
     </div>
   ) : undefined;
-  const step = state.view.tab === "mine" ? (
-    <button type="button" onClick={() => router.push("/decisions?mode=step")} data-decision-step
-      className={`flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-sol-border/40 text-xs text-sol-text-dim hover:text-sol-text hover:border-sol-border transition-colors ${modernButton({ variant: "outline", size: "sm" })}`}>
-      <StepForward className="w-3 h-3" /><span className="cq-header-collapse">One at a time</span>
-    </button>
-  ) : undefined;
 
   return (
     <DecisionList
@@ -96,7 +92,7 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
       savedViews
       publishOrder
       headerExtra={<>
-        {state.view.tab === "team" ? <TeamAreaControls workspace={rows.workspaceKey} /> : step}
+        {state.view.tab === "team" && <TeamAreaControls workspace={rows.workspaceKey} />}
         <a href={GUIDE_URL} target="_blank" rel="noreferrer" aria-label="Decisions guide" data-decisions-guide
           className={`flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-sol-border/40 text-xs text-sol-text-dim hover:text-sol-text hover:border-sol-border transition-colors no-underline ${modernButton({ variant: "outline", size: "sm" })}`}>
           <BookOpen className="w-3 h-3" /><span className="cq-header-collapse">Guide</span>
@@ -108,15 +104,25 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
   );
 }
 
-export function DecisionsPage({ id }: { id?: string }) {
+/** Old stepper addresses still land somewhere useful: `&d=<key>` on its decision's page, `?s=<conversation>` on that
+ *  session, and `?mode=step` on the first decision waiting. */
+function useLegacyStepRedirect(id: string | undefined) {
   const params = useSearchParams();
   const router = useRouter();
-  const anchor = params?.get("s") ?? null;
-  const exit = useCallback(() => router.push("/decisions"), [router]);
-  // The stepper owns its whole canvas: one decision at a time, on the asking session's pane.
-  if (!id && (anchor || params?.get("mode") === "step")) {
-    return <div className="h-full bg-sol-bg"><DecisionQueue key={`${anchor ?? "all"}:${params?.get("d") ?? ""}`} onExit={exit} initialConversationId={anchor} initialKey={params?.get("d")} /></div>;
-  }
+  const queue = useDecisionQueue();
+  const conv = params?.get("s") ?? null;
+  const key = params?.get("d") ?? null;
+  const legacy = !id && (!!conv || params?.get("mode") === "step");
+  const pageOf = (i?: QueueItem) => (i?.source === "decide" ? i.shortId ?? i.decisionId ?? null : null);
+  const ref = !legacy ? null : key ? pageOf(queue.find((i) => i.key === key)) ?? (key.startsWith("decide:") ? key.slice(7) : null) : conv ? null : pageOf(queue.find((i) => i.source === "decide"));
+  const target = !legacy ? null : ref ? `/decisions/${ref}` : conv ? `/conversation/${conv}` : "/decisions";
+  useWatchEffect(() => {
+    if (target) router.replace(target);
+  }, [target]);
+}
+
+export function DecisionsPage({ id }: { id?: string }) {
+  useLegacyStepRedirect(id);
   return (
     <DetailSplitLayout list={<DecisionsList activeId={id} />} closeHref="/decisions">
       {id ? (

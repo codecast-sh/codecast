@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import babel from "@rolldown/plugin-babel";
 import { sentryVitePlugin } from "@sentry/vite-plugin";
 import { VitePWA } from "vite-plugin-pwa";
 import path from "path";
@@ -24,11 +25,61 @@ import { mcpProxyPlugin } from "./plugins/mcpProxy";
 import { frameCheckResponse } from "./server/frameCheck";
 import { uiFontPreloadPlugin } from "./plugins/uiFontPreload";
 import { precacheScope } from "./plugins/precacheScope";
-import { REACT_COMPILER_RUNTIME, reactCompilerBabelOptions, reactCompilerOff } from "./plugins/reactCompiler";
+import { REACT_COMPILER_RUNTIME, reactCompilerBabelPluginOptions, reactCompilerOff } from "./plugins/reactCompiler";
 import autoprefixer from "autoprefixer";
 import { APP_SHELL_GLOB_IGNORES, APP_SHELL_GLOB_PATTERNS, NAVIGATION_ROUTE } from "./vite.pwa";
 
 const appShell = precacheScope();
+
+// The named chunks of the production build, first match wins (see
+// build.rolldownOptions below for why the order matters).
+//
+// Never a group for mermaid / cytoscape / dagre / d3 / katex / @xyflow. They
+// are reached only through dynamic imports (MermaidDiagram and the like), and
+// a named group pulls its modules into the static graph of whatever imports
+// any of them, which evaluates mermaid on every page and crashes with
+// `this.clear is not a function` (a lodash mismatch in mermaid's bundle).
+//
+// A group takes every static dependency of its modules that no group above it
+// claims, so a rule that names a library a lazy route owns drags that library
+// into whatever statically imports any module of the rule. Name only what the
+// importer really needs.
+const nm = (...pkgs: string[]) => (id: string) => pkgs.some((pkg) => id.includes(`/node_modules/${pkg}/`));
+const CHUNK_GROUPS: [string, (id: string) => boolean][] = [
+  ["vendor", nm("react", "react-dom", "scheduler", "react-router", "use-sync-external-store")],
+  ["convex", nm("convex", "@convex-dev/auth")],
+  ["ui", (id) => id.includes("/node_modules/@radix-ui/")],
+  ["sentry", (id) => id.includes("/node_modules/@sentry/")],
+  ["posthog", nm("posthog-js")],
+  ["dexie", nm("dexie")],
+  // The shell's markdown renderer. Not the Vault's math and raw HTML plugins
+  // (components/vault/VaultMarkdown, a lazy route): matched here they took
+  // KaTeX and parse5 into boot with them.
+  [
+    "markdown",
+    (id) =>
+      /\/node_modules\/(?:react-markdown|rehype-[^/]+|remark-[^/]+|mdast-[^/]+)\//.test(id) &&
+      !/\/node_modules\/(?:rehype-katex|rehype-raw|remark-math|mdast-util-math)\//.test(id),
+  ],
+  // Syntax highlight pipeline, only used inside markdown renderers.
+  ["highlight", nm("lowlight", "highlight.js", "prismjs", "refractor")],
+  // ProseMirror's document core: the composer's shared draft (lib/sharedDraft.ts)
+  // needs only these, on every composer route. Its own chunk, so the editor
+  // below is not pulled in with it.
+  [
+    "prosemirror",
+    (id) =>
+      /\/node_modules\/@tiptap\/pm\/dist\/(?:model|state|transform)\//.test(id) ||
+      /\/node_modules\/prosemirror-(?:model|state|transform|collab)\//.test(id) ||
+      id.includes("/node_modules/orderedmap/"),
+  ],
+  // TipTap and the rest of ProseMirror: the editor itself, which
+  // components/MessageInput and the doc views load lazily.
+  ["tiptap", (id) => /\/node_modules\/(?:@tiptap\/|prosemirror-|@convex-dev\/prosemirror-sync\/)/.test(id)],
+  // No group for jsdiff: the app's diff@8 is boot code and stays with it,
+  // while the diff@9 that only @pierre/diffs uses stays in DiffView's lazy
+  // graph. A "diff" group caught both and put diff@9 in boot.
+];
 
 /**
  * Build identity for drivers (window.__CODECAST_BUILD) and for the running app
@@ -64,9 +115,10 @@ export default defineConfig(({ mode, command }) => ({
     hookRefreshPlugin(),
     // React Compiler, for the files on its allowlist only (plugins/reactCompiler.ts,
     // which also says what a file must not do to join it). REACT_COMPILER=0
-    // builds and serves exactly as before. Per file, so a production build
-    // runs babel on the listed files and on no others.
-    react(reactCompilerOff() ? {} : { babel: (id) => reactCompilerBabelOptions(id) }),
+    // builds and serves exactly as before. Babel's hook filter is the list,
+    // so a production build runs babel on the listed files and on no others.
+    ...(reactCompilerOff() ? [] : [babel(reactCompilerBabelPluginOptions())]),
+    react(),
     // Lets an edit to a store action hot-swap instead of reloading the whole app.
     storeHmrPlugin(),
     // An edit to a file no window has loaded updates the stylesheet that scans
@@ -232,8 +284,8 @@ export default defineConfig(({ mode, command }) => ({
       "react",
       "react-dom",
       "react-dom/client",
-      // Compiled files import their memo cache from here. plugin-react adds it
-      // itself only for a static babel config, and ours is per file.
+      // Compiled files import their memo cache from here. Nothing else names
+      // it: the babel pass runs the compiler as a plain plugin, not a preset.
       ...(reactCompilerOff() ? [] : [REACT_COMPILER_RUNTIME]),
       "react-router",
       "convex/react",
@@ -272,86 +324,16 @@ export default defineConfig(({ mode, command }) => ({
     // dist/.vite/manifest.json: the web server reads the share entry's chunk
     // graph from it to emit modulepreload hints (server/share.ts).
     manifest: true,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (!id.includes("node_modules")) return;
-
-          // NOTE: do NOT manual-chunk mermaid / cytoscape / dagre / d3 / katex / @xyflow.
-          // They're only reached via dynamic `import("mermaid")` inside MermaidDiagram
-          // (and similarly for the others' callsites). Putting them in a named
-          // manualChunk pulls them into the entry's static import graph (Rollup quirk),
-          // which eagerly evaluates mermaid's module body on every page and crashes
-          // with `this.clear is not a function` due to a dep version mismatch in
-          // mermaid's bundled lodash. Letting Rollup auto-chunk them keeps them
-          // load-on-demand.
-
-          // A manual chunk takes every static dependency of its modules that no
-          // other manual chunk claims, so a rule that names a library a lazy
-          // route owns drags that library into whatever statically imports any
-          // module of the rule. Name only what the importer really needs.
-
-          // ProseMirror's document core: the composer's shared draft
-          // (lib/sharedDraft.ts) needs only these, on every composer route.
-          // Its own chunk, so the editor below is not pulled in with it.
-          if (
-            /\/node_modules\/@tiptap\/pm\/dist\/(?:model|state|transform)\//.test(id) ||
-            /\/node_modules\/prosemirror-(?:model|state|transform|collab)\//.test(id) ||
-            id.includes("/node_modules/orderedmap/")
-          ) {
-            return "prosemirror";
-          }
-
-          // TipTap + the rest of ProseMirror: the editor itself, which
-          // components/MessageInput and the doc views load lazily.
-          if (
-            id.includes("/node_modules/@tiptap/") ||
-            id.includes("/node_modules/prosemirror-") ||
-            id.includes("/node_modules/@convex-dev/prosemirror-sync/")
-          ) {
-            return "tiptap";
-          }
-
-          // Syntax highlight pipeline — only used inside markdown renderers.
-          if (
-            id.includes("/node_modules/lowlight/") ||
-            id.includes("/node_modules/highlight.js/") ||
-            id.includes("/node_modules/prismjs/") ||
-            id.includes("/node_modules/refractor/")
-          ) {
-            return "highlight";
-          }
-
-          // No rule for jsdiff: the app's diff@8 is boot code and auto-chunks
-          // with it, while the diff@9 that only @pierre/diffs uses stays in
-          // DiffView's lazy graph. A "diff" rule caught both and put diff@9 in
-          // boot (see the NOTE above).
-
-          if (
-            id.includes("/node_modules/react/") ||
-            id.includes("/node_modules/react-dom/") ||
-            id.includes("/node_modules/scheduler/") ||
-            id.includes("/node_modules/react-router/")
-          ) {
-            return "vendor";
-          }
-          if (id.includes("/node_modules/convex/") || id.includes("/node_modules/@convex-dev/auth/")) return "convex";
-          if (id.includes("/node_modules/@radix-ui/")) return "ui";
-          // The shell's markdown renderer. Not the Vault's math and raw HTML
-          // plugins (components/vault/VaultMarkdown, a lazy route): matched
-          // here they took KaTeX and parse5 into boot with them.
-          if (
-            (id.includes("/node_modules/react-markdown/") ||
-              id.includes("/node_modules/rehype-") ||
-              id.includes("/node_modules/remark-") ||
-              id.includes("/node_modules/mdast-")) &&
-            !/\/node_modules\/(?:rehype-katex|rehype-raw|remark-math|mdast-util-math)\//.test(id)
-          ) {
-            return "markdown";
-          }
-          if (id.includes("/node_modules/@sentry/")) return "sentry";
-          if (id.includes("/node_modules/posthog-js/")) return "posthog";
-          if (id.includes("/node_modules/dexie/")) return "dexie";
+        // Named chunks for heavy libraries, one group per chunk. Rolldown takes
+        // the groups in priority order, and a group also takes every static
+        // dependency of its modules that no group above it claimed. So the
+        // order is the point: the runtime libraries boot needs come first, and
+        // the lazy editor comes last, so it can never claim react-dom (which
+        // it imports) and drag the whole editor into every boot chunk.
+        codeSplitting: {
+          groups: CHUNK_GROUPS.map(([name, test], i) => ({ name, test, priority: CHUNK_GROUPS.length - i })),
         },
       },
     },

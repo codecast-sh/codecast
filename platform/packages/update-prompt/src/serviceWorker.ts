@@ -13,7 +13,8 @@ import { createReloadWhenAway, type ReloadWhenAwayOptions } from "./reloadWhenAw
 //    with a reload once the window is hidden or untouched
 //    (createReloadWhenAway), and tells the update prompt an update is waiting
 //    (createUpdatePrompt's noteUpdateWaiting). `busy` names a window in use
-//    without input (a call), which the idle reload must not interrupt.
+//    without input (a call), which no reload may interrupt; `idle: false`
+//    leaves only the hide leg, for an app whose windows hide often.
 
 export const UPDATE_POLL_MS = 15 * 60 * 1000;
 
@@ -24,9 +25,10 @@ export function serviceWorkerHooks(
   {
     pollMs = UPDATE_POLL_MS,
     busy,
-    reloadWhenAway = createReloadWhenAway(undefined, undefined, { busy }),
+    idle,
+    reloadWhenAway = createReloadWhenAway(undefined, undefined, { busy, idle }),
     every = (fn: () => void, ms: number): unknown => setInterval(fn, ms),
-  }: { pollMs?: number; busy?: ReloadWhenAwayOptions["busy"]; reloadWhenAway?: () => void; every?: (fn: () => void, ms: number) => unknown } = {},
+  }: { pollMs?: number; busy?: ReloadWhenAwayOptions["busy"]; idle?: ReloadWhenAwayOptions["idle"]; reloadWhenAway?: () => void; every?: (fn: () => void, ms: number) => unknown } = {},
 ) {
   return {
     onRegisteredSW(_url: string, reg: Registration | undefined) {
