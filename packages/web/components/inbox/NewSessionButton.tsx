@@ -11,18 +11,22 @@ import { useInboxStore } from "../../store/inboxStore";
 import { useIsModernStyle } from "../../hooks/useVisualStyle";
 import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
 import { Button } from "../ui/button";
+import { openConversationId, takeComposerText } from "../../lib/composerHandoff";
 
 const RING = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-cyan";
 
 export function NewSessionButton({ variant }: { variant: "row" | "icon" }) {
   const openCompose = useInboxStore((s) => s.openCompose);
+  // Text typed into the open conversation's composer moves into the new one:
+  // the person decided mid-thought that it belongs in its own session.
+  const start = () => openCompose(takeComposerText(openConversationId()) || undefined);
   if (variant === "row") {
     return (
       <ShortcutTooltip label="New session" action="session.compose" side="right">
         <button
           type="button"
           data-new-session="row"
-          onClick={() => openCompose()}
+          onClick={start}
           className={`flex h-8 w-full items-center gap-2 rounded-control border border-sol-border bg-sol-card px-2.5 text-ui font-medium text-sol-text shadow-sm transition-colors duration-press hover:border-sol-cyan/60 hover:text-sol-cyan ${RING}`}
         >
           <SquarePen aria-hidden className="size-4 shrink-0 text-sol-cyan" />
@@ -39,7 +43,7 @@ export function NewSessionButton({ variant }: { variant: "row" | "icon" }) {
         size="icon-sm"
         data-new-session="icon"
         aria-label="New session"
-        onClick={() => openCompose()}
+        onClick={start}
         className="shrink-0"
       >
         <SquarePen aria-hidden />

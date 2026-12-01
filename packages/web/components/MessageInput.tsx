@@ -27,6 +27,7 @@ import { parseLimitResetAt } from "../lib/limitReset";
 import { pendingImageUploads, persistDraftImages, restoreDraftImages, settleDraftImageUpload, staleDraftPreviewIds } from "../lib/draftImages";
 import { cancelPendingSend } from "../lib/cancelPendingSend";
 import { cancelDraftWrite, scheduleDraftWrite } from "../lib/pendingDraftWrites";
+import { clearStoredDraftText, registerComposerTaker } from "../lib/composerHandoff";
 import { isResentCopyOfSentMessage } from "../lib/staleDraft";
 import type { SkillItem } from "../lib/conversationProcessor";
 import { KeyCap, ShortcutTooltip } from "./KeyboardShortcutsHelp";
@@ -1637,6 +1638,23 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     };
     return () => { clearInputRef.current = null; };
   }, [clearInputRef, cancelPendingDraft, setMessage, clearAllImages]);
+
+  // New session takes the unsent text from here (lib/composerHandoff): out of
+  // the box, the debounced write and the stored draft, so it lives in one place.
+  useWatchEffect(() => registerComposerTaker(conversationId, () => {
+    const text = draftTextForPersist();
+    if (!text.trim()) return "";
+    cancelPendingDraft();
+    if (prevSelectionRef.current !== null && !isSelectionEditedRef.current) {
+      savedDraftRef.current = "";
+      writeSacred([sacredKeyRef.current, convIdRef.current], "");
+    } else {
+      setMessage("");
+      messageRef.current = "";
+    }
+    clearStoredDraftText(conversationId);
+    return text;
+  }), [conversationId, draftTextForPersist, cancelPendingDraft, setMessage]);
 
   const uploadImage = useCallback((file: File) => {
     const previewUrl = URL.createObjectURL(file);
