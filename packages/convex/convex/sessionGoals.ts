@@ -19,7 +19,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { getAuthenticatedUserId, canSendProductMessage, cancelPendingMessageForUser, enqueuePendingMessage } from "./pendingMessages";
 import { checkConversationAccess } from "./privacy";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { performSetThreadState } from "./conversations";
 import { runModelCall, sessionCallBudget, type SessionCallBudget } from "./modelCalls";
 import { parseJsonBlock } from "./lib/anthropic";
@@ -369,7 +369,7 @@ export const forConversation = query({
 async function cliConversation(ctx: { db: any }, apiToken: string, session: string) {
   const userId = await getAuthenticatedUserId(ctx, apiToken);
   if (!userId) throw new Error("Not authenticated");
-  const conv = await findConversationByAnyRefWhere(ctx, session, async (c: any) => await canSendProductMessage(ctx, userId, c));
+  const conv = await findConversationByAnyRefWhere(ctx, session, async (c: any) => await canSendProductMessage(ctx, userId, c), callerFirst(userId));
   if (!conv) throw new Error(`No session found for "${session}" that you can send to`);
   return { userId, conv: conv as Doc<"conversations"> };
 }
@@ -411,7 +411,7 @@ export const cliShow = query({
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Not authenticated");
-    const conv = await findConversationByAnyRefWhere(ctx, args.session, async (c: any) => (await checkConversationAccess(ctx, userId, c)) !== "denied");
+    const conv = await findConversationByAnyRefWhere(ctx, args.session, async (c: any) => (await checkConversationAccess(ctx, userId, c)) !== "denied", callerFirst(userId));
     if (!conv) throw new Error(`No session found for "${args.session}"`);
     return view(await readSessionGoal(ctx, conv._id), conv as Doc<"conversations">);
   },

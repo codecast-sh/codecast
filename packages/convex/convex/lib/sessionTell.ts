@@ -7,7 +7,7 @@
 // other than pendingMessages.
 import { isClosedHidden, isClosedSession } from "@codecast/shared/contracts";
 import type { Id } from "../_generated/dataModel";
-import { findConversationByAnyRefWhere } from "../conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "../conversationSessionLookup";
 import { checkConversationAccess, isVisibilityShareable, teamVisibleConvTeam } from "../privacy";
 import { effectiveMembershipVisibility } from "../teamVisibility";
 import { enqueuePendingMessage, formatSessionMessage } from "../pendingMessages";
@@ -27,7 +27,7 @@ export async function findOwnableConversation(
   return findConversationByAnyRefWhere(ctx, sessionId, async (candidate) => {
     const access = await checkConversationAccess(ctx, authUserId, candidate);
     return access === "owner" || access === "team";
-  });
+  }, callerFirst(authUserId));
 }
 
 // A person's name as the product shows it: display name, then login, then

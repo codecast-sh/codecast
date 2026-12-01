@@ -39,7 +39,7 @@ import { rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
 import { action, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import { canAccessConversation, canAccessPlan, canAccessTask, workspaceForConversation, workspaceForResource, workspacesMatch } from "./lib/access";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { getAuthenticatedUserId } from "./permissions";
 import { CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
 import { cascadeTakesDown, closeInFlightOnServer } from "./lib/closeAside";
@@ -431,7 +431,7 @@ export const afterCloseInput = internalQuery({
   handler: async (ctx, args): Promise<AfterCloseInput> => {
     const userId = await getAuthenticatedUserId(ctx);
     const canRead = await readerOf(ctx);
-    const conv: any = canRead && (await findConversationByAnyRefWhere(ctx, args.session, (c: any) => canRead("conversations", c)));
+    const conv: any = canRead && (await findConversationByAnyRefWhere(ctx, args.session, (c: any) => canRead("conversations", c), userId ? callerFirst(userId) : undefined));
     if (!conv || !commandsSession(conv, userId) || !(await featureOn(ctx, conv)) || agentAnswersRow(await withInboxOwners(ctx, conv))) return { skip: true };
     const closed = await closeFactsOnServer(ctx, conv, args.now);
     // A Close of a turn still running sets it aside: it has asked nothing yet, so there is nothing to warn about

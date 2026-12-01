@@ -3,7 +3,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { checkConversationAccess } from "./privacy";
 import { requireUser } from "./lib/auth";
 import {
@@ -519,7 +519,7 @@ export const cliSetLabel = mutation({
   handler: async (ctx, args) => {
     const userId = await requireCliUser(ctx, args.api_token);
     const conv = await findConversationByAnyRefWhere(ctx, args.session, (c) =>
-      canFileConversation(ctx, userId, c));
+      canFileConversation(ctx, userId, c), callerFirst(userId));
     if (!conv) throw new Error(`No session found for "${args.session}" (you can label your own sessions and sessions shared with your team)`);
     const label = await resolveOrCreateBucket(ctx, userId, args.name, args.color);
     await assignConversationToBucketForUser(ctx, userId, conv._id, label.bucketId);
@@ -537,7 +537,7 @@ export const cliClearLabel = mutation({
   handler: async (ctx, args) => {
     const userId = await requireCliUser(ctx, args.api_token);
     const conv = await findConversationByAnyRefWhere(ctx, args.session, (c) =>
-      canFileConversation(ctx, userId, c));
+      canFileConversation(ctx, userId, c), callerFirst(userId));
     if (!conv) throw new Error(`No session found for "${args.session}" (you can label your own sessions and sessions shared with your team)`);
     const prior = await ctx.db
       .query("bucket_assignments")

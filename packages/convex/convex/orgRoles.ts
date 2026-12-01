@@ -24,7 +24,7 @@ import { HEAD_OF_PEOPLE_HANDLE, isHeadOfPeopleRole, headOfPeopleIn, liveRolesByH
 import { performRehomeSessions, performReparentSession, personName, roleMayHoldSession } from "./sessionOwnership";
 import { sessionsOwnedBy } from "./lib/orgOwnership";
 import { notifySessionAssigned, notifySessionOwnershipChanged } from "./sessionAssignmentNotifications";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 
 // The agent session that asked for a trust, cap or authority change, for its
@@ -1271,7 +1271,7 @@ async function requireAdoptable(ctx: Ctx, userId: Id<"users">, role: any, ref: s
     if (access === "team" && String(c.user_id) === String(await roleRunner(ctx, role)) && await roleMayHoldSession(ctx, role, c) && await userCanAdminRole(ctx, userId, role)) return true;
     const anchor = c.anchor_id && !c.standing_role_id ? await ctx.db.get(c.anchor_id) : null;
     return !!anchor && anchor.status !== "decommissioned" && (await userCanAdminAnchor(ctx, userId, anchor));
-  });
+  }, callerFirst(userId));
   if (!conv) throw new Error("Session not found, or you are not one of its owners");
   if (conv.org_role_id) throw new Error("That session already reports to a role, so it cannot become a role's standing session");
   // A pointer at a live role refuses; one left by a seat retired before

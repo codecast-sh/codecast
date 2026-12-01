@@ -9,7 +9,7 @@ import { query } from "./functions";
 import { getUserOrToken } from "./lib/auth";
 import { canAccessConversation, heldKeysFor } from "./lib/access";
 import { AUTHORITY_EVENT_KINDS } from "./lib/authorityEvents";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { personName } from "./lib/sessionTell";
 
 const kindValidator = v.union(...AUTHORITY_EVENT_KINDS.map((k) => v.literal(k)));
@@ -54,7 +54,7 @@ export const list = query({
       // Any ref a person holds: a short id (`cast audit --session jx7c6zk`),
       // a session id, a conversation id. A short id two conversations share
       // resolves to the one the reader can open.
-      const conv = await findConversationByAnyRefWhere(ctx, args.session, (c) => canAccessConversation(ctx, userId, c));
+      const conv = await findConversationByAnyRefWhere(ctx, args.session, (c) => canAccessConversation(ctx, userId, c), callerFirst(userId));
       if (!conv) throw new Error("Session not found");
       rows = await take("by_conversation_created", "conversation_id", conv._id);
     } else {
