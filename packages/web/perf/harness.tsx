@@ -40,9 +40,11 @@ const offsets = new WeakMap<Element, number>();
 // A scroller a workload mounts its subject in (`data-perf-viewport`) is a
 // viewport tall, like a virtualized feed.
 const isViewport = (el: Element) => el.hasAttribute("data-sv-feed") || el.hasAttribute("data-perf-viewport");
-const heightOf = (el: Element) => ((el as HTMLElement).style?.height === "0px" ? 0 : isViewport(el) ? VIEWPORT : ROW);
-// A virtualized feed is as tall as its spacer says.
-const scrollHeightOf = (el: Element) => el.hasAttribute("data-sv-feed") ? Math.max(VIEWPORT, Number.parseFloat(el.querySelector<HTMLElement>('div[style*="position: relative"][style*="height"]')?.style.height || "0")) : heightOf(el);
+// A virtualized feed is as tall as its spacer says, and so is its content box.
+const feedHeight = (feed: Element) => Math.max(VIEWPORT, Number.parseFloat(feed.querySelector<HTMLElement>('div[style*="position: relative"][style*="height"]')?.style.height || "0"));
+const isFeedContent = (el: Element) => !!el.parentElement?.hasAttribute("data-sv-feed") && el === el.parentElement.firstElementChild;
+const heightOf = (el: Element): number => ((el as HTMLElement).style?.height === "0px" ? 0 : isViewport(el) ? VIEWPORT : isFeedContent(el) ? feedHeight(el.parentElement!) : el.hasAttribute("data-vlist-rows") ? Number.parseFloat((el as HTMLElement).style.height || "0") : ROW);
+const scrollHeightOf = (el: Element) => el.hasAttribute("data-sv-feed") ? feedHeight(el) : heightOf(el);
 const geometry = (name: string, value: (el: HTMLElement) => number) => ({ get(this: HTMLElement) { layoutReads.push(readSite(name)); return value(this); }, configurable: true });
 Object.defineProperties(w.HTMLElement.prototype, {
   offsetHeight: geometry("offsetHeight", heightOf),

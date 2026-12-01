@@ -226,6 +226,7 @@ import { useOfferedFeatures } from "./agentFeatures/useFeatureOffer";
 import { pickFeatureMoment, type MomentFeature } from "../lib/featureMoments";
 import { Button } from "./ui/button";
 import { attributeMeasurementsByKey } from "../lib/virtualList/attributeByKey";
+import { createEndFromModel, type EndFromModel } from "../lib/virtualList/endFromModel";
 import { createScrollHold, type ScrollHold } from "../lib/virtualList/scrollHold";
 import { VLIST_LEGACY } from "../lib/virtualList/legacyFlags";
 import { useScrollSeek } from "../hooks/useScrollSeek";
@@ -1958,6 +1959,13 @@ const ConversationViewInner = (
     scrollEndThreshold: 8,
   });
   if (!VLIST_LEGACY) attributeMeasurementsByKey(virtualizer);
+  // The end of the list from the model, not scrollHeight: a send asks for it
+  // in the Enter key's own render and layout effect (lib/virtualList/endFromModel).
+  const endRef = useRef<EndFromModel | null>(null);
+  const end = (endRef.current ??= createEndFromModel());
+  end.apply(virtualizer);
+  useLayoutEffect(() => { end.attach(containerRef.current); });
+  useMountEffect(() => () => end.detach());
   holdRef.current ??= createScrollHold(virtualizer, () => containerRef.current);
   const seek = useScrollSeek(containerRef, () => virtualizer.getVirtualItems().map((v) => v.key));
   seekRef.current = seek;
@@ -5403,6 +5411,7 @@ const ConversationViewInner = (
           ) : (
           <div
             ref={virtualizer.containerRef}
+            data-vlist-rows=""
             style={{
               width: "100%",
               position: "relative",

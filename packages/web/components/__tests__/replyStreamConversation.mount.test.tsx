@@ -26,6 +26,9 @@ const isFeed = (el: Element) => el.hasAttribute("data-sv-feed");
 const heightOf = (el: Element): number => {
   if ((el as HTMLElement).style?.height === "0px") return 0;
   if (isFeed(el)) return VIEWPORT;
+  // The feed's content box is as tall as the feed's scroll extent.
+  if (el.parentElement && isFeed(el.parentElement) && el === el.parentElement.firstElementChild) return scrollHeightOf(el.parentElement);
+  if (el.hasAttribute("data-vlist-rows")) return Number.parseFloat((el as HTMLElement).style.height || "0");
   if (el.hasAttribute("data-vkey")) return Math.max(50, (el.textContent ?? "").length);
   return 50;
 };
