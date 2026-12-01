@@ -46,6 +46,20 @@ test("an unknown index, or an eq or range out of field order, throws as in prod"
   expect(() => db.query("tasks").withIndex("by_user_updated", (q: any) => q.gt("user_id", "a").eq("updated_at", 1))).toThrow(/cannot take eq/);
   expect(() => db.query("tasks").withIndex("by_user_updated", (q: any) => q.gt("updated_at", 1))).toThrow(/cannot take a range/);
   expect(() => db.query("tasks").withIndex("by_user_updated", (q: any) => q.eq("user_id", "u").gt("updated_at", 1).lt("updated_at", 9))).not.toThrow();
+  // Every index ends in _creationTime: a range on it follows an eq on each of the index's own fields, and nothing less.
+  expect(() => db.query("tasks").withIndex("by_user_updated", (q: any) => q.eq("user_id", "u").eq("updated_at", 1).lt("_creationTime", 9))).not.toThrow();
+  expect(() => db.query("tasks").withIndex("by_user_updated", (q: any) => q.eq("user_id", "u").lt("_creationTime", 9))).toThrow(/cannot take a range/);
+});
+
+test("a range on the _creationTime every index ends in reads the rows of the full key made before it", async () => {
+  const db = indexedDb({ tasks: [] });
+  const first = await db.insert("tasks", { user_id: "u", updated_at: 1 });
+  const second = await db.insert("tasks", { user_id: "u", updated_at: 1 });
+  await db.insert("tasks", { user_id: "u", updated_at: 2 });
+  const third = await db.insert("tasks", { user_id: "u", updated_at: 1 });
+  const at = (await db.get(third))._creationTime;
+  const older = await db.query("tasks").withIndex("by_user_updated", (q: any) => q.eq("user_id", "u").eq("updated_at", 1).lt("_creationTime", at)).collect();
+  expect(older.map((r: any) => r._id)).toEqual([first, second]);
 });
 
 test("paginate cursors carry the last key, so a row written between pages neither repeats nor skips one", async () => {
