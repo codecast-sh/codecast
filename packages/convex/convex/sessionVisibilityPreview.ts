@@ -9,7 +9,8 @@
 import { v } from "convex/values";
 import { query } from "./functions";
 import { getAuthenticatedUserId } from "./pendingMessages";
-import { buildShareUpdate, folderRepository, matchDirectoryMapping, resolveTeamForPath, type DirectoryMapping } from "./privacy";
+import { buildShareUpdate, matchDirectoryMapping, resolveTeamForPath, type DirectoryMapping } from "./privacy";
+import { folderRepository } from "./lib/folderRepository";
 import { startWorkspace } from "./dispatchHelpers";
 import { canUseTeamSessions } from "./lib/teamFeatureGuard";
 import { currentMembershipVisibility, type TeamVisibilityLevel } from "./teamVisibility";
@@ -25,7 +26,7 @@ export const creationTeam = query({
       .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
       .collect();
     const path = args.path || undefined;
-    // A share on another clone of the folder's repository covers it too (privacy.ts folderRepository).
+    // A share on another clone of the folder's repository covers it too (lib/folderRepository.ts).
     const repository = await folderRepository(ctx as any, userId, mappings as DirectoryMapping[], path);
     let { teamId, isPrivate } = resolveTeamForPath(mappings as DirectoryMapping[], path, undefined, undefined, repository);
     // A Start in a folder no rule names goes where its priority is: that team, or no team for the person's own.

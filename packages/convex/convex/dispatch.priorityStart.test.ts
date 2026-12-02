@@ -134,7 +134,7 @@ describe("the composer's preview of where a Start goes (sessionVisibilityPreview
 // A share rule written on one clone of a repository covers every other clone
 // of it (matchDirectoryMapping). A session started from the composer has no
 // remote of its own yet, so the folder's repository comes from the sessions
-// already recorded there (privacy.ts folderRepository).
+// already recorded there (lib/folderRepository.ts).
 describe("a new session in another clone of a shared repository", () => {
   const CLONE = "/code/clones/app";
   const cloneWorld = async (rule: Record<string, unknown> = {}) => {

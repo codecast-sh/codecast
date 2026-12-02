@@ -39,7 +39,8 @@ import type { DeviceSnippetChange, ProviderKeyCommand } from "@codecast/shared/c
 import { upsertBinding } from "./capabilityBindings";
 import { Id } from "./_generated/dataModel";
 import { checkRateLimit } from "./rateLimit";
-import { resolveTeamForPath, buildShareUpdate, folderRepository, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
+import { resolveTeamForPath, buildShareUpdate, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
+import { folderRepository } from "./lib/folderRepository";
 import { applyMembershipVisibilityChange } from "./teams";
 import { isTeamVisibilityLevel } from "./teamVisibility";
 import { resumeConversationSession } from "./daemonCommandUtils";
@@ -1315,17 +1316,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     }
 
     const conversationPath = resolvedGitRoot || resolvedProjectPath;
-    // No machine has reported this session's remote yet, so a rule that
-    // reaches the folder through its repository (a share on another clone)
-    // is found from the sessions already recorded there.
+    // A share on another clone of the folder's repository covers it too (lib/folderRepository.ts).
     const folderRepo = repositoryKeyOfRemote(resolvedGitRemoteUrl) ?? (await folderRepository(ctx, userId, mappings, conversationPath));
-    let { teamId: resolvedTeamId, isPrivate, autoShared } = resolveTeamForPath(
-      mappings,
-      conversationPath,
-      linkedTask?.team_id,
-      undefined,
-      folderRepo,
-    );
+    let { teamId: resolvedTeamId, isPrivate, autoShared } = resolveTeamForPath(mappings, conversationPath, linkedTask?.team_id, undefined, folderRepo);
     // Nest orchestration workers under their plan's creator session so they
     // don't clutter the top-level inbox. The plan is found via a linked task
     // or a directly-linked plan; resolveWorkerParentConversation only returns
