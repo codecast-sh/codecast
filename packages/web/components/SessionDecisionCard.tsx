@@ -35,7 +35,7 @@ import { KeyCap } from "./KeyboardShortcutsHelp";
 import { PublishedPageEmbed } from "./PublishedPageEmbed";
 import { useHeldOption } from "../lib/agentTabGuard";
 import { NOT_CONFIRMED } from "@codecast/shared/contracts/secrets";
-import { ChevronUp, ChevronDown } from "lucide-react";
+import { ChevronUp, ChevronDown, MessagesSquare } from "lucide-react";
 import { ShareControl } from "./ShareControl";
 import { policyTeamOf } from "@codecast/shared/contracts";
 import "./decisions/decisions.css";
@@ -47,7 +47,7 @@ import { useIsHostedConversation } from "../hooks/useConversationAgentType";
 import { LANE_COPY } from "./simple/lane";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
 import { ModernDecisionDock } from "./conversation/ModernDecisionDock";
-import { registerDecisionOpener } from "../lib/decisionOpenRegistry";
+import { registerDecisionOpener, threadViewRequestedAt, useThreadViewRequest } from "../lib/decisionOpenRegistry";
 import { plainParagraphs } from "@codecast/shared/contracts/plainText";
 // The decision card lives INSIDE the conversation — it is how a session asks
 // its human something, so it renders wherever the session renders (inbox,
@@ -139,12 +139,17 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const [size, setSize] = useState<Size>(() => {
     if (startSize) return startSize;
     const continuing = settledFromSheet?.conversationId === item.conversationId && Date.now() - settledFromSheet.at < CONTINUE_MS;
-    if (!stepper && jumpedHere(targetNonce)) return "line";
+    if (!stepper && (jumpedHere(targetNonce) || threadViewRequestedAt(item.conversationId) !== undefined)) return "line";
     return item.blocking || stepper || continuing ? "full" : "line";
   });
   useWatchEffect(() => {
     if (!stepper && jumpedHere(targetNonce)) setSize("line");
   }, [targetNonce]);
+  // "Talk to the session" or a session's name on a decision card, pressed while this card is open.
+  const threadRequest = useThreadViewRequest(item.conversationId);
+  useWatchEffect(() => {
+    if (!stepper && threadRequest !== undefined && threadViewRequestedAt(item.conversationId) !== undefined) setSize("line");
+  }, [threadRequest]);
   const full = size === "full";
   // A typed answer left on this ask (before stepping to another, or on its
   // page) comes back open in the sheet rather than behind the button.
@@ -313,8 +318,6 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   // the sheet through here, so the line is a way in, not a dead end.
   useWatchEffect(() => registerDecisionOpener(item.conversationId, grow), [item.conversationId, grow]);
   // The person's own words (answerFreeText says what they do on each kind of card).
-  // "Discuss with …" on a gate's card opens the same box, since there the words always go to the session.
-  const ownWords = !isInfraDialog && !richControls && !isPermissionCard;
   const openOwnWords = useCallback(() => { setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0); }, []);
 
   // Folding swaps the sheet for the pill in one frame, and the eye loses it.
@@ -559,7 +562,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
       {card && <ChangeCardView card={card} density="inline" change={false} recommend={!richControls} summarized={cardBar} />}
       {/* A run's gate is owned by the session that started the run or the
           project's lead, not this log: discuss it with them (ct-58330). */}
-      {decideId && decisionRow?.workflow_run_id && <DecisionDiscussion decisionId={decideId} compact onDiscuss={ownWords ? openOwnWords : undefined} />}
+      {decideId && decisionRow?.workflow_run_id && <DecisionDiscussion decisionId={decideId} compact />}
       {reasoning && (
         <div className="decision-body text-sm text-sol-text-muted border-l-2 border-sol-border pl-4" data-decision-context>
           {reasoning}
@@ -697,13 +700,18 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
             {shareHref && decideId && !hosted && (
               <ShareControl label="decision" path={shareHref} publicShare={{ kind: "decision", id: decideId, token: ((decisionRow ?? detail?.decision) as any)?.share_token, team: policyTeamOf("decisions", decisionRow ?? detail?.decision) }} className="shrink-0" />
             )}
+            {/* The sheet covers the conversation, so the way back to it is named
+                outright and keeps its words at every width: "the thread" read as
+                the decision's own comments once someone had commented. */}
             {!hosted && <button
               onClick={shrink}
-              className="shrink-0 flex items-center gap-1 pl-2 pr-3 py-0.5 rounded-full border border-sol-border text-meta text-sol-text-muted hover:text-sol-text hover:bg-sol-card transition-colors"
-              title="Fold the question away and read the thread"
+              className="shrink-0 flex items-center gap-1.5 pl-2 pr-3 py-0.5 rounded-full border border-sol-blue/50 text-meta text-sol-blue hover:bg-sol-blue hover:text-sol-bg transition-colors"
+              title="Fold the decision away and show the conversation that asked it"
+              data-decision-open-conversation
             >
-              <ChevronDown className="w-3.5 h-3.5" />
-              <span className="decision-head-wide">Read the thread</span>
+              <MessagesSquare className="w-3.5 h-3.5" />
+              <span className="decision-head-wide">Open the conversation</span>
+              <span className="decision-head-short">Conversation</span>
             </button>}
           </div>
         </div>
