@@ -136,7 +136,8 @@ describe("the composer's preview of where a Start goes (sessionVisibilityPreview
 // started from the composer has none until its machine reports the checkout:
 // the create resolves by path and starts private, and the report shares it.
 // The composer's menu opens on where it settles, read from the repository the
-// folder's earlier sessions recorded. That is a guess, so it only labels.
+// folder's earlier sessions recorded. That is a guess: it names the team in
+// the menu and routes a pick made there, and shares nothing without a pick.
 describe("a new session in another clone of a shared repository", () => {
   const CLONE = "/code/clones/app";
   const cloneWorld = async (rule: Record<string, unknown> = {}) => {
@@ -165,6 +166,25 @@ describe("a new session in another clone of a shared repository", () => {
     const { t, ada } = await cloneWorld();
     const conv = await start(t, ada, "stub-clone-1", { project_path: CLONE, git_root: CLONE });
     expect([conv.team_id, conv.is_private, conv.auto_shared]).toEqual([undefined, true, undefined]);
+  });
+
+  test("a pick in that menu shares with the team it named, not the person's active team", async () => {
+    // Ada's active team is Union; the menu named Codecast.
+    const { t, ada, codecast } = await cloneWorld();
+    const full = await start(t, ada, "stub-clone-2", { project_path: CLONE, git_root: CLONE, team_visibility: "full" });
+    expect([String(full.team_id), full.is_private, full.team_visibility, full.auto_shared]).toEqual([String(codecast), false, "full", undefined]);
+    const summary = await start(t, ada, "stub-clone-3", { project_path: CLONE, git_root: CLONE, team_visibility: "summary" });
+    expect([String(summary.team_id), summary.is_private, summary.team_visibility]).toEqual([String(codecast), false, "summary"]);
+  });
+
+  test("a folder inside the clone is read through the checkout above it, menu and pick alike", async () => {
+    const { t, ada, codecast } = await cloneWorld();
+    const inside = `${CLONE}/apps/backend`;
+    const shown = await preview(t, ada, { path: inside });
+    expect(shown).toMatchObject({ team_id: String(codecast) });
+    expect(shown.visibility).not.toBe("private");
+    const conv = await start(t, ada, "stub-clone-4", { project_path: inside, git_root: undefined, team_visibility: "full" });
+    expect([String(conv.team_id), conv.is_private]).toEqual([String(codecast), false]);
   });
 
   test("a lock on the repository reads Only you, and a path rule on the clone itself still wins", async () => {

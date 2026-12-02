@@ -2,6 +2,7 @@ import { matchDirectoryMapping } from "@codecast/shared/team/directoryRules";
 import { isRunLog, repositoryKeyOfRemote, teamVisibleConvTeam as sharedTeamVisibleConvTeam, type RunLogIdentity } from "@codecast/shared/contracts";
 import { Doc, Id } from "./_generated/dataModel";
 import { isSessionOwner } from "./sessionOwners";
+import { newSessionRepository } from "./lib/checkoutRepository";
 import { currentMembershipVisibility, effectiveMembershipVisibility, isVisibilityShareable, type MembershipVisibilityFacts } from "./teamVisibility";
 
 type DbCtx = { db: any };
@@ -658,7 +659,7 @@ export function buildMoveToTeamUpdate(
 
 export async function buildShareUpdate(
   ctx: DbCtx,
-  conversation: { team_id?: Id<"teams">; git_root?: string; project_path?: string; git_remote_url?: string },
+  conversation: { team_id?: Id<"teams">; git_root?: string; project_path?: string; git_remote_url?: string; repository?: string },
   ownerId: Id<"users">
 ): Promise<{ is_private: false; team_id?: Id<"teams"> }> {
   const updates: { is_private: false; team_id?: Id<"teams"> } = { is_private: false };
@@ -676,7 +677,7 @@ export async function buildShareUpdate(
     conversation.git_root || conversation.project_path,
     undefined,
     undefined,
-    conversationRepository(conversation),
+    conversation.repository ?? conversationRepository(conversation),
   );
   if (teamId) {
     updates.team_id = teamId;
@@ -689,6 +690,25 @@ export async function buildShareUpdate(
   // has left would show the conversation to people they no longer work with.
   if (fallback && (await isTeamMember(ctx, ownerId, fallback))) updates.team_id = fallback;
   return updates;
+}
+
+/**
+ * The share a pick in the new-session composer makes (Summary, Full, Team
+ * session): on the team its menu named. The menu reads a rule on another
+ * clone of the folder's repository through the sessions recorded in the
+ * folder (lib/checkoutRepository.ts), since a session has no remote before
+ * its machine reports one; without the same read here the pick fell through
+ * to the owner's active team, a team the menu never showed.
+ */
+export async function buildCreationShare(
+  ctx: DbCtx,
+  conversation: { team_id?: Id<"teams">; git_root?: string; project_path?: string; git_remote_url?: string },
+  ownerId: Id<"users">,
+): Promise<{ is_private: false; team_id?: Id<"teams"> }> {
+  if (conversation.team_id || conversation.git_remote_url) return buildShareUpdate(ctx, conversation, ownerId);
+  const mappings = await ctx.db.query("directory_team_mappings").withIndex("by_user_id", (q: any) => q.eq("user_id", ownerId)).collect();
+  const repository = await newSessionRepository(ctx, ownerId, mappings, conversation.git_root || conversation.project_path);
+  return buildShareUpdate(ctx, { ...conversation, repository }, ownerId);
 }
 
 // Team/privacy is resolved once at creation from whatever path exists at that

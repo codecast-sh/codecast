@@ -7,19 +7,21 @@
 // runs (resolveTeamForPath for the default, buildShareUpdate for a pick),
 // read-only.
 //
-// One thing it reads that the create cannot: a share written on another clone
-// of the folder's repository. A session has no remote until its machine
-// reports the checkout, so the create resolves by path, starts private, and
-// the machine's report shares it (buildPathRestampUpdate). The menu opens on
-// where the session settles, from the repository the folder's earlier
-// sessions recorded (repositoryOfCheckout). That is a guess, so it only
-// labels: no share is ever given on it.
+// A session has no remote until its machine reports the checkout, so a share
+// written on another clone of the folder's repository is read through the
+// sessions already recorded in the folder (lib/checkoutRepository.ts
+// newSessionRepository). That is a guess, and it is used two ways only: the
+// menu opens on where the session settles once its machine reports the
+// remote (the create itself resolves by path and starts private, and the
+// report shares it: buildPathRestampUpdate), and a pick made in the menu goes
+// to the team the menu named (privacy.ts buildCreationShare). Nothing is
+// shared on it without a pick.
 import { v } from "convex/values";
 import { query } from "./functions";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { buildShareUpdate, matchDirectoryMapping, resolveTeamForPath, type DirectoryMapping } from "./privacy";
 import { startWorkspace } from "./dispatchHelpers";
-import { repositoryOfCheckout } from "./users";
+import { newSessionRepository } from "./lib/checkoutRepository";
 import { canUseTeamSessions } from "./lib/teamFeatureGuard";
 import { currentMembershipVisibility, type TeamVisibilityLevel } from "./teamVisibility";
 
@@ -35,8 +37,7 @@ export const creationTeam = query({
       .collect();
     const path = args.path || undefined;
     // A Start is shown as its create resolves it, by path: its link to the priority is decided then.
-    const viaRepository = !!path && !args.priority && mappings.some((m: any) => m.repository) && !matchDirectoryMapping(mappings as DirectoryMapping[], path);
-    const repository = viaRepository ? await repositoryOfCheckout(ctx, userId, path!) : undefined;
+    const repository = args.priority ? undefined : await newSessionRepository(ctx, userId, mappings as DirectoryMapping[], path);
     let { teamId, isPrivate } = resolveTeamForPath(mappings as DirectoryMapping[], path, undefined, undefined, repository);
     // A Start in a folder no rule names goes where its priority is: that team, or no team for the person's own.
     if (args.priority && !matchDirectoryMapping(mappings as DirectoryMapping[], path)) {

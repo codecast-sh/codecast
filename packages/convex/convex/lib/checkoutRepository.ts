@@ -1,0 +1,51 @@
+// The repository a folder is a checkout of, read off the sessions recorded
+// there. A leaf: users.ts stamps mappings with it, and privacy.ts and the
+// composer's preview read it for a session that does not exist yet.
+import { matchDirectoryMapping, type DirectoryRuleFacts } from "@codecast/shared/team/directoryRules";
+import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
+
+// The repository a checkout root is a clone of, read off the sessions
+// recorded there: the daemon stamps every session's origin, so the newest
+// session in the folder knows. Undefined for a folder with no remote or no
+// synced session yet; the backfill fills it in once a session lands.
+export async function repositoryOfCheckout(ctx: any, userId: any, root: string): Promise<string | undefined> {
+  return (await checkoutSessions(ctx, userId, root)).repository;
+}
+
+async function checkoutSessions(ctx: any, userId: any, root: string): Promise<{ any: boolean; repository?: string }> {
+  const rows = await ctx.db
+    .query("conversations")
+    .withIndex("by_user_git_root", (q: any) => q.eq("user_id", userId).eq("git_root", root))
+    .order("desc")
+    .take(20);
+  for (const row of rows) {
+    const key = repositoryKeyOfRemote(row.git_remote_url);
+    if (key) return { any: true, repository: key };
+  }
+  return { any: rows.length > 0 };
+}
+
+const ENCLOSING_CHECKOUT_DEPTH = 8;
+
+/**
+ * The repository a session about to start in a folder would reach a rule
+ * through. A new session has no remote until its machine reports the
+ * checkout, so this is a guess from the sessions already recorded in the
+ * folder, or in the nearest folder above it that holds any (the composer may
+ * name a folder inside a clone). Only read where it can decide something: no
+ * path rule covers the folder, and some rule names a repository.
+ *
+ * The composer's menu names a team from it, and a pick made in that menu goes
+ * to the team it named (privacy.ts buildCreationShare). Nothing is shared on
+ * it without a pick: the create's own default resolves by path.
+ */
+export async function newSessionRepository(ctx: any, userId: any, mappings: DirectoryRuleFacts[], folder: string | undefined): Promise<string | undefined> {
+  if (!folder || !mappings.some((m) => m.repository) || matchDirectoryMapping(mappings, folder)) return undefined;
+  let at = folder.replace(/\/+$/, "");
+  for (let depth = 0; depth < ENCLOSING_CHECKOUT_DEPTH && at.lastIndexOf("/") > 0; depth++) {
+    const found = await checkoutSessions(ctx, userId, at);
+    if (found.any) return found.repository;
+    at = at.slice(0, at.lastIndexOf("/"));
+  }
+  return undefined;
+}

@@ -39,7 +39,7 @@ import type { DeviceSnippetChange, ProviderKeyCommand } from "@codecast/shared/c
 import { upsertBinding } from "./capabilityBindings";
 import { Id } from "./_generated/dataModel";
 import { checkRateLimit } from "./rateLimit";
-import { resolveTeamForPath, buildShareUpdate, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
+import { resolveTeamForPath, buildShareUpdate, buildCreationShare, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
 import { applyMembershipVisibilityChange } from "./teams";
 import { isTeamVisibilityLevel } from "./teamVisibility";
 import { resumeConversationSession } from "./daemonCommandUtils";
@@ -1363,7 +1363,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     // so the folder rule decides as it always has.
     let teamSession = false;
     if (opts.team && !opts.private) {
-      const share = await buildShareUpdate(ctx, { team_id: resolvedTeamId, git_root: resolvedGitRoot, project_path: resolvedProjectPath, git_remote_url: resolvedGitRemoteUrl }, userId);
+      const share = await buildCreationShare(ctx, { team_id: resolvedTeamId, git_root: resolvedGitRoot, project_path: resolvedProjectPath, git_remote_url: resolvedGitRemoteUrl }, userId);
       // Only where that team has Team sessions on: elsewhere the pick changes
       // nothing and the session starts as it always would.
       if (share.team_id && await canUseTeamSessions(ctx as any, share.team_id)) {
@@ -1380,7 +1380,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       ? opts.team_visibility : undefined;
     let sharedVisibility: "summary" | "full" | undefined;
     if (pickedVisibility) {
-      const share = await buildShareUpdate(ctx, { team_id: resolvedTeamId, git_root: resolvedGitRoot, project_path: resolvedProjectPath, git_remote_url: resolvedGitRemoteUrl }, userId);
+      const share = await buildCreationShare(ctx, { team_id: resolvedTeamId, git_root: resolvedGitRoot, project_path: resolvedProjectPath, git_remote_url: resolvedGitRemoteUrl }, userId);
       if (share.team_id) {
         resolvedTeamId = share.team_id;
         isPrivate = false;

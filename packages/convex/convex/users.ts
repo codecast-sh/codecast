@@ -30,6 +30,8 @@ import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { verifyApiToken } from "./apiTokens";
 import { shareImpactKey } from "@codecast/shared/team";
 import { findSessionCommandByRequest, resumeConversationSession } from "./daemonCommandUtils";
+import { repositoryOfCheckout } from "./lib/checkoutRepository";
+export { repositoryOfCheckout };
 import { PRIVATE_LOCK, resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
 import { DAEMON_COMMAND_TTL_MS, WORK_STARTING_DAEMON_COMMANDS, isReservedDevice, isUnattendedConversation, isTestArtifactPath, repositoryKeyOfRemote, workspaceFeatureEnabled } from "@codecast/shared/contracts";
 import { activeTeamMembershipFor, canAccessTask, canAccessDoc, workspaceGrantsAccess } from "./lib/access";
@@ -2648,23 +2650,6 @@ async function queueRetroactiveResolveConversations(
     repository,
     source: "git_root",
   });
-}
-
-// The repository a checkout root is a clone of, read off the sessions
-// recorded there: the daemon stamps every session's origin, so the newest
-// session in the folder knows. Undefined for a folder with no remote or no
-// synced session yet; the backfill fills it in once a session lands.
-export async function repositoryOfCheckout(ctx: any, userId: any, root: string): Promise<string | undefined> {
-  const rows = await ctx.db
-    .query("conversations")
-    .withIndex("by_user_git_root", (q: any) => q.eq("user_id", userId).eq("git_root", root))
-    .order("desc")
-    .take(20);
-  for (const row of rows) {
-    const key = conversationRepository(row);
-    if (key) return key;
-  }
-  return undefined;
 }
 
 // One page of the owner's sessions in a repository, for the pass that reaches
