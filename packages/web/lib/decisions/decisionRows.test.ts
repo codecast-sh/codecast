@@ -27,7 +27,7 @@ describe("decisionOwner", () => {
 describe("tabs", () => {
   const rows = [
     row("mine", { holder: { kind: "user", id: "u1" } }),
-    row("theirs", { holder: { kind: "user", id: "u2" } }),
+    row("theirs", { holder: { kind: "user", id: "u2" }, asked_user_ids: ["u2"] }),
     row("nobody", { asked_user_ids: [] }),
     row("up", { holder: { kind: "user", id: "u1" }, escalated: { by: "u2", at: NOW, note: "n", to: ["u1"] } }),
     row("done", { status: "answered", holder: { kind: "user", id: "u1" }, resolved_at: NOW, escalated: { by: "u2", at: NOW, note: "n", to: ["u1"] } }),

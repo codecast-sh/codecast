@@ -6,9 +6,10 @@ import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
 import { decisionOwnerOf, type DecisionOwnerRef } from "@codecast/shared/contracts/decisionAreas";
 import { byImpact } from "@codecast/shared/contracts/decisionImpact";
 import type { SessionDecisionItem } from "../../store/inboxStore";
+import { queuesDecision } from "../decisionQueue";
 
 type Row = Pick<SessionDecisionItem, "_id" | "status" | "blocking" | "created_at" | "category" | "workflow_run_id" | "gate_node_id" | "task_id" | "trial" | "card"
-  | "holder" | "passed_to" | "asked_user_ids" | "user_id" | "escalated" | "area_project_id" | "source_flow" | "problem_severity" | "problem_findings" | "problem_reach" | "resolved_at" | "impact">;
+  | "holder" | "passed_to" | "asked_user_ids" | "in_queue" | "stack_id" | "user_id" | "escalated" | "area_project_id" | "source_flow" | "problem_severity" | "problem_findings" | "problem_reach" | "resolved_at" | "impact">;
 
 export type DecisionOwner = DecisionOwnerRef;
 
@@ -116,7 +117,9 @@ export function viewFields(view: DecisionView): Record<string, string> {
 export function inTab(d: Row, tab: DecisionTab, me: string | null): boolean {
   if (tab === "answered") return d.status === "answered" || d.status === "dismissed";
   if (!isOpen(d)) return false;
-  if (tab === "mine") return ownedBy(d, me);
+  // Mine is what I own plus everything my queue (and the sidebar's count) holds for me, by the queue's own rule:
+  // a decision asked of me but held by a role or a teammate, or asked of me second, still waits on me.
+  if (tab === "mine") return ownedBy(d, me) || (!!me && queuesDecision(d as SessionDecisionItem, me));
   if (tab === "unassigned") return !decisionOwner(d);
   if (tab === "escalated") return isEscalated(d);
   return true;
