@@ -7,7 +7,7 @@ import { isTerminalTaskStatus, isUnblocked } from "@codecast/shared/tasks";
 import { readinessLookups } from "./lib/taskGraph";
 import type { Id } from "./_generated/dataModel";
 import { resolveScope } from "./org";
-import { capsFor, countersFor, utcDay } from "./lib/orgCaps";
+import { capsFor, countersFor, roleHandsToday, utcDay, withHandsToday } from "./lib/orgCaps";
 import { flowAdmits, flowHands, liveFlowFor, planLiveFlow } from "./liveFlows";
 import { atCap } from "@codecast/shared/contracts/orgCapacity";
 import { recordHandStart } from "./spawn";
@@ -321,7 +321,7 @@ export async function requeueForSweep(ctx: Ctx, role: any, task: any, actor: Id<
   const fresh = await ctx.db.get(task._id);
   await moveTaskStatus(ctx, fresh, "open", { actorUserId: actor, now, extra: { workflow_run_id: undefined, execution_status: undefined, execution_concerns: undefined } });
   const flow = await liveFlowFor(ctx, role.team_id);
-  const starts = flow ? flow.on : roleMayStartHands(role, now);
+  const starts = flow ? flow.on : roleMayStartHands(await withHandsToday(ctx, role, now), now);
   const line = flow ? "the team's live flow" : `@${role.handle}'s line`;
   const when = starts ? `${flow ? "the live flow" : `@${role.handle}'s sweep`} starts it in rank order${why ? " when a run finishes" : ""}` : `${line} starts nothing now, so it waits until it is on`;
   return `${why ? `${why}, so ` : ""}${task.short_id} is back in the line's queue; ${when}.`;
@@ -515,9 +515,10 @@ export async function planSweep(ctx: Ctx, now = Date.now(), o: { loads?: boolean
     result.started.push(...planned.starts.map((st) => ({ ...st, run_id: "planned" })));
     if (planned.waiting) (planned.waiting.includes("working on") ? result.skipped_busy : result.skipped_capped).push(`live:${flow._id}`);
   }
-  for (const role of roles) {
+  for (const listed of roles) {
     if (result.started.length >= MAX_STARTS_PER_SWEEP) break;
-    if (role.status !== "active" || !lineStartsOn(role) || retiredFlowLine(lineSlugOf(role))) continue;
+    if (listed.status !== "active" || !lineStartsOn(listed) || retiredFlowLine(lineSlugOf(listed))) continue;
+    const role = await withHandsToday(ctx, listed, now);
     if (role.team_id && flowTeams.has(String(role.team_id))) continue;
     if (!(await linesRunIn(ctx, role, featureOn))) continue;
     const before = loads.size;
@@ -617,8 +618,9 @@ export async function resumePlanned(ctx: Ctx, runId: string, now = Date.now()): 
  * the next pass plans again.
  */
 export async function startPlanned(ctx: Ctx, p: { role_id: string; task_id: string; place?: RunPlace; live_flow_id?: string }, now = Date.now()): Promise<string | null> {
-  const role = await ctx.db.get(p.role_id);
-  if (!role) return null;
+  const stored = await ctx.db.get(p.role_id);
+  if (!stored) return null;
+  const role = p.live_flow_id ? stored : await withHandsToday(ctx, stored, now);
   // A live flow's start answers to the flow's switch and hands; the lead's own
   // line switch no longer decides (its lead is a watcher).
   const flow = p.live_flow_id ? await ctx.db.get(p.live_flow_id) : null;
@@ -741,9 +743,9 @@ export async function lineQueueFor(ctx: Ctx, role: any, now = Date.now()): Promi
   const load = await lineLoadFor(ctx, role, now);
   const { cap: runsCap, pool } = load;
   const working = loadWorking(load);
-  const wait = admissionWait(role, working, now, runsCap);
+  const hands = await roleHandsToday(ctx, role, now);
+  const wait = admissionWait({ ...role, counters: { ...countersFor(role, now), hands } }, working, now, runsCap);
   const waiting = wait ? admissionWaitWords(wait, working, !!pool) : null;
-  const hands = countersFor(role, now).hands;
   const handsCap = capsFor(role).hands_per_day ?? null;
   // The sweep checks hands before runs, so when both run out at once the
   // hands cap is the reason.

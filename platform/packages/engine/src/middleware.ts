@@ -1,4 +1,5 @@
 import { create as mutativeCreate, type Patch } from "mutative";
+import { revokedDraftPaths } from "./freeze";
 import { deriveRegistryMaps, type RegistryMaps } from "./registry";
 import { lockSaw, newLockId, sameLock, sameShape } from "./syncProtocol";
 import { createUndoController, enumerateTouchedCells, type UndoController } from "./undo";
@@ -2063,6 +2064,15 @@ export function mutativeMiddleware(
           );
         } finally {
           commitEffectFrames.pop();
+        }
+        if (process.env.NODE_ENV !== "production") {
+          const revoked = revokedDraftPaths(state, nextState);
+          if (revoked.length > 0) {
+            throw new TypeError(
+              `[local-first] ${key} committed a revoked draft at ${revoked.slice(0, 5).join(", ")}: ` +
+                `a frozen value held a draft, which the commit cannot finalize. Build it from plain state and freeze it with freezeTable.`,
+            );
+          }
         }
         if (opts?.vet && !opts.vet({ state, nextState, patches })) return undefined;
 

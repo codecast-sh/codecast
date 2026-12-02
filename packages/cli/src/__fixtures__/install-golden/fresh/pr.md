@@ -22,6 +22,7 @@ The review goes out on GitHub as the human you run as, so the verdict is theirs.
 Every codecast object has a short ID. Written anywhere (a message, comment, doc or prompt), it renders as a live reference: title, state and a link.
 
 - Session `jx7c6zk`: `cast feed`, `cast search`, `cast context`
+- Message `jx7c6zk:412` (a stretch `jx7c6zk:412-418`): the line numbers `cast read` prints; never a bare `L412`
 - Task `ct-4102`: `cast task ls`, `cast task ready`
 - Plan `pl-88`: `cast plan ls`
 - Trigger `tr-42`: `cast trigger ls`

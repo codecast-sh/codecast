@@ -2,7 +2,7 @@
 
 import { BlogNav, P, SOL } from "../blogChrome";
 import { useRouteMeta } from "../../pageMeta";
-import { getPost } from "../posts";
+import { getPost, postDateLabel } from "../posts";
 import { CHAPTERS, PARTS, SERIES_SLUG, chapterImage, type ChapterPart } from "./chapters";
 import { BackLink, ChapterCard, SERIES_CSS, rise } from "./parts";
 
@@ -30,7 +30,7 @@ export default function FieldManualHub() {
           <div className="fm-rise mt-6 flex flex-wrap items-center gap-3 font-mono text-sm" style={{ color: SOL.base1, ...rise(3) }}>
             <span>{post?.author}</span>
             <span aria-hidden>&middot;</span>
-            <time dateTime={post?.date}>{post?.dateLabel}</time>
+            <time dateTime={post?.date}>{post && postDateLabel(post)}</time>
             <span aria-hidden>&middot;</span>
             <span>{minutes} min across the series</span>
           </div>
