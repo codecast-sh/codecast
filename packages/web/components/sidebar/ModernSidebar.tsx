@@ -8,7 +8,7 @@
 // The look lives in modernRail.css under [data-modern-rail], so Simple view's
 // and Minimal's [data-sv-nav] rules keep to the classic rail.
 
-import { memo, Suspense, useRef, type ReactNode, type Ref } from "react";
+import { memo, Suspense, useMemo, useRef, type MutableRefObject, type ReactNode, type Ref } from "react";
 import { PhoneCall, Plus } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { useAnyWorkspaceFeature, useCallsAvailable, useTeamFeature, useWorkspaceFeature, useWorkspaceFeatureState } from "../../lib/teamFeatures";
@@ -104,6 +104,41 @@ const NeedsYouPeek = memo(function NeedsYouPeek() {
   return <NeedsInputCount n={useNeedsInputCount()} />;
 });
 
+type Level = "chat" | "tasks" | "more";
+
+/** The rail with its open level slid over it. The level's state lives here,
+ *  not in ModernSidebar, so opening or leaving a level re-renders the stack
+ *  alone: the rail (`children`) and the pane arrive as elements the level
+ *  never touches, and React skips them (ct-104782: Back re-rendered every row
+ *  of the rail and of the More pane, and a freeze of over a second followed). */
+function RailLevels({ routeLevel, available, opener, peek, pane, children }: {
+  routeLevel: Level | null;
+  available: Record<Level, boolean>;
+  /** Where ModernSidebar's rows and the More event open a level from. */
+  opener: MutableRefObject<(l: Level) => void>;
+  peek: ReactNode;
+  /** The open level's pane; called again only when the level shown changes
+   *  or the sidebar itself re-renders. */
+  pane: (shown: Level | null) => ReactNode;
+  children: ReactNode;
+}) {
+  const drill = useRailLevel<Level>(routeLevel, available);
+  opener.current = drill.open;
+  const paneEl = useMemo(() => pane(drill.shown), [pane, drill.shown]);
+  return (
+    <SidebarDrillStack
+      level={drill.level}
+      shown={drill.shown}
+      label={drill.shown === "tasks" ? "Tasks" : drill.shown === "more" ? "More" : "Chat"}
+      peek={peek}
+      onBack={drill.back}
+      pane={paneEl}
+    >
+      {children}
+    </SidebarDrillStack>
+  );
+}
+
 export function ModernSidebar({
   isMobileOpen,
   onMobileClose,
@@ -189,13 +224,13 @@ export function ModernSidebar({
   const drillOn = !isNarrow;
   const chatDrills = drillOn && chatOn && !chatAway && !peek;
   const tasksDrill = drillOn && !workAway && taskViewItems.length > 0;
-  const drill = useRailLevel<"chat" | "tasks" | "more">(isChat ? "chat" : isTasks ? "tasks" : null, { chat: chatDrills, tasks: tasksDrill, more: drillOn });
+  // RailLevels holds which one is open, so this rail never re-renders for it.
+  const opener = useRef<(l: Level) => void>(() => {});
+  const drill = { open: (l: Level) => opener.current(l) };
   // The "More" crumb above a page that lives there opens this level
   // (components/nav/PlaceCrumbs).
-  const openMore = useRef(() => {});
-  openMore.current = () => drill.open("more");
   useMountEffect(() => {
-    const onMore = () => openMore.current();
+    const onMore = () => opener.current("more");
     window.addEventListener(RAIL_MORE_EVENT, onMore);
     return () => window.removeEventListener(RAIL_MORE_EVENT, onMore);
   });
@@ -272,20 +307,19 @@ export function ModernSidebar({
       {/* Zen mode on desktop: the rail is the leftmost surface, so a lent
           strip clears the traffic lights. */}
       <div ref={titlebarStripRef} className="titlebar-strip shrink-0" />
-      <SidebarDrillStack
-        level={drill.level}
-        shown={drill.shown}
-        label={drill.shown === "tasks" ? "Tasks" : drill.shown === "more" ? "More" : "Chat"}
+      <RailLevels
+        routeLevel={isChat ? "chat" : isTasks ? "tasks" : null}
+        available={{ chat: chatDrills, tasks: tasksDrill, more: drillOn }}
+        opener={opener}
         peek={<NeedsYouPeek />}
-        onBack={drill.back}
-        pane={drill.shown === "chat" ? (
+        pane={(shown) => shown === "chat" ? (
           <ChatDrillList pathname={pathname} onMobileClose={onMobileClose} />
-        ) : drill.shown === "tasks" ? (
+        ) : shown === "tasks" ? (
           <>
             <RailHeading label="Saved views" isNarrow={false} />
             {taskViewItems.map((view) => <SectionRow key={view.id} row={view} />)}
           </>
-        ) : drill.shown === "more" ? (
+        ) : shown === "more" ? (
           <MoreDrillList
             activeId={activeId}
             gates={gates}
@@ -335,7 +369,7 @@ export function ModernSidebar({
             </>
           )}
         </div>
-      </SidebarDrillStack>
+      </RailLevels>
       {appFooter}
     </nav>
   );
