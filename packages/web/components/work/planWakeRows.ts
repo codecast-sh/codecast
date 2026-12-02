@@ -1,6 +1,6 @@
 // Wake-signature readers for the plan surfaces (PlanDetailPanel, the plan
 // page). Kept out of the component module so it stays a Fast Refresh boundary.
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { useInboxStore } from "../../store/inboxStore";
 
 // The plan surfaces read only their own tasks and those tasks' live sessions,
@@ -35,4 +35,31 @@ export function usePlanActiveSessions(tasks: readonly any[]): Record<string, any
   });
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the signature stands in for the churny map
   return useMemo(() => useInboxStore.getState().taskActiveSessions, [sig]);
+}
+
+/** `rows` with each row's previous object kept while its contents are
+ *  unchanged (matched by _id), and the previous array kept while every row is.
+ *  plans.webGet answers again whenever any linked session moves, with every
+ *  task and session as a fresh object; this lets memoized rows skip the
+ *  answers that did not change them. */
+export function useStableRows<T extends { _id?: unknown }>(rows: readonly T[] | null | undefined): readonly T[] | null | undefined {
+  const prev = useRef<{ rows: readonly T[]; byId: Map<string, { row: T; json: string }> } | null>(null);
+  return useMemo(() => {
+    if (!Array.isArray(rows)) return rows;
+    const before = prev.current;
+    const byId = new Map<string, { row: T; json: string }>();
+    let same = !!before && before.rows.length === rows.length;
+    const out = rows.map((row, i) => {
+      const id = String(row?._id ?? i);
+      const json = JSON.stringify(row);
+      const held = before?.byId.get(id);
+      const kept = held && held.json === json ? held.row : row;
+      byId.set(id, { row: kept, json });
+      if (same && before!.rows[i] !== kept) same = false;
+      return kept;
+    });
+    const next = same ? before!.rows : out;
+    prev.current = { rows: next, byId };
+    return next;
+  }, [rows]);
 }

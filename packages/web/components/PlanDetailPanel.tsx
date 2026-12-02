@@ -2,7 +2,7 @@ import { RepositoryLinks } from "./repo/RepositoryLinks";
 import { Button } from "./ui/button";
 import { ShortId } from "./ShortId";
 import { PLAN_STATUS_CONFIG } from "../lib/planStatus";
-import { useState, useCallback, useMemo } from "react";
+import { memo, useState, useCallback, useMemo } from "react";
 import Link from "next/link";
 import { AvatarImg } from "../lib/avatarCache";
 import { useMutation } from "convex/react";
@@ -56,7 +56,7 @@ import { TaskBlockedMark } from "./tasks/TaskBlockedMark";
 import { LivePulseDot } from "./SessionActivityLine";
 import { PlanPanelBar, PlanPanelTitleRow } from "./PlanPanelHead";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
-import { usePlanActiveSessions, usePlanStoreTasks } from "./work/planWakeRows";
+import { usePlanActiveSessions, usePlanStoreTasks, useStableRows } from "./work/planWakeRows";
 import { useTaskHref } from "../lib/taskHrefContext";
 import { SwitchReview } from "./consequential/ConsequentialSwitch";
 import { useRunCost } from "./consequential/useRunCost";
@@ -220,7 +220,9 @@ export function DriveRoundIndicator({ driveState }: { driveState: { current_roun
   );
 }
 
-function CollapsibleDoc({ content }: { content: string }) {
+// Memoized on its string: the charter can run to hundreds of lines of
+// markdown, and the panel renders again on every session push (ct-104810).
+const CollapsibleDoc = memo(function CollapsibleDoc({ content }: { content: string }) {
   const [expanded, setExpanded] = useState(false);
   const MAX_HEIGHT = 200;
 
@@ -247,7 +249,7 @@ function CollapsibleDoc({ content }: { content: string }) {
       </button>
     </div>
   );
-}
+});
 
 function PlanSessionCard({ session: s }: { session: any }) {
   const outcome = OUTCOME_STYLES[s.outcome_type] || OUTCOME_STYLES.unknown;
@@ -513,6 +515,100 @@ export function OrchestrationHeader({ tasks, sessions }: { tasks: any[]; session
   );
 }
 
+const NO_SESSIONS: any[] = [];
+
+type PlanActiveTaskRowProps = {
+  task: any;
+  taskSessions: any[];
+  activeSession: any;
+  isExpanded: boolean;
+  setExpandedTask: (id: string | null) => void;
+  cycleStatus: (shortId: string, status: string) => void;
+  cyclePriority: (shortId: string, priority: string) => void;
+  taskHref: (ref: string) => string;
+};
+
+// A row renders again only when what it draws moved: its task, its live
+// session, its own sessions (compared row by row, since the list holding them
+// is rebuilt on every answer) or its expansion. A push about one session no
+// longer repaints the whole list (ct-104810).
+const samePlanTaskRow = (a: PlanActiveTaskRowProps, b: PlanActiveTaskRowProps) =>
+  a.task === b.task && a.activeSession === b.activeSession && a.isExpanded === b.isExpanded
+  && a.setExpandedTask === b.setExpandedTask && a.cycleStatus === b.cycleStatus
+  && a.cyclePriority === b.cyclePriority && a.taskHref === b.taskHref
+  && a.taskSessions.length === b.taskSessions.length
+  && a.taskSessions.every((s, i) => s === b.taskSessions[i]);
+
+const PlanActiveTaskRow = memo(function PlanActiveTaskRow({ task, taskSessions, activeSession, isExpanded, setExpandedTask, cycleStatus, cyclePriority, taskHref }: PlanActiveTaskRowProps) {
+  const tc = TASK_STATUS_CONFIG[task.status] || TASK_STATUS_CONFIG.open;
+  const TaskIcon = tc.icon;
+  const pc = taskPriority(task.priority);
+  const PriorityIcon = pc?.icon;
+  const hasExec = task.execution_status && !!getExecStatusConfig(task.execution_status);
+  const hasDetail = task.acceptance_criteria?.length || task.steps?.length || task.execution_concerns || task.files_changed?.length || taskSessions.length > 0;
+  return (
+    <div className="border-b border-sol-border/10 last:border-b-0">
+      <div className="flex items-center gap-2.5 px-3 py-2 group">
+        <button
+          onClick={() => cycleStatus(task.short_id, task.status)}
+          aria-label={`Status ${tc.label}; cycle`}
+          className="flex-shrink-0 p-1 -m-1 hover:scale-110 transition-transform"
+        >
+          <Mark id={taskStatusMarkId(task.status)} hint="click to cycle"><TaskIcon className={`w-3.5 h-3.5 ${tc.color}`} /></Mark>
+        </button>
+        {/* The title opens the task; renaming happens on its page. */}
+        <Link href={taskHref(task.short_id)} className="flex-1 min-w-0 flex items-center gap-2 group/title">
+          <ShortId id={task.short_id} className="text-xs text-sol-text-dim" />
+          <span className="text-sm text-sol-text truncate group-hover/title:text-sol-cyan transition-colors">{task.title}</span>
+        </Link>
+        {activeSession && (
+          <ActiveSessionBadge session={activeSession} />
+        )}
+        {hasExec && (
+          <TaskStatusBadge status={task.execution_status} type="execution" className="flex-shrink-0" />
+        )}
+        {taskSessions.length > 0 && !activeSession && (
+          <span className="text-meta text-sol-text-dim flex-shrink-0 font-mono">
+            {taskSessions.length} sess
+          </span>
+        )}
+        {/* Fixed slots, so the priority and chevron line up down the list
+            whether the mark is an hourglass, one with a count, or nothing. */}
+        <span className="w-7 flex justify-end flex-shrink-0">
+          <TaskBlockedMark task={task} small />
+        </span>
+        {PriorityIcon && pc && (
+          <button
+            onClick={() => cyclePriority(task.short_id, task.priority || "medium")}
+            aria-label={`${pc.label} priority; cycle`}
+            className="flex-shrink-0 p-1 -m-1 hover:scale-110 transition-transform"
+          >
+            <Mark id={`task.priority.${taskPriorityLevel(task.priority)}`} hint="click to cycle"><PriorityIcon className={`w-3 h-3 ${pc.color}`} /></Mark>
+          </button>
+        )}
+        {hasDetail ? (
+          <button
+            onClick={() => setExpandedTask(isExpanded ? null : task._id)}
+            aria-label={isExpanded ? "Hide details" : "Show details"}
+            aria-expanded={isExpanded}
+            className="p-1 -m-1"
+          >
+            <ChevronRight className={`w-3 h-3 text-sol-text-dim transition-transform ${isExpanded ? "rotate-90" : ""}`} />
+          </button>
+        ) : (
+          <span className="w-3 flex-shrink-0" aria-hidden />
+        )}
+      </div>
+      {isExpanded && (
+        <>
+          <TaskExecutionDetail task={task} />
+          <TaskSessionCards sessions={taskSessions} />
+        </>
+      )}
+    </div>
+  );
+}, samePlanTaskRow);
+
 export function PlanTaskSection({ planShortId, tasks, sessions }: { planShortId: string; tasks: any[]; sessions: any[] }) {
   const [showAdd, setShowAdd] = useState(false);
   const [newTitle, setNewTitle] = useState("");
@@ -665,77 +761,19 @@ export function PlanTaskSection({ planShortId, tasks, sessions }: { planShortId:
       )}
 
       <div className="border border-sol-border/20 rounded-lg overflow-hidden">
-        {activeTasks.map((task: any) => {
-          const tc = TASK_STATUS_CONFIG[task.status] || TASK_STATUS_CONFIG.open;
-          const TaskIcon = tc.icon;
-          const pc = taskPriority(task.priority);
-          const PriorityIcon = pc?.icon;
-          const hasExec = task.execution_status && !!getExecStatusConfig(task.execution_status);
-          const isExpanded = expandedTask === task._id;
-          const taskSessions = sessionsByTask.get(task._id.toString()) || [];
-          const hasDetail = task.acceptance_criteria?.length || task.steps?.length || task.execution_concerns || task.files_changed?.length || taskSessions.length > 0;
-          return (
-            <div key={task._id} className="border-b border-sol-border/10 last:border-b-0">
-              <div className="flex items-center gap-2.5 px-3 py-2 group">
-                <button
-                  onClick={() => cycleStatus(task.short_id, task.status)}
-                  aria-label={`Status ${tc.label}; cycle`}
-                  className="flex-shrink-0 p-1 -m-1 hover:scale-110 transition-transform"
-                >
-                  <Mark id={taskStatusMarkId(task.status)} hint="click to cycle"><TaskIcon className={`w-3.5 h-3.5 ${tc.color}`} /></Mark>
-                </button>
-                {/* The title opens the task; renaming happens on its page. */}
-                <Link href={taskHref(task.short_id)} className="flex-1 min-w-0 flex items-center gap-2 group/title">
-                  <ShortId id={task.short_id} className="text-xs text-sol-text-dim" />
-                  <span className="text-sm text-sol-text truncate group-hover/title:text-sol-cyan transition-colors">{task.title}</span>
-                </Link>
-                {taskActiveSessions[task._id] && (
-                  <ActiveSessionBadge session={taskActiveSessions[task._id]} />
-                )}
-                {hasExec && (
-                  <TaskStatusBadge status={task.execution_status} type="execution" className="flex-shrink-0" />
-                )}
-                {taskSessions.length > 0 && !taskActiveSessions[task._id] && (
-                  <span className="text-meta text-sol-text-dim flex-shrink-0 font-mono">
-                    {taskSessions.length} sess
-                  </span>
-                )}
-                {/* Fixed slots, so the priority and chevron line up down the list
-                    whether the mark is an hourglass, one with a count, or nothing. */}
-                <span className="w-7 flex justify-end flex-shrink-0">
-                  <TaskBlockedMark task={task} small />
-                </span>
-                {PriorityIcon && pc && (
-                  <button
-                    onClick={() => cyclePriority(task.short_id, task.priority || "medium")}
-                    aria-label={`${pc.label} priority; cycle`}
-                    className="flex-shrink-0 p-1 -m-1 hover:scale-110 transition-transform"
-                  >
-                    <Mark id={`task.priority.${taskPriorityLevel(task.priority)}`} hint="click to cycle"><PriorityIcon className={`w-3 h-3 ${pc.color}`} /></Mark>
-                  </button>
-                )}
-                {hasDetail ? (
-                  <button
-                    onClick={() => setExpandedTask(isExpanded ? null : task._id)}
-                    aria-label={isExpanded ? "Hide details" : "Show details"}
-                    aria-expanded={isExpanded}
-                    className="p-1 -m-1"
-                  >
-                    <ChevronRight className={`w-3 h-3 text-sol-text-dim transition-transform ${isExpanded ? "rotate-90" : ""}`} />
-                  </button>
-                ) : (
-                  <span className="w-3 flex-shrink-0" aria-hidden />
-                )}
-              </div>
-              {isExpanded && (
-                <>
-                  <TaskExecutionDetail task={task} />
-                  <TaskSessionCards sessions={taskSessions} />
-                </>
-              )}
-            </div>
-          );
-        })}
+        {activeTasks.map((task: any) => (
+          <PlanActiveTaskRow
+            key={task._id}
+            task={task}
+            taskSessions={sessionsByTask.get(task._id.toString()) || NO_SESSIONS}
+            activeSession={taskActiveSessions[task._id]}
+            isExpanded={expandedTask === task._id}
+            setExpandedTask={setExpandedTask}
+            cycleStatus={cycleStatus}
+            cyclePriority={cyclePriority}
+            taskHref={taskHref}
+          />
+        ))}
         {doneTasks.length > 0 && (
           <>
             <button
@@ -1068,9 +1106,14 @@ export function PlanDetailPanel({ planId, closeHref }: { planId: string; /** Whe
   // (updateTask status/assignee/…) wouldn't show here until the query re-runs.
   // Overlay the live store tasks (canonical helper) so status circles, active/
   // done buckets, assignee avatars and the progress bar all update instantly.
+  // Every webGet answer (one per message in any linked session) carries every
+  // task and session as a fresh object; keep the unchanged ones' refs so the
+  // memoized rows below skip what did not move (ct-104810).
+  const snapshotTasks = useStableRows((plan as any)?.tasks);
+  const planSessions = useStableRows((plan as any)?.sessions) as any[] | undefined;
   const liveTasks = useMemo(
-    () => mergeLiveTasks((plan as any)?.tasks, storeTasks, teamMembers as any[], currentUser as any),
-    [plan, storeTasks, teamMembers, currentUser],
+    () => mergeLiveTasks(snapshotTasks as any[], storeTasks, teamMembers as any[], currentUser as any),
+    [snapshotTasks, storeTasks, teamMembers, currentUser],
   );
   const liveProgress = useMemo(() => {
     if (!Array.isArray(liveTasks)) return (plan as any)?.progress;
@@ -1093,7 +1136,7 @@ export function PlanDetailPanel({ planId, closeHref }: { planId: string; /** Whe
   const head = { plan, status, storeShareToken, closeHref };
 
   const hasTasks = (liveTasks || []).length > 0;
-  const hasActiveSessions = (plan.sessions || []).some((s: any) => s.is_active);
+  const hasActiveSessions = (planSessions || []).some((s: any) => s.is_active);
 
   return (
     // The panel is drawn into a fixed-height, clipped stage (DetailSplitLayout),
@@ -1116,7 +1159,7 @@ export function PlanDetailPanel({ planId, closeHref }: { planId: string; /** Whe
           )}
         </div>
         <PlanOriginSession plan={plan} className="mt-3" />
-        <RepositoryLinks planId={plan._id} sessions={plan.sessions || []} conversationIds={plan.conversation_ids || []} />
+        <RepositoryLinks planId={plan._id} sessions={planSessions || NO_SESSIONS} conversationIds={plan.conversation_ids || []} />
         {plan.goal && (
           <p className="mt-3 text-sm text-sol-text-muted leading-relaxed">{plan.goal}</p>
         )}
@@ -1209,16 +1252,16 @@ export function PlanDetailPanel({ planId, closeHref }: { planId: string; /** Whe
         <PlanBoardView tasks={liveTasks || []} planShortId={plan.short_id} />
       ) : activeTab === "overview" ? (
         <>
-          <OrchestrationHeader tasks={liveTasks || []} sessions={plan.sessions || []} />
+          <OrchestrationHeader tasks={liveTasks || []} sessions={planSessions || NO_SESSIONS} />
 
-          <PlanTaskSection planShortId={plan.short_id} tasks={liveTasks || []} sessions={plan.sessions || []} />
+          <PlanTaskSection planShortId={plan.short_id} tasks={liveTasks || []} sessions={planSessions || NO_SESSIONS} />
 
           <EntryTimeline entries={plan.comments} />
 
           <PlanExternalEvents planId={plan._id} />
         </>
       ) : (
-        <OrchestrationTab tasks={liveTasks || []} sessions={plan.sessions || []} />
+        <OrchestrationTab tasks={liveTasks || []} sessions={planSessions || NO_SESSIONS} />
       )}
     </div>
     </div>
