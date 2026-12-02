@@ -123,13 +123,15 @@ idle(() => {
         // by the chunk reload guard in ErrorBoundary. They also replace
         // autoUpdate's hard reload of every open window (which blinked
         // whichever one the user was looking at, and reset the palette popup
-        // mid-compose) with a reload when the window is next hidden or has
-        // gone a few minutes untouched, never during a call. A window that is
-        // always in use also gets lib/updatePrompt's card, but only for a
-        // release that asked for it or an update a day old.
+        // mid-compose) with a reload when the window is next hidden, never
+        // during a call. A browser tab also reloads after a few minutes
+        // untouched; a desktop window does not, since web deploys land every
+        // few minutes and that reloaded windows people were reading. A window
+        // that is always in use also gets lib/updatePrompt's card, but only
+        // for a release that asked for it or an update a day old.
         ...serviceWorkerHooks(() => {
           void import("../lib/updatePrompt").then((m) => m.noteUpdateWaiting()).catch(() => {});
-        }, { busy: () => inHuddle(useInboxStore.getState()) }),
+        }, { busy: () => inHuddle(useInboxStore.getState()), idle: !isDesktop() }),
       })
     )
     .catch(() => {});
