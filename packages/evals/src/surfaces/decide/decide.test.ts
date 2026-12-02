@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { formatDecisionAnswer } from '../../../../shared/contracts/decisionAnswers';
 
-import { answerIn, bashBlock, cardOfCommand, contextWords, renderCard, sessionText, shellWords } from './index';
+import { answerIn, applyEdit, bashBlock, cardBefore, cardOfCommand, cardOfReply, contextWords, editsOfCommand, heldRows, renderCard, sessionText, shellWords } from './index';
 
 // sd-1098's command as the session ran it (jx7c5mj:86).
 const REAL = `cast decide "Test 'warm a cold A before pitching' with a randomized holdout?" \\
@@ -40,7 +40,55 @@ describe('reading cast decide out of a command', () => {
   });
 });
 
+describe('an edit of a posted decision', () => {
+  // jx7d0g0:4293, which rewrote two cards in one command (sd-4617's context lost its posts page).
+  const TWO = `cast decide edit sd-4616 --question "Approve the pitch?" \\
+ -o "Pitch :: sends it" -o "Hold" --context - <<'EOF'
+Pitch context.
+EOF
+cast decide edit sd-4617 --question "Approve the posts?" --context - <<'EOF'
+The launch date is open again.
+EOF`;
+
+  test('every edit in a command, with its id and only the fields it names', () => {
+    expect(editsOfCommand(TWO)).toEqual([
+      { id: 'sd-4616', fields: { question: 'Approve the pitch?', options: [{ label: 'Pitch', description: 'sends it' }, { label: 'Hold' }], context: 'Pitch context.' } },
+      { id: 'sd-4617', fields: { question: 'Approve the posts?', context: 'The launch date is open again.' } },
+    ]);
+    expect(cardOfCommand(TWO)).toBeNull();
+  });
+
+  test('the card before an edit is the posted ask with earlier edits laid on, and the reply edit replaces whole fields', () => {
+    const rows = [
+      { line: 1, role: 'assistant', content: '', timestamp: 1, tool_calls: [{ name: 'Bash', input: { command: REAL } }] },
+      { line: 2, role: 'user', content: '', timestamp: 2, tool_results: [{ content: "Decision posted: Test 'warm a cold A before pitching' with a randomized holdout?\n  id: sd-9\n  category: review" }] },
+      { line: 3, role: 'assistant', content: '', timestamp: 3, tool_calls: [{ name: 'Bash', input: { command: 'cast decide edit sd-9 --context "Second version."' } }] },
+    ];
+    const before = cardBefore(rows as never, 'sd-9', 4)!;
+    expect(before.question).toBe("Test 'warm a cold A before pitching' with a randomized holdout?");
+    expect(before.context).toBe('Second version.');
+    expect(cardBefore(rows as never, 'sd-8', 4)).toBeNull();
+
+    const snap = { title: 't', rows: [], captured_at: '', production: before, edit: { id: 'sd-9', before } };
+    const after = cardOfReply(snap, '```bash\ncast decide edit sd-9 --context "Third."\n```')!;
+    expect(after.context).toBe('Third.');
+    expect(after.options).toEqual(before.options);
+    expect(applyEdit(before, { options: [{ label: 'Only' }] }).options).toEqual([{ label: 'Only' }]);
+  });
+});
+
 describe('the session the replay carries', () => {
+  test('after a compaction, only the summary and what followed', () => {
+    const rows = [
+      { line: 1, role: 'user', content: 'start', timestamp: 1 },
+      { line: 2, role: 'system', content: 'Conversation compacted', timestamp: 2 },
+      { line: 3, role: 'user', content: 'summary', timestamp: 3 },
+      { line: 4, role: 'assistant', content: 'next', timestamp: 4 },
+    ];
+    expect(heldRows(rows as never).map((r) => r.line)).toEqual([3, 4]);
+    expect(sessionText(rows as never)).toStartWith('[3] USER: summary');
+  });
+
   test('keeps the first message and the newest rows, tool calls and output included', () => {
     const rows = [
       { line: 1, role: 'user', content: 'the ask', timestamp: 1 },
