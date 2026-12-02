@@ -390,9 +390,9 @@ test("on a run gate, words typed in the own-words box go to the thread and the c
   const stepper: any = { position: 1, total: 1, onDone: () => done.push("done"), onSkip: () => {}, onPrev: () => {} };
   const { pane, unmount } = await mount(<SessionDecisionCard item={gate} stepper={stepper} />);
   expect(pane.querySelector("textarea")).toBeNull();
-  const discuss = pane.querySelector<HTMLButtonElement>("[data-decision-ask]")!;
-  expect(discuss.textContent).toContain("Discuss with");
-  await act(() => { discuss.click(); });
+  expect(pane.querySelector("[data-decision-ask]")).toBeNull();
+  const ownWords = [...pane.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Or answer in your own words"))!;
+  await act(() => { ownWords.click(); });
   const box = pane.querySelector("textarea")!;
   expect(box.getAttribute("placeholder")).toContain("session that asked");
   const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")!.set!;
