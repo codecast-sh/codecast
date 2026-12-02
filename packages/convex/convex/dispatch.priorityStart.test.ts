@@ -130,3 +130,59 @@ describe("the composer's preview of where a Start goes (sessionVisibilityPreview
     expect(await preview(t, ada, { path: "/tmp/scratch", priority: "pri-3" })).toBeNull();
   });
 });
+
+// A share rule written on one clone of a repository covers every other clone
+// of it (matchDirectoryMapping). A session started from the composer has no
+// remote of its own yet, so the folder's repository comes from the sessions
+// already recorded there (privacy.ts folderRepository).
+describe("a new session in another clone of a shared repository", () => {
+  const CLONE = "/code/clones/app";
+  const cloneWorld = async (rule: Record<string, unknown> = {}) => {
+    const w = await world();
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.insert("directory_team_mappings", { user_id: w.ada, path_prefix: "/old/app", team_id: w.codecast, auto_share: true, repository: "acme/app", created_at: 1, ...rule });
+      // An earlier session in the clone, whose machine reported the remote.
+      await ctx.db.insert("conversations", {
+        user_id: w.ada, agent_type: "claude_code", session_id: "earlier", short_id: "jx7ear1", title: "Earlier",
+        project_path: CLONE, git_root: CLONE, git_remote_url: "git@github.com:acme/app.git",
+        started_at: NOW - 1000, updated_at: NOW - 1000, message_count: 1, is_private: false, auto_shared: true, team_id: w.codecast, status: "active",
+      } as any);
+    });
+    return w;
+  };
+  const preview = (t: any, ada: Id<"users">, args: Record<string, unknown>) => t.withIdentity({ subject: `${ada}|session` }).query((api as any).sessionVisibilityPreview.creationTeam, args);
+
+  test("is shared with the rule's team from its first write, and the composer says so before it starts", async () => {
+    const { t, ada, codecast } = await cloneWorld();
+    const shown = await preview(t, ada, { path: CLONE });
+    expect(shown).toMatchObject({ team_id: String(codecast), team_name: "Codecast" });
+    expect(shown.visibility).not.toBe("private");
+    const conv = await start(t, ada, "stub-clone-1", { project_path: CLONE, git_root: CLONE });
+    expect([String(conv.team_id), conv.is_private, conv.auto_shared]).toEqual([String(codecast), false, true]);
+  });
+
+  test("a Start on a priority elsewhere does not reroute it: the repository rule is the person's own mapping", async () => {
+    const { t, ada, codecast } = await cloneWorld();
+    const conv = await start(t, ada, "stub-clone-2", { project_path: CLONE, git_root: CLONE, priority: "pri-3" });
+    expect([String(conv.team_id), conv.is_private]).toEqual([String(codecast), false]);
+  });
+
+  test("a lock on the repository keeps it private, and a path rule on the clone itself still wins", async () => {
+    const locked = await cloneWorld({ team_id: undefined, auto_share: false, private: true });
+    const conv = await start(locked.t, locked.ada, "stub-clone-3", { project_path: CLONE, git_root: CLONE });
+    expect([conv.team_id, conv.is_private]).toEqual([undefined, true]);
+
+    const own = await cloneWorld();
+    await own.t.run((ctx: any) => ctx.db.insert("directory_team_mappings", { user_id: own.ada, path_prefix: CLONE, team_id: own.union, auto_share: false, created_at: 1 }));
+    const kept = await start(own.t, own.ada, "stub-clone-4", { project_path: CLONE, git_root: CLONE });
+    expect([String(kept.team_id), kept.is_private]).toEqual([String(own.union), true]);
+    expect(await preview(own.t, own.ada, { path: CLONE })).toMatchObject({ team_id: String(own.union), visibility: "private" });
+  });
+
+  test("a folder with no recorded remote stays private: nothing says which repository it is", async () => {
+    const { t, ada } = await cloneWorld();
+    const conv = await start(t, ada, "stub-clone-5", { project_path: "/code/clones/unknown", git_root: "/code/clones/unknown" });
+    expect(conv.is_private).toBe(true);
+    expect(conv.auto_shared).toBeUndefined();
+  });
+});
