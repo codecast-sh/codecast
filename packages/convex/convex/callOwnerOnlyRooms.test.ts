@@ -55,8 +55,8 @@ type World = Awaited<ReturnType<typeof world>>;
 
 /** Ana starts a huddle in the room and transcribes it, with one line said and
  *  one typed, and a doc route on it that a teammate could try to take off. */
-async function startHuddle({ t, as, ids }: World, roomKey: string) {
-  await as(ids.ana).mutation(api.calls.joinRoom, { room_key: roomKey, deliberate: true });
+async function startHuddle({ t, as, ids }: World, roomKey: string, opts: { private?: boolean } = {}) {
+  await as(ids.ana).mutation(api.calls.joinRoom, { room_key: roomKey, deliberate: true, ...opts });
   const started = await as(ids.ana).mutation(api.transcripts.start, { room_key: roomKey });
   const transcriptId = started.transcript_id!;
   await t.run(async (ctx) => {
@@ -218,10 +218,10 @@ describe("rooms that stay open", () => {
     expect(await roomKeyIn(w, w.ids.cy, w.ids.ana)).toBe(room);
   });
 
-  test("a two-person room's open door still admits a third teammate", async () => {
+  test("a two-person room started for the team admits a third teammate", async () => {
     const w = await world();
     const room = dmRoomKey(w.ids.ana, w.ids.ben);
-    const transcriptId = await startHuddle(w, room);
+    const transcriptId = await startHuddle(w, room, { private: false });
     expect((await w.as(w.ids.cy).query(api.calls.getLiveRooms, {})).find((r: any) => r.room_key === room)).toMatchObject({ can_join: true, private: false, owner_only: false });
     await w.as(w.ids.cy).mutation(api.calls.joinRoom, { room_key: room, deliberate: true });
     expect(await w.as(w.ids.cy).query(api.transcripts.getLive, { room_key: room })).not.toBeNull();
