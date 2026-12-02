@@ -255,3 +255,40 @@ describe("mobile dispatch outbox update (the engine's atomic row rewrite)", () =
     expect(await outbox.load()).toEqual([]);
   });
 });
+
+describe("mobile dispatch outbox after an OTA update (rows the old 7-field loader wrote)", () => {
+  // What a build before ade48a031 stored: only these fields, no engine bookkeeping.
+  const oldRow = (id: string, ts: number) =>
+    JSON.stringify({ id, action: "createThing", args: [id], patches: undefined, result: undefined, ts, attempts: 1 });
+  const UPSERT = "INSERT INTO mobile_dispatch_outbox (principal_id, id, entry_json, ts) VALUES (?, ?, ?, ?)";
+
+  test("an old row loads, and update() rewrites it without throwing or dropping it", async () => {
+    const database = memoryDatabase();
+    database.runSync(UPSERT, "user-a", "old-1", oldRow("old-1", 10), 10);
+    const outbox = createPrincipalDispatchOutbox(database, "user-a");
+    expect((await outbox.load()).map((e) => [e.id, e.action, e.attempts])).toEqual([["old-1", "createThing", 1]]);
+    await outbox.update("old-1", (e) => ({ ...e, sentAt: 11 }));
+    expect(await outbox.load()).toEqual([{ id: "old-1", action: "createThing", args: ["old-1"], ts: 10, attempts: 1, sentAt: 11 }]);
+  });
+
+  test("an old row is sent by the drain and removed once acknowledged", async () => {
+    const database = memoryDatabase();
+    // A recent row: the drain drops rows too old to replay.
+    const now = Date.now();
+    database.runSync(UPSERT, "user-a", "old-1", oldRow("old-1", now), now);
+    const outbox = createPrincipalDispatchOutbox(database, "user-a");
+    const sent: Array<[string, unknown]> = [];
+    let state: any;
+    const wrapped = mutativeMiddleware(
+      () => ({ records: {} as Record<string, unknown>, createThing: asyncAction(function (this: any, id: string) { this.records[id] = { id }; }) }),
+      { retryDelays: [] },
+    )((next: any) => { state = next; }, () => state, {});
+    state = wrapped;
+    wrapped._setDispatch(async (action: string, args: unknown) => { sent.push([action, args]); return {}; });
+    wrapped._setOutbox(outbox.enqueue, outbox.remove, outbox.load, outbox.update);
+    wrapped._drainOutbox();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(sent).toEqual([["createThing", ["old-1"]]]);
+    expect(await outbox.load()).toEqual([]);
+  });
+});
