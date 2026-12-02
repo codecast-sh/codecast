@@ -6,6 +6,7 @@ import { readFile } from "fs/promises";
 import { join } from "path";
 import { createRequire } from "module";
 import { botMetaMiddleware, prerenderedRouteCount } from "./bot-meta";
+import { isMissingMarketingPage } from "../lib/seoRoutes";
 import { registerShareRoutes, getShellHtml, shareSsrReady } from "./share";
 import { registerWeekCardImage } from "./weekCardImage";
 import { registerHashedAssets, registerMissingArtifactGuard, registerStableEntryPoints } from "./staticAssets";
@@ -257,7 +258,9 @@ registerMissingArtifactGuard(app);
 app.get("*", async (c) => {
   const html = (await getShellHtml()) ?? (await readFile(join(DIST_DIR, "index.html"), "utf-8"));
   c.header("Cache-Control", "no-cache");
-  return c.html(html);
+  // The page draws its own "No such post" (or guide, chapter, comparison);
+  // the status tells crawlers the same, so a mistyped or draft slug is no soft 404.
+  return c.html(html, isMissingMarketingPage(new URL(c.req.url).pathname) ? 404 : 200);
 });
 
 const port = parseInt(process.env.PORT || "3000", 10);

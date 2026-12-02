@@ -198,7 +198,7 @@ packages/web/components/FileDiffLayout.tsx 1500
 packages/web/components/GenericListView.tsx 1500
 packages/web/components/GlobalSessionPanel.tsx 3850
 packages/web/components/LabelChipsRow.tsx 1000
-packages/web/components/MessageInput.tsx 3300
+packages/web/components/MessageInput.tsx 2950
 packages/web/components/MessageReview.tsx 1050
 packages/web/components/PlanDetailPanel.tsx 1250
 packages/web/components/PublishedPageEmbed.tsx 950

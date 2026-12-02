@@ -202,7 +202,7 @@ export async function syncAgentFeeds(ctx: any, t: Doc<"transcripts">): Promise<v
     .query("call_agent_feeds")
     .withIndex("by_transcript", (q: any) => q.eq("transcript_id", t._id))
     .collect();
-  const wanted = new Map<string, { conversationId: Id<"conversations">; addedBy: Id<"users">; face: boolean; scribe: boolean }>();
+  const wanted = new Map<string, { conversationId: Id<"conversations">; addedBy: Id<"users">; face: boolean }>();
   if (t.status === "live") {
     for (const r of t.routes) {
       if (r.kind !== "session") continue;
@@ -214,7 +214,7 @@ export async function syncAgentFeeds(ctx: any, t: Doc<"transcripts">): Promise<v
       await linkCallSession(ctx, t._id, conv._id as Id<"conversations">, addedBy, { live: true });
       if (r.mode !== "live") continue;
       // Scribe never gets a face, whatever its route's flag says.
-      wanted.set(String(conv._id), { conversationId: conv._id as Id<"conversations">, addedBy, face: r.face !== false && r.role !== "scribe", scribe: r.role === "scribe" });
+      wanted.set(String(conv._id), { conversationId: conv._id as Id<"conversations">, addedBy, face: r.face !== false && r.role !== "scribe" });
     }
   }
   for (const row of existing) {
@@ -269,9 +269,8 @@ export async function syncAgentFeeds(ctx: any, t: Doc<"transcripts">): Promise<v
     });
   }
   // The first agent in the room gives the call its board, pinned on the
-  // stage: the agents keep it as the room's shared picture of the talk.
-  // Scribe's board is made but not pinned: people reach it through board
-  // view (and "Open huddles on the board"), so its arrival moves nobody's stage.
+  // stage beside any screen shares: the agents keep it as the room's shared
+  // picture of the talk.
   // Scheduled, not imported: callStage reaches docs.ts, and a static import
   // from here closes an import cycle that breaks module load.
   if (wanted.size > 0 && t.status === "live" && !isRoomlessKey(t.room_key) && !t.board_doc_id) {
@@ -280,7 +279,6 @@ export async function syncAgentFeeds(ctx: any, t: Doc<"transcripts">): Promise<v
       transcript_id: t._id,
       user_id: first.addedBy,
       conversation_id: first.conversationId,
-      ...(first.scribe ? { pin: false } : {}),
     });
   }
 }

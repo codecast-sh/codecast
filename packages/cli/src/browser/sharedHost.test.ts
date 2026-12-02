@@ -148,7 +148,7 @@ describe("binaries outside private homes", () => {
   test("a member runs the box's own cast bundle when it has one, on their own bun", () => {
     const s = addUserSelfScript({});
     expect(s).toContain("if [ -f /usr/local/lib/codecast/index.js ]");
-    expect(s).toContain('exec "$HOME/.bun/bin/bun" /usr/local/lib/codecast/index.js "$@"');
+    expect(s).toContain('exec "$HOME/.bun/bin/bun" --no-env-file /usr/local/lib/codecast/index.js "$@"');
   });
 
   test("a new user's installs run with their own PATH, so a tool linked for the owner is never taken as theirs", () => {
