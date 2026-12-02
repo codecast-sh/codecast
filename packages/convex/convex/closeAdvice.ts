@@ -35,7 +35,7 @@ import { v } from "convex/values";
 import { agentAnswersRow, commandsSession, declaredBlockHolds, isSettleVerdictCurrent, threadStateAskRow, threadStateCardLine, threadStateRows } from "@codecast/shared/contracts";
 import { isArmedInjectTrigger } from "@codecast/shared/contracts/armedTrigger";
 import { AFTER_CLOSE_CALL_MS, AFTER_CLOSE_MAX, closeEffect, closeFactsFrom, closeKindOf, closeSetsAside, killFacts, type AfterCloseResult, type CloseAdvice, type CloseAdviceResult, type CloseFacts } from "@codecast/shared/contracts/closeKind";
-import { rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
+import { pinAsksPerson, rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
 import { action, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import { canAccessConversation, canAccessPlan, canAccessTask, workspaceForConversation, workspaceForResource, workspacesMatch } from "./lib/access";
@@ -74,7 +74,7 @@ function adviceFromPlacement(state: string, trustedStatus: string | null, f: Clo
   if (fromFacts?.verdict === "needs_input") return fromFacts;
   const asks: CloseAdvice = { verdict: "needs_input", reason: "Read its last message: it asks something of you", decided_by: "settle" };
   // The inbox's needs_input outranks work in flight (the header says why).
-  if (state === "needs_input") return adviceFromDeclaredBlock(trustedStatus, conv) ?? (settle === "needs_input" ? asks : null);
+  if (state === "needs_input") return adviceFromDeclaredBlock(trustedStatus, conv) ?? adviceFromAskingPin(conv) ?? (settle === "needs_input" ? asks : null);
   if (closeSetsAside(f)) return fromFacts;
   switch (state) {
     case "dormant": return fromFacts;
@@ -136,6 +136,17 @@ function adviceFromDeclaredBlock(trustedStatus: string | null, conv: any): Close
   const rows = threadStateRows(pinText);
   const line = threadStateCardLine(pinText, rows);
   return { verdict: "needs_input", reason: threadStateAskRow(rows) ? line : `Answer its pinned status: ${line || "it says it is blocked"}`, decided_by: "pin" };
+}
+
+/** Its own fresh pin asks the person (pinAsksPerson), which the inbox reads
+ *  as ending an unverified dormant claim (rowWakeInputs): the ask it names. */
+function adviceFromAskingPin(conv: any): CloseAdvice | null {
+  const pinText: string = conv.thread_state ?? "";
+  if (!pinAsksPerson(pinText)) return null;
+  if (rowPinPredatesTurn({ last_turn_at: conv.last_turn_at, thread_state_at: conv.thread_state_at, last_user_message_at: conv.last_user_message_at })) return null;
+  const rows = threadStateRows(pinText);
+  const line = threadStateCardLine(pinText, rows);
+  return { verdict: "needs_input", reason: threadStateAskRow(rows) ? line : `Answer its pinned status: ${line}`, decided_by: "pin" };
 }
 
 // ── The model, for the rest ─────────────────────────────────────────────────

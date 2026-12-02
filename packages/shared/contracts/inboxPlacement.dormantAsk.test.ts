@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DORMANT_CLAIM_TTL_MS } from "./agentStatus";
 import { deriveLiveAt, inboxEpoch, type WorkingSetRow } from "./inboxProjection";
-import { placeProjectableRow } from "./inboxPlacement";
+import { pinAsksPerson, placeProjectableRow } from "./inboxPlacement";
 
 // ct-104809: a session whose agent's latest word asks the person to decide was
 // filed as Sleeping ("nothing scheduled · back to you in 58m") because the
@@ -21,7 +21,7 @@ const DECISION_ASK =
 // server-seen park behind it: the unverifiable claim the card drew as
 // "nothing scheduled". The ask is a plain-text question, not a `cast decide`
 // in this session (that one sat on its worker), so `asking` is false.
-function placed(words: string): string {
+function placed(words: string, extra: Record<string, any> = {}): string {
   const quietSince = EPOCH - HOUR;
   const facts: WorkingSetRow & Record<string, any> = {
     _id: "parent",
@@ -39,6 +39,7 @@ function placed(words: string): string {
     thread_state_at: quietSince,
     thread_state: words,
     idle_summary: words,
+    ...extra,
   };
   return placeProjectableRow({ ...facts, ...deriveLiveAt(facts, EPOCH) } as any, false, EPOCH).bucket;
 }
@@ -56,5 +57,21 @@ describe("placeProjectableRow — an unverified dormant claim whose latest word 
   // Guard: a claim that names only a machine's next move keeps its window.
   test("a claim that names a machine wake and asks nothing still sleeps inside the window", () => {
     expect(placed("Waiting on CI for the sync fix\nNext: 3 PM re-check, then merge if green")).toBe("dormant");
+  });
+
+  test("a pin older than the latest turn is not the agent's word on it, so its ask parks nothing new", () => {
+    const quietSince = EPOCH - HOUR;
+    expect(placed(DECISION_ASK, { thread_state_at: quietSince - 10 * 60_000, last_turn_at: quietSince - 60_000 })).toBe("dormant");
+  });
+});
+
+describe("pinAsksPerson", () => {
+  test("a question, a You: line or a decision asks; a machine's next move does not", () => {
+    expect(pinAsksPerson(DECISION_ASK)).toBe(true);
+    expect(pinAsksPerson("Release waits on a signing key\nYou: add it to the repo secrets")).toBe(true);
+    expect(pinAsksPerson("Merge once review is clean?")).toBe(true);
+    expect(pinAsksPerson("BLOCKED: needs a prod grant")).toBe(true);
+    expect(pinAsksPerson("Waiting on jx7abc's reply\nDone: draft pushed · tests green\nNext: merge when it answers")).toBe(false);
+    expect(pinAsksPerson(null)).toBe(false);
   });
 });

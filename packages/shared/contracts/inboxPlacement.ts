@@ -144,6 +144,16 @@ export function rowVerifiedWake(
   );
 }
 
+// Whether the agent's pin leaves the next move to the person: a line that
+// asks a question, or one that opens on what the state convention reserves
+// for a person's move ("You:", "Decision needed", BLOCKED:, NEEDS_CONTEXT:).
+// A pin that names only a machine's next move ("Next: 3 PM re-check") asks
+// nothing.
+const PIN_ASK_LINE = /^\s*(?:[-*>]\s*)?(?:\*\*|__)?\s*(?:you\s*:|decision needed\b|blocked\s*:|needs_context\s*:)/i;
+export function pinAsksPerson(pin: string | null | undefined): boolean {
+  return (pin ?? "").split("\n").some((line) => PIN_ASK_LINE.test(line) || /\?[*_)\]"'”’\s]*$/.test(line));
+}
+
 // conversations.start_queue_key: set while the session waits in the work queue
 // (convex/workQueue.ts). Only the wake inputs read it.
 export type QueueRow = { start_queue_key?: number | null };
@@ -156,10 +166,13 @@ export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" 
 // trusted status; `childProducing` is a caller's own read of a producing
 // child (the inbox reads it off the row). dormantClaimExpired: a live dormant
 // claim (the daemon's, or a fresh dormant pin speaking over a settled idle)
-// with no verified wake, quiet past DORMANT_CLAIM_TTL_MS.
+// with no verified wake, quiet past DORMANT_CLAIM_TTL_MS, or whose own fresh
+// pin asks the person (pinAsksPerson): the window trusts a claim to name the
+// machine's next move, and one that asks the person names theirs (ct-104809).
 export function rowWakeInputs(
   row: Parameters<typeof rowVerifiedWake>[0] & Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "thread_state_status">
-    & Partial<Pick<ProjectableInboxRow, "last_turn_allows_park" | "last_message_preview" | "last_user_message">> & QueueRow,
+    & Partial<Pick<ProjectableInboxRow, "last_turn_allows_park" | "last_message_preview" | "last_user_message">> & QueueRow
+    & { thread_state?: string | null },
   status: { trusted: string | null | undefined; raw: string | null | undefined },
   epoch: number,
   childProducing = false,
@@ -175,7 +188,8 @@ export function rowWakeInputs(
     parkedWakeLive: rowParkedWakeLive(row, epoch) && rowLastTurnAllowsPark(row),
     pinPredatesTurn,
     pinSpeaks,
-    dormantClaimExpired: claim && !verifiedWake && epoch - row.updated_at >= DORMANT_CLAIM_TTL_MS,
+    dormantClaimExpired: claim && !verifiedWake
+      && (epoch - row.updated_at >= DORMANT_CLAIM_TTL_MS || (!pinPredatesTurn && pinAsksPerson(row.thread_state))),
     // Waiting in the work queue: no process yet, and the queue's drain starts it.
     startQueued: row.start_queue_key != null,
   };

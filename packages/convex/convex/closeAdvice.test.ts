@@ -337,9 +337,12 @@ describe("closeAdviceInput", () => {
   });
 
   test("a blocked pin the daemon has a newer status over is not a declared block (declaredBlockHolds)", async () => {
-    const blocked = { thread_state_at: NOW - 3_600_000, thread_state_status: "blocked", thread_state: "Should I merge #42?" };
+    const blocked = { thread_state_at: NOW - 3_600_000, thread_state_status: "blocked", thread_state: "Merge of #42 is waiting on review" };
     // The daemon carries a newer declaration (dormant): nothing armed, so the model weighs it.
     expect(await world({ feature: true, conv: blocked, managed: { agent_status: "dormant" } })).toHaveProperty("facts");
+    // Unless the pin asks the person: the unverified dormant claim ends there, as the inbox files it (ct-104809).
+    const asking: any = await world({ feature: true, inbox: true, conv: { ...blocked, thread_state: "Should I merge #42?" }, managed: { agent_status: "dormant" } });
+    expect([asking.inbox, asking.advice]).toEqual(["needs_input", { verdict: "needs_input", reason: "Answer its pinned status: Should I merge #42?", decided_by: "pin" }]);
   });
 
   test("a wake the inbox rests it on outranks the settle classifier, which only answers done or needs_input", async () => {
