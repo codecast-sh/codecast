@@ -1,7 +1,7 @@
 "use client";
 
 import { useTaskHref } from "../../lib/taskHrefContext";
-import { useCallback } from "react";
+import { useCallback, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowUpRight, Layers, LayoutTemplate, ShieldCheck, Workflow } from "lucide-react";
 import { useInboxStore, useTrackedStore, getProjectName, type SessionDecisionItem, type DecisionAnswerInput } from "../../store/inboxStore";
@@ -26,6 +26,7 @@ import { ChangeCardHeadline, ChangeCardView, SepRow, cardAnswerIndexes } from ".
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { hasCanvasFence } from "../HtmlSnippet";
 import { plainParagraphs } from "@codecast/shared/contracts/plainText";
+import { BARE_ID_AFTER, BARE_ID_BEFORE, BARE_ID_SOURCE, entityRoute, entityTypeFromId } from "@codecast/shared/entities";
 import { decisionWords } from "@codecast/shared/contracts/changeCard";
 import { TOUCH_HEIGHT } from "../../lib/narrowTouch";
 import { priorityCardAnswerWord, priorityCardAsk } from "../../lib/priorityCardDecision";
@@ -375,6 +376,42 @@ export function DecisionCompactCardView({
 // shows even when the plain lines fit.
 const DROPPED_IN_PREVIEW = /```|^\s*<?https?:\/\/\S+>?\s*$/m;
 
+// The collapsed preview is plain text, but what the decision rests on (a
+// session, a doc, a task, a page) still opens from it in one click
+// (ct-104754): a markdown link keeps its target through the strip, then every
+// link, bare url and object id in the text becomes a plain link. No pill, no
+// lookup: the cheap collapsed body stays cheap.
+const LINK_OPEN = "\uE000", LINK_MID = "\uE001", LINK_CLOSE = "\uE002";
+const PREVIEW_REF_RE = new RegExp(
+  `${LINK_OPEN}([^${LINK_MID}]*)${LINK_MID}([^${LINK_CLOSE}]*)${LINK_CLOSE}|(https?:\\/\\/[^\\s<>)\\]]*[^\\s<>)\\].,;:!?'"])|${BARE_ID_BEFORE}(?:${BARE_ID_SOURCE})${BARE_ID_AFTER}`,
+  "gi",
+);
+const REF_LINK = "text-sol-blue hover:underline break-all";
+
+function refHref(ref: string): string | null {
+  const type = entityTypeFromId(ref);
+  return type ? entityRoute(type, type === "doc" ? ref.replace(/^doc:/i, "") : ref) : null;
+}
+
+function plainWithRefs(words: string): ReactNode[] {
+  const text = plainParagraphs(words.replace(/(?<!!)\[([^\]\n]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]*)\)/g, `${LINK_OPEN}$1${LINK_MID}$2${LINK_CLOSE}`));
+  const out: ReactNode[] = [];
+  let last = 0;
+  for (const m of text.matchAll(PREVIEW_REF_RE)) {
+    const at = m.index ?? 0;
+    const [whole, label, target, url] = m;
+    const href = target ?? url ?? refHref(whole);
+    if (!href) continue;
+    if (at > last) out.push(text.slice(last, at));
+    out.push(/^https?:/i.test(href)
+      ? <a key={at} href={href} target="_blank" rel="noopener noreferrer" className={REF_LINK}>{label ?? whole}</a>
+      : <Link key={at} href={href} className={REF_LINK}>{label ?? whole}</Link>);
+    last = at + whole.length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
 /** What the decision says about itself: a few plain lines, then the whole body rendered in place. */
 function DecisionWordsPreview({ words }: { words: string }) {
   const canvas = hasCanvasFence(words);
@@ -391,7 +428,7 @@ function DecisionWordsPreview({ words }: { words: string }) {
         <div className="decision-card-body" data-decision-context data-expanded={expanded ? "" : undefined}>
           {expanded || canvas
             ? <MarkdownRenderer content={words} />
-            : <p className="whitespace-pre-wrap">{plainParagraphs(words)}</p>}
+            : <p className="whitespace-pre-wrap">{plainWithRefs(words)}</p>}
         </div>
       )}
     </CollapsibleBody>

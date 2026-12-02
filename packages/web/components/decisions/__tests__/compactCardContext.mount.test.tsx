@@ -97,6 +97,15 @@ test("each reference in a collapsed card's context opens in one click, before Re
   unmount();
 });
 
+test("a named link keeps its target while collapsed, and each reference opens its own page", async () => {
+  const context_md = "Read [Fixing the Call Score](https://codecast.sh/a/fixcall) and session jx76sg7 first.";
+  const { container, unmount } = await mount(<DecisionCompactCard decision={{ ...decision, context_md }} />);
+  const links = Array.from(container.querySelectorAll("[data-decision-context] a")).map((a) => [a.textContent, a.getAttribute("href")]);
+  expect(links).toEqual([["Fixing the Call Score", "https://codecast.sh/a/fixcall"], ["jx76sg7", "/conversation/jx76sg7"]]);
+  expect(container.querySelector("[data-decision-context]")!.textContent).toBe("Read Fixing the Call Score and session jx76sg7 first.");
+  unmount();
+});
+
 test("the context renders inline, as stripped text while collapsed", async () => {
   markdownRenders.length = 0;
   const { container, unmount } = await mount(<DecisionCompactCard decision={decision} />);
