@@ -416,16 +416,17 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     if (item.kind === 'node') return <>{item.node}</>;
     if (item.kind === 'decision') return <DecisionRow item={item.item} now={coarseNow} onOpen={openDecision} />;
     const { section, label, color, count, collapsed, peek, fixed } = item;
-    const status = fixed ? 'needs_you' : SECTION_HEADER_STATUS[section];
+    const yours = section === 'needs_you';
+    const status = yours ? 'needs_you' : SECTION_HEADER_STATUS[section];
     const mark = status ? (
       <RNView style={styles.sectionMark}><SessionStatusMark status={status} /></RNView>
-    ) : color ? <RNView style={styles.sectionMark}><RNView style={[styles.sectionDot, { backgroundColor: color }]} /></RNView> : null;
+    ) : color || fixed ? <RNView style={styles.sectionMark}><RNView style={[styles.sectionDot, { backgroundColor: color ?? Theme.textMuted0 }]} /></RNView> : null;
     if (fixed) {
       return (
         <RNView style={styles.sectionHeader} accessibilityRole="header">
           {mark}
-          <RNText style={[styles.sectionTitle, styles.sectionTitleYours, { color: yoursColor }]}>{label}</RNText>
-          <RNText style={[styles.sectionCount, styles.sectionCountYours, { color: yoursColor }]}>{count}</RNText>
+          <RNText style={[styles.sectionTitle, yours && styles.sectionTitleYours, yours && { color: yoursColor }]}>{label}</RNText>
+          <RNText style={[styles.sectionCount, yours && styles.sectionCountYours, yours && { color: yoursColor }]}>{count}</RNText>
         </RNView>
       );
     }
@@ -490,8 +491,9 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     usePrioritySections(priorityView, useMemo(() => chipFilter(questions), [chipFilter, questions]), filteredNew, filteredNeedsInput, filteredDone, filteredSleeping, railWorking);
   const statusShipping = useMemo(() => (priorityView ? priorityView.sort(filteredShipping) : filteredShipping), [priorityView, filteredShipping]);
 
-  // The decisions waiting on the person, each by its own question: the
-  // authored asks in the queue web's Decisions section lists. A session parked
+  // The decisions in the person's queue, each by its own question: the
+  // authored asks web's Decisions section lists (needsYouItems sets the ones
+  // a role's lead holds apart). A session parked
   // on a terminal prompt has no question to show here, so it stays a session
   // row in the same block. Narrowed like the rows: under a chip, only those
   // whose session passes it.

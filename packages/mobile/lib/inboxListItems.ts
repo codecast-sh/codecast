@@ -70,20 +70,32 @@ export function foldedPeek(titles: readonly string[], shown = 2): string {
  *  decision in their queue by its question, the sessions that asked something
  *  the queue does not hold (`asking`), then Needs You's blocker cards and
  *  rows. The count is the lines under the heading, so the one number says how
- *  many things are theirs to do. */
+ *  many things are theirs to do. A decision a role's lead holds is in the
+ *  queue but is not theirs yet (decisionQueue's waitingOnPerson): it stands
+ *  for its session and sits under its own heading after the block, so Needs
+ *  you never counts or offers it. */
 export function needsYouItems(opts: { decisions: readonly QueueItem[]; asking: readonly InboxSession[]; rows: readonly InboxSession[]; count?: number; lead?: readonly InboxListItem[]; color?: string }): InboxListItem[] {
   const lead = opts.lead ?? [];
+  const mine = opts.decisions.filter((d) => !d.heldByRole);
+  const withLead = opts.decisions.filter((d) => d.heldByRole);
   const covered = new Set(opts.decisions.map((d) => d.conversationId));
   const asking = opts.asking.filter((s) => !covered.has(s._id));
-  const count = opts.decisions.length + asking.length + (opts.count ?? opts.rows.length + lead.length);
-  if (opts.decisions.length + asking.length + lead.length + opts.rows.length === 0) return [];
-  return [
-    { kind: 'header', key: 'h:needs_you', section: 'needs_you', label: 'Needs you', color: opts.color, count, collapsed: false, fixed: true },
-    ...opts.decisions.map((item): InboxListItem => ({ kind: 'decision', key: `decision:${item.key}`, item })),
-    ...asking.map((session): InboxListItem => ({ kind: 'row', key: `questions:${session._id}`, session })),
-    ...lead,
-    ...opts.rows.map((session): InboxListItem => ({ kind: 'row', key: `needs_input:${session._id}`, session })),
-  ];
+  const count = mine.length + asking.length + (opts.count ?? opts.rows.length + lead.length);
+  const line = (item: QueueItem): InboxListItem => ({ kind: 'decision', key: `decision:${item.key}`, item });
+  const out: InboxListItem[] = [];
+  if (mine.length + asking.length + lead.length + opts.rows.length > 0) {
+    out.push(
+      { kind: 'header', key: 'h:needs_you', section: 'needs_you', label: 'Needs you', color: opts.color, count, collapsed: false, fixed: true },
+      ...mine.map(line),
+      ...asking.map((session): InboxListItem => ({ kind: 'row', key: `questions:${session._id}`, session })),
+      ...lead,
+      ...opts.rows.map((session): InboxListItem => ({ kind: 'row', key: `needs_input:${session._id}`, session })),
+    );
+  }
+  if (withLead.length > 0) {
+    out.push({ kind: 'header', key: 'h:with_lead', section: 'with_lead', label: 'With a lead', count: withLead.length, collapsed: false, fixed: true }, ...withLead.map(line));
+  }
+  return out;
 }
 
 /** The number beside the inbox title: what the headings under it add up to. */

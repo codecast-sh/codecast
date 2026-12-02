@@ -109,6 +109,20 @@ describe('the Needs you block', () => {
     expect(kinds(items)).toEqual(['header:4', 'decision:d1', 'decision:d2', 'row:b', 'row:c']);
   });
 
+  test("a decision a role's lead holds sits under its own heading, out of the Needs you count, and still stands for its session", () => {
+    const held = { ...decision('d2', 'b'), heldByRole: true } as QueueItem;
+    const items = needsYouItems({ decisions: [held, decision('d1', 'a')], asking: [session('a'), session('b')], rows: [session('c')] });
+    expect(kinds(items)).toEqual(['header:2', 'decision:d1', 'row:c', 'header:1', 'decision:d2']);
+    expect(items[3]).toMatchObject({ kind: 'header', section: 'with_lead', label: 'With a lead', fixed: true });
+  });
+
+  test('with only a lead-held decision there is no Needs you heading', () => {
+    const held = { ...decision('d2', 'b'), heldByRole: true } as QueueItem;
+    const items = needsYouItems({ decisions: [held], asking: [session('b')], rows: [] });
+    expect(kinds(items)).toEqual(['header:1', 'decision:d2']);
+    expect(items[0]).toMatchObject({ section: 'with_lead' });
+  });
+
   test('its heading does not fold', () => {
     expect(needsYouItems({ decisions: [decision('d1', 'a')], asking: [], rows: [] })[0]).toMatchObject({ kind: 'header', section: 'needs_you', label: 'Needs you', collapsed: false, fixed: true });
   });
