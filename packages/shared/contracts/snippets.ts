@@ -451,6 +451,8 @@ Multi-line prompts go through \`-\` and a heredoc, never \`"$(cat file)"\`, whic
 **Forks** branch this conversation just before the latest user message. With several directions you take the first in place and each other becomes a branch, so issue one \`cast fork\` with all of them and carry on with the first. When forking is your own idea, pass \`--tip\`. A branch receives its direction as its human's next message and reports to nobody: never message, monitor or coordinate branches.
 
 \`--cloud\` on \`spawn\` or \`fork\` runs the session on the person's cloud host, starting from this checkout as it stands, and \`cast migrate\` moves sessions between machines when the human asks. \`cast guide forks\` covers cloud hosts, folder sync, labels and migration.
+
+Keep scratch files out of project roots and checkouts: every folder under \`~/src\`, \`~/work\` or \`$HOME\` shows up in the person's app as a project. Output you can lose goes in \`$TMPDIR\`. A patch or backup you keep goes in \`$(git rev-parse --git-common-dir)/codecast/\` or on a branch, and your reply says where; a copy of the repo is a \`cast ws acquire\` worktree.
 ${FORKS_SNIPPET_END}
 `;
 
@@ -839,13 +841,13 @@ export const VAULT_SNIPPET_END = "<!-- /codecast-vault -->";
 export const VAULT_SNIPPET = `
 ## Vault
 
-Credentials: \`cast guide vault\`. Never print one or put it in argv.
+Credentials: \`cast guide vault\`. Never print one or put it in argv. One you lack comes from \`cast vault request\`, whose card a person fills; a new account's password is yours to generate.
 ${VAULT_SNIPPET_END}
 `;
 
 /** What `cast guide vault` prints after the body: the detail an install leaves out of CLAUDE.md. */
 export const VAULT_REFERENCE = `
-Take credentials from the team's Vault; never ask a person to paste one. Hand a value to the command, never your context: \`cast vault run [names] -- <cmd>\`, \`vault://<name>\` in an \`--env-file\`, or stdin via \`< <(cast vault get <name>)\`. Never put one in an argument (\`$(…)\` included: \`ps\` shows arguments to every local user), print it, or write it to a tracked file. Missing one: \`cast vault request <name> --why "…"\`; a read that exits 3 names the decision it waits on. Either way, end the turn dormant naming it.
+Take credentials from the team's Vault; never ask a person to paste one. Hand a value to the command, never your context: \`cast vault run [names] -- <cmd>\`, \`vault://<name>\` in an \`--env-file\`, or stdin via \`< <(cast vault get <name>)\`. Never put one in an argument (\`$(…)\` included: \`ps\` shows arguments to every local user), print it, or write it to a tracked file. Missing one: \`cast vault request <name> --why "…"\` (\`--kind login --site <host>\` for an account) puts a form in this conversation that a person fills; never hand them a \`cast vault\` command. A new account's password is yours: generate it, store it with \`cast vault add\` from stdin, and ask only for what they alone hold (the email it uses, a birthdate) with \`cast decide --line\`. A read that exits 3 names the decision it waits on. Either way, end the turn dormant naming it.
 
 \`\`\`bash
 cast vault ls                                    # what you can use, open requests first
@@ -1844,8 +1846,22 @@ export function guideTopics(): SnippetDescriptor[] {
  * 20 of 30 (./evals check decide). 37.1k: the line telling agents to record
  * each decision with the files it governs, which the review step's
  * \`cast decisions --touching\` check reads (sd-3566, raised without an eval).
+ * 37.8k: where a session's files go, the worktree sentence in Typechecking and
+ * the scratch-file rule in Forks & Sessions. On Opus 5.5, asked to park a
+ * patch or back up a repo before a risky rebase, 16 of 16 replies without the
+ * rule made a new folder in ~/src or $HOME, and 0 of 16 with it.
+ * 38.2k: three lines in Asking for a decision (say which product, show what is
+ * approved, an edit starts from the card as it stands). On the edit that left a
+ * launch-posts approval saying only that the date moved (decide 8f00d9f4), 0 of
+ * 8 cards without them kept the posts reachable and 8 of 8 with them did; the
+ * other 20 decide freezes went from mean 0.59 to 0.64 at 2 reps each.
+ * 38.6k: whatever an agent needs from a person comes as a card in the
+ * conversation, never a command to run (Asking for a decision, Vault). On the
+ * moment a Pinterest setup run needed a new account's email and password, 0 of
+ * 10 Opus 5.5 replies without it asked through a card and 7 of 10 with it did;
+ * replies offering to generate the password themselves went from 3 to 10.
  */
-export const GUIDANCE_MAX_CHARS = 37_100;
+export const GUIDANCE_MAX_CHARS = 38_600;
 /** Each section body's budget, so detail stays in the reference `cast guide` serves. */
 export const GUIDANCE_SECTION_MAX_CHARS = 4_000;
 
