@@ -20,6 +20,7 @@ export type ShortcutAction =
   | 'session.close'
   | 'session.deferAdvance'
   | 'session.dormantAdvance'
+  | 'session.doneAdvance'
   | 'session.snooze'
   | 'session.create'
   | 'session.compose'
@@ -251,6 +252,10 @@ export const SHORTCUTS: ShortcutDef[] = [
   // section and comes back on its own at the next wake.
   { key: 'alt+z', action: 'session.snooze', skipInputCheck: true, description: 'Snooze session…' },
   { key: 'alt+shift+backspace', action: 'session.dormantAdvance', skipInputCheck: 'whenEmpty', description: 'Sleep and advance (a machine wakes it)' },
+  // Done is the triage verb people use most, so it files and advances like
+  // defer and dormant. Alt+Shift as on dormant: no editing reflex includes
+  // Shift, and 'whenEmpty' leaves a full composer's keystroke to the editor.
+  { key: 'alt+shift+d', action: 'session.doneAdvance', skipInputCheck: 'whenEmpty', description: 'Mark done and advance' },
   // Ctrl+N opens the new-session popup over the current view; Ctrl+Alt+N the
   // same surface as a page in the main window. Ctrl+Shift+N is the desktop's
   // system-wide chord for the popup, so in the app it opens the popup too.

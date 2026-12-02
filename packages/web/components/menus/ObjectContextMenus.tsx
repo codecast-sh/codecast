@@ -650,7 +650,7 @@ export function SessionMenuItems({
           >
             Sleeping — a machine wakes it
           </CtxItem>
-          <CtxItem icon={CheckCircle2} onSelect={() => animatedSetSessionRest(id, "done")}>
+          <CtxItem icon={CheckCircle2} shortcut="session.doneAdvance" onSelect={() => animatedSetSessionRest(id, "done")}>
             Mark done
           </CtxItem>
           <CtxItem icon={CircleDot} onSelect={() => animatedSetSessionRest(id, "needs_input")}>

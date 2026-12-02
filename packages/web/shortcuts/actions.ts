@@ -273,6 +273,11 @@ export function useGlobalShortcutActions() {
       (ids) => { void fileSessionsAsRest(ids, "dormant"); });
   }, [runVerb, triage]));
 
+  useShortcutAction('session.doneAdvance', useCallback(() => {
+    runVerb(true, (id, advance) => triage.park(id, "done", "key", advance),
+      (ids) => { void fileSessionsAsRest(ids, "done"); });
+  }, [runVerb, triage]));
+
   // The page's own conversation is the card snooze falls back to, ahead of
   // the inbox's focused card; the row rule (an open menu, a hovered row)
   // still comes first.

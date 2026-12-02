@@ -37,6 +37,7 @@ const DESTRUCTIVE_ACTIONS: ShortcutAction[] = [
   // Not destructive, but it rides the same backspace family and advances the
   // view — an unconditional bypass would fire it from a full composer.
   "session.dormantAdvance",
+  "session.doneAdvance",
 ];
 
 describe("destructive shortcuts use the empty-input guard", () => {
