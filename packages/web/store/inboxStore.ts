@@ -94,6 +94,7 @@ for (const [storeKey, cfg] of Object.entries(DISPATCH_TABLE_MAP)) {
   (TABLE_TO_STORE_KEYS[cfg.table] ??= []).push(storeKey);
 }
 import { makeCollectionSig } from "./wakeSig";
+import { inboxFoldsOf, legacyInboxFoldsToAdopt, toggledInboxFolds } from "./inboxFolds";
 import { broadcastGesture, BRIDGED_FIELDS, type BridgedField, type GestureMessage } from "./gestureBridge";
 // Single source of truth for the agent-status contract, shared with the Convex
 // backend and the CLI daemon. See packages/shared/contracts/agentStatus.ts.
@@ -2380,6 +2381,8 @@ export type ClientUI = HuddleClientUI & {
   // Executive Assistant, else the active workspace's agent); an empty list is a
   // person who unpinned everything. Stamped (per user, every device).
   header_pins?: Array<{ kind: "role" | "session"; id: string }>;
+  // Folded inbox sections by section key (store/inboxFolds.ts). Stamped.
+  inbox_folds?: Record<string, boolean>;
   // The Threads page's "include agent sessions" toggle. Off unless exactly
   // true. Stamped (isStampedUiKey): a per-user view preference.
   threads_include_sessions?: boolean;
@@ -6360,7 +6363,7 @@ function visualOrderOf(state: {
   }
   const bucketByConv = convBucketMap(state.bucketAssignments);
   const mode = resolveInboxViewMode(state);
-  const collapsed = state.collapsedSections ?? {};
+  const collapsed = inboxFoldsOf(state);
   const peek = <T extends { _id: string }>(rows: readonly T[]) => peekRows(rows, focusedId, placed.subsByParent);
   if (mode === "time" || mode === "recent") {
     // Full rows list only the nested rows the "Which ones" filter keeps, as
@@ -6573,6 +6576,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // recordCurrentConversationPointer for why it exists alongside the per-user
   // synced pointer.
   lastFocusedConversationId: string | null;
+  // Legacy per-device folds: inboxFoldsOf's fallback, never written.
   collapsedSections: Record<string, boolean>;
   // "recent" view only: a frozen snapshot of the row order, set while the user is
   // navigating with Ctrl+J/K and cleared after a short idle. Recent sorts by
@@ -7174,6 +7178,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setCurrentSession: (id: string, source?: ViewNavSource) => void;
   clearSelection: () => void;
   toggleCollapsedSection: (key: string) => void;
+  adoptLegacyInboxFolds: () => void;
   // Publish the schedule projection (standing sessions, runs grouped under a
   // schedule row) for keyboard nav. Ephemeral raw-set state — the schedule data
   // itself lives in the agentTasks.webList Convex subscription, never the store.
@@ -14049,9 +14054,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
     setDismissedView(this, null);
   }),
 
-  toggleCollapsedSection: action(function (this: Draft, key: string) {
-    this.collapsedSections = { ...this.collapsedSections, [key]: !this.collapsedSections[key] };
-  }),
+  // Folds are the person's on every device (store/inboxFolds.ts): the whole map
+  // rides updateClientUI's stamped write.
+  toggleCollapsedSection: (key: string) => get().updateClientUI({ inbox_folds: toggledInboxFolds(get(), key) }),
+  adoptLegacyInboxFolds: () => {
+    const folds = legacyInboxFoldsToAdopt(get());
+    if (folds) get().updateClientUI({ inbox_folds: folds });
+  },
 
   // Raw set: ephemeral nav bookkeeping — no draft, no persistence, no dispatch.
   setScheduleNavSets: (sets: ScheduleNavSets | null) =>

@@ -22,6 +22,7 @@ import { ORG_STATE_META } from "./org/orgMeta";
 import { StatusDot } from "./StatusDot";
 import type { WorkState } from "@codecast/shared/contracts";
 import { useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, chipMatchesSession, chipFilterSection, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, priorityRankOfFromState, cardPriorityRankOf, priorityChipRows, projectAxisKeys, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem } from "../store/inboxStore";
+import { inboxFoldsOf } from "../store/inboxFolds";
 import { hiddenBucketTree, killAllIds } from "../store/hiddenBucketTree";
 import { sessionsWakeSig, teamInboxIdsOf, resolveInboxViewMode, resolveInboxOldestFirst, manualOrderKeysForDrop, resolveShowOld, classifySession, inboxNestParentOf, drawnUnderParentIds, flatHeaderCount, isSpawnedWorker, nestsWorkers, NEW_SESSION_HOLD_MS, ensureHydrated } from "../store/inboxStore";
 import { loadMoreKilledSessions } from "../hooks/killedShelf";
@@ -1726,7 +1727,7 @@ function SessionListPanelImpl({
     s => s.extraProjectFilters,
     s => s.buckets,
     s => s.bucketAssignments,
-    s => s.collapsedSections,
+    s => inboxFoldsOf(s),
     s => s.currentSessionId,
     s => s.pendingSessionCreates,
     s => s.newSessionHolds,
@@ -1762,6 +1763,8 @@ function SessionListPanelImpl({
     // Open browser tabs per session (the Browser view): changes only when a daemon reports.
     s => s.browserTabs,
   ]);
+  // Which sections are folded: the person's, shared with their phone.
+  const folds = inboxFoldsOf(s);
   const titlebarRef = useTitlebarHead<HTMLDivElement>();
   const router = useRouter();
   const handleKillDismissed = useCallback((id: string) => {
@@ -2763,7 +2766,7 @@ function SessionListPanelImpl({
       scrollRowIntoView(container, el);
       scrolledToRef.current = activeSessionId;
     }
-  }, [activeSessionId, sortedSessions, globalSubByParent, s.collapsedSections, openBuckets, viewMode]);
+  }, [activeSessionId, sortedSessions, globalSubByParent, folds, openBuckets, viewMode]);
 
   // Shared renderer for the two hidden buckets at the bottom of the list —
   // Stashed (set aside, agent alive) above Killed (retired, agent torn down;
@@ -2979,7 +2982,7 @@ function SessionListPanelImpl({
     const isDropTarget = !!opts?.onDropSession;
     if (items.length === 0 && !opts?.lead && !(isDropTarget && sessionDragActive)) return null;
     const key = opts?.key ?? label.toLowerCase().replace(/\s+/g, "_");
-    const collapsed = !!s.collapsedSections[key];
+    const collapsed = !!folds[key];
     const hostsActive = (i: InboxSession) => i._id === activeSessionId
       || (globalSubByParent.get(i._id) || []).some((sub) => sub._id === activeSessionId);
     // A collapsed section still draws the open session's card (or the card
@@ -3472,7 +3475,7 @@ function SessionListPanelImpl({
         {PLAN_TIERS.map((tier) => {
           const groups = planView.planGroups.filter((g) => planTierOf(g.standing.state) === tier);
           if (!groups.length) return null;
-          const tierCollapsed = planTierFolded(tier, s.collapsedSections);
+          const tierCollapsed = planTierFolded(tier, folds);
           return (
             <div key={tier}>
               <PlanTierHeader tier={tier} count={groups.length} collapsed={tierCollapsed} onToggle={() => s.toggleCollapsedSection(planTierKey(tier))} />
@@ -3507,7 +3510,7 @@ function SessionListPanelImpl({
         {/* Plans with open work that no session here is on: folded until opened. */}
         <RestingPlans
           plans={planView.restingPlans}
-          collapsed={!s.collapsedSections.plan_resting_open}
+          collapsed={!folds.plan_resting_open}
           onToggle={() => s.toggleCollapsedSection("plan_resting_open")}
           onOpen={(plan) => router.push(`/plans/${plan._id}`)}
           now={coarseNow}
@@ -3648,7 +3651,7 @@ function SessionListPanelImpl({
             opens the full-width answer view anchored on that question, and
             answering advances to the next — same flow for one or many. */}
         <InboxDecisionQueue
-          collapsed={!!s.collapsedSections.questions}
+          collapsed={!!folds.questions}
           onToggle={() => s.toggleCollapsedSection("questions")}
           activeSessionId={activeSessionId}
           extraSessions={statusQuestions}

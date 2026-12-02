@@ -389,6 +389,9 @@ export function useSyncInboxSessions() {
 
   useConvexSync(clientState, useCallback((data: any) => {
     useInboxStore.getState().syncTable("clientState", data);
+    // Folds kept on this device before they were shared become the account's,
+    // unless another device's map has already arrived (store adoptLegacyInboxFolds).
+    if (data) useInboxStore.getState().adoptLegacyInboxFolds();
     // One-time self-heal: if the server's client_state has accumulated more
     // drafts than Convex can patch (>~1000), prune dead entries. Otherwise
     // every subsequent dispatch that touches client_state would fail with
