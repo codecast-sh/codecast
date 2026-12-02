@@ -2,8 +2,7 @@
 // shared/contracts/priorityCard.ts): a card belongs to its person alone and
 // is acted on only through the card; no surface treats it as its session's
 // question. Three review rounds in a row found web surfaces built for a
-// session's own questions drawing a card as one: the stepper opened its
-// session, the cards view grouped it under the session's name and linked to
+// session's own questions drawing a card as one: the cards view grouped it under the session's name and linked to
 // the ask, a bulk dismiss took it, the owner button offered to assign it, the
 // agent dock and an org role listed it as the session's ask.
 //
@@ -31,7 +30,6 @@ type Kind = { handles: string; via?: string } | { ignores: string };
 const CLASSIFIED: Record<string, Kind> = {
   // Where a card is drawn, listed or answered.
   "hooks/usePriorityModels.ts:queuedDecisionsSig": { handles: "a priority card wakes no milestone: it is never its session's ask (store/inboxMark applies the same rule)" },
-  "components/DecisionQueue.tsx:DecisionQueue": { handles: "the stepper draws the card itself, never the session it sits in" },
   "components/SessionDecisionCard.tsx:SessionDecisionCard": { handles: "a session's docked card never shows a priority card" },
   "components/decisions/AnsweredFeed.tsx:FeedEntry": { handles: "draws the card's record and no link to its session" },
   "components/decisions/DecisionAnswerControls.tsx:GenericAnswerControls": { handles: "no pass or generic answers for a card" },
