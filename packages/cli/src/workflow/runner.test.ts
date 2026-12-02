@@ -772,6 +772,27 @@ describe("workflow/runner (LE14: json vars, graph hash, plan ready_tasks)", () =
     expect(failed?.body.fail_reason).toContain('repeats id "a"');
   });
 
+  test("a run whose checkout is removed under it stops saying so, not with what its next station's ENOENT routes to", async () => {
+    // ct-104746: a session's worktree was removed while the run it started was in Land. The next spawn failed with a
+    // bare `ENOENT: no such file or directory, posix_spawn 'bash'`, and the flow routed that failure to a stop whose
+    // words blamed CI.
+    const checkout = path.join(tmpDir, "session-tree");
+    fs.mkdirSync(checkout);
+    const g = parseWorkflowSource(`digraph g {
+      start  [shape=Mdiamond]
+      ends   [shape=parallelogram, label="Session ends", script="rm -rf \\"$PWD\\""]
+      read   [shape=parallelogram, label="Read", script="echo read"]
+      unread [shape=Msquare, label="Not merged: CI unread", stop="GitHub's CI could not be read"]
+      exit   [shape=Msquare]
+      start -> ends -> read
+      read -> exit   [condition="outcome = success"]
+      read -> unread [condition="outcome = failure"]
+    }`);
+    expect(await runWorkflow(g, { cwd: checkout, runId: "run-1", apiToken: "tok", convexSiteUrl: "https://convex.test" })).toBe("failed");
+    const failed = calls.find(c => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
+    expect(failed?.body.fail_reason).toBe(`the run's checkout ${checkout} no longer exists, so the run stopped at Read`);
+  });
+
   test("validateWorkflow reports a malformed condition", () => {
     const g = parseWorkflowSource(`digraph g { start [shape=Mdiamond]\n exit [shape=Msquare]\n start -> exit [condition="outcome = (success"] }`);
     expect(validateWorkflow(g).some(e => e.includes("condition"))).toBe(true);
