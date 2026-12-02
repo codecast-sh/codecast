@@ -108,8 +108,9 @@ function world(opts: {
       if (opts.transferError) throw new Error(opts.transferError);
       return { destinationPath: `/home/ubuntu/work/${f.worktree_name}`, gitRoot: `/home/ubuntu/work/${f.worktree_name}`, sourcePath: f.project_path!, verification: "heads match", localCwd: f.project_path!, ...(o.skipTree ? {} : { pushedHead: `snap-${f.session_id}` }) };
     },
-    transferToLocal: async (f) => {
+    transferToLocal: async (f, o) => {
       calls.push(["transferToLocal", f.session_id]);
+      if (o?.leaveFiles) calls.push(["leaveFiles"]);
       if (opts.transferError) throw new Error(opts.transferError);
       return { destinationPath: `/Users/me/src/repo/.codecast/worktrees/${f.worktree_name}`, sourcePath: f.project_path!, verification: "pulled" };
     },
@@ -370,6 +371,17 @@ describe("migrateRow — a session to the cloud", () => {
 });
 
 describe("migrateRow — a session back to the laptop", () => {
+  test("a batch that leaves the files on the host asks the pull for the conversation alone", async () => {
+    const begin = { m1: facts({ direction: "to_local", owner_device_id: "box", owner_is_remote: true, owner_label: "Linux box", to_device_id: "laptop", to_label: "MacBook", project_path: "/home/ubuntu/work/repo", agent_status: "idle" }) };
+    const w = world({ begin });
+    w.batch.leave_files = true;
+    expect((await migrateRow(w.io, w.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger())).outcome).toBe("done");
+    expect(w.calls.some((c) => c[0] === "leaveFiles")).toBe(true);
+    const plain = world({ begin });
+    await migrateRow(plain.io, plain.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger());
+    expect(plain.calls.some((c) => c[0] === "leaveFiles")).toBe(false);
+  });
+
   test("wakes the box, stops the session THERE, pulls, flips to this machine", async () => {
     const w = world({ begin: { m1: facts({ direction: "to_local", owner_device_id: "box", owner_is_remote: true, owner_label: "Linux box", to_device_id: "laptop", to_label: "MacBook", project_path: "/home/ubuntu/work/repo/.codecast/worktrees/a", agent_status: "idle" }) } });
     const out = await migrateRow(w.io, w.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger());

@@ -46,7 +46,9 @@ import {
   HEARS,
   buildPassages,
   clip,
+  callThreadRows,
   mergeTimeline,
+  ofCallThread,
   type Passage,
   type ThreadRow,
   type TimelineItem,
@@ -277,27 +279,15 @@ export const RoomThread = memo(function RoomThread({
   if (call) lastCallRef.current = { id: String(call._id), at: call.started_at };
   const callId = lastCallRef.current?.id;
   const anchorAt = lastCallRef.current?.at;
-  // A line belongs to the huddle the server stamped it with
-  // (callChat.insertRoomRow). One with no stamp yet (still sending, or typed
-  // before the huddle's record started) is this huddle's when it came after
-  // the record started, or after the viewer joined when there is no record.
   const sinceAnchor = anchorAt ?? sinceAt;
   const endedAt = call?.ended_at ?? undefined;
-  const ofThisCall = (r: LocalRow) =>
-    r.transcript_id
-      ? r.transcript_id === callId
-      : !!r.pending || (sinceAnchor !== undefined && r.at >= sinceAnchor && (endedAt === undefined || r.at <= endedAt));
-  // The thread is this huddle's alone. A room outlives its huddles and its
-  // key names who opened it, not who was on each call (a 1:1 that rang a
-  // third person in keeps the 1:1's key), so another huddle's lines here
-  // would show one group's talk to another. Earlier calls are reached as
-  // calls, one row each, matched on the people (EarlierCalls). With nothing
-  // to anchor on, typed lines cannot be set apart and stay; an event row is
-  // always one huddle's log.
+  const ofThisCall = (r: LocalRow) => ofCallThread(r, { callId, anchorAt, sinceAt, endedAt });
+  // The thread is this huddle's alone (callThreadRows says why). Earlier
+  // calls are reached as calls, one row each, matched on the people
+  // (EarlierCalls).
   const visibleRows = useMemo(
-    () => chatRows.filter((r) => ofThisCall(r) || (!r.event && sinceAnchor === undefined && !callId)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [chatRows, callId, sinceAnchor, endedAt],
+    () => callThreadRows(chatRows, { callId, anchorAt, sinceAt, endedAt }),
+    [chatRows, callId, anchorAt, sinceAt, endedAt],
   );
   const timeline = useMemo(() => mergeTimeline(passages, visibleRows), [passages, visibleRows]);
 
