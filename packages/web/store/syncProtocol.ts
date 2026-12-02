@@ -150,6 +150,7 @@ export function applySyncTable<T extends { _id: string }>(
     // so the cast below is sound.
     preserveFields?: readonly string[];
     pruneAbsentScope?: (record: T) => boolean;
+    incomingLiftsExcludes?: boolean;
   },
 ): { table: Record<string, T>; pending: Record<string, PendingEntry> } {
   ({ pending, rows: incoming } = releaseAckedRows(pending, tableName, incoming));
