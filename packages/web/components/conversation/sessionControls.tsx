@@ -15,7 +15,7 @@ import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { isMac, hasOpenModal, altChordDirection } from "../../shortcuts";
 import { useDefaultAgentType, useOnlyHostedAgent, usePinnedPickerOptions } from "../../hooks/usePinnedAgents";
 import { agentAccent } from "../../lib/agentColors";
-import { useScopedRecentProjects } from "../../hooks/useScopedRecentProjects";
+import { useNewSessionProjects } from "../../hooks/useNewSessionProjects";
 import { useShallow } from "zustand/react/shallow";
 import { createPortal } from "react-dom";
 import { AGENT_PICKER_OPTIONS, agentTypeChangeRefusal, fromConvexAgentType, isHostedAgentType, cloudAgentLaunch, cloudAgentLaunchKey, cloudAgentProviderForLaunch, cloudAgentProvidersFor, compareMachineChips, modelOptionKey, type CloudAgentLaunch, type CloudAgentProviderSpec, type ConvexAgentType } from "@codecast/shared/contracts";
@@ -46,13 +46,12 @@ import { getLabelColor } from "../../lib/labelColors";
 import { browseProjectOrder, frequentProjectChips } from "../../lib/recentProjectPaths";
 import { ChevronDown, Search } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "../ui/dropdown-menu";
-import { deviceDisplayName } from "../DeviceBadge";
 import { useHostLoads } from "../../hooks/useHostLoads";
 import { MachineChips } from "../MachineChips";
 import { SharedWithMark } from "../ProjectPathPicker";
 import { ModeSwitch, SessionModeToggles, SessionPlacementMenu, type SessionModeTogglesProps, type SessionPlacement } from "../SessionModeToggles";
-import { dedupeProjectsByRepoName, pathOnMyMachines, repoName, resolveMachineSelection, initialMachinePick } from "../../lib/machinePicker";
-import { cloudHostOf, cloudParkNeeded, cloudToggleAvailable, defaultSessionMachineId, isCloudHost, machineSelectionAfterCloudToggle, machineSelectionAfterPick, switchReconfigureArgs, type SessionMachine } from "../../lib/sessionMachines";
+import { pathOnMyMachines, projectOfPath, repoName, resolveMachineSelection, initialMachinePick } from "../../lib/machinePicker";
+import { cloudHostOf, cloudParkNeeded, cloudToggleAvailable, defaultSessionMachineId, isCloudHost, machineLacksProject, machineSelectionAfterCloudToggle, machineSelectionAfterPick, projectPathOnPick, routeProjectPick, switchReconfigureArgs, type SessionMachine } from "../../lib/sessionMachines";
 import { useSessionMachines } from "../../hooks/useSessionMachines";
 import { useLocalDeviceId } from "../../hooks/useLocalDeviceId";
 import type { ConversationData, NewSessionAgentControls, PickerHandle, RecentProject } from "./types";
@@ -109,6 +108,9 @@ function restorePickerFocus(prev: HTMLElement | null) {
   }
   document.querySelector<HTMLTextAreaElement>("textarea")?.focus();
 }
+
+/** The most folders the expanded browse row draws; typing searches every one. */
+const BROWSE_MAX = 50;
 
 export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline = false, modeSlot }: {
   conversation: ConversationData;
@@ -267,30 +269,16 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // What a cloud worktree starts from (persisted per device in clientUI).
   const cloudStartFrom = useInboxStore((s) => resolveCloudStartFrom(s.clientState.ui));
 
-  // The folder list is scoped to the machine we're about to stamp, ALWAYS. The
-  // unscoped query is `getOnlineLocalRoots` — a union across every online local —
-  // so leaving it unscoped while the selection is forced would offer folders the
-  // target machine doesn't have, and the stamp wins rung 1 outright: the session
-  // would land on a machine that can't cd into its own project path. (Previously
-  // the same list was safe because an unstamped session could be re-routed to
-  // whichever machine actually held the checkout.)
-  // Cloud mode is the one case where the folder list must NOT follow the
-  // selected machine: the host has no checkout of its own — it clones whichever
-  // repo you pick — so scoping the list at it would offer an empty row. Null
-  // scoping falls back to the union across your own machines, which is the
-  // honest set of repos a host can be told to fetch.
+  // The project list is the person's, across every machine they have, and the
+  // same whichever machine is selected (useNewSessionProjects). The machine is
+  // a separate choice, and the stamp wins routing outright, so a project the
+  // selected machine lacks never just lands there: routeProjectPick keeps a
+  // cloud host (it clones what it is given) and otherwise moves the pill to a
+  // machine holding the project before anything is sent (pickProject below).
+  // What stays per machine is the folder BROWSE behind typed text, which that
+  // machine's daemon answers; a cloud host has no listing of its own.
   const scopedDeviceId = cloudMode ? null : scopeProjectsToDeviceId;
-  // One chip per repo name: the same project checked out on several machines
-  // collapses to the routed machine's variant, and "other" means a different
-  // PROJECT — the current one's foreign checkout is the machine row's job.
-  const routedDevice = useMemo(
-    () => devices.find((d) => d.device_id === selectedDeviceId) ?? null,
-    [devices, selectedDeviceId],
-  );
-
-  // Live scoped answer → that machine's cached answer → the union narrowed to
-  // that machine → nothing; shared with the mobile sheet.
-  const recentProjects = useScopedRecentProjects({ scopedDeviceId, routedDevice });
+  const recentProjects = useNewSessionProjects({ machines: machineChips });
   const suggestedPaths = useMemo(
     () => new Set(recentProjects.filter((p) => p.suggested).map((p) => p.path)),
     [recentProjects],
@@ -302,16 +290,14 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     () => new Map(recentProjects.map((p) => [p.path, { teamId: p.team_id ?? null, team: p.team_name ?? null }] as const)),
     [recentProjects],
   );
-
-
-  const dedupedRecents = useMemo(
-    () => dedupeProjectsByRepoName(recentProjects, routedDevice, currentPath),
-    [recentProjects, routedDevice, currentPath],
-  );
+  const projectByPath = useMemo(() => new Map(recentProjects.map((p) => [p.path, p] as const)), [recentProjects]);
+  // The current folder as a project: its row's other machines' checkouts ride
+  // along, so the machine row can say which machines hold it.
+  const currentProject = useMemo(() => projectOfPath(currentPath, recentProjects), [currentPath, recentProjects]);
   const otherProjects = useMemo(() => {
     const currentName = currentPath ? repoName(currentPath) : null;
-    return dedupedRecents.filter((p) => p.path !== currentPath && (!currentName || repoName(p.path) !== currentName));
-  }, [dedupedRecents, currentPath]);
+    return recentProjects.filter((p) => p.path !== currentPath && (!currentName || repoName(p.path) !== currentName));
+  }, [recentProjects, currentPath]);
 
   // Resting row: the current project plus at most 4 you actually use most.
   // Machine-root suggestions (never-used folders, shown grayed) stay out of
@@ -374,7 +360,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     if (filter.trim()) {
       return buildProjectPathOptions({
         query: filter,
-        recentPaths: dedupedRecents.map((p: { path: string }) => p.path),
+        recentPaths: recentProjects.map((p: { path: string }) => p.path),
         home: homeDir,
         base: projectBase,
         currentPath,
@@ -384,24 +370,24 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     }
     // Unfiltered browse opens on EXACTLY the resting row — same chips, same
     // order (visibleProjects). Opening the picker must not silently grow the
-    // list; everything else (rarely-used folders and the machine's never-used
-    // roots) sits behind the one "N more folders" row until expanded. Typing
-    // still searches all of them regardless.
+    // list; everything else (rarely-used projects, then the machines' never-
+    // used project folders) sits behind the one "N more folders" row until
+    // expanded, capped at BROWSE_MAX. Typing still searches all of them.
     const base: { path: string; extra?: boolean }[] = currentPath ? [{ path: currentPath }] : [];
     const head = visibleProjects.map((p) => ({ path: p.path }));
     if (!showSuggested) return base.concat(head);
     const shown = new Set(head.map((p) => p.path));
     const rest = browseProjectOrder(otherProjects)
       .filter((p) => !shown.has(p.path))
+      .slice(0, BROWSE_MAX - head.length)
       .map((p) => ({ path: p.path, extra: true }));
     return base.concat(head, rest);
-  }, [filter, dedupedRecents, currentPath, otherProjects, visibleProjects, homeDir, projectBase, showSuggested, diskListing, foundDirs]);
+  }, [filter, recentProjects, currentPath, otherProjects, visibleProjects, homeDir, projectBase, showSuggested, diskListing, foundDirs]);
 
-  // How many folders the collapsed picker is holding back (rarely-used ones
-  // plus the machine's never-used roots) — the expander's count.
-  const hiddenCount = Math.max(0, otherProjects.length - visibleProjects.length);
+  // How many folders the collapsed picker is holding back: the expander's count.
+  const hiddenCount = Math.max(0, Math.min(otherProjects.length, BROWSE_MAX) - visibleProjects.length);
 
-  // Where the "more folders on this machine" divider renders once expanded
+  // Where the "more folders" divider renders once expanded
   // (-1 → no divider).
   const firstExtraIdx = useMemo(() => pickList.findIndex((p) => (p as { extra?: boolean }).extra), [pickList]);
 
@@ -503,6 +489,23 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     });
   }, [storeSession, conversation._id, convCommand, currentPath, isolatedToggle, cloudMode, cloudHost, routedMachine, machineChips, scopedDeviceId]);
 
+  const updateClientUI = useInboxStore((s) => s.updateClientUI);
+  const setSessionTargetDevice = useInboxStore((s) => s.setSessionTargetDevice);
+  const stubId = storeSession?._id || conversation._id;
+  // A project from the person's list. It runs on the selected machine when
+  // that machine can serve it (its own checkout when it holds one); otherwise
+  // the pill moves to a machine holding it, and the stamp follows the pill.
+  const pickProject = useCallback((project: { path: string; checkouts?: string[] }) => {
+    const route = routeProjectPick(machineChips, project, { ...machineOpts, selectedDeviceId });
+    if (!route.moved) {
+      handleSwitch(route.path);
+      return;
+    }
+    setPickedDeviceId(route.deviceId);
+    setSessionTargetDevice(stubId, route.deviceId, { picked: true });
+    handleSwitch(route.path, undefined, route.deviceId);
+  }, [machineChips, machineOpts, selectedDeviceId, handleSwitch, setSessionTargetDevice, stubId]);
+
   // A picker row: a folder to switch to, or one to CREATE first. Creation is
   // optimistic — the switch goes out on the assumption the daemon's mkdir
   // lands (it's one syscall away); a refusal surfaces as a toast.
@@ -512,8 +515,12 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
         toast.error(err instanceof Error ? err.message : "Couldn't create folder");
       });
     }
-    handleSwitch(p.path);
-  }, [convex, scopedDeviceId, handleSwitch]);
+    // A typed path or a folder the machine's daemon listed is that machine's
+    // own; only a row of the person's project list is routed.
+    const listed = !p.custom && !p.disk ? projectByPath.get(p.path) : undefined;
+    if (listed) pickProject(listed);
+    else handleSwitch(p.path);
+  }, [convex, scopedDeviceId, handleSwitch, projectByPath, pickProject]);
 
   // Tab descends into the highlighted folder: the text becomes that path with
   // a trailing slash, which lists its children.
@@ -527,9 +534,6 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // bites when the conversation already exists server-side; every new-session
   // surface defers its create, so the stamp below is what usually carries the
   // choice — see createSessionFromStub.
-  const updateClientUI = useInboxStore((s) => s.updateClientUI);
-  const setSessionTargetDevice = useInboxStore((s) => s.setSessionTargetDevice);
-  const stubId = storeSession?._id || conversation._id;
   const handleMachinePick = useCallback((d: SessionMachine) => {
     // The DROPDOWN is the standing choice: every transition goes through the
     // pure helpers so cloudMode === isCloudHost(picked) holds by construction.
@@ -546,11 +550,9 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     // but the label/tooltip shouldn't show a path the machine doesn't have). A
     // cloud host is never remapped to its own roots: the laptop path is the
     // evidence the placement predicate needs. No folder yet → machine only.
-    const remapped = currentPath
-      ? (isCloudHost(d) ? currentPath : d.local_project_roots?.find((r) => repoName(r) === repoName(currentPath)) ?? currentPath)
-      : null;
+    const remapped = currentProject ? projectPathOnPick(d, currentProject) : null;
     handleSwitch(remapped, undefined, d.device_id);
-  }, [currentPath, handleSwitch, updateClientUI, setSessionTargetDevice, stubId]);
+  }, [currentProject, handleSwitch, updateClientUI, setSessionTargetDevice, stubId]);
 
   // "Run in the cloud" is THIS composer's override: it moves the component-
   // local pick (on → the cloud host; off → what the ladder picks among the
@@ -662,6 +664,8 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
       loads={hostLoads}
       machines={machineChips}
       selectedDeviceId={selectedDeviceId}
+      lacksProject={currentProject ? (d) => machineLacksProject(d, currentProject) : undefined}
+      projectName={currentName}
       open={machinesOpen}
       onOpen={() => setMachinesOpen(true)}
       onPick={(d) => { handleMachinePick(d); setMachinesOpen(false); }}
@@ -803,7 +807,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
                   {i === firstExtraIdx && (
                     <span className="w-full mt-1.5 mb-0.5 flex items-center gap-2 text-meta text-sol-text-dim/80">
                       <span className="flex-1 border-t border-sol-border/40" />
-                      more folders on {routedDevice ? deviceDisplayName(routedDevice) : "this machine"}
+                      more folders
                       <span className="flex-1 border-t border-sol-border/40" />
                     </span>
                   )}
@@ -852,7 +856,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
             >
               <span className="flex-1 border-t border-sol-border/40" />
               <span className="inline-flex items-center gap-1">
-                {hiddenCount} more folders on {routedDevice ? deviceDisplayName(routedDevice) : "this machine"}
+                {hiddenCount} more folders
                 <ChevronDown className="w-3 h-3" />
               </span>
               <span className="flex-1 border-t border-sol-border/40" />
@@ -877,7 +881,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
               return (
                 <button
                   key={p.path}
-                  onClick={() => handleSwitch(p.path)}
+                  onClick={() => pickProject(p)}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border border-sol-border/40 text-sol-text-dim hover:text-sol-text hover:border-sol-cyan/40 hover:bg-sol-cyan/5 transition-all"
                   title={p.path}
                 >

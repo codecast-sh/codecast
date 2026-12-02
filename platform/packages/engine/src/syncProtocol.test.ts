@@ -349,6 +349,41 @@ describe("pruneAbsentScope", () => {
     expect(table.b).toBeUndefined();
   });
 
+  describe("incomingLiftsExcludes", () => {
+    const left: Record<string, PendingEntry> = { "items:b": { type: "exclude", ts: 1 }, "items:c": { type: "exclude", ts: 1 } };
+    const gone = { a: prev.a };
+
+    it("lifts the tombstone of each row the push carries, and only those", () => {
+      const { table, pending } = applySyncTable("items", [row("b", { status: "in" })], left, gone, { isDelta: true, incomingLiftsExcludes: true });
+      expect(table.b).toEqual(row("b", { status: "in" }));
+      expect(pending["items:b"]).toBeUndefined();
+      expect(pending["items:c"]).toEqual(left["items:c"]);
+      expect(table.a).toBe(gone.a);
+    });
+
+    it("lifts a prune's tombstone from a plain overlay too", () => {
+      const pruned: Record<string, PendingEntry> = { "items:b": { type: "exclude", ts: 1, pruned: true } as any };
+      const { table, pending } = applySyncTable("items", [row("b")], pruned, gone, { isDelta: true, incomingLiftsExcludes: true });
+      expect(table.b).toEqual(row("b"));
+      expect(pending["items:b"]).toBeUndefined();
+    });
+
+    it("lands the lifted row through the merge, so its field locks still hold", () => {
+      const locked: Record<string, PendingEntry> = { ...left, "items:b:title": { type: "field", value: "mine" } };
+      const { table, pending } = applySyncTable("items", [row("b", { title: "server" })], locked, gone, { isDelta: true, incomingLiftsExcludes: true });
+      expect(table.b.title).toBe("mine");
+      expect(pending["items:b:title"]).toBeDefined();
+    });
+
+    it("works the same in a snapshot push and a scoped prune", () => {
+      const snap = applySyncTable("items", [row("a"), row("b")], left, gone, { incomingLiftsExcludes: true });
+      expect(Object.keys(snap.table).sort()).toEqual(["a", "b"]);
+      const scoped = applySyncTable("items", [row("b", { status: "in" })], left, gone, { isDelta: true, pruneAbsentScope: inScope, incomingLiftsExcludes: true });
+      expect(scoped.table.b).toBeDefined();
+      expect(scoped.pending["items:b"]).toBeUndefined();
+    });
+  });
+
   it("never prunes a row with local pending state", () => {
     const pending: Record<string, PendingEntry> = { "items:b:title": { type: "field", value: "mine" } };
     const { table } = applySyncTable("items", [row("a", { status: "in" })], pending, prev, {
