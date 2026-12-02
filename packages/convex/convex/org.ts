@@ -19,7 +19,7 @@ import { overlapsAmong, planProjectsOf, resolveRoleRef, rolesInBoundary, type Sc
 import { managersMap, profileFields, roleReportsOf, type OrgParty, type RoleReport } from "./orgPeople";
 import { pendingOnLadder } from "./sessionDecisions";
 import { isScopeless, type Scope } from "./lib/orgScope";
-import { capsFor, countersNow, trustOf } from "./lib/orgCaps";
+import { capsFor, countersFor, countersNow, roleHandsToday, trustOf } from "./lib/orgCaps";
 import type { RoleDailyCaps } from "@codecast/shared/contracts/orgCapacity";
 import { findRoleRoutine } from "./lib/orgRoutine";
 import { roleWakeOf } from "@codecast/shared/contracts/rolePlaybook";
@@ -314,6 +314,14 @@ function orgAnchorRow(a: any, live?: { session?: OrgSession; raw?: any }) {
 // and its standing agent (found by the anchor naming the role or by the role
 // naming the anchor). `mine` is the sessions filed under it, which only the
 // full tree reads.
+// The role's stored counters with today's hands read from their rows
+// (lib/orgCaps roleHandsToday). Tokens stay off: their rows move with every
+// transcript sync, and this feeds the whole org tree.
+async function handsCountedCounters(ctx: Ctx, role: any) {
+  const now = Date.now();
+  return { ...countersFor(role, now), hands: await roleHandsToday(ctx, role, now) };
+}
+
 async function orgRoleRow(ctx: Ctx, role: any, anchors: ReturnType<typeof orgAnchorRow>[], mine?: OrgSession[]) {
   // The last match wins, as a Map built over the anchors would have it.
   const lastOf = (hit: (a: ReturnType<typeof orgAnchorRow>) => boolean) => {
@@ -330,6 +338,7 @@ async function orgRoleRow(ctx: Ctx, role: any, anchors: ReturnType<typeof orgAnc
   const live = standing as (typeof standing & { short_id?: string; state?: any; state_line?: any; state_status?: any; state_at?: any }) | undefined;
   return {
     ...role,
+    counters: await handsCountedCounters(ctx, role),
     // The charter as its doc says it (lib/roleCharter): read here, never stored on the row.
     charter,
     // The face (org-staffing.md S13): the chosen key, else the handle's
@@ -1613,7 +1622,7 @@ export const roleCard = query({
         projects: projects.filter(Boolean).map((p: any) => ({ id: p._id.toString(), title: p.title, short_id: p.short_id ?? null })),
         plans: plans.filter(Boolean).map((p: any) => ({ id: p._id.toString(), title: p.title, short_id: p.short_id })),
       },
-      caps: role.caps ?? null, counters: role.counters ?? null,
+      caps: role.caps ?? null, counters: await handsCountedCounters(ctx, role),
       standing_short_id: standing?.short_id ?? null, standing_conversation_id: standing?._id?.toString() ?? null,
       standing_state: standing ? { line: standing.thread_state ?? null, status: standing.thread_state_status ?? null } : null,
     };

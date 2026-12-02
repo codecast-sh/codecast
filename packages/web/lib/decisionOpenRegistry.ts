@@ -27,3 +27,27 @@ const subscribe = (l: () => void) => { listeners.add(l); return () => { listener
 export function useDecisionOpener(conversationId: string | undefined): (() => void) | null {
   return useSyncExternalStore(subscribe, () => (conversationId ? openers.get(conversationId) ?? null : null), () => null);
 }
+
+// A person who asked for the conversation itself ("Talk to the session", a
+// session's name on a decision card) gets the thread, not the decision: the
+// card opens folded, or folds if it is already open. The request is the
+// person's click, so it does not wait on the ask's message being found.
+const threadRequests = new Map<string, number>();
+const THREAD_REQUEST_MS = 10_000;
+
+/** Asks the conversation's decision card to stand aside for the thread. */
+export function requestThreadView(conversationId: string): void {
+  threadRequests.set(conversationId, Date.now());
+  emit();
+}
+
+/** When the thread was last asked for, while that request is fresh. */
+export function threadViewRequestedAt(conversationId: string): number | undefined {
+  const at = threadRequests.get(conversationId);
+  return at !== undefined && Date.now() - at < THREAD_REQUEST_MS ? at : undefined;
+}
+
+/** The time of the conversation's latest thread request, so a mounted card folds on it. */
+export function useThreadViewRequest(conversationId: string): number | undefined {
+  return useSyncExternalStore(subscribe, () => threadRequests.get(conversationId), () => undefined);
+}

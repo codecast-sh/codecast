@@ -92,6 +92,8 @@ export const EC2_HOURLY_USD: Record<string, number> = {
   "m5.xlarge": 0.192,
   "c5.large": 0.085,
   "c5.xlarge": 0.17,
+  // Codecast's CI pool (scripts/ci/ci-pool-hosts.sh). Its hosts run on spot at about a third of this.
+  "c7i.4xlarge": 0.714,
   "r6a.large": 0.1134,
   "r6a.xlarge": 0.2268,
   "r6a.2xlarge": 0.4536,
