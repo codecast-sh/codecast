@@ -3,6 +3,7 @@ import { InboxDecisionQueue } from "./decisions/InboxDecisionQueue";
 import { forkTreeRootId } from "../lib/forkTreeRoot";
 import React, { useState, useCallback, useRef, memo, useMemo } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
+import { NO_ROW_HOLDS, holdChangedFields, withHeldFields, withLiveRows, type RowHolds } from "../lib/rowHold";
 import { useHiddenBucketsOpen } from "../hooks/useHiddenBucketsOpen";
 import { useConvex, useMutation, useQuery } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -1876,12 +1877,25 @@ function SessionListPanelImpl({
   // questions bucket replaces the old liftQuestions pass, and the
   // armed-trigger/loop facts replace the trigger-absorption pass — placement
   // now says DORMANT for a machine-owned home identically on every client.
-  const placed = useMemo(
-    () => placeInboxRows(s, { focusedId, now: Math.max(coarseNow, Date.now()) }),
+  // Rows a hover press moved hold their slots until the pointer leaves the
+  // list (lib/rowHold): placement reads the held fields, cards the live row.
+  const [rowHolds, setRowHolds] = useState<RowHolds>(NO_ROW_HOLDS);
+  const holdRowWhile = useCallback((act: (id: string) => unknown) => (id: string) => {
+    const before = useInboxStore.getState().sessions[id];
+    act(id);
+    setRowHolds((holds) => holdChangedFields(holds, id, before, useInboxStore.getState().sessions[id]));
+  }, []);
+  const releaseRowHolds = useCallback(() => setRowHolds((holds) => (holds === NO_ROW_HOLDS ? holds : NO_ROW_HOLDS)), []);
+  const heldPlaced = useMemo(
+    () => placeInboxRows(rowHolds === NO_ROW_HOLDS ? s : { ...s, sessions: withHeldFields(s.sessions, rowHolds) }, { focusedId, now: Math.max(coarseNow, Date.now()) }),
     // Structural change + the view keys + the question inputs + the epoch tick
     // (coarseNow drives the deadline signature).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sessionsWakeSig(s.sessions), inboxScope, meId, teamInboxIdsOf(s), showAllSessions, focusedId, s.sessionsWithQueuedMessages, pendingSendWakeSig(s.pendingMessages), blankOpts, placementDecisionsSig(s.sessionDecisions), s.questionResolutions, s.killedShelf.ids, s.newSessionHolds, coarseNow, nestsWorkers(s.clientState.ui)],
+    [sessionsWakeSig(s.sessions), inboxScope, meId, teamInboxIdsOf(s), showAllSessions, focusedId, s.sessionsWithQueuedMessages, pendingSendWakeSig(s.pendingMessages), blankOpts, placementDecisionsSig(s.sessionDecisions), s.questionResolutions, s.killedShelf.ids, s.newSessionHolds, coarseNow, nestsWorkers(s.clientState.ui), rowHolds],
+  );
+  const placed = useMemo(
+    () => (rowHolds === NO_ROW_HOLDS ? heldPlaced : withLiveRows(heldPlaced, s.sessions, rowHolds)),
+    [heldPlaced, rowHolds, s.sessions],
   );
   // The section a held row is headed for, as its accent: the fuse and the
   // landing wash speak in the color of where the row is going.
@@ -2684,7 +2698,9 @@ function SessionListPanelImpl({
   // on the hide transition) and restoring it re-arms them — the shared notice
   // hook surfaces both side effects; the same hook backs the palette and the
   // keyboard chords, so every kill surface says the same thing.
-  const { killWithNotice, killManyWithNotice, restoreWithNotice } = useTriggerKillNotice();
+  const { killWithNotice, killManyWithNotice, restoreWithNotice: restoreNow } = useTriggerKillNotice();
+  const restoreWithNotice = useMemo(() => holdRowWhile(restoreNow), [holdRowWhile, restoreNow]);
+  const pinHeld = useMemo(() => holdRowWhile(s.pinSession), [holdRowWhile, s.pinSession]);
   const closedKill = useKillWithReview(killManyWithNotice);
   const closedKillOf = closedKill.kill;
   // A hidden bucket's "Kill N": the review names every running agent the
@@ -3145,7 +3161,7 @@ function SessionListPanelImpl({
                   onPickCharacter={handlePickCharacter}
                   onClose={handleAnimatedClose}
                   onDefer={s.deferSession}
-                  onPin={s.pinSession}
+                  onPin={pinHeld}
                   variant={sectionVariant || "default"}
                   sectionStatus={INBOX_SECTION_DECLARED_STATUS[key]}
                   forkColorKey={forkColorKeyOf(session)}
@@ -3352,7 +3368,7 @@ function SessionListPanelImpl({
       <div className="relative flex-1 min-h-0">
       {/* Rows keep the sticky section heading's height clear when scrolled
           to. */}
-      <div ref={scrollContainerRef} className="h-full overflow-y-auto scrollbar-auto [&_[data-session-id]]:scroll-mt-8 [&_[data-sv-subagent-row]]:scroll-mt-8">
+      <div ref={scrollContainerRef} onPointerLeave={releaseRowHolds} className="h-full overflow-y-auto scrollbar-auto [&_[data-session-id]]:scroll-mt-8 [&_[data-sv-subagent-row]]:scroll-mt-8">
         {favoritesView ? (
           favoriteGroups && favoriteGroups.count > 0 ? (
             <>
@@ -3606,7 +3622,7 @@ function SessionListPanelImpl({
                   onPickCharacter={handlePickCharacter}
                   onClose={handleAnimatedClose}
                   onDefer={s.deferSession}
-                  onPin={s.pinSession}
+                  onPin={pinHeld}
                   forkColorKey={forkColorKeyOf(session)}
                   sessionLabel={labelByConv[session._id] ?? null}
                   priorityRank={chipRankOf(session)}

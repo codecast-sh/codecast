@@ -135,3 +135,46 @@ test("pinning a card under the pointer keeps every row in place until the pointe
   await act(async () => root.unmount());
   host.remove();
 });
+
+test("three presses at one spot toggle one session, and the rows settle when the pointer leaves", async () => {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => root.render(
+    <MemoryRouter initialEntries={["/inbox"]}><SessionListPanel activeSessionId={null} /></MemoryRouter>,
+  ));
+
+  const before = cardOrder(host);
+  const slot = before.length - 1;
+  const target = before[slot]!;
+  const others = before.filter((x) => x !== target);
+  hover(host.querySelector(`[data-session-id="${target}"]`)!);
+
+  // Each press goes to whatever card sits in the pressed slot.
+  const pressSlot = async () => {
+    const card = host.querySelectorAll<HTMLElement>("[data-session-id]")[slot]!;
+    const button = card.querySelector<HTMLButtonElement>('button[aria-label="Pin"], button[aria-label="Unpin"]')!;
+    hover(button);
+    await act(async () => { button.click(); });
+  };
+  const pinnedOf = (x: string) => !!useInboxStore.getState().sessions[x]?.is_pinned;
+
+  await pressSlot();
+  expect(pinnedOf(target)).toBe(true);
+  await pressSlot();
+  expect(pinnedOf(target)).toBe(false);
+  await pressSlot();
+  expect(pinnedOf(target)).toBe(true);
+  for (const x of others) expect(pinnedOf(x)).toBe(false);
+  expect(cardOrder(host)).toEqual(before);
+
+  // Leaving the list lets the pinned row take its place at the top.
+  const list = host.querySelector(".overflow-y-auto")!;
+  await act(async () => {
+    list.dispatchEvent(new dom.window.MouseEvent("pointerout", { bubbles: true, relatedTarget: document.body }));
+  });
+  expect(cardOrder(host)[0]).toBe(target);
+
+  await act(async () => root.unmount());
+  host.remove();
+});
