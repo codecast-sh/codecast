@@ -23,6 +23,12 @@ function memoryDatabase(): MobileDispatchDatabase {
       });
       return;
     }
+    if (sql.includes("UPDATE mobile_dispatch_outbox")) {
+      const [entryJson, ts, principalId, id] = params as [string, number, string, string];
+      const row = rows.get(`${principalId}:${id}`);
+      if (row) rows.set(`${principalId}:${id}`, { ...row, entry_json: entryJson, ts });
+      return;
+    }
     if (sql.includes("DELETE FROM mobile_dispatch_outbox")) {
       const [principalId, id] = params as [string, string];
       rows.delete(`${principalId}:${id}`);
@@ -32,6 +38,11 @@ function memoryDatabase(): MobileDispatchDatabase {
     async execAsync() {},
     runSync(sql, ...params) {
       mutate(sql, params);
+    },
+    getFirstSync(_sql, ...params) {
+      const [principalId, id] = params as [string, string];
+      const row = rows.get(`${principalId}:${id}`);
+      return row ? { entry_json: row.entry_json } : null;
     },
     async runAsync(sql, ...params) {
       mutate(sql, params);
@@ -149,5 +160,98 @@ describe("principal-scoped mobile dispatch outbox", () => {
     );
 
     expect(() => store.createThing("intent-a")).toThrow("disk unavailable");
+  });
+});
+
+describe("mobile dispatch outbox update (the engine's atomic row rewrite)", () => {
+  // The engine's own bookkeeping on a row: it must survive a store and a reload.
+  const engineRow = (id: string, ts: number): MobileDispatchOutboxEntry => ({
+    ...entry(id, ts),
+    owner: "page-1",
+    sentAt: ts + 1,
+    locks: [{ key: `tasks:${id}:title`, lock: "l.1" }],
+    forced: ["tasks\u0000x\u0000title"],
+    overtakes: ["older"],
+  });
+
+  test("load keeps every field the engine wrote on the row", async () => {
+    const outbox = createPrincipalDispatchOutbox(memoryDatabase(), "user-a");
+    outbox.enqueue(engineRow("a", 10));
+    expect(await outbox.load()).toEqual([engineRow("a", 10)]);
+  });
+
+  test("rewrites a parked row in place", async () => {
+    const outbox = createPrincipalDispatchOutbox(memoryDatabase(), "user-a");
+    outbox.enqueue(engineRow("a", 10));
+    await outbox.update("a", (e) => ({ ...e, acked: true, patches: { tasks: {} } }));
+    expect(await outbox.load()).toEqual([{ ...engineRow("a", 10), acked: true, patches: { tasks: {} } }]);
+  });
+
+  test("never brings back a row removed before the rewrite", async () => {
+    const outbox = createPrincipalDispatchOutbox(memoryDatabase(), "user-a");
+    outbox.enqueue(engineRow("a", 10));
+    await outbox.remove("a");
+    await outbox.update("a", (e) => ({ ...e, acked: true }));
+    expect(await outbox.load()).toEqual([]);
+  });
+
+  test("an edit that returns nothing leaves the row as it was", async () => {
+    const outbox = createPrincipalDispatchOutbox(memoryDatabase(), "user-a");
+    outbox.enqueue(engineRow("a", 10));
+    await outbox.update("a", () => undefined);
+    expect(await outbox.load()).toEqual([engineRow("a", 10)]);
+  });
+
+  test("touches only its own principal's row", async () => {
+    const database = memoryDatabase();
+    const alice = createPrincipalDispatchOutbox(database, "user-a");
+    const bob = createPrincipalDispatchOutbox(database, "user-b");
+    alice.enqueue(engineRow("same", 10));
+    bob.enqueue(engineRow("same", 10));
+    await alice.update("same", (e) => ({ ...e, acked: true }));
+    expect((await alice.load())[0]?.acked).toBe(true);
+    expect((await bob.load())[0]?.acked).toBeUndefined();
+  });
+
+  test("a storage failure rejects, so the engine sees storage failing", async () => {
+    const database = memoryDatabase();
+    const outbox = createPrincipalDispatchOutbox(database, "user-a");
+    outbox.enqueue(engineRow("a", 10));
+    database.runSync = () => {
+      throw new Error("disk unavailable");
+    };
+    await expect(outbox.update("a", (e) => ({ ...e, acked: true }))).rejects.toThrow("disk unavailable");
+  });
+
+  test("wired like web, the middleware marks an acknowledged row acked on disk before removing it", async () => {
+    const outbox = createPrincipalDispatchOutbox(memoryDatabase(), "user-a");
+    const edits: Array<Record<string, unknown> | undefined> = [];
+    const removed: string[] = [];
+    let state: any;
+    const wrapped = mutativeMiddleware(
+      () => ({
+        records: {} as Record<string, unknown>,
+        createThing: asyncAction(function (this: any, id: string) {
+          this.records[id] = { id };
+        }),
+      }),
+      { retryDelays: [] },
+    )((next: any) => { state = next; }, () => state, {});
+    state = wrapped;
+    wrapped._setOutbox(
+      outbox.enqueue,
+      async (id: string) => { removed.push(id); await outbox.remove(id); },
+      outbox.load,
+      async (id: string, edit: (e: MobileDispatchOutboxEntry) => MobileDispatchOutboxEntry | undefined) => {
+        await outbox.update(id, (e) => { const next = edit(e); edits.push(next as any); return next; });
+      },
+    );
+    wrapped._setDispatch(async () => ({}));
+    await wrapped.createThing("intent-a");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(edits.some((e) => e?.acked === true)).toBe(true);
+    // The engine may remove an acknowledged row through more than one path; every removal names that row.
+    expect(new Set(removed).size).toBe(1);
+    expect(await outbox.load()).toEqual([]);
   });
 });
