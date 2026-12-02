@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "inbox-load", "inbox-open", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -94,6 +94,21 @@ await test("inbox-load", "the inbox over 5,000 sessions draws a bounded list and
       // subscription read the complete trigger history).
       convexQueries: 0, convexSubscribes: 1, convexMutations: 0,
     });
+  }
+});
+
+// ct-104788: opening the app froze the inbox's first paint for over a second,
+// most of it layout forced inside React's commit. A read after a write makes
+// the browser lay the whole fresh page out again, so opening the inbox may
+// force at most the one layout the page needs; each further one is a read
+// interleaved with a write (on 2026-12-02: useSqueezeToFit's layout effect,
+// then scrollHold's holdSatisfied after ConversationView wrote, then
+// ConversationView's mount effect).
+await test("inbox-open", "opening the inbox with its conversation forces at most one layout", async () => {
+  await setup("inbox-open");
+  for (const r of await twice()) {
+    const forced = r.counts.forcedLayouts;
+    if (forced > 1) throw new Error(`forced ${forced} layouts opening the inbox (budget 1):\n  ${r.detail.forcedLayouts.join("\n  ")}`);
   }
 });
 

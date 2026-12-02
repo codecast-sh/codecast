@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-open" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -35,7 +35,16 @@ const ROW = 50;
 const VIEWPORT = 800;
 let layoutReads: string[] = [];
 // Named by the first app frame, or the diff viewer's own (it measures outside the app).
-const readSite = (name: string) => `${name} ${new Error().stack!.split("\n").find((l) => (l.includes("/packages/web/") && !l.includes("/perf/") && !l.includes("/node_modules/")) || l.includes("/@pierre/diffs/"))?.trim().replace(/^at /, "").replace(/\/\S*\/node_modules\//, "") ?? "?"}`;
+// A read forces a layout only when the DOM changed since the last read: the
+// browser lays out once per dirty tree, so a read after a write is a forced
+// layout and a second read with nothing written between is free. The
+// document's own observer keeps the writes since the last read; taking them is
+// synchronous, so each read knows whether it found the tree dirty.
+let forcedLayouts: string[] = [];
+const dirtyWatch = new w.MutationObserver(() => {});
+dirtyWatch.observe(w.document, { subtree: true, childList: true, attributes: true, characterData: true });
+const readSite = (name: string) => { const site = siteOf(name); if (dirtyWatch.takeRecords().length) forcedLayouts.push(site); return site; };
+const siteOf = (name: string) => `${name} ${new Error().stack!.split("\n").find((l) => (l.includes("/packages/web/") && !l.includes("/perf/") && !l.includes("/node_modules/")) || l.includes("/@pierre/diffs/"))?.trim().replace(/^at /, "").replace(/\/\S*\/node_modules\//, "") ?? "?"}`;
 const offsets = new WeakMap<Element, number>();
 // A scroller a workload mounts its subject in (`data-perf-viewport`) is a
 // viewport tall, like a virtualized feed.
@@ -116,7 +125,11 @@ class SizeObserver {
   observe(el: Element) {
     this.targets.add(el);
     queueMicrotask(() => {
-      if (this.targets.has(el) && el.isConnected) this.callback([{ target: el, contentRect: { height: heightOf(el), width: 700 }, contentBoxSize: [{ blockSize: heightOf(el), inlineSize: 700 }], borderBoxSize: [{ blockSize: heightOf(el), inlineSize: 700 }] } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+      if (!this.targets.has(el) || !el.isConnected) return;
+      // A browser delivers resize observations after it has laid the page
+      // out, so a read in the callback finds the layout clean.
+      dirtyWatch.takeRecords();
+      this.callback([{ target: el, contentRect: { height: heightOf(el), width: 700 }, contentBoxSize: [{ blockSize: heightOf(el), inlineSize: 700 }], borderBoxSize: [{ blockSize: heightOf(el), inlineSize: 700 }] } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
     });
   }
   unobserve(el: Element) { this.targets.delete(el); }
@@ -398,6 +411,7 @@ async function measure(action: () => Promise<void>): Promise<Report> {
   rendered = new Map();
   mounted = new Map();
   layoutReads = [];
+  forcedLayouts = [];
   convexAsked = { subscribe: [], query: [], mutation: [], action: [] };
   let storeWrites = 0;
   const storeKeys = new Set<string>();
@@ -420,13 +434,14 @@ async function measure(action: () => Promise<void>): Promise<Report> {
   mo.disconnect();
   unsub();
   const reads = layoutReads;
+  const forced = forcedLayouts;
   return {
     counts: {
-      commits, storeWrites, domMutations: mutations, layoutReads: reads.length,
+      commits, storeWrites, domMutations: mutations, layoutReads: reads.length, forcedLayouts: forced.length,
       convexSubscribes: convexAsked.subscribe.length, convexQueries: convexAsked.query.length,
       convexMutations: convexAsked.mutation.length, convexActions: convexAsked.action.length,
     },
-    detail: { renderMs: [renderMs.toFixed(2)], commitMs: commitMs.map((ms) => ms.toFixed(1)), layoutReads: [...new Set(reads)], layoutReadKinds: tally(reads.map((r) => r.split(" ")[0])), storeKeys: [...storeKeys], rendered: [...rendered].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), mounted: [...mounted].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), ...convexAsked },
+    detail: { renderMs: [renderMs.toFixed(2)], commitMs: commitMs.map((ms) => ms.toFixed(1)), layoutReads: [...new Set(reads)], layoutReadKinds: tally(reads.map((r) => r.split(" ")[0])), forcedLayouts: tally(forced), storeKeys: [...storeKeys], rendered: [...rendered].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), mounted: [...mounted].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), ...convexAsked },
   };
 }
 
@@ -524,6 +539,37 @@ async function inboxPanel(modern = false, owners = false) {
   const show = async () => { await render(panel); await until(() => cards() > 0, "the session list to draw"); await settle(); await feederSettled(); };
   const hide = async () => { await act(async () => { root.render(null); }); await settle(); };
   return { show, hide };
+}
+
+// Opening the app on the inbox (ct-104788): the list over 2,000 cached
+// sessions and the open conversation with 200 cached messages mount together,
+// as the first paint after a reload draws them. A run mounts both cold and
+// waits until the conversation's last answer is drawn and everything settles.
+async function setupInboxOpen(): Promise<Bench> {
+  // Chrome sizes the composer with `field-sizing: content`; without it the
+  // composer takes Safari's measure-per-render fallback (components/composerLayout).
+  (globalThis as any).CSS = { ...(globalThis as any).CSS, supports: (p: string, v?: string) => p === "field-sizing" && v === "content" };
+  const { SessionListPanel } = await import("../components/GlobalSessionPanel");
+  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  await seedStore(2000);
+  const id = convId(3);
+  useInboxStore.getState().setMessages(id, messages(id, 200), { hasMoreAbove: true, initialized: true });
+  mount();
+  const page = (
+    <div style={{ display: "flex" }}>
+      <SessionListPanel activeSessionId={id} onSessionSelect={() => {}} />
+      <InboxConversation sessionId={id} isIdle autoFocusInput={false} />
+    </div>
+  );
+  const show = async () => {
+    await render(page);
+    await until(() => cards() > 0 && host.textContent!.includes(`Last line of answer 199 in ${id.slice(-6)}`), "the inbox and its conversation to paint");
+    await settle();
+  };
+  const hide = async () => { await act(async () => { root.render(null); }); await settle(); };
+  await show();
+  await hide();
+  return { run: () => measure(show), reset: hide };
 }
 
 // Opening the inbox: the list mounts over the full cache.
@@ -767,6 +813,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   switch: setupSwitch,
   append: setupAppend,
   "inbox-load": () => setupInboxLoad(),
+  "inbox-open": setupInboxOpen,
   "inbox-heartbeat": () => setupInboxHeartbeat(),
   "inbox-load-modern": () => setupInboxLoad(true),
   "inbox-heartbeat-modern": () => setupInboxHeartbeat(true),
