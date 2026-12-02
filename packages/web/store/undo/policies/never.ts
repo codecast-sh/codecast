@@ -65,7 +65,6 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   wsToggle: LAYOUT,
   applyWorkbench: LAYOUT,
   setNavCollapsed: LAYOUT,
-  toggleCollapsedSection: LAYOUT,
   updateClientLayout: LAYOUT,
   dismissBrowserPaneOffer: LAYOUT,
   cancelPeerTransfer: never("transfer: a cancelled fetch is not resumed by undo; Try again starts it again"),

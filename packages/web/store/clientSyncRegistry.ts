@@ -2173,6 +2173,9 @@ export const CLIENT_SYNC_REGISTRY = {
   // maps, and hydrating them after first paint meant every boot painted all
   // sections expanded (hundreds of stashed rows) for a frame, then snapped
   // them collapsed. The deferred phase is for heavy list-view data only.
+  // Legacy: the folds a device kept for itself before they were shared
+  // (clientState.ui.inbox_folds). Still read at boot as inboxFoldsOf's
+  // fallback, never written.
   collapsedSections: {
     persistence: { kind: "meta", key: "collapsedSections" },
   },

@@ -41,6 +41,7 @@ export const ENGINE = "../../platform/packages/engine/src/";
 export const WINDOW_SLOTS: Record<string, SlotClass> = {
   // store/inboxStore.ts
   "store/inboxStore.ts:FOLLOWED_UI_KEYS": { shared: "the ui keys a client only reads; the phone names them once at boot, a browser names none, so every sim window holds the same empty set" },
+  "store/inboxFolds.ts:_lastSynced": { shared: "the last folded-sections list read, keyed by its own content: a pure function of the list, so any window that reads an equal list gets the right answer" },
   "store/inboxStore.ts:_heldOverlayFacts": "window",
   "store/inboxStore.ts:recentlyRequestedPendingMessages": "window",
   "store/inboxStore.ts:resolvedSessionPreparations": "window",
