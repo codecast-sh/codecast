@@ -825,10 +825,15 @@ export function QueuePageClient() {
           </ErrorBoundary>
         ) : (
           <div className="h-full overflow-y-auto" data-main-scroll>
-            <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-8">
+            {/* The switch sits in Board's frame (FleetBoard's column), so it
+                stays under the pointer when the home flips; the feed keeps
+                its narrower reading column below. */}
+            <div className="mx-auto max-w-6xl px-4 pt-4 sm:px-6">
               <div ref={homeTitlebarRef} className="flex justify-end pb-2">
                 <InboxHomeToggle />
               </div>
+            </div>
+            <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-1 pb-8">
               <ErrorBoundary name="ActivityFeed" level="inline">
                 <ActivityFeed mode="personal" compact onNavigate={handleNavigateToConversation} />
               </ErrorBoundary>
