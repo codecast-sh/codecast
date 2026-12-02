@@ -8,12 +8,13 @@
  */
 
 import { useMemo } from "react";
-import { Loader2 } from "lucide-react";
+import { ArrowRightLeft, Loader2 } from "lucide-react";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { deviceDisplayName, deviceKindLabel, distinctDeviceNames } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
+import { useInboxSelection } from "../lib/inboxSelection";
 import { Mark } from "./Mark";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
 import { wakesOnUse } from "../lib/machinePicker";
@@ -389,7 +390,40 @@ export function RunOnDeviceItems({
       {[...locals].sort((a, b) => Number(b.device_id === localDeviceId) - Number(a.device_id === localDeviceId)).map((d) => row(d, false))}
       {allowRemoteMove && remotes.length > 0 && <DropdownMenuSeparator />}
       {allowRemoteMove && remotes.map((d) => row(d, true))}
+      <DropdownMenuSeparator />
+      <MoveSeveralItem conversationId={conversationId} />
     </>
+  );
+}
+
+/**
+ * The way from one conversation's device menu to the bulk move. When this
+ * conversation is among the ticked inbox cards, it moves the whole selection
+ * through the ⌘K "Move to machine" picker; otherwise it ticks this
+ * conversation, so the inbox's selection bar (and its Move to…) takes over
+ * once more cards are ⌘-clicked.
+ */
+function MoveSeveralItem({ conversationId }: { conversationId: string }) {
+  const ids = useInboxSelection((s) => s.ids);
+  const selected = ids.length > 1 && ids.includes(conversationId) ? ids : null;
+  if (selected) {
+    const openPicker = () => {
+      const s = useInboxStore.getState();
+      const targets = selected.map((id) => s.sessions[id] ?? s.conversations[id]).filter(Boolean);
+      s.openPalette({ targets, targetType: "session", mode: "device" });
+    };
+    return (
+      <DropdownMenuItem onSelect={openPicker}>
+        <ArrowRightLeft className="size-4 modern:size-3.5 mr-1.5" />
+        <span className="flex-1 truncate">Move {selected.length} selected sessions…</span>
+      </DropdownMenuItem>
+    );
+  }
+  return (
+    <DropdownMenuItem onSelect={() => useInboxSelection.getState().set([...ids.filter((id) => id !== conversationId), conversationId])}>
+      <ArrowRightLeft className="size-4 modern:size-3.5 mr-1.5" />
+      <span className="flex-1 truncate">Select more sessions to move together</span>
+    </DropdownMenuItem>
   );
 }
 
