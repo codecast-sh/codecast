@@ -211,5 +211,18 @@ describe("a new session in another clone of a shared repository", () => {
     expect(await preview(t, ada, { path: CLONE })).toMatchObject({ team_id: String(union) });
     const shown = await preview(t, ada, { path: CLONE, priority: "pri-1" });
     expect(shown).toMatchObject({ team_id: String(codecast), visibility: "private" });
+    // And a pick there lands on the team that menu named.
+    const picked = await start(t, ada, "stub-clone-5", { project_path: CLONE, git_root: CLONE, priority: "pri-1", team_visibility: "full" });
+    expect([String(picked.team_id), picked.is_private]).toEqual([String(codecast), false]);
+  });
+
+  test("a priority that routes nothing (unknown) changes neither the menu nor where a pick lands", async () => {
+    // Ada's active team is Union; the repository's rule shares with Codecast.
+    const { t, ada, codecast } = await cloneWorld();
+    const shown = await preview(t, ada, { path: CLONE, priority: "pri-404" });
+    expect(shown).toMatchObject({ team_id: String(codecast) });
+    expect(shown.visibility).not.toBe("private");
+    const picked = await start(t, ada, "stub-clone-6", { project_path: CLONE, git_root: CLONE, priority: "pri-404", team_visibility: "full" });
+    expect([String(picked.team_id), picked.is_private]).toEqual([String(codecast), false]);
   });
 });

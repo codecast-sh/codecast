@@ -4,7 +4,7 @@
 // team would see by default (`visibility`): Hidden where the folder rule keeps
 // it private, else the member's own level for the team, the level a shared
 // session without one of its own reads at. The same resolves createSession
-// runs (resolveTeamForPath for the default, buildShareUpdate for a pick),
+// runs (resolveTeamForPath for the default, buildCreationShare for a pick),
 // read-only.
 //
 // A session has no remote until its machine reports the checkout, so a share
@@ -36,15 +36,14 @@ export const creationTeam = query({
       .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
       .collect();
     const path = args.path || undefined;
-    // A Start is shown as its create resolves it, by path: its link to the priority is decided then.
-    const repository = args.priority ? undefined : await newSessionRepository(ctx, userId, mappings as DirectoryMapping[], path);
-    let { teamId, isPrivate } = resolveTeamForPath(mappings as DirectoryMapping[], path, undefined, undefined, repository);
     // A Start in a folder no rule names goes where its priority is: that team, or no team for the person's own.
-    if (args.priority && !matchDirectoryMapping(mappings as DirectoryMapping[], path)) {
-      const startIn = await startWorkspace(ctx as any, userId, args.priority);
-      if (startIn && !startIn.team) return null;
-      if (startIn?.team) teamId = startIn.team;
-    }
+    const startIn = args.priority && !matchDirectoryMapping(mappings as DirectoryMapping[], path) ? await startWorkspace(ctx as any, userId, args.priority) : null;
+    if (startIn && !startIn.team) return null;
+    // A Start its priority routes is shown as its create resolves it, by path: its link to the priority is decided
+    // then, and a pick lands on the priority's team. A priority that routes nothing (unknown, merged) changes nothing.
+    const repository = startIn ? undefined : await newSessionRepository(ctx, userId, mappings as DirectoryMapping[], path);
+    let { teamId, isPrivate } = resolveTeamForPath(mappings as DirectoryMapping[], path, undefined, undefined, repository);
+    if (startIn?.team) teamId = startIn.team;
     const share = await buildShareUpdate(ctx as any, { team_id: teamId, git_root: path }, userId);
     if (!share.team_id) return null;
     const team = await ctx.db.get(share.team_id);
