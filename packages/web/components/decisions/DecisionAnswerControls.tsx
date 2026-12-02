@@ -2,8 +2,8 @@
 
 import { Button } from "../ui/button";
 import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
-import { ArrowDown, ArrowUp, Check, Square, CheckSquare } from "lucide-react";
-import type { SessionDecisionItem, DecisionAnswerInput } from "../../store/inboxStore";
+import { ArrowDown, ArrowUp, Check, Square, CheckSquare, SquarePen } from "lucide-react";
+import { useInboxStore, type SessionDecisionItem, type DecisionAnswerInput } from "../../store/inboxStore";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import { DecisionOptionList, RecommendedMark, TypeAnswerButton } from "./DecisionOptionList";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
@@ -76,6 +76,12 @@ function GenericAnswerControls({
   // Where it can be dismissed it can be handed on, except a trial's question and a priority card (THE RULE on isPriorityCard).
   const canPass = !!onDismiss && !decision.trial && decision.status === "pending" && !isPriorityCard(decision);
   const [passOpen, setPassOpen] = useState(false);
+  // A fresh agent can take it on: the new-session composer opens holding the
+  // decision's reference, and nothing is created until the person sends.
+  const shortId = decision.short_id;
+  const newSession = canPass && shortId
+    ? () => useInboxStore.getState().openCompose(`${shortId} `)
+    : null;
 
   const held = useHeldOption(decision);
   const gate = useApproveGate(decision);
@@ -285,6 +291,11 @@ function GenericAnswerControls({
       {dismissBtn && (
         <div className="mt-3 flex items-center gap-4 text-meta text-sol-text-dim">
           {canPass && <PassDecision decisionId={decision._id} open={passOpen} onOpenChange={setPassOpen} keys={keys} />}
+          {newSession && (
+            <button onClick={newSession} className="flex items-center gap-1.5 hover:text-sol-text transition-colors" title="Start a new agent session holding this decision">
+              <SquarePen className="w-3 h-3" aria-hidden /><span>New session</span>
+            </button>
+          )}
           {dismissBtn}
         </div>
       )}
