@@ -2381,8 +2381,8 @@ export type ClientUI = HuddleClientUI & {
   // Executive Assistant, else the active workspace's agent); an empty list is a
   // person who unpinned everything. Stamped (per user, every device).
   header_pins?: Array<{ kind: "role" | "session"; id: string }>;
-  // Folded inbox sections by section key (store/inboxFolds.ts). Stamped.
-  inbox_folds?: Record<string, boolean>;
+  // The keys of the folded inbox sections (store/inboxFolds.ts). Stamped.
+  inbox_folds?: string[];
   // The Threads page's "include agent sessions" toggle. Off unless exactly
   // true. Stamped (isStampedUiKey): a per-user view preference.
   threads_include_sessions?: boolean;
@@ -14054,7 +14054,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     setDismissedView(this, null);
   }),
 
-  // Folds are the person's on every device (store/inboxFolds.ts): the whole map
+  // Folds are the person's on every device (store/inboxFolds.ts): the whole list
   // rides updateClientUI's stamped write.
   toggleCollapsedSection: (key: string) => get().updateClientUI({ inbox_folds: toggledInboxFolds(get(), key) }),
   adoptLegacyInboxFolds: () => {
