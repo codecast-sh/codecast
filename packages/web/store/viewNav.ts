@@ -68,8 +68,9 @@ export function noteViewNavApplied(): void {
 
 // A fresh open of the app (a launch, a typed address or a new tab; not a
 // reload or back/forward) onto its home, with no conversation in the URL,
-// lands on the new-session page instead of the last conversation. Read once
-// at load, before any boot navigation rewrites the address. Pending until
+// lands on the new-session page instead of the last conversation. Read from
+// the address the document loaded at, so boot navigation that rewrites the
+// address, or a client-side entry from another page, cannot change it. Pending until
 // DashboardLayout opens the page (or the boot settles elsewhere); meanwhile
 // hydration skips its restore and the adopt paths hold off, so nothing
 // flashes first.
@@ -78,12 +79,27 @@ function readFreshHomeLaunch(): boolean {
   if (windowFlavor() !== "main") return false;
   const nav = performance.getEntriesByType?.("navigation")?.[0] as PerformanceNavigationTiming | undefined;
   if (nav?.type !== "navigate") return false;
-  const page = window.location.pathname.replace(/\/+$/, "") || "/";
-  if (page !== "/" && page !== "/inbox") return false;
+  // Decide from the address the document loaded at, not the current one:
+  // the store first loads whenever the app is first entered, and Open app on
+  // the marketing site reaches /inbox by a client-side link from a document
+  // that loaded on /, /pricing or any other marketing page. That person is
+  // coming back to their work, not opening the app fresh (ct-104787).
+  const loaded = loadedAt(nav, window.location);
+  const homePath = (path: string) => path.replace(/\/+$/, "") || "/";
+  const page = homePath(loaded.pathname);
+  if (page !== "/inbox" && !(page === "/" && homePath(window.location.pathname) === "/")) return false;
   // A compose link opens its own composer: a landing page under it would be
   // a second composer competing for the cursor.
-  const sp = new URLSearchParams(window.location.search);
+  const sp = new URLSearchParams(loaded.search);
   return !sp.has("s") && !parseComposeLink(sp);
+}
+function loadedAt(nav: PerformanceNavigationTiming, here: Location): { pathname: string; search: string } {
+  try {
+    const url = new URL(nav.name);
+    return { pathname: url.pathname, search: url.search };
+  } catch {
+    return { pathname: here.pathname, search: here.search };
+  }
 }
 let freshHomeLaunch: boolean | null = null;
 export function freshHomeLaunchPending(): boolean {
