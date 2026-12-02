@@ -1,5 +1,7 @@
-import type { Plugin } from "vite";
-import type { OutputBundle, OutputChunk } from "rollup";
+import type { Plugin, Rolldown } from "vite";
+
+type OutputBundle = Rolldown.OutputBundle;
+type OutputChunk = Rolldown.OutputChunk;
 
 /**
  * Which built files the service worker precaches: what an app session can
