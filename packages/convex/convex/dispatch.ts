@@ -40,7 +40,6 @@ import { upsertBinding } from "./capabilityBindings";
 import { Id } from "./_generated/dataModel";
 import { checkRateLimit } from "./rateLimit";
 import { resolveTeamForPath, buildShareUpdate, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
-import { folderRepository } from "./lib/folderRepository";
 import { applyMembershipVisibilityChange } from "./teams";
 import { isTeamVisibilityLevel } from "./teamVisibility";
 import { resumeConversationSession } from "./daemonCommandUtils";
@@ -58,7 +57,7 @@ import { AGENT_MODEL_CONFIG, findModelOption, modelAgentKey, fromConvexAgentType
 } from "@codecast/shared/contracts";
 import { applyHideTransition, closeAdoptionHolds, GROUP_SCAN_COST, hideBudgetLeft, noteGestureRows, spendHideBudget } from "./cleanup";
 import { closeSetsAsideOnServer } from "./lib/closeAside";
-import { isClosePatch, repositoryKeyOfRemote } from "@codecast/shared/contracts";
+import { isClosePatch } from "@codecast/shared/contracts";
 import { stampBrowserPaneOfferHandled, writeShareLink } from "./conversations";
 import { performCancelPeerTransfer, performDismissPeerTransfer } from "./peerTransfers";
 import { writeObjectShareLink } from "./publicShare";
@@ -1316,9 +1315,11 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     }
 
     const conversationPath = resolvedGitRoot || resolvedProjectPath;
-    // A share on another clone of the folder's repository covers it too (lib/folderRepository.ts).
-    const folderRepo = repositoryKeyOfRemote(resolvedGitRemoteUrl) ?? (await folderRepository(ctx, userId, mappings, conversationPath));
-    let { teamId: resolvedTeamId, isPrivate, autoShared } = resolveTeamForPath(mappings, conversationPath, linkedTask?.team_id, undefined, folderRepo);
+    let { teamId: resolvedTeamId, isPrivate, autoShared } = resolveTeamForPath(
+      mappings,
+      conversationPath,
+      linkedTask?.team_id
+    );
     // Nest orchestration workers under their plan's creator session so they
     // don't clutter the top-level inbox. The plan is found via a linked task
     // or a directly-linked plan; resolveWorkerParentConversation only returns
@@ -1353,7 +1354,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     // outside the priority's workspace, the link is refused (linkSession) and
     // the composer says why (web lib/priorityStartLink).
     const startIn = await startWorkspace(ctx, userId, opts.priority);
-    const mappedByPerson = !!matchDirectoryMapping(mappings, conversationPath, folderRepo) || !!project?.team_id || !!linkedTask?.team_id;
+    const mappedByPerson = !!matchDirectoryMapping(mappings, conversationPath) || !!project?.team_id || !!linkedTask?.team_id;
     if (startIn && !mappedByPerson) resolvedTeamId = startIn.team ?? undefined;
     if (handChannel && String(resolvedTeamId ?? "") !== String(handChannel.team_id)) opts = { ...opts, private: true };
     // Team (the composer's Personal | Team switch): a team session, owned by

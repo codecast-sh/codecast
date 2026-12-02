@@ -2,7 +2,6 @@ import { matchDirectoryMapping } from "@codecast/shared/team/directoryRules";
 import { isRunLog, repositoryKeyOfRemote, teamVisibleConvTeam as sharedTeamVisibleConvTeam, type RunLogIdentity } from "@codecast/shared/contracts";
 import { Doc, Id } from "./_generated/dataModel";
 import { isSessionOwner } from "./sessionOwners";
-import { folderRepository } from "./lib/folderRepository";
 import { currentMembershipVisibility, effectiveMembershipVisibility, isVisibilityShareable, type MembershipVisibilityFacts } from "./teamVisibility";
 
 type DbCtx = { db: any };
@@ -588,7 +587,7 @@ export async function resolveCreationPrivacy(
     conversationPath,
     fallbackTeamId,
     startedAt,
-    repositoryKeyOfRemote(gitRemoteUrl) ?? (await folderRepository(ctx, ownerId, mappings as DirectoryMapping[], conversationPath)),
+    repositoryKeyOfRemote(gitRemoteUrl),
   );
   return {
     team_id: teamId,
