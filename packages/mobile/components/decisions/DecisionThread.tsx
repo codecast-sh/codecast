@@ -2,9 +2,8 @@
 // components/decisions/DecisionDiscussion.tsx on the shared comment
 // components). The same thread: replies, @mentions of people, roles and the
 // session, edit and remove your own, markdown with pills, photos, a draft that
-// survives leaving the screen, resolve, the "New" line, and asking the
-// decision's session, whose answer fills a placeholder here. Opening the
-// screen reads it.
+// survives leaving the screen, resolve, the "New" line, and the decision's
+// session's answers when someone asks it elsewhere. Opening the screen reads it.
 import { useMemo, useState } from 'react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import { useConvex } from 'convex/react';
@@ -21,7 +20,7 @@ import { windowOrgTree } from '@codecast/web/store/orgSlice';
 import { useDecisionThread, useDecisionThreadReadAt, useDecisionThreadUnread } from '@codecast/web/hooks/useDecisionThread';
 import { useWatchEffect } from '@codecast/web/hooks/useWatchEffect';
 import { commentAuthorName, firstUnreadIndex, isOwnComment, isThreadResolved, withImages, type Comment } from '@codecast/web/lib/commentThread';
-import { askDecisionSession, decisionThreadComments, markDecisionThreadRead, newDecisionCommentId, sendDecisionComment } from '@codecast/web/lib/decisionThread';
+import { decisionThreadComments, markDecisionThreadRead, newDecisionCommentId, sendDecisionComment } from '@codecast/web/lib/decisionThread';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 
 const api = _api as any;
@@ -79,7 +78,6 @@ export function DecisionThread({ decisionId, conversationId }: { decisionId: str
   const roles = useInboxStore((s) => (windowOrgTree(s)?.roles ?? NO_ROLES) as Role[]);
   const [replyTo, setReplyTo] = useState<Comment | null>(null);
   const [editing, setEditing] = useState<{ messageId: string; content: string } | null>(null);
-  const [asking, setAsking] = useState(false);
   useWatchEffect(() => { if (unread > 0 && rows.length > 0) markDecisionThreadRead(decisionId); }, [unread, rows.length, decisionId]);
 
   const comments = useMemo(() => decisionThreadComments(rows, sessionId), [rows, sessionId]);
@@ -103,7 +101,6 @@ export function DecisionThread({ decisionId, conversationId }: { decisionId: str
 
   const toast = (why: string | null) => { if (why) setRefused(why); };
   const [refused, setRefused] = useState<string | null>(null);
-  const ask = () => { void askDecisionSession(decisionId).then(toast); };
 
   const send = async (content: string, attachments: Array<{ storage_id: string }>) => {
     setRefused(null);
@@ -113,17 +110,11 @@ export function DecisionThread({ decisionId, conversationId }: { decisionId: str
     setReplyTo(null);
     const why = await sendDecisionComment(decisionId, text, newDecisionCommentId(), parent);
     toast(why);
-    if (!why && asking) { setAsking(false); ask(); }
   };
 
   return (
     <View style={styles.wrap}>
-      <View style={styles.bar}>
-        <Text style={styles.kicker}>Comments</Text>
-        <TouchableOpacity onPress={() => setAsking(true)} style={[styles.ask, asking && { backgroundColor: Theme.cyan + '22' }]} hitSlop={6}>
-          <Text style={{ color: Theme.cyan, fontWeight: '600', fontSize: 13 }}>Discuss with {ownerName}</Text>
-        </TouchableOpacity>
-      </View>
+      <Text style={styles.kicker}>Comments</Text>
       {comments.map((c, i) => (
         <View key={c.client_id ?? c._id}>
           {i === firstNew ? <Text style={[styles.newLine, { color: Theme.cyan }]}>New</Text> : null}
@@ -153,8 +144,7 @@ export function DecisionThread({ decisionId, conversationId }: { decisionId: str
         <ChatComposerBar
           channelId={undefined}
           draftKey={`comment:decision:${decisionId}`}
-          placeholder={asking ? `Ask ${ownerName}…` : 'Comment for the team'}
-          placeholderTint={asking ? Theme.cyan : undefined}
+          placeholder="Comment for the team"
           mentionCandidates={mentionCandidates}
           editing={editing}
           onCancelEdit={() => setEditing(null)}
@@ -168,9 +158,7 @@ export function DecisionThread({ decisionId, conversationId }: { decisionId: str
 
 const styles = themedStyles((Theme) => StyleSheet.create({
   wrap: { gap: Spacing.sm, marginTop: Spacing.lg },
-  bar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.sm },
   kicker: { fontSize: 12, fontWeight: '600', color: Theme.textMuted, textTransform: 'uppercase', letterSpacing: 0.5 },
-  ask: { borderWidth: 1, borderColor: Theme.cyan + '66', borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: 6 },
   row: { gap: 2, paddingVertical: 4 },
   agent: { backgroundColor: Theme.card, borderRadius: BorderRadius.md, padding: Spacing.sm },
   head: { flexDirection: 'row', alignItems: 'center', gap: 6 },

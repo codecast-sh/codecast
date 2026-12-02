@@ -108,9 +108,11 @@ export function Figure({ caption, wide = false, bare = false, children }: { capt
           {children}
         </div>
       )}
-      <figcaption className="mt-3 text-sm font-mono text-center" style={{ color: SOL.base1 }}>
-        {caption}
-      </figcaption>
+      {caption && (
+        <figcaption className="mt-3 text-sm font-mono text-center" style={{ color: SOL.base1 }}>
+          {caption}
+        </figcaption>
+      )}
     </figure>
   );
 }

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { LINE_STARTED_PREFIX, lineCandidates, sweepCore } from "./orgLine";
+import { roleHandsToday } from "./lib/orgCaps";
 import { lineSlugOf, normalizeLineSlug, performSetLine } from "./orgRoles";
 import { HOST, MATE, ROLE, STANDING, NOW, TODAY, TEAM, task, fixtures } from "./orgLine.testkit";
 
@@ -50,14 +51,15 @@ describe("orgLine.sweep (L9)", () => {
     expect(comments[0].author).toBe("@growth");
     // The run's primary session is a hand of the role and counts as one.
     expect(tables.conversations.find((c) => c.workflow_run_id === run._id)?.org_role_id).toBe(ROLE);
-    expect(tables.org_roles[0].counters).toEqual({ day: TODAY, hands: 1, wakes: 0, tokens: 0 });
+    expect(await roleHandsToday(ctx, tables.org_roles[0], NOW)).toBe(1);
+    expect(tables.org_roles[0].counters).toBeUndefined();
 
     const second = await sweepCore(ctx, NOW + 120_000);
     expect(second.started).toHaveLength(0);
     expect(tables.workflow_runs).toHaveLength(1);
     expect(tables.daemon_commands).toHaveLength(1);
     expect(tables.task_comments.filter((c) => c.task_id === "tasks_1")).toHaveLength(1);
-    expect(tables.org_roles[0].counters.hands).toBe(1);
+    expect(await roleHandsToday(ctx, tables.org_roles[0], NOW)).toBe(1);
   });
 
   test("a role whose standing session was pulled to another person's machine runs there, in that session's folder", async () => {
@@ -102,11 +104,21 @@ describe("orgLine.sweep (L9)", () => {
     expect(tables.tasks[0].status).toBe("open");
   });
 
+  test("hands recorded as rows today hold the cap, and yesterday's rows do not", async () => {
+    const { ctx, tables } = fixtures({ role: { caps: { hands_per_day: 1, wakes_per_day: 10, tokens_per_day: 1_000_000, line_on: true } } });
+    (tables as any).org_role_hands = [{ _id: "org_role_hands_y", role_id: ROLE, conversation_id: "conversations_y", day: "2020-01-01" }];
+    expect(await roleHandsToday(ctx, tables.org_roles[0], NOW)).toBe(0);
+    (tables as any).org_role_hands.push({ _id: "org_role_hands_t", role_id: ROLE, conversation_id: "conversations_t", day: TODAY });
+    const res = await sweepCore(ctx, NOW);
+    expect(res.started).toHaveLength(0);
+    expect(res.skipped_capped).toEqual([ROLE]);
+  });
+
   test("a stale counter row from yesterday does not hold today's cap", async () => {
     const { ctx, tables } = fixtures({ role: { caps: { hands_per_day: 1, wakes_per_day: 10, tokens_per_day: 1_000_000, line_on: true }, counters: { day: "2020-01-01", hands: 1, wakes: 0, tokens: 0 } } });
     const res = await sweepCore(ctx, NOW);
     expect(res.started).toHaveLength(1);
-    expect(tables.org_roles[0].counters).toEqual({ day: TODAY, hands: 1, wakes: 0, tokens: 0 });
+    expect(await roleHandsToday(ctx, tables.org_roles[0], NOW)).toBe(1);
   });
 
   test("skips a paused role and a role whose switch is off; decide reads as on (S23.1)", async () => {
@@ -170,7 +182,7 @@ describe("orgLine.sweep (L9)", () => {
     expect(res.started.map((s) => s.task_id)).toEqual(["tasks_old", "tasks_mid"]);
     expect(res.skipped_capped).toEqual([ROLE]);
     expect(tables.workflow_runs).toHaveLength(2);
-    expect(tables.org_roles[0].counters.hands).toBe(2);
+    expect(await roleHandsToday(ctx, tables.org_roles[0], NOW)).toBe(2);
     expect(tables.tasks.find((t) => t._id === "tasks_new")!.status).toBe("open");
   });
 });
