@@ -105,6 +105,7 @@ const AdminDaemonLogs = lazyPage("@/app/admin/daemon-logs/page", () => import("@
 // Code review pages open in the shell like any other detail view.
 const PrView = lazyPage("@/app/pr/[owner]/[repo]/[number]/page", () => import("@/app/pr/[owner]/[repo]/[number]/page"));
 const CommitView = lazyPage("@/app/commit/[owner]/[repo]/[sha]/page", () => import("@/app/commit/[owner]/[repo]/[sha]/page"));
+const CommitCi = lazyPage("@/app/ci/[owner]/[repo]/[sha]/page", () => import("@/app/ci/[owner]/[repo]/[sha]/page"));
 // Browsing a repository. The file path a tree or blob is showing rides in the
 // query string (`?path=`), so every route here is a fixed set of segments.
 const RepoIndex = lazyPage("@/app/repo/page", () => import("@/app/repo/page"));
@@ -151,6 +152,7 @@ const ROUTES: RouteEntry[] = [
   { pattern: /^\/pr\/([^/]+)\/([^/]+)\/([^/]+)$/, paramNames: ["owner", "repo", "number"], component: PrView },
   { pattern: /^\/pr\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)$/, paramNames: ["owner", "repo", "number", "view"], component: PrView },
   { pattern: /^\/commit\/([^/]+)\/([^/]+)\/([^/]+)$/, paramNames: ["owner", "repo", "sha"], component: CommitView },
+  { pattern: /^\/ci\/([^/]+)\/([^/]+)\/([^/]+)$/, paramNames: ["owner", "repo", "sha"], component: CommitCi },
   { pattern: /^\/repo\/([^/]+)\/([^/]+)\/tree\/([^/]+)$/, paramNames: ["owner", "name", "ref"], component: RepoTree },
   { pattern: /^\/repo\/([^/]+)\/([^/]+)\/blob\/([^/]+)$/, paramNames: ["owner", "name", "ref"], component: RepoBlob },
   { pattern: /^\/repo\/([^/]+)\/([^/]+)\/commits\/([^/]+)$/, paramNames: ["owner", "name", "ref"], component: RepoCommits },

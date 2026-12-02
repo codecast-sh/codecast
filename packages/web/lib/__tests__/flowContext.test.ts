@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { flowContext, flowOrigin, stationName, stepTarget } from "../flowContext";
+import { flowContext, flowOrigin, runStanding, stationItems, stationName, stepTarget } from "../flowContext";
 
 const t = (s: number, e: number) => ({ started_at: s * 1000, completed_at: e * 1000 });
 // The Change run behind sd-4198, as the server holds it: paused at decide__decide.
@@ -9,7 +9,7 @@ const run = {
   node_statuses: [
     { node_id: "start", status: "completed", ...t(0, 0) },
     { node_id: "check", status: "completed", ...t(0, 0) },
-    { node_id: "check__verify", status: "completed", ...t(0, 120) },
+    { node_id: "check__verify", status: "completed", visits: 2, ...t(0, 120) },
     { node_id: "check__passed", status: "completed", ...t(120, 120) },
     { node_id: "review", status: "completed", ...t(120, 120) },
     { node_id: "review__review", status: "completed", session_id: "jx7enwn", session: { _id: "convReview" }, ...t(120, 360) },
@@ -59,6 +59,7 @@ describe("flowContext", () => {
     expect(decide).toMatchObject({ id: "decide__decide", state: "waiting", current: true, href: "/decisions/sd-4198", segment: "Decide" });
     expect(ctx.stations.find((s) => s.id === "review__review")?.href).toBe("/conversation/convReview");
     expect(ctx.stations.find((s) => s.id === "intent")?.href).toBe("/conversation/jx7b7zg");
+    expect(ctx.stations.find((s) => s.id === "check__verify")?.visits).toBe(2);
   });
 
   test("an ended run of an older flow still reads its own history, not the new flow's stations", () => {
@@ -67,6 +68,8 @@ describe("flowContext", () => {
     const ctx = flowContext(ended, newGraph);
     expect(ctx.lineChanged).toBe(true);
     expect(ctx.stations.map((s) => s.label)).toEqual(["Verify", "Review", "Intent", "Rebase", "Ask", "Decide"]);
+    expect(ctx.ahead).toEqual([]);
+    expect(runStanding(ended, ctx).words).toBe("stopped after Decide");
   });
 
   test("focus follows the viewer's session, and the arrows reach every station back to the first", () => {
@@ -113,5 +116,24 @@ describe("flowContext", () => {
     expect(stationName("ship__rebase")).toBe("Rebase");
     expect(stationName("fix_conflict")).toBe("Fix conflict");
     expect(stationName("x", "Resolve conflict")).toBe("Resolve conflict");
+  });
+
+  test("a fan-out folds into one chip, members named by their part, and a finished run says only that", () => {
+    const fan = {
+      _id: "r5", status: "completed", current_node_id: "synthesize",
+      node_statuses: [
+        ...[1, 2, 3].map((n) => ({ node_id: `extract:chunk-${n}`, status: "completed", session: { _id: `c${n}` }, ...t(0, 60) })),
+        { node_id: "synthesize", status: "completed", session: { _id: "c9" }, ...t(60, 120) },
+      ],
+    };
+    const graph = { nodes: [1, 2, 3].map((n) => ({ id: `extract:chunk-${n}`, label: `extract:chunk-${n}`, type: "agent" })).concat({ id: "synthesize", label: "synthesize", type: "agent" }) };
+    const ctx = flowContext(fan, graph);
+    expect(ctx.stations.map((s) => s.label)).toEqual(["Extract · Chunk 1", "Extract · Chunk 2", "Extract · Chunk 3", "Synthesize"]);
+    expect(ctx.stations[0]).toMatchObject({ group: "Extract", member: "Chunk 1" });
+    expect(stationItems(ctx.stations)).toEqual([
+      { kind: "group", name: "Extract", from: 0, to: 2, state: "done", done: 3 },
+      { kind: "one", index: 3 },
+    ]);
+    expect(runStanding(fan, ctx).words).toBe("finished");
   });
 });
