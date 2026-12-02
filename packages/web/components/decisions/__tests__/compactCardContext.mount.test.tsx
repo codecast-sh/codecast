@@ -72,6 +72,31 @@ async function mount(ui: React.ReactNode) {
   return { container, unmount: () => act(() => root.unmount()) };
 }
 
+// ct-104754: a decision that rests on research elsewhere names that research
+// in its context (a session, a doc, a task, a published page). The person must
+// be able to open each one from the card as it first shows, before "Read the
+// whole decision": collapsed, the context is plain text and none of them opens.
+const REFS_CONTEXT =
+  "The research is in session jx76sg7 and doc:k57f3x9d2n7vrjs2jaan05q4tyx8avxjs, filed under ct-104754. " +
+  "Full review: https://codecast.sh/a/etd0aeimPNDn before you answer.\n\n" +
+  "Short version: the call score drifts on long calls.";
+
+function opensFromCard(body: Element, ref: string): boolean {
+  return Array.from(body.querySelectorAll("a[href], button, [role=link], [role=button]")).some(
+    (el) => (el.textContent ?? "").includes(ref) || (el.getAttribute("href") ?? "").includes(ref.replace(/^doc:/, "")),
+  );
+}
+
+test("each reference in a collapsed card's context opens in one click, before Read more", async () => {
+  const { container, unmount } = await mount(<DecisionCompactCard decision={{ ...decision, context_md: REFS_CONTEXT }} />);
+  const body = container.querySelector("[data-decision-context]")!;
+  expect(body).not.toBeNull();
+  expect(body.hasAttribute("data-expanded")).toBe(false);
+  const closed = ["jx76sg7", "doc:k57f3x9d2n7vrjs2jaan05q4tyx8avxjs", "ct-104754", "codecast.sh/a/etd0aeimPNDn"].filter((ref) => !opensFromCard(body, ref));
+  expect(closed).toEqual([]);
+  unmount();
+});
+
 test("the context renders inline, as stripped text while collapsed", async () => {
   markdownRenders.length = 0;
   const { container, unmount } = await mount(<DecisionCompactCard decision={decision} />);
