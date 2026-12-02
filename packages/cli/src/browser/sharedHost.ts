@@ -291,7 +291,7 @@ ${ownPath}
 # otherwise the published release.
 if [ -f ${REMOTE_BUNDLE_DIR}/index.js ]; then
   mkdir -p "$HOME/.local/bin"
-  printf '#!/usr/bin/env bash\\nexec "$HOME/.bun/bin/bun" ${REMOTE_BUNDLE_DIR}/index.js "$@"\\n' > "$HOME/.local/bin/cast.next"
+  printf '#!/usr/bin/env bash\\nexec "$HOME/.bun/bin/bun" --no-env-file ${REMOTE_BUNDLE_DIR}/index.js "$@"\\n' > "$HOME/.local/bin/cast.next"
   chmod 755 "$HOME/.local/bin/cast.next" && mv -f "$HOME/.local/bin/cast.next" "$HOME/.local/bin/cast"
 else
 (

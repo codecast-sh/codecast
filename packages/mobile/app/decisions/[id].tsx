@@ -115,6 +115,12 @@ export default function DecisionScreen() {
         <ScrollView style={{ backgroundColor: Theme.bg }} contentContainerStyle={styles.body}>
           <Text style={styles.question}>{source.question}</Text>
           <Text style={styles.muted}>{settled}</Text>
+          {/* Settled or not, the conversation that asked is one tap away. */}
+          {row?.conversation_id ? (
+            <TouchableOpacity onPress={() => router.push(`/session/${row.conversation_id}`)} hitSlop={8}>
+              <Text style={styles.session} numberOfLines={1}>{row.session_title || 'Open the conversation'} ›</Text>
+            </TouchableOpacity>
+          ) : null}
           {flow}
           {nextId ? <AnswerButton look={look} label="Next decision" onPress={goNext} /> : null}
         </ScrollView>
