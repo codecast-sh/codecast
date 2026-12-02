@@ -223,8 +223,21 @@ function BandSection({
   if (rows.length === 0 && band !== "needsYou") return null;
   const capped = band === "finished" && !showAll && rows.length > FINISHED_TILE_CAP;
   const shown = capped ? rows.slice(0, FINISHED_TILE_CAP) : rows;
+  // A band holding one session reads as that session's surface, so a press
+  // anywhere on it (beside the tile, its label, its count) opens it (ct-104785).
+  // A press on the tile itself is the tile's own and opens it once.
+  const lone = rows.length === 1 ? rows[0] : null;
+  const onBandClick = lone
+    ? (e: ReactMouseEvent<HTMLElement>) => {
+        if ((e.target as Element).closest("button")) return;
+        onOpen(lone._id);
+      }
+    : undefined;
   return (
-    <section className={`rounded-lg border px-2.5 pb-2.5 pt-2 ${m.box}`}>
+    <section
+      onClick={onBandClick}
+      className={`rounded-lg border px-2.5 pb-2.5 pt-2 ${m.box}${lone ? " cursor-pointer" : ""}`}
+    >
       <h3 className={`mb-2 flex items-center gap-2 px-0.5 text-meta font-bold tracking-[0.18em] ${m.accent}`}>
         {m.label}
         <span className={`rounded-full px-1.5 py-px text-meta font-bold tabular-nums tracking-normal ${m.count}`}>
