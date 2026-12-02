@@ -64,7 +64,7 @@ export function noteReclaimed(stale: Array<{ reservation: PortReservation }>): s
   return `reclaimed ${fresh.length} port slot(s) from workspaces whose worktree or branch is gone (${where}; \`cast ws ls\` there lists them)`;
 }
 
-function workspaceOperationFile(root: string, name: string): string {
+export function workspaceOperationFile(root: string, name: string): string {
   const key = createHash("sha256").update(JSON.stringify([root, name])).digest("hex");
   return path.join(defaultConfigDir(), "workspace-ports", "operations", `${key}.json`);
 }
@@ -192,6 +192,29 @@ function tryReservationLock(file: string, owner: ReservationLockOwner): boolean 
   }
 }
 
+/** How long a dead owner's operation holds its workspace when what it left cannot be counted: it ran inside another
+ *  process's group, or an older cast recorded no group. Nothing an operation starts (a `git worktree add`, a setup
+ *  install) runs on for an hour after the operation began. */
+const UNCOUNTED_OPERATION_HOLD_MS = 60 * 60_000;
+
+/**
+ * Whether a dead owner's operation may still have something running, so its file must stay. A group it led is counted
+ * (ownerLeftProcesses), and so is one it may have led when an older cast recorded none; otherwise the file holds for
+ * UNCOUNTED_OPERATION_HOLD_MS from when the operation began. Killed operations used to hold their workspace for good:
+ * on Dec 1 union-line-2 kept 238 such files, each failing every acquire, heal and destroy of its name with
+ * "interrupted operation" until a person removed it.
+ */
+function operationMayStillRun(holder: { pid: number; pgid?: number }, file: string): boolean {
+  const led = holder.pgid ?? holder.pid;
+  if (led === holder.pid && ownerLeftProcesses({ pid: holder.pid, pgid: led })) return true;
+  if (holder.pgid === holder.pid) return false;
+  try {
+    return Date.now() - fs.statSync(file).mtimeMs < UNCOUNTED_OPERATION_HOLD_MS;
+  } catch {
+    return true;
+  }
+}
+
 export async function withWorkspaceOperation<T>(repoRoot: string, name: string, fn: () => Promise<T>): Promise<T> {
   const root = fs.realpathSync(repoRoot);
   const file = workspaceOperationFile(root, name);
@@ -201,16 +224,18 @@ export async function withWorkspaceOperation<T>(repoRoot: string, name: string, 
     if (fs.existsSync(file)) {
       const holder = JSON.parse(fs.readFileSync(file, "utf8"));
       if (!Number.isInteger(holder.pid) || holder.pid <= 0) throw new Error(`workspace '${name}' has an invalid operation owner`);
-      let alive = true;
-      try { process.kill(holder.pid, 0); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") alive = false;
-        else throw error;
+      // An owner whose pid now names a process started at another time is gone, as with the reservation lock.
+      const gone = pidDead(holder.pid) || (typeof holder.started === "string" && pidReused(holder.pid, holder.started));
+      if (!gone) throw new Error(`workspace '${name}' has an operation in progress (pid ${holder.pid})`);
+      const pgid = Number.isSafeInteger(holder.pgid) && holder.pgid > 0 ? holder.pgid as number : undefined;
+      if (operationMayStillRun({ pid: holder.pid, pgid }, file)) {
+        throw new Error(`workspace '${name}' has an interrupted operation; inspect remaining child processes before removing ${file}`);
       }
-      if (alive) throw new Error(`workspace '${name}' has an operation in progress (pid ${holder.pid})`);
-      throw new Error(`workspace '${name}' has an interrupted operation; inspect remaining child processes before removing ${file}`);
+      fs.unlinkSync(file);
     }
     fs.mkdirSync(directory, { recursive: true });
-    atomicWriteFile(file, JSON.stringify({ pid: process.pid, token }));
+    // Its group and start time, as the reservation lock records them, so a successor can tell what a killed one left.
+    atomicWriteFile(file, JSON.stringify({ pid: process.pid, ...ownIdentity, token }));
   });
   try {
     return await fn();
