@@ -313,8 +313,6 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   // the sheet through here, so the line is a way in, not a dead end.
   useWatchEffect(() => registerDecisionOpener(item.conversationId, grow), [item.conversationId, grow]);
   // The person's own words (answerFreeText says what they do on each kind of card).
-  // "Discuss with …" on a gate's card opens the same box, since there the words always go to the session.
-  const ownWords = !isInfraDialog && !richControls && !isPermissionCard;
   const openOwnWords = useCallback(() => { setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0); }, []);
 
   // Folding swaps the sheet for the pill in one frame, and the eye loses it.
@@ -559,7 +557,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
       {card && <ChangeCardView card={card} density="inline" change={false} recommend={!richControls} summarized={cardBar} />}
       {/* A run's gate is owned by the session that started the run or the
           project's lead, not this log: discuss it with them (ct-58330). */}
-      {decideId && decisionRow?.workflow_run_id && <DecisionDiscussion decisionId={decideId} compact onDiscuss={ownWords ? openOwnWords : undefined} />}
+      {decideId && decisionRow?.workflow_run_id && <DecisionDiscussion decisionId={decideId} compact />}
       {reasoning && (
         <div className="decision-body text-sm text-sol-text-muted border-l-2 border-sol-border pl-4" data-decision-context>
           {reasoning}
