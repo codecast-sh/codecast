@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle" | "decision-jump";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -667,6 +667,67 @@ async function setupDiff(): Promise<Bench> {
   };
 }
 
+// Opening the asking session from a decision's session link (ct-104836): a
+// decision card's AskingSession line, off the inbox, over a cache of 2,000
+// sessions whose asker has a full window of 200 messages already in the store
+// and was visited once. A run is a plain click on its name, through to the
+// asker's last answer on screen in the inbox. The click's own task is what a
+// browser blocks on: React flushes a discrete event's render, layout effects
+// and passive effects before the task ends, so every layout read in it is
+// forced layout inside the click (369 ms long frame, 118 ms forced, in Chrome).
+// `clickLayoutReads` counts those; the report's layoutReads counts the whole
+// open, the paint included.
+async function setupDecisionJump(): Promise<Bench> {
+  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  const { AskingSession } = await import("../components/decisions/DecisionParties");
+  const { useLocation, useNavigate } = await import("react-router");
+  await seedStore(2000);
+  const asker = convId(1);
+  const other = convId(2);
+  for (const id of [asker, other]) useInboxStore.getState().setMessages(id, messages(id, 200), { hasMoreAbove: true, initialized: true });
+  const decision = { _id: "sd7perfdecision000000000000000000", conversation_id: asker, question: "Ship the sync fix?", session_title: "Session 1", project_path: "/src/p1" } as any;
+  let navigate: ((to: string) => void) | null = null;
+  function Shell() {
+    const nav = useNavigate();
+    navigate = nav;
+    const { pathname } = useLocation();
+    const current = useInboxStore((s) => s.currentSessionId);
+    if (pathname.startsWith("/inbox") && current) return <InboxConversation sessionId={current} isIdle autoFocusInput={false} />;
+    return <div data-perf-decision><AskingSession decision={decision} /></div>;
+  }
+  mount();
+  await render(<Shell />);
+  await settle();
+  const painted = () => host.textContent!.includes(`Last line of answer 199 in ${asker.slice(-6)}`);
+  const link = () => host.querySelector<HTMLAnchorElement>(`[data-asking-session="${asker}"] a`);
+  const back = async () => {
+    await act(async () => { useInboxStore.getState().setCurrentSession(other); navigate!("/decisions"); });
+    await until(() => !!link(), "the decision card to draw");
+    await settle();
+  };
+  const open = async () => {
+    const before = layoutReads.length;
+    await act(async () => { link()!.dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })); });
+    const inClick = layoutReads.slice(before);
+    await until(painted, "the asking session to paint");
+    await settle();
+    return inClick;
+  };
+  // Visit the asker once, as a warm app has.
+  await open();
+  await back();
+  return {
+    run: async () => {
+      let inClick: string[] = [];
+      const report = await measure(async () => { inClick = await open(); });
+      report.counts.clickLayoutReads = inClick.length;
+      report.detail.clickLayoutReads = tally(inClick);
+      return report;
+    },
+    reset: back,
+  };
+}
+
 // The command palette over a cache the size a busy account holds (measured on
 // one on 2026-11-25): 2,700 sessions, 29,000 rows in the session index, 52,000
 // tasks, 20,000 docs, 640 plans and 4,500 routines. PALETTE_SAMPLE names a JSON
@@ -775,6 +836,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "inbox-owners-push": setupInboxOwnersPush,
   "inbox-priorities-pref": () => setupInboxPrioritiesPref(lent),
   diff: setupDiff,
+  "decision-jump": setupDecisionJump,
 };
 
 /** Builds the workload's world, once per process. */

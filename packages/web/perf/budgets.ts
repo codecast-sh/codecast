@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", "decision-jump", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -206,6 +206,18 @@ await test("diff", "opening a long diff draws its first 150 rows in 2 commits an
       layoutReads: 32,
       reads: ["getBoundingClientRect x23", "scrollHeight x4", "getComputedStyle x3", "offsetHeight x2"],
     });
+  }
+});
+
+// ct-104836: in Chrome the click blocked the page for 369 ms, 118 ms of it
+// forced layout inside the root's click listener, before the conversation
+// painted. A click hands the switch to the store and the router; measuring
+// what was drawn belongs after the browser paints (a frame later), not in the
+// event's own task.
+await test("decision-jump", "clicking a decision's asking session reads no layout inside the click", async () => {
+  await setup("decision-jump");
+  for (const r of await twice()) {
+    expect({ clickLayoutReads: r.counts.clickLayoutReads, reads: r.detail.clickLayoutReads }).toEqual({ clickLayoutReads: 0, reads: [] });
   }
 });
 
