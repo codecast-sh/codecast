@@ -8,6 +8,7 @@ import { wakeFieldsOf } from "./wakeCost";
 import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSessionClassifier";
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
 import { v } from "convex/values";
+import { clipText } from "./lib/wellFormed";
 import { enqueueStartSession, resolveOwnerDevice } from "./devices";
 import { fleetRowFields, outcomeOfDeclaration, subagentEnded } from "./subagentFleet";
 import { leaveStartQueue, startQueuedForResume } from "./workQueue";
@@ -120,7 +121,7 @@ import { resolveWaitingOn, writeWaitingOn, type WaitingOnTarget } from "./lib/wa
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
 import { linkedPullRequestNumbers } from "./lib/prSessions";
-import { resolveSearchSelf, searchParentId, selfFamilyTest } from "./lib/searchSelf";
+import { resolveSearchSelf, searchParentLookup, selfFamilyTest } from "./lib/searchSelf";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { isStaff } from "./lib/staff";
 import { batchScanConversations, paginateTeamFeed } from "./feedPagination";
@@ -667,13 +668,14 @@ async function foldWorkersUnderParents(
     if (!loaded.has(key)) loaded.set(key, byId.get(key)?.conv ?? (await ctx.db.get(id)));
     return loaded.get(key)!;
   };
+  const parentOf = searchParentLookup(ctx);
   const folded = new Set<string>();
   const added: SearchCandidate[] = [];
   for (const c of candidates) {
     let root: Doc<"conversations"> | null = null;
     let at = c.conv;
     for (let hops = 0; hops < 4; hops++) {
-      const parentId = await searchParentId(ctx, at);
+      const parentId = await parentOf(at);
       const parent = parentId ? await load(parentId) : null;
       if (!parent || !isVisible(parent)) break;
       root = at = parent;
@@ -5341,7 +5343,7 @@ export const readConversationLines = internalQuery({
     const { conv } = access;
     const fullContent = args.full_content === true;
     const cap = (text: string | undefined, max: number) =>
-      fullContent || !text || text.length <= max ? text : `${text.slice(0, max)}...`;
+      fullContent || !text || text.length <= max ? text : `${clipText(text, max)}...`;
 
     const messages = [];
     let consumed = 0;
@@ -7793,11 +7795,18 @@ export const getMessageCountsForReconciliation = query({
       throw new Error("Authentication required");
     }
 
+    // `refused` marks a session createConversation will never accept from this
+    // account (its owner deleted it, or it moved to another account). The
+    // daemon skips those instead of resetting their read position: an absent
+    // row read as `missing_backend`, and every pass re-read the whole
+    // transcript into the same refusal (one user's 17 deleted sessions made
+    // ~200 refused creates an hour on 2026-12-01).
     const results: Array<{
       session_id: string;
       conversation_id: string;
       message_count: number;
       updated_at: number;
+      refused?: "deleted" | "moved";
     }> = [];
 
     const hintMap = new Map<string, Id<"conversations">>();
@@ -7821,7 +7830,14 @@ export const getMessageCountsForReconciliation = query({
           message_count: conv.message_count || 0,
           updated_at: conv.updated_at || conv._creationTime,
         });
+        continue;
       }
+      const refused = await isDeletedSession(ctx, authUserId, sessionId)
+        ? "deleted" as const
+        : await conversationMovedAwayFrom(ctx, authUserId.toString(), sessionId, (c) => isSessionOwner(ctx, c._id, authUserId))
+          ? "moved" as const
+          : null;
+      if (refused) results.push({ session_id: sessionId, conversation_id: "", message_count: 0, updated_at: 0, refused });
     }
 
     return results;

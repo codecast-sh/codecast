@@ -26,7 +26,7 @@ async function teamFor(ctx: any, args: { api_token?: string; team_id?: Id<"teams
  * The team a runner verdict is written for: the one GitHub routes the repository to, as for GitHub's own CI rows,
  * and only by its members. Anyone else is refused, so no team can write over another's verdict.
  */
-async function routedTeamFor(ctx: any, userId: Id<"users">, rawRepository: string, asked?: Id<"teams">) {
+export async function routedTeamFor(ctx: any, userId: Id<"users">, rawRepository: string, asked?: Id<"teams">) {
   const repository = repositoryArg(rawRepository);
   const team = await resolveTeamForRepository(ctx, repository);
   if (!team) throw new Error(`No codecast team has the GitHub App on ${repository}, so it takes no CI verdicts.`);
@@ -110,7 +110,7 @@ export const show = query({
       sha: rows[0]?.sha ?? null,
       runs: rows.sort((a, b) => a.started_at - b.started_at).map((r) => ({
         name: r.name, kind: r.kind, status: r.status, conclusion: r.conclusion ?? null, url: r.url ?? null, run_id: r.run_id ?? null,
-        host: r.host ?? null, run_kind: r.run_kind ?? null, started_at: r.started_at, updated_at: r.updated_at,
+        host: r.host ?? null, run_kind: r.run_kind ?? null, path: r.path ?? null, started_at: r.started_at, updated_at: r.updated_at,
         jobs: (r.jobs ?? []).map(({ log_storage_id, ...j }) => ({ ...j, has_log: !!log_storage_id })),
       })),
     };
