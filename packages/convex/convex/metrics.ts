@@ -19,7 +19,7 @@ import { invalidScope, notFound, requireUserOrToken } from "./lib/auth";
 import { nextShortId } from "./counters";
 import { scopeArgs, scopeOf, sourceByRef } from "./ingest";
 import { upsertGroup } from "./lib/groupWrite";
-import { patchSourceStats } from "./lib/sourceStats";
+import { notePoll } from "./lib/sourceStats";
 import { readableRowByRef, rowByRef } from "./lib/rowByRef";
 import { workspaceGrantsAccess } from "./lib/access";
 import { planMetric } from "./lib/ingestGroups";
@@ -561,14 +561,14 @@ export const recordPoint = internalMutation({
       // value: the state and the group stay where they were.
       if (watch.threshold === undefined || watch.no_data_after === undefined || missed < watch.no_data_after || muted) {
         await ctx.db.patch(watch._id, { last_error: error, missed, updated_at: now });
-        await patchSourceStats(ctx, source, () => ({ last_poll_at: now }), now);
+        await notePoll(ctx, source, now);
         return null;
       }
       const last = watch.points[watch.points.length - 1]?.value ?? watch.threshold;
       const plan = planFor(watch.threshold, last, { ok: false, message: `${watch.name}: no value for ${missed} reads (${error})` });
       const upserted = await upsertGroup(ctx, routed, [plan], {}, now);
       await ctx.db.patch(watch._id, { last_error: error, missed, state: "alert", group_id: upserted.group_id, updated_at: now });
-      await patchSourceStats(ctx, source, (st) => ({ groups_open: Math.max(0, (st.groups_open ?? 0) + upserted.open_delta), last_poll_at: now }), now);
+      await notePoll(ctx, source, now, upserted.open_delta);
       await tellAlert(ctx, watch, source, watch.state, "alert", null, args.at, upserted.group_id, now, true);
       return { group_id: upserted.group_id, transitions: upserted.transitions };
     }
@@ -597,14 +597,14 @@ export const recordPoint = internalMutation({
     if (watch.threshold === undefined) {
       // A plain series: the point is kept, and nothing is announced.
       await ctx.db.patch(watch._id, { ...read, state: "ok" });
-      await patchSourceStats(ctx, source, () => ({ last_poll_at: now }), now);
+      await notePoll(ctx, source, now);
       return { group_id: null, transitions: [] };
     }
     const state = nextMonitorState(watch.state, points.map((p) => p.value), { threshold: watch.threshold, direction: watch.direction, eval_reads: watch.eval_reads });
     if (muted) {
       // Muted: the state follows the values, and nothing is announced until the mute ends.
       await ctx.db.patch(watch._id, { ...read, state });
-      await patchSourceStats(ctx, source, () => ({ last_poll_at: now }), now);
+      await notePoll(ctx, source, now);
       return { group_id: watch.group_id ?? null, transitions: [] };
     }
     const plan = planFor(watch.threshold, value, { ok: state === "ok" });
@@ -615,7 +615,7 @@ export const recordPoint = internalMutation({
       group_id: upserted.group_id,
     });
     // A poll is not an ingested event, so the *_today counters stay the door's.
-    await patchSourceStats(ctx, source, (st) => ({ groups_open: Math.max(0, (st.groups_open ?? 0) + upserted.open_delta), last_poll_at: now }), now);
+    await notePoll(ctx, source, now, upserted.open_delta);
     await tellAlert(ctx, watch, source, watch.state, state, value, args.at, upserted.group_id, now);
     return { group_id: upserted.group_id, transitions: upserted.transitions };
   },

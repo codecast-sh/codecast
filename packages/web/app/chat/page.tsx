@@ -201,8 +201,19 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
   }, [urlChannelId, supersededTo, rail, outOfScopeChannel, isThreadsView]);
   const activeChannel = rail.find((c) => c.id === activeChannelId);
 
+  // ── Permalink target ──────────────────────────────────────────────────────
+  const targetId = search.get("m") || undefined;
+  useEnsureChatMessage(targetId);
+  const targetRow = useChatMessageRow(targetId);
+  // A target in this room's timeline (not a thread reply, which the thread
+  // panel shows) may be older than the newest page: the feed pages back to it.
+  const reachBackTo =
+    targetRow && !targetRow.thread_root_id && String(targetRow.channel_id) === activeChannelId
+      ? targetRow.created_at
+      : undefined;
+
   // ── Data ──────────────────────────────────────────────────────────────────
-  const feed = useChannelMessagesSync(activeChannelId);
+  const feed = useChannelMessagesSync(activeChannelId, reachBackTo);
   // Only the rows the feed has paged to without a gap: a cached row from an
   // earlier visit or a line imported behind the pages waits until paging
   // reaches it, instead of rendering as a hole in the room.
@@ -251,11 +262,6 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
     warmedForRef.current = roomToWarm;
     if (roomToWarm) prewarmRoom(roomToWarm);
   }
-
-  // ── Permalink target ──────────────────────────────────────────────────────
-  const targetId = search.get("m") || undefined;
-  useEnsureChatMessage(targetId);
-  const targetRow = useChatMessageRow(targetId);
 
   // ── Thread panel ──────────────────────────────────────────────────────────
   const [threadRootId, setThreadRootId] = useState<string | undefined>(undefined);

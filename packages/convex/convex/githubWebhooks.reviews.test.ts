@@ -1,8 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { armedTriggerRows, makeFakeDb } from "./testDb";
 import { getFunctionName } from "convex/server";
 import { processReviewEvent, processReviewCommentEvent, processPushEvent } from "./githubWebhooks";
-import { wake } from "./prShepherd";
+import { BASE_SWEEP_WINDOW_MS, wake } from "./prShepherd";
 
 const TEAM = "team_1" as any;
 const CONV = "conv_1" as any;
@@ -427,10 +427,17 @@ describe("push", () => {
     const ctx = context(pushPayload({ ref: "refs/heads/main" }), undefined, "push", {
       conversations: [],
     });
-    await (processPushEvent as any)._handler(ctx, { event_id: "event_1" });
+    // A base-push sweep lands at the end of the shared window at least 45s away (prShepherd.baseSweepDelayMs).
+    const now = 7 * BASE_SWEEP_WINDOW_MS + 1_000;
+    const clock = spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await (processPushEvent as any)._handler(ctx, { event_id: "event_1" });
+    } finally {
+      clock.mockRestore();
+    }
     const refresh = ctx._scheduled.filter((s: any) => s.args?.pr_ids?.includes(PR) && s.args?.attempt === 0);
     expect(refresh).toHaveLength(1);
-    expect(refresh[0].delay).toBe(45000);
+    expect(refresh[0].delay).toBe(BASE_SWEEP_WINDOW_MS - 1_000);
   });
 
   test("a tag push is not a branch push: it stores no commits (changesDeploy.test.ts covers the release it records)", async () => {

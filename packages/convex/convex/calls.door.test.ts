@@ -327,6 +327,33 @@ describe("lock, knock and the live-room list", () => {
     expect((await authorizeRoom(ctx, "uc" as any, "session:cvs")).ok).toBe(true);
   });
 
+  test("a DM huddle starts private unless its starter chose team", async () => {
+    const { ctx, rows } = fakeCtx();
+    as(ctx, "ub");
+    await (await fn("joinRoom"))(ctx, { room_key: "dm:ub:uc", muted: true });
+    expect(rows.call_room_state[0]).toMatchObject({ locked: true, private: true });
+    const { authorizeRoom } = await import("./callRooms");
+    expect((await authorizeRoom(ctx, "ua" as any, "dm:ub:uc")).ok).toBe(false);
+    expect((await authorizeRoom(ctx, "uc" as any, "dm:ub:uc")).ok).toBe(true);
+
+    const team = fakeCtx();
+    as(team.ctx, "ub");
+    await (await fn("joinRoom"))(team.ctx, { room_key: "dm:ub:uc", muted: true, private: false });
+    expect(team.rows.call_room_state ?? []).toEqual([]);
+    expect((await authorizeRoom(team.ctx, "ua" as any, "dm:ub:uc")).ok).toBe(true);
+  });
+
+  test("a private channel's huddle lists as private to its members, with no door to open", async () => {
+    const { ctx, rows, now } = fakeCtx();
+    rows.chat_channels = [{ _id: "chp", team_id: "t1", name: "founders", kind: "private" }];
+    rows.chat_channel_members = [
+      { _id: "cmb1", channel_id: "chp", user_id: "ub" },
+      { _id: "cmb2", channel_id: "chp", user_id: "ua" },
+    ];
+    seat(rows, "ub", "channel:chp", now);
+    expect((await (await fn("getLiveRooms"))(ctx, {}))[0]).toMatchObject({ private: true, members_only: true, locked: false });
+  });
+
   test("a channel's room never starts private", async () => {
     const { ctx, rows } = fakeCtx();
     rows.chat_channels = [{ _id: "ch1", team_id: "t1", name: "design" }];
