@@ -19,13 +19,16 @@ import {
   sessionUnreadMap, sessionUnreadWakeSig, sectionHeaderCount,
 } from '@codecast/web/store/inboxStore';
 import { hiddenBucketTree, killAllIds } from '@codecast/web/store/hiddenBucketTree';
+import { inboxFoldsOf } from '@codecast/web/store/inboxFolds';
 import { partitionTriggerInbox, type TaskRow } from '@codecast/web/components/triggerTasks';
 import { DecisionsBadge } from '@/components/decisions/DecisionsBadge';
 import { useTriggers } from '@codecast/web/hooks/useSyncTriggers';
 import { SearchResults } from '@/components/search/SearchResults';
 import { labelHexColor } from '@/lib/labelColors';
 import { SessionListSkeleton } from '@/components/SkeletonLoader';
-import { TriggerDock } from '@/components/TriggerDock';
+import { useDecisionQueue } from '@codecast/web/hooks/useDecisionQueue';
+import type { QueueItem } from '@codecast/web/lib/decisionQueue';
+import { DecisionRow } from '@/components/inbox/DecisionRow';
 import { useQuery } from 'convex/react';
 import { mobileCreateErrorMessage, mobileCreateFailureDisposition } from '@/lib/durableCreatePolicy';
 import { bootMark } from '@/lib/bootProfile';
@@ -41,12 +44,12 @@ import { ComposeButton } from '@/components/session/ComposeButton';
 import { InboxLensBar } from '@/components/inbox/InboxLensBar';
 import { AreaBar } from '@/components/nav/AreaBar';
 import { LivePulse } from '@/components/calls/LiveRooms';
-import { HiddenSessionRow } from '@/components/inbox/HiddenSessionRow';
-import { SessionStatusMark } from '@/components/marks';
-import { SECTION_HEADER_STATUS } from '@codecast/web/lib/sessionStatus';
+import { InboxFooter } from '@/components/inbox/InboxFooter';
+import { SessionStatusMark, useWebColor } from '@/components/marks';
+import { SECTION_HEADER_STATUS, SESSION_STATUS } from '@codecast/web/lib/sessionStatus';
 import { useInboxPriorityView, usePrioritySections } from '@/hooks/useInboxPriorityView';
 import { useSubagentLines } from '@/hooks/useSubagentLines';
-import { flatAllItems, sectionItems, withSharedBlockers, type InboxListItem } from '@/lib/inboxListItems';
+import { flatAllItems, listHeaderTotal, needsYouItems, sectionItems, withSharedBlockers, type InboxListItem } from '@/lib/inboxListItems';
 import { movedWeight } from '@codecast/web/lib/railActivity';
 import { workspaceSheetItems } from '@/lib/workspaceSheet';
 import { useDormantSplit } from '@/hooks/useDormantSplit';
@@ -82,10 +85,6 @@ export default function InboxScreen() {
 // Rows that fill a phone screen with some to spare, mounted with the list.
 const FIRST_PAINT_ROWS = 14;
 
-/** The web rail section each status heading is (its collapse key), whose mark
- *  the heading wears (web SECTION_HEADER_STATUS). */
-const WEB_SECTION: Record<string, string> = { questions: 'questions', New: 'new', 'Needs You': 'needs_input', Done: 'done', Working: 'working', shipping: 'shipping', Dormant: 'dormant' };
-
 const inboxItemKey = (item: InboxListItem) => item.key;
 
 /** The inbox list. The tab shows it whole; a conversation's slide-out panel
@@ -104,8 +103,6 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const Theme = useTheme();
   // Both list memos below bake palette values into React nodes.
   const appearance = useAppearanceKey();
-  const [showStashed, setShowStashed] = useState(false);
-  const [showKilled, setShowKilled] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -163,7 +160,8 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   // what triggers the server-side agent teardown, and the store's optimistic
   // move + reconcile keep the row's bucket honest (same path as web).
   const killSessions = useInboxStore((s) => s.killSessions);
-  const collapsedSections = useInboxStore((s) => s.collapsedSections);
+  // Which sections are folded: the person's, the same map the desktop reads.
+  const collapsedSections = useInboxStore(inboxFoldsOf);
   // The plan rows the "By plan" lens orders by: only while that lens is up.
   const planRows = useInboxStore((s) => (resolveInboxViewMode(s) === "plan" ? s.plans : null));
   const toggleCollapsedSection = useInboxStore((s) => s.toggleCollapsedSection);
@@ -190,8 +188,6 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
 
   const { visibleSessions, sorted: sortedAll, subsByParent, questions, pinned, newSessions, needsInput, done, dormant, working, stashed: stashedSessions, dismissed: dismissedOnly, roleSessionsByLead } = placed;
   const activeSessions = useMemo(() => sortedAll.filter((s) => !s.is_deferred), [sortedAll]);
-  // The number beside the title, in the attention colour: how much is open.
-  const headerCount = activeSessions.length;
 
   const chipMatches = useCallback((s: InboxSession) =>
     chipMatchesSession(s, {
@@ -393,41 +389,63 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   }, [openSession, currentId, handleClose, handleSessionLongPress, openRole, rowMinute, reviveByConv, unreadByConv, roleSessionsByLead, heldKillId, placed, pendingSendIds, priorityView, subagentLinesByParent, statusLens, dormantSplit]);
 
   // Collapsible section — collapse state lives in the shared store's
-  // collapsedSections. Grouped-view sections keep their historical label keys;
-  // the label/plan/flat views pass web's keys (bucket_<id>, plan_<key>, all) so
-  // collapse state round-trips with desktop.
+  // synced folds (inboxFoldsOf). Every section passes the key web's rail gives
+  // it (needs_input, done, bucket_<id>, plan_<key>, all), so a section folded
+  // on the desktop is folded here.
   // `count` is the chokepoint's section count (flat cards plus members nested
   // under a same-bucket lead) — the header number web, the tally and the CLI
   // agree on; items.length is only the flat cards.
   const renderSection = useCallback((label: string, items: InboxSession[], color?: string, collapseKey?: string, count?: number, lead?: InboxListItem[]): InboxListItem[] => {
     const key = collapseKey ?? label;
-    return sectionItems(label, items, { key, collapsed: !!collapsedSections?.[key], color, count, lead });
+    return sectionItems(label, items, { key, collapsed: !!collapsedSections?.[key], color, count, lead, titleOf: sessionTitle });
   }, [collapsedSections]);
 
+  // A decision opens to be answered; a terminal prompt is answered in its session.
+  const openDecision = useCallback((item: QueueItem) => {
+    if (item.source === 'decide' && item.decisionId) router.push(`/decisions/${item.decisionId}`);
+    else openSession(item.conversationId);
+  }, [router, openSession]);
+
   // One heading for every lens: sentence case in the interface face, muted
-  // ink, the count beside it, and a dot in the section's colour.
+  // ink, the count beside it, and the section's mark. Folded, it is one short
+  // line that names its first rows. Needs you is the one heading that does
+  // not fold: it wears the attention colour and has no arrow.
+  const yoursColor = useWebColor(SESSION_STATUS.needs_you.color);
   const renderListItem = useCallback<ListRenderItem<InboxListItem>>(({ item }) => {
     if (item.kind === 'row') return renderSessionItem(item.session, item.underParent);
     if (item.kind === 'node') return <>{item.node}</>;
-    const { section, label, color, count, collapsed } = item;
+    if (item.kind === 'decision') return <DecisionRow item={item.item} now={coarseNow} onOpen={openDecision} />;
+    const { section, label, color, count, collapsed, peek, fixed } = item;
+    const status = fixed ? 'needs_you' : SECTION_HEADER_STATUS[section];
+    const mark = status ? (
+      <RNView style={styles.sectionMark}><SessionStatusMark status={status} /></RNView>
+    ) : color ? <RNView style={styles.sectionMark}><RNView style={[styles.sectionDot, { backgroundColor: color }]} /></RNView> : null;
+    if (fixed) {
+      return (
+        <RNView style={styles.sectionHeader} accessibilityRole="header">
+          {mark}
+          <RNText style={[styles.sectionTitle, styles.sectionTitleYours, { color: yoursColor }]}>{label}</RNText>
+          <RNText style={[styles.sectionCount, styles.sectionCountYours, { color: yoursColor }]}>{count}</RNText>
+        </RNView>
+      );
+    }
     return (
       <TouchableOpacity
-        style={styles.sectionHeader}
+        style={[styles.sectionHeader, collapsed && styles.sectionHeaderFolded]}
         onPress={() => { void Haptics.selectionAsync(); toggleCollapsedSection(section); }}
         activeOpacity={0.6}
         accessibilityRole="header"
         accessibilityState={{ expanded: !collapsed }}
       >
-        {SECTION_HEADER_STATUS[WEB_SECTION[section] ?? ''] ? (
-          <RNView style={styles.sectionMark}><SessionStatusMark status={SECTION_HEADER_STATUS[WEB_SECTION[section]]!} /></RNView>
-        ) : color ? <RNView style={styles.sectionMark}><RNView style={[styles.sectionDot, { backgroundColor: color }]} /></RNView> : null}
+        {mark}
         <RNText style={styles.sectionTitle}>{label}</RNText>
         <RNText style={styles.sectionCount}>{count}</RNText>
-        <Feather name={collapsed ? "chevron-right" : "chevron-down"} size={15} color={Theme.textMuted0} style={{ marginLeft: 'auto' }} />
+        {peek ? <RNText style={styles.sectionPeek} numberOfLines={1}>{peek}</RNText> : <RNView style={{ flex: 1 }} />}
+        <Feather name={collapsed ? "chevron-right" : "chevron-down"} size={15} color={Theme.textMuted0} />
       </TouchableOpacity>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps -- appearance re-reads the palette baked into the heading
-  }, [renderSessionItem, toggleCollapsedSection, appearance]);
+  }, [renderSessionItem, toggleCollapsedSection, appearance, coarseNow, openDecision, yoursColor]);
 
   const filteredPinned = useMemo(() => chipFilter(pinned), [chipFilter, pinned]);
   const filteredNew = useMemo(() => chipFilter(newSessions), [chipFilter, newSessions]);
@@ -471,6 +489,22 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const { questions: filteredQuestions, newRows: statusNew, needsInput: statusNeedsInput, done: statusDone, dormant: statusSleeping, working: statusWorking } =
     usePrioritySections(priorityView, useMemo(() => chipFilter(questions), [chipFilter, questions]), filteredNew, filteredNeedsInput, filteredDone, filteredSleeping, railWorking);
   const statusShipping = useMemo(() => (priorityView ? priorityView.sort(filteredShipping) : filteredShipping), [priorityView, filteredShipping]);
+
+  // The decisions waiting on the person, each by its own question: the
+  // authored asks in the queue web's Decisions section lists. A session parked
+  // on a terminal prompt has no question to show here, so it stays a session
+  // row in the same block. Narrowed like the rows: under a chip, only those
+  // whose session passes it.
+  const decisionQueue = useDecisionQueue();
+  const decisions = useMemo(() => {
+    const asked = decisionQueue.filter((d) => d.source === 'decide');
+    if (!activeProjectFilter && !activeBucketFilter) return asked;
+    const rows = useInboxStore.getState().sessions as Record<string, InboxSession | undefined>;
+    return asked.filter((d) => { const row = rows[d.conversationId] ?? d.session; return !!row && chipMatches(row); });
+  }, [decisionQueue, activeProjectFilter, activeBucketFilter, chipMatches]);
+  // The block is in the list in the status and priority views; elsewhere the
+  // badge beside the title carries the count.
+  const needsYouListed = viewMode === 'grouped' || viewMode === 'priorities';
 
   const listData = useMemo((): InboxListItem[] => {
     const sections: InboxListItem[][] = [];
@@ -517,14 +551,14 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         // Full rows: the nested ones the filter keeps, as the rail lists them.
         keepSub: showSubagents ? subagentKeepOf(subagentFilter, coarseNow, currentSessionId) : undefined,
       });
-      return flatAllItems(flat, subsByParent, { collapsed: !!collapsedSections?.all, color: Theme.cyan, meId: useInboxStore.getState().currentUser?._id?.toString() ?? null });
+      return flatAllItems(flat, subsByParent, { collapsed: !!collapsedSections?.all, color: Theme.cyan, meId: useInboxStore.getState().currentUser?._id?.toString() ?? null, titleOf: sessionTitle });
     }
     // Label / plan lenses: pinned stays its own top section (pin is urgency,
     // not theme); the active set regroups by label or plan, with unfiled
     // sessions falling to auto-derived project groups — exactly web's layout.
     if (viewMode === "bucket" || viewMode === "plan") {
       const active = [...filteredQuestions, ...filteredNew, ...statusNeedsInput, ...statusDone, ...filteredDormant, ...filteredWorking];
-    sections.push(renderSection("Pinned", filteredPinned, Theme.magenta));
+    sections.push(renderSection("Pinned", filteredPinned, Theme.magenta, "pinned"));
       if (viewMode === "bucket") {
         const { labelGroups, projectGroups } = groupSessionsForLabelView(active, buckets, bucketByConv);
         for (const { bucket, items } of labelGroups)
@@ -541,108 +575,44 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       }
       return sections.flat();
     }
-    // Questions lead: a session that asked you something is your move before
-    // anything else, pinned or not — same order as the web panel.
-    sections.push(renderSection('Decisions', filteredQuestions, Theme.violet, "questions"));
+    // What waits on the person leads, in one block that never folds: each
+    // decision in their queue by its question, the sessions that asked
+    // outside it, then Needs You's rows. The count is the block's lines.
+    sections.push(withSharedBlockers(statusNeedsInput, countOf(statusNeedsInput, needsInput, sectionCounts.needsInput), (g) => <SharedBlockerCard group={g} onOpen={openSession} />, (rows, n, lead) => needsYouItems({ decisions, asking: filteredQuestions, rows, count: n, lead, color: Theme.accent })));
     // The header number is the section COUNT while no chip narrows the list
     // and the nested rows are on screen; shared sectionHeaderCount, so this
     // inbox and the web panel can't drift.
-    sections.push(renderSection("Pinned", filteredPinned, Theme.magenta, undefined, countOf(filteredPinned, pinned, sectionCounts.pinned)));
-    sections.push(renderSection('New', statusNew, Theme.blue, "New", countOf(statusNew, newSessions, sectionCounts.newSessions)));
-    // Top-down "who acts next": you (Needs You, Done to review), the agent
+    sections.push(renderSection("Pinned", filteredPinned, Theme.magenta, "pinned", countOf(filteredPinned, pinned, sectionCounts.pinned)));
+    sections.push(renderSection('New', statusNew, Theme.blue, "new", countOf(statusNew, newSessions, sectionCounts.newSessions)));
+    // Then top-down "who acts next": you (Done to review), the agent
     // (Working), a machine (Sleeping) — same order as the web panel.
-    sections.push(withSharedBlockers(statusNeedsInput, countOf(statusNeedsInput, needsInput, sectionCounts.needsInput), (g) => <SharedBlockerCard group={g} onOpen={openSession} />, (rows, n, lead) => renderSection('Needs You', rows, Theme.accent, "Needs You", n, lead)));
-    sections.push(renderSection("Done", statusDone, Theme.cyan, undefined, countOf(statusDone, done, sectionCounts.done)));
+    sections.push(renderSection("Done", statusDone, Theme.cyan, "done", countOf(statusDone, done, sectionCounts.done)));
     // A card moved out of Dormant takes its nested rows' count along, as web's rail does.
     const keep = showSubagents ? subagentKeepOf(subagentFilter, coarseNow, currentSessionId) : null;
     const moved = (rows: InboxSession[]) => movedWeight(rows, keep, subsByParent, placed.nestedSectionOf);
     const plus = (base: number | undefined, n: number) => (base === undefined ? undefined : base + n);
-    sections.push(renderSection("Working", statusWorking, Theme.greenBright, undefined, plus(countOf(filteredWorking, working, sectionCounts.working), moved(filteredDormantWorking))));
+    sections.push(renderSection("Working", statusWorking, Theme.greenBright, "working", plus(countOf(filteredWorking, working, sectionCounts.working), moved(filteredDormantWorking))));
     const dormantCount = countOf(filteredDormant, dormant, sectionCounts.dormant);
     sections.push(renderSection('Shipping', statusShipping, Theme.textMuted, "shipping", dormantCount === undefined ? undefined : moved(statusShipping)));
-    sections.push(renderSection('Sleeping', statusSleeping, Theme.blue, "Dormant", plus(dormantCount, -moved([...filteredDormantWorking, ...filteredShipping]))));
+    sections.push(renderSection('Sleeping', statusSleeping, Theme.blue, "dormant", plus(dormantCount, -moved([...filteredDormantWorking, ...filteredShipping]))));
     return sections.flat();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sessionsSig gates the sessions map; manualOrderKey gates the getState() manual-order read
-  }, [activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusNeedsInput, statusDone, statusSleeping, statusShipping, filteredWorking, filteredDormant, filteredDormantWorking, filteredShipping, filteredNew, statusNew, renderSection, openSession, viewMode, sortedAll, subsByParent, showSubagents, subagentFilter, oldestFirst, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, sectionCounts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
+  }, [activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusNeedsInput, decisions, statusDone, statusSleeping, statusShipping, filteredWorking, filteredDormant, filteredDormantWorking, filteredShipping, filteredNew, statusNew, renderSection, openSession, viewMode, sortedAll, subsByParent, showSubagents, subagentFilter, oldestFirst, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, sectionCounts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
 
-  // Stashed (agent alive, kill-all) and Closed buckets — the web panel's two
-  // hidden sections, collapsed by default behind count toggles.
+  // The schedules, the stashed and the closed: one line under the list.
   const ListFooter = useMemo(() => (
-    <RNView>
-      <TriggerDock
-        rows={schedulePartition.rows}
-        unreadCount={schedulePartition.unreadCount}
-        nextRunAt={schedulePartition.nextRunAt}
-      />
-      <RNView style={styles.hiddenToggleRow}>
-        <TouchableOpacity
-          style={styles.hiddenToggle}
-          onPress={() => setShowStashed(prev => !prev)}
-          activeOpacity={0.7}
-        >
-          <FontAwesome name={showStashed ? "chevron-up" : "chevron-down"} size={11} color={Theme.textMuted0} />
-          <RNText style={styles.dismissedToggleText}>Stashed <RNText style={styles.sectionCount}>{stashedCards.length}</RNText></RNText>
-        </TouchableOpacity>
-        <RNView style={styles.hiddenToggleDivider} />
-        <TouchableOpacity
-          style={styles.hiddenToggle}
-          onPress={() => setShowKilled(prev => !prev)}
-          activeOpacity={0.7}
-        >
-          <FontAwesome name={showKilled ? "chevron-up" : "chevron-down"} size={11} color={Theme.textMuted0} />
-          <RNText style={styles.dismissedToggleText}>Closed <RNText style={styles.sectionCount}>{filteredKilled.length}</RNText></RNText>
-        </TouchableOpacity>
-      </RNView>
-      {showStashed && stashedCards.length > 0 && (
-        <TouchableOpacity
-          onPress={() => confirmKillAllStashed(killAllIds(filteredStashed))}
-          style={styles.killAllBtn}
-          activeOpacity={0.7}
-        >
-          <RNText style={styles.killAllText}>Kill all stashed</RNText>
-        </TouchableOpacity>
-      )}
-      {showStashed && (
-        <RNView style={styles.dismissedSection}>
-          {stashedCards.length === 0 ? (
-            <RNText style={styles.dismissedEmpty}>No stashed sessions</RNText>
-          ) : (
-            stashedCards.map(s => (
-              <HiddenSessionRow
-                key={s._id}
-                session={s as SessionData}
-                variant="stashed"
-                onPress={() => openSession(s._id)}
-                onRestore={() => handleRestore(s._id)}
-                onKill={() => reviewedKillOf(s)}
-                held={heldKillId === s._id}
-              />
-            ))
-          )}
-        </RNView>
-      )}
-      {showKilled && (
-        <RNView style={styles.dismissedSection}>
-          {filteredKilled.length === 0 ? (
-            <RNText style={styles.dismissedEmpty}>No closed sessions</RNText>
-          ) : (
-            filteredKilled.slice(0, 100).map(s => (
-              <HiddenSessionRow
-                key={s._id}
-                session={s as SessionData}
-                variant="closed"
-                onPress={() => openSession(s._id)}
-                onRestore={() => handleRestore(s._id)}
-              />
-            ))
-          )}
-          {filteredKilled.length > 100 && (
-            <RNText style={styles.dismissedEmpty}>+{filteredKilled.length - 100} more</RNText>
-          )}
-        </RNView>
-      )}
-    </RNView>
-  ), [schedulePartition, showStashed, showKilled, filteredStashed, stashedCards, filteredKilled, openSession, handleRestore, confirmKillAllStashed, heldKillId, appearance, reviewedKillOf]);
+    <InboxFooter
+      triggers={schedulePartition.rows}
+      unreadTriggers={schedulePartition.unreadCount}
+      stashed={stashedCards}
+      closed={filteredKilled}
+      heldKillId={heldKillId}
+      onOpen={openSession}
+      onRestore={handleRestore}
+      onKill={reviewedKillOf}
+      onKillAllStashed={() => confirmKillAllStashed(killAllIds(filteredStashed))}
+    />
+  ), [schedulePartition, filteredStashed, stashedCards, filteredKilled, openSession, handleRestore, confirmKillAllStashed, heldKillId, reviewedKillOf]);
 
   // What the inbox is narrowed to, named in the title: a label or a project
   // picked in the slide-out panel. The clear mark beside it goes back to all.
@@ -654,11 +624,15 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     setActiveBucketFilter(null);
     setActiveProjectFilter(null);
   }, [setActiveBucketFilter, setActiveProjectFilter]);
-  const shownCount = filterName ? chipFilter(activeSessions).length : headerCount;
+  // The number beside the title is what the headings under it add up to.
+  const shownCount = useMemo(() => listHeaderTotal(listData), [listData]);
 
   // Pull-to-reveal: the list opens scrolled past a search row that sits above
   // its first section, so a short pull shows it and a longer one refreshes.
   const SEARCH_REVEAL_HEIGHT = 44;
+  // The conversation's slide-out has no such row: a short list there showed
+  // it for good, under a header that already has the magnifier.
+  const searchRow = !panel && !searchOpen;
   const [listHeight, setListHeight] = useState(0);
   const listRef = useRef<FlatList<InboxListItem>>(null);
   const onViewableItemsChanged = useViewableOwnerCards<InboxListItem>();
@@ -666,7 +640,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   // short list would open with the search row showing. Tuck it once the list
   // has a height, and again whenever a new filter replaces the rows.
   useEffect(() => {
-    if (listHeight > 0 && !searchOpen) listRef.current?.scrollToOffset({ offset: SEARCH_REVEAL_HEIGHT, animated: false });
+    if (listHeight > 0 && searchRow) listRef.current?.scrollToOffset({ offset: SEARCH_REVEAL_HEIGHT, animated: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-tuck on measure and on a filter change only
   }, [listHeight > 0, activeProjectFilter, activeBucketFilter]);
 
@@ -699,7 +673,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         )}
         {/* Title-side badges (counts that link elsewhere) sit here; the
             panel's narrow header moves them down beside the order. */}
-        {!isSearching && !panel && <DecisionsBadge />}
+        {!isSearching && !panel && !needsYouListed && <DecisionsBadge />}
         <RNView style={{ flex: 1 }} />
         {!searchOpen && (
           <TouchableOpacity
@@ -715,7 +689,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         <ComposeButton />
       </RNView>
 
-      {!isSearching && (panel ? <InboxLensBar stacked accessory={<DecisionsBadge />} /> : <InboxLensBar />)}
+      {!isSearching && (panel ? <InboxLensBar stacked accessory={needsYouListed ? undefined : <DecisionsBadge />} /> : <InboxLensBar />)}
 
       {(searchOpen || searchQuery.length > 0) && (
         <RNView style={styles.searchContainer}>
@@ -773,10 +747,10 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
           onLayout={(e) => setListHeight(e.nativeEvent.layout.height)}
           // At least a screen plus the search row tall, so even a short list
           // opens with the row tucked above it.
-          contentContainerStyle={[activeSessions.length === 0 ? styles.emptyList : styles.listContent, { minHeight: listHeight + SEARCH_REVEAL_HEIGHT }]}
-          contentOffset={searchOpen ? undefined : { x: 0, y: SEARCH_REVEAL_HEIGHT }}
+          contentContainerStyle={[activeSessions.length === 0 ? styles.emptyList : styles.listContent, { minHeight: listHeight + (searchRow ? SEARCH_REVEAL_HEIGHT : 0) }]}
+          contentOffset={searchRow ? { x: 0, y: SEARCH_REVEAL_HEIGHT } : undefined}
           showsVerticalScrollIndicator={false}
-          ListHeaderComponent={searchOpen ? null : (
+          ListHeaderComponent={!searchRow ? null : (
             <TouchableOpacity style={styles.searchReveal} onPress={() => setSearchOpen(true)} activeOpacity={0.7}>
               <FontAwesome name="search" size={13} color={Theme.textMuted0} />
               <RNText style={styles.searchRevealText}>Search all conversations</RNText>
@@ -909,53 +883,24 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     color: Theme.textMuted0,
     fontVariant: ['tabular-nums'],
   },
-  hiddenToggleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderTopWidth: 1,
-    borderTopColor: Theme.bgHighlight,
-    marginTop: Spacing.sm,
+  // A folded section is one line a finger can hit, the same height each.
+  sectionHeaderFolded: {
+    paddingTop: 0,
+    paddingBottom: 0,
+    minHeight: 44,
   },
-  hiddenToggle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 14,
-    flexGrow: 1,
+  sectionPeek: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 13,
+    color: Theme.textMuted0,
   },
-  hiddenToggleDivider: {
-    width: StyleSheet.hairlineWidth,
-    height: 18,
-    backgroundColor: Theme.borderLight,
+  // Needs you: the one heading in the attention colour.
+  sectionTitleYours: {
+    fontWeight: '700',
   },
-  killAllBtn: {
-    alignSelf: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    marginBottom: Spacing.sm,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: Theme.red + '60',
-  },
-  killAllText: {
-    fontSize: 12,
+  sectionCountYours: {
     fontWeight: '600',
-    color: Theme.red,
-  },
-  dismissedToggleText: {
-    fontSize: 13,
-    color: Theme.textMuted0,
-    fontWeight: '500',
-  },
-  dismissedSection: {
-    backgroundColor: Theme.bgAlt,
-  },
-  dismissedEmpty: {
-    fontSize: 13,
-    color: Theme.textMuted0,
-    textAlign: 'center',
-    paddingVertical: 20,
   },
   // A row whose kill is waiting behind the undo bar.
   heldKill: { opacity: 0.4 },
