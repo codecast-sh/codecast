@@ -38,7 +38,29 @@ type PlanDevice = {
   is_remote?: boolean;
   last_seen: number;
   label?: string;
+  hostname?: string;
 };
+
+/** Where a template role's instance lives (org_template_instances.host). */
+export type TemplateHost = { device_id?: string; machine: string; dir: string };
+
+const shortHost = (name: string | undefined) => (name ?? "").split(".")[0].toLowerCase();
+
+/**
+ * A template role's standing session runs from its instance's checkout: the
+ * release, the receipt its routines load, and the secret files bound there
+ * exist on that one machine. Moving the session anywhere else stops every
+ * routine and strands each upgrade, so it may move only back to that machine.
+ * Null when the move is fine. Older instances name only the machine's host
+ * name, matched without its domain.
+ */
+export function templateHostRefusal(host: TemplateHost | null | undefined, targetDeviceId: string, devices: ReadonlyArray<PlanDevice>): string | null {
+  if (!host) return null;
+  const home = devices.filter((d) => (host.device_id ? d.device_id === host.device_id : shortHost(d.hostname) === shortHost(host.machine)));
+  if (home.some((d) => d.device_id === targetDeviceId)) return null;
+  const where = home[0]?.label ?? host.machine;
+  return `its template role runs from ${host.dir} on ${where}; it can only move back there`;
+}
 
 export type PlanConversation = {
   _id: string;
@@ -54,6 +76,8 @@ export type PlanConversation = {
   is_subagent?: boolean;
   /** Why it cannot move on its own (heldReason), set by annotateHeld before planning. */
   held?: string | null;
+  /** The instance this session is the standing session of, set by annotateHeld. */
+  template_host?: TemplateHost | null;
   cloud_placement?: string;
   migration?: { batch_id: string } | null;
   register_only?: boolean;
@@ -105,6 +129,8 @@ export function planMigration(opts: {
     // (a move would have to resume it there). It wakes on its old machine.
     if (isClosedSession(c)) { skip("the session was closed"); continue; }
     if (c.held) { skip(c.held); continue; }
+    const pinned = templateHostRefusal(c.template_host, opts.targetDeviceId, opts.devices);
+    if (pinned) { skip(pinned); continue; }
     if (c.migration) { skip(`already migrating (${c.migration.batch_id})`); continue; }
     if (c.cloud_placement === "pending") { skip("still being placed on the cloud host"); continue; }
     if (fromConvexAgentType(c.agent_type) !== "claude") { skip("only Claude Code sessions can be transferred"); continue; }

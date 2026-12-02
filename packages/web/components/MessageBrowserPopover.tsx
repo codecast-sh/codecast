@@ -12,6 +12,7 @@ import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import {
   buildNavigatorRows,
   filterNavigatorRows,
+  shownCurrentId,
   hiddenRowsNoun,
   formatTimeAgo,
   sampleTicks,
@@ -116,12 +117,13 @@ function NavDropdown({
       }
       if (sc && !alignedOnceRef.current) sc.scrollTop = sc.scrollHeight;
     });
-  }, [mounted, currentMessageId]);
+  }, [mounted, highlightId]);
 
   const { humanCount, hiddenCount: machineCount, chipLabel } = navigatorHeaderLabels(messages);
   const attributed = authorship.attributed;
   const onlyAuthor = attributed && authorKey ? authorship.authors.find((a) => a.key === authorKey) ?? null : null;
   const filtered = filterNavigatorRows(messages, { search, showHidden: showMachine, authors: authorship, authorKey: onlyAuthor?.key });
+  const highlightId = shownCurrentId(messages, filtered, currentMessageId);
 
   useEffect(() => { setFocusIndex(-1); }, [search, authorKey]);
 
@@ -306,7 +308,7 @@ function NavDropdown({
               </div>
             ) : (
             filtered.map((m, filterIdx) => {
-              const isCurrent = m._id === currentMessageId;
+              const isCurrent = m._id === highlightId;
               const isFocused = filterIdx === focusIndex;
               const isHovered = m._id === hoveredId;
               const isActive = isFocused || isHovered;
@@ -318,15 +320,16 @@ function NavDropdown({
                 return (
                   <div
                     key={m._id}
+                    ref={isCurrent ? currentItemRef : undefined}
                     data-focus-index={filterIdx}
                     onMouseEnter={(e) => handleItemHover(m._id, e.currentTarget, m)}
                     onMouseLeave={handleItemLeave}
                     onClick={() => navigateToMessage(m)}
                     className={`px-3 py-2 cursor-pointer transition-colors ${
-                      isActive ? "bg-sol-blue/15" : "hover:bg-sol-bg-highlight"
+                      isActive ? "bg-sol-blue/15" : isCurrent ? "bg-sol-blue/10" : "hover:bg-sol-bg-highlight"
                     }`}
                   >
-                    <div className={`flex items-start gap-2 transition-opacity ${isActive ? "opacity-100" : "opacity-70"}`}>
+                    <div className={`flex items-start gap-2 transition-opacity ${isActive || isCurrent ? "opacity-100" : "opacity-70"}`}>
                       <span className="w-4 flex-shrink-0 flex justify-end text-sol-violet pt-[2px]">
                         <MachineKindIcon kind={m.kind} />
                       </span>
