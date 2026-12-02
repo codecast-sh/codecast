@@ -124,6 +124,8 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
       patch.settle_verdict_at = Date.now();
     }
     if (Object.keys(patch).length) await ctx.db.patch(args.conversation_id, patch);
+    // A done verdict is an outcome landing: its "done" subscribers hear it.
+    if (args.settle_verdict === "done") await ctx.scheduler.runAfter(0, internal.notifications.checkOutcomeWatchers, { conversation_id: args.conversation_id });
     // A session under a role that ended a turn asking something in prose tells
     // its role now that the verdict says so (org-staffing.md S28); stalls and
     // declared blocks were routed at settle time (notifications).

@@ -1,5 +1,5 @@
 "use client";
-import { Bell, BellDot, BellOff, BellRing } from "lucide-react";
+import { Bell, BellDot, BellOff, BellPlus, BellRing, CircleCheck } from "lucide-react";
 import { useInboxStore } from "../store/inboxStore";
 import {
   mutePatch,
@@ -65,6 +65,7 @@ function NotifyItems({ conversation, view }: { conversation: NotifyConversation;
 function LevelIcon({ level, broad, className }: { level: NotifyLevelChoice; broad: boolean; className: string }) {
   if (level === "all") return <BellRing className={className} />;
   if (level === "needs_input") return <BellDot className={className} />;
+  if (level === "done") return <CircleCheck className={className} />;
   if (level === "muted" || broad) return <BellOff className={className} />;
   return <Bell className={className} />;
 }
@@ -85,11 +86,30 @@ export function SessionNotifySubmenu({ conversation }: { conversation: NotifyCon
   );
 }
 
-/** A bell in the header row, shown only while the session is not on default
- *  (subscribed, or muted by any rule), opening the same controls. */
-export function SessionNotifyIndicator({ conversation }: { conversation: NotifyConversation }) {
+/** A bell in the header row, shown while the session is not on default
+ *  (subscribed, or muted by any rule), opening the same controls. While the
+ *  session's outcome is still coming (`awaitingOutcome`), the header also offers
+ *  "tell me when it's done" as one press, and the same press turns it off. */
+export function SessionNotifyIndicator({ conversation, awaitingOutcome }: { conversation: NotifyConversation; awaitingOutcome?: boolean }) {
   const view = useSessionNotify(conversation);
+  const setSessionNotify = useInboxStore((s) => s.setSessionNotify);
   const { level, broad } = view;
+  if (view.me && (level === "done" || (level === "default" && !broad && awaitingOutcome))) {
+    const on = level === "done";
+    const title = on ? "You'll be told when it's done. Click to stop" : "Tell me when it's done";
+    return (
+      <button
+        data-cc-keep={on ? true : undefined}
+        aria-label={title}
+        aria-pressed={on}
+        title={title}
+        onClick={() => setSessionNotify(conversation._id, on ? "default" : "done")}
+        className={`p-1 rounded hover:bg-sol-bg-alt transition-colors ${on ? "text-sol-green" : "text-sol-text-dim"}`}
+      >
+        {on ? <CircleCheck className="w-3.5 h-3.5" /> : <BellPlus className="w-3.5 h-3.5" />}
+      </button>
+    );
+  }
   if (level === "default" && !broad) return null;
   const title = level === "default" ? "Muted by a project, folder or teammate mute" : NOTIFY_LEVEL_TITLE[level];
   return (

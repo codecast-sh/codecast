@@ -1111,6 +1111,9 @@ export default defineSchema({
     // The waiting episode last announced to the session's subscribers
     // (sessionWatch.notifyNeedsInputWatchers), same shape as the key above.
     watch_notified_key: v.optional(v.string()),
+    // The done settle last announced to "done" subscribers
+    // (sessionWatch.notifyDoneWatchers): `${message_count}:done`.
+    watch_done_key: v.optional(v.string()),
     // "Every message" subscribers hear a session in coalesced batches
     // (sessionWatch.flushWatchedActivity): the open batch's flush time, and the
     // last message time a flush covered.
@@ -9633,7 +9636,7 @@ export default defineSchema({
     via: v.optional(v.union(v.literal("human"), v.literal("agent"))),
     // A conversation only: how loudly this person hears the session
     // (lib/sessionWatch.ts). Separate from `muted`, which is thread following.
-    notify: v.optional(v.union(v.literal("all"), v.literal("needs_input"), v.literal("muted"))),
+    notify: v.optional(v.union(v.literal("all"), v.literal("needs_input"), v.literal("done"), v.literal("muted"))),
     notify_at: v.optional(v.number()),
     // The row exists only for the setting, so clearing it deletes the row.
     notify_created: v.optional(v.boolean()),

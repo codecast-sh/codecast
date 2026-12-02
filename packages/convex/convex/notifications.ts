@@ -2,7 +2,7 @@ import { closeReturnsOnDone, isClosedSession, settleHideFields, waitReachedPeopl
 import { isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";
-import { notifyNeedsInputWatchers } from "./sessionWatch";
+import { notifyDoneWatchers, notifyNeedsInputWatchers } from "./sessionWatch";
 import { sessionNotifyLevel } from "./lib/sessionWatch";
 export { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn };
 import { routeUpHears, routeUpWaitingSession } from "./agentTasks";
@@ -1121,6 +1121,34 @@ export const checkNeedsInput = internalMutation({
     status_ts: v.optional(v.number()),
   },
   handler: (ctx, args) => performNeedsInputCheck(ctx, args),
+});
+
+// A session settling tells whoever asked to hear when it is done
+// (sessionWatch "done" level). Scheduled off the same status change as the
+// needs-input check (managedSessions.scheduleOutcomeCheck) and off a done
+// verdict from the settle classifier; it recomputes the verdict at fire time
+// and rings only on done, once per settle.
+export async function performOutcomeCheck(
+  ctx: any,
+  args: { conversation_id: any; status_ts?: number },
+): Promise<{ notified: number; reason?: string }> {
+  const conv = await ctx.db.get(args.conversation_id);
+  if (!conv || !conv.message_count || conv.inbox_killed_at) return { notified: 0, reason: "no_content" };
+  const session = await ctx.db
+    .query("managed_sessions")
+    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", args.conversation_id))
+    .first();
+  if (args.status_ts !== undefined && session?.agent_status_updated_at !== args.status_ts) {
+    return { notified: 0, reason: "superseded" };
+  }
+  const { state, boundary } = await deriveConversationVerdict(ctx, conv, session, Date.now());
+  if (boundary || state !== "done") return { notified: 0, reason: state };
+  return { notified: await notifyDoneWatchers(ctx, conv) };
+}
+
+export const checkOutcomeWatchers = internalMutation({
+  args: { conversation_id: v.id("conversations"), status_ts: v.optional(v.number()) },
+  handler: (ctx, args) => performOutcomeCheck(ctx, args),
 });
 
 // A parent that dies (killed or deleted) no longer owns its children: they

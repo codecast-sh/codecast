@@ -3143,21 +3143,23 @@ program
 program
   .command("notify")
   .description(
-    "How loudly a session reaches you: every message, needs input, muted\n\n" +
+    "How loudly a session reaches you: every message, needs input, done, muted\n\n" +
     "Sets this session's own notification level, the same choice as the\n" +
     "Notifications item in the session menu on the web and the phone. all pings\n" +
     "on every reply (bursts folded to one push), needs-input pings every time it\n" +
-    "waits on a person, mute silences it, default goes back to the usual rules.\n" +
+    "waits on a person, done pings once when it settles done, mute silences\n" +
+    "it, default goes back to the usual rules.\n" +
     "Project, folder and teammate mutes are set in the app.\n\n" +
     "Examples:\n" +
     "  cast notify jx7c6zk all\n" +
     "  cast notify jx7c6zk needs-input\n" +
+    "  cast notify jx7c6zk done\n" +
     "  cast notify jx7c6zk mute\n" +
     "  cast notify jx7c6zk default\n" +
     "  cast notify --list        # every session with its own setting"
   )
   .argument("[session]", "Session short ID (default: current session)")
-  .argument("[level]", "all | needs-input | mute | default")
+  .argument("[level]", "all | needs-input | done | mute | default")
   .option("--list", "List every session that has its own notification setting")
   .action(async (session: string | undefined, level: string | undefined, opts: { list?: boolean }) => {
     const { parseNotifyLevel, formatNotifyList, NOTIFY_LEVEL_LABEL } = await import("./notifyCommand");
@@ -3180,7 +3182,7 @@ program
     }
     const parsed = level ? parseNotifyLevel(level) : null;
     if (!parsed) {
-      console.error("Name a level: all, needs-input, mute or default (e.g. cast notify jx7c6zk needs-input)");
+      console.error("Name a level: all, needs-input, done, mute or default (e.g. cast notify jx7c6zk needs-input)");
       process.exit(1);
     }
     const target = session || detectCurrentSessionId();

@@ -3810,6 +3810,10 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     [
       { key: 'rename', label: 'Rename', icon: 'edit-3', onPress: () => setRenameVisible(true) },
       { key: 'favorite', label: 'Favorite', icon: 'star', on: !!conversation?.is_favorite, onPress: handleToggleFavorite },
+      // One press for "tell me when it's done" while the outcome is still coming; the same press turns it off.
+      ...(notify.me && (notify.level === 'done' || (notify.level === 'default' && !notify.broad && conversation?.status === 'active' && (conversation as any)?.thread_state_status !== 'done'))
+        ? [{ key: 'notify-done', label: "Tell me when it's done", icon: 'check-circle' as const, on: notify.level === 'done', onPress: () => useInboxStore.getState().setSessionNotify(String(conversation?._id ?? id), notify.level === 'done' ? 'default' : 'done') }]
+        : []),
       ...(notify.me ? [{ key: 'notify', label: 'Notifications', icon: (notifyValue === 'Muted' ? 'bell-off' : 'bell') as 'bell', value: notifyValue, onPress: handleNotifyMenu }] : []),
       ...(moveVerbs.includes('switch') ? [{ key: 'switch', label: 'Switch agent', icon: 'repeat' as const, value: conversation ? agentDisplayName(conversation.agent_type) : undefined, onPress: () => pickAgentFor('switch') }] : []),
       ...(moveVerbs.includes('fork') && isRealConversation ? [{ key: 'fork', label: 'Fork as…', icon: 'git-branch' as const, onPress: () => pickAgentFor('fork') }] : []),

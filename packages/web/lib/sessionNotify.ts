@@ -22,6 +22,7 @@ export const NOTIFY_LEVELS: { key: NotifyLevelChoice; label: string }[] = [
   { key: "default", label: "Default" },
   { key: "all", label: "Every message" },
   { key: "needs_input", label: "When it needs input" },
+  { key: "done", label: "When it's done" },
   { key: "muted", label: "Muted" },
 ];
 
@@ -29,6 +30,7 @@ export const NOTIFY_LEVEL_TITLE: Record<NotifyLevelChoice, string> = {
   default: "Notifications",
   all: "Notifying on every message",
   needs_input: "Notifying when it needs input",
+  done: "Notifying once when it's done",
   muted: "Muted",
 };
 

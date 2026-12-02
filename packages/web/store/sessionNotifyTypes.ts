@@ -1,7 +1,7 @@
 // How loudly the viewer hears one session (sessionWatch.listMine): the
 // `sessionNotify` rows the store holds. No row is the default: the ordinary
 // rules, and the viewer's project, folder and teammate mutes.
-export type SessionNotifyLevel = "all" | "needs_input" | "muted";
+export type SessionNotifyLevel = "all" | "needs_input" | "done" | "muted";
 
 export type SessionNotifyItem = {
   _id: string;

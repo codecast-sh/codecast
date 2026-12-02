@@ -23,6 +23,7 @@ import { closeSessionRepliesAfterTurn } from "./chatSessionReplies";
 import { onRoundTurnEnded } from "./chatRounds";
 import { scheduleGoalJudge } from "./lib/sessionGoalTrigger";
 import { releaseDecisionPushes } from "./lib/decisionPush";
+import { watchersOf } from "./sessionWatch";
 
 // A status CHANGE is the entry point to the needs-input push (see
 // notifications.checkNeedsInput). "idle" only settles into needs_input after
@@ -47,6 +48,7 @@ async function scheduleNeedsInputCheck(
   if (sessionBoundary) return;
   // A spawned worker that settles tells the session it reports to, and the sessions waiting on it (cast state --on).
   if (!ACTIVE_AGENT_STATUSES.has(agentStatus)) for (const schedule of [scheduleWorkerSettle, scheduleSessionWaiters]) await schedule(ctx, conversationId, statusTs);
+  await scheduleOutcomeCheck(ctx, conversationId, agentStatus, statusTs);
   const delay =
     agentStatus === "idle"
       ? NEEDS_INPUT_IDLE_CHECK_DELAY_MS
@@ -72,6 +74,19 @@ async function scheduleNeedsInputCheck(
       status_ts: statusTs,
     });
   }
+}
+
+// A settle that may be the outcome ("done" declared, or "idle" a pin or the
+// classifier may judge done) tells the session's "done" subscribers
+// (notifications.checkOutcomeWatchers). Only a session someone asked about
+// pays for the check.
+async function scheduleOutcomeCheck(ctx: any, conversationId: Id<"conversations">, agentStatus: string, statusTs: number) {
+  if (agentStatus !== "done" && agentStatus !== "idle") return;
+  if ((await watchersOf(ctx, conversationId, ["done"])).length === 0) return;
+  await ctx.scheduler.runAfter(agentStatus === "idle" ? NEEDS_INPUT_IDLE_CHECK_DELAY_MS : 0, internal.notifications.checkOutcomeWatchers, {
+    conversation_id: conversationId,
+    status_ts: statusTs,
+  });
 }
 
 async function getAuthenticatedUserId(

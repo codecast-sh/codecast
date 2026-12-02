@@ -4801,7 +4801,7 @@ const ConversationViewInner = (
                     the row's only plain actions. */}
                 {headerExtra}
 
-                {!guest && <SessionNotifyIndicator conversation={conversation as any} />}
+                {!guest && <SessionNotifyIndicator conversation={conversation as any} awaitingOutcome={conversation?.status === "active" && conversation?.thread_state_status !== "done"} />}
 
                 <DropdownMenu open={sessionMenuOpen} onOpenChange={setSessionMenuOpen}>
                   <DropdownMenuTrigger asChild>

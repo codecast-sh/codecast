@@ -1,13 +1,13 @@
 // How loudly one person hears one session. The session's own setting wins
-// (entity_subscriptions.notify on the conversation): "all", "needs_input" or
-// "muted". Without one, a muted project, folder or teammate silences it, and
+// (entity_subscriptions.notify on the conversation): "all", "needs_input",
+// "done" or "muted". Without one, a muted project, folder or teammate silences it, and
 // otherwise the ordinary rules apply ("default"). Kept free of heavy imports:
 // sessionNotify reads it on every session ping.
 
-export type SessionNotifyLevel = "default" | "all" | "needs_input" | "muted";
+export type SessionNotifyLevel = "default" | "all" | "needs_input" | "done" | "muted";
 export type SessionNotifySetting = Exclude<SessionNotifyLevel, "default">;
 
-export const SESSION_NOTIFY_LEVELS: readonly SessionNotifySetting[] = ["all", "needs_input", "muted"];
+export const SESSION_NOTIFY_LEVELS: readonly SessionNotifySetting[] = ["all", "needs_input", "done", "muted"];
 
 /** The folder a session belongs to: its repo root, else the directory it ran in. */
 export function sessionFolderOf(conv: { git_root?: string | null; project_path?: string | null }): string | null {

@@ -119,4 +119,17 @@ describe("being told when a session's outcome lands", () => {
     if (fits.length === 0) console.log("per setting (pings while sleeping / working / at done):", JSON.stringify(results));
     expect(fits.map(([level]) => level)).not.toEqual([]);
   });
+
+  test("\"done\" rings once with the pinned headline, and a re-check of the same settle rings nobody", async () => {
+    const { t, ben, conv, as, pings, settle, backToWork } = await setup();
+    await as(ben).mutation(api.sessionWatch.setLevel, { conversation_id: conv, level: "done" });
+    await settle("dormant", "Re-running the 11 suspect eval cases\nNext: open the PR once they pass");
+    await backToWork("Second round passed; opening the PR.");
+    await settle("done", "Merged to main\nDone: PR merged");
+    const rows = await pings(ben);
+    expect(rows.length).toBe(1);
+    expect(rows[0].message).toBe("Merged to main");
+    await t.mutation(makeFunctionReference<"mutation">("notifications:checkOutcomeWatchers") as any, { conversation_id: conv });
+    expect((await pings(ben)).length).toBe(1);
+  });
 });

@@ -9,6 +9,7 @@ import { SelectBox } from "../ui/select-box";
 const LEVEL_LABEL: Record<SessionNotifyLevel, string> = {
   all: "Every message",
   needs_input: "Needs input",
+  done: "When it's done",
   muted: "Muted",
 };
 

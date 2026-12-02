@@ -1,8 +1,8 @@
 // `cast notify`: how loudly the person hears one session (convex
-// sessionWatch). The same four levels as the session menu's Notifications
+// sessionWatch). The same five levels as the session menu's Notifications
 // submenu on the web and the phone.
 
-export type NotifyLevel = "default" | "all" | "needs_input" | "muted";
+export type NotifyLevel = "default" | "all" | "needs_input" | "done" | "muted";
 
 const WORDS: Record<string, NotifyLevel> = {
   all: "all",
@@ -10,6 +10,7 @@ const WORDS: Record<string, NotifyLevel> = {
   "needs-input": "needs_input",
   needs_input: "needs_input",
   input: "needs_input",
+  done: "done",
   mute: "muted",
   muted: "muted",
   default: "default",
@@ -21,6 +22,7 @@ export const NOTIFY_LEVEL_LABEL: Record<NotifyLevel, string> = {
   default: "default (the usual rules and your mutes)",
   all: "every message",
   needs_input: "every time it needs input",
+  done: "once, when it's done",
   muted: "muted",
 };
 

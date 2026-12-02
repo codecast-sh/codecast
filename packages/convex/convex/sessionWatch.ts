@@ -3,6 +3,8 @@
 //   "all"          every assistant reply pings, coalesced per WATCH_BATCH_MS,
 //                  plus every open question or permission prompt
 //   "needs_input"  every time the session lands waiting on a person
+//   "done"         once, when the session settles done (its outcome landed);
+//                  nothing while it works or sleeps on the way there
 //   "muted"        nothing about this session pings this person
 // Broader mutes (project, folder, teammate) live on the users row; how they
 // combine is lib/sessionWatch.ts.
@@ -21,7 +23,7 @@ import type { SessionNotifySetting } from "./lib/sessionWatch";
 export const WATCH_BATCH_MS = 20_000;
 const LIST_CAP = 1000;
 
-const LEVEL = v.union(v.literal("default"), v.literal("all"), v.literal("needs_input"), v.literal("muted"));
+const LEVEL = v.union(v.literal("default"), v.literal("all"), v.literal("needs_input"), v.literal("done"), v.literal("muted"));
 
 export type SessionNotifyRow = { _id: string; conversation_id: string; level: SessionNotifySetting; updated_at: number };
 
@@ -112,7 +114,7 @@ export const setLevel = mutation({
   },
 });
 
-async function watchersOf(ctx: { db: any }, conversationId: Id<"conversations">, levels: SessionNotifySetting[]) {
+export async function watchersOf(ctx: { db: any }, conversationId: Id<"conversations">, levels: SessionNotifySetting[]) {
   const rows = await ctx.db
     .query("entity_subscriptions")
     .withIndex("by_entity", (q: any) => q.eq("entity_type", "conversation").eq("entity_id", conversationId.toString()))
@@ -149,6 +151,25 @@ export async function notifyNeedsInputWatchers(
     if (await deliverSessionNotification(ctx, w.user_id, conv._id, type, title, args.message, { watched: true })) {
       told.add(w.user_id.toString());
     }
+  }
+  return told;
+}
+
+// The outcome check (notifications.checkOutcomeWatchers) calls this once the
+// session's verdict is done. One ring per settle: the key names the turn, so a
+// re-check of the same settle rings nobody. The pinned headline is the notice.
+export async function notifyDoneWatchers(ctx: MutationCtx, conv: Doc<"conversations">): Promise<number> {
+  const watchers = await watchersOf(ctx, conv._id, ["done"]);
+  if (watchers.length === 0) return 0;
+  const key = `${conv.message_count ?? 0}:done`;
+  if (conv.watch_done_key === key) return 0;
+  await ctx.db.patch(conv._id, { watch_done_key: key });
+  const headline = conv.thread_state?.split("\n")[0]?.trim() || conv.idle_summary?.trim() || "Finished";
+  const title = `${conv.title?.trim() || conv.project_path?.split("/").pop() || "Session"} · done`;
+  let told = 0;
+  for (const w of watchers) {
+    if (!(await canAccessConversation(ctx, w.user_id, conv))) continue;
+    if (await deliverSessionNotification(ctx, w.user_id, conv._id, "session_idle", title, preview(headline), { watched: true })) told++;
   }
   return told;
 }
