@@ -196,6 +196,15 @@ export function reportedOutcome(nodeId: string, context: Record<string, string>,
   return outcome === "success" && context[`${nodeId}.carried`] === "true" ? CARRIED_OUTCOME : outcome;
 }
 
+/**
+ * Why nothing can run in the run's checkout, or null while it is there. A checkout removed under a live run (a
+ * session's worktree, deleted once the session that started the run was killed) failed every later spawn with a
+ * bare `ENOENT: no such file or directory, posix_spawn 'bash'`, which two sessions read as a missing tool (ct-104746).
+ */
+export function checkoutGone(cwd: string): string | null {
+  return fs.existsSync(cwd) ? null : `the run's checkout ${cwd} no longer exists`;
+}
+
 /** `env` is what the runner adds to the script's environment beyond the line's run values: its run's own session (runner.ts stationEnv). */
 export async function executeCommand(
   node: WorkflowNode,
@@ -315,8 +324,11 @@ export async function executeCommand(
       return "failure";
     }
   } catch (err: any) {
-    console.log(`  ${c.red}✗ error: ${err.message}${c.reset}`);
-    recordNodeOutput(context, node.id, err.message);
+    // A spawn into a checkout removed under the run fails with a bare ENOENT, so the station names the missing checkout.
+    const gone = checkoutGone(cwd);
+    const why = gone ? `${gone}, so ${node.label || node.id} could not run in it` : err.message;
+    console.log(`  ${c.red}✗ error: ${why}${c.reset}`);
+    recordNodeOutput(context, node.id, why);
     return "failure";
   }
 }

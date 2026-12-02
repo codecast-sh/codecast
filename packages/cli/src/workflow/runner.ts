@@ -18,7 +18,7 @@ import { holdForVerdict, type VerdictAsk } from "./verdictAsk";
 import { sessionEndWords } from "@codecast/shared/contracts/sessionEnd";
 import { factsFor, holdsItsFacts, pinDirectCommands, runGraph, StartFactsError } from "./startFacts";
 import { keepEnds } from "./keepEnds";
-import { executeCommand, expandScriptVars, recordNodeOutput, reportedOutcome, type StationWatch } from "./commandStation";
+import { checkoutGone, executeCommand, expandScriptVars, recordNodeOutput, reportedOutcome, type StationWatch } from "./commandStation";
 import { NO_SLOT, withStationSlot } from "./stationSlot";
 import { planReadiness } from "../planReadiness.js";
 import { readGateCard } from "../cardFile.js";
@@ -2663,11 +2663,11 @@ async function runNodeLoop(
       break;
     }
 
-    // A run that waited days at a card runs the commands the profile names now.
-    const profile = currentLineVars(cwd);
-    if (profile instanceof LineProfileError) {
+    // A run that waited days at a card runs the commands the profile names now, and nothing once its checkout is gone.
+    const profile = currentLineVars(cwd), gone = options.dryRun ? null : checkoutGone(cwd);
+    if (gone || profile instanceof LineProfileError) {
       state.failed = true;
-      state.failReason = profileFailure(current.id, profile.message).fail_reason;
+      state.failReason = gone ? `${gone}, so the run stopped at ${current.label}` : profileFailure(current.id, (profile as LineProfileError).message).fail_reason;
       break;
     }
     Object.assign(state.context, profile);

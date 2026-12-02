@@ -6,7 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
-import { executeCommand, reportedOutcome, silentBoundMs } from "./commandStation";
+import { checkoutGone, executeCommand, reportedOutcome, silentBoundMs } from "./commandStation";
 import { parseWorkflowSource } from "./parser";
 import { KILL_IF_SAME, bootTimeMs, reapDeadRunnerStations, stationRecordDir } from "./stationProcs";
 import { snapshotProcessTable } from "../processTable.js";
@@ -273,5 +273,21 @@ describe("a station that declares it carried on", () => {
     const red = { ...carried, script: 'echo carried > "$CAST_STATION_OUTCOME"; exit 1' } as WorkflowNode;
     expect(await executeCommand(red, ctx, tmp)).toBe("failure");
     expect(reportedOutcome("lc", ctx, "failure")).toBe("failure");
+  }, 30_000);
+});
+
+describe("a station whose checkout is gone", () => {
+  test("fails saying so, not with the spawn's bare ENOENT", async () => {
+    // ct-104746: a session's worktree removed under the run it started read as `posix_spawn 'bash'` ENOENT.
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "station-checkout-"));
+    const checkout = path.join(tmp, "session-tree");
+    const ctx: Record<string, string> = {};
+    const node = { id: "lint", label: "Lint", type: "command", script: "echo linted" } as WorkflowNode;
+    expect(await executeCommand(node, ctx, checkout)).toBe("failure");
+    expect(ctx["lint.output"]).toBe(`the run's checkout ${checkout} no longer exists, so Lint could not run in it`);
+    fs.mkdirSync(checkout);
+    expect(checkoutGone(checkout)).toBeNull();
+    expect(await executeCommand(node, ctx, checkout)).toBe("success");
+    expect(ctx["lint.output"]).toBe("linted");
   }, 30_000);
 });
