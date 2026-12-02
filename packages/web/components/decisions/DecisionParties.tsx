@@ -14,6 +14,7 @@ import { askingSessionName } from "../../lib/decisionLinks";
 import { objectHref } from "../../lib/entityLinks";
 import { teamMembersOf } from "../../lib/activeTeam";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
+import { ACTIVE_AGENT_STATUSES } from "@codecast/shared/contracts";
 
 // Who is in a decision: the session that asked, the person who holds it, and
 // what its category means. One rendering for the queue card and the document
@@ -194,6 +195,65 @@ export function HandoffNote({ decision, className = "" }: { decision: Pick<Sessi
       </span>
       {by && <PersonChip userId={by} className="shrink-0 text-meta" />}
       <span className="min-w-0 text-sol-text [overflow-wrap:anywhere] whitespace-pre-wrap">{note}</span>
+    </div>
+  );
+}
+
+/** What the asking agent is doing now, in a word: live, parked on a person, or settled. */
+export function askerStatusWords(status: string | undefined): { words: string; live: boolean } {
+  if (status === "running" || (status && ACTIVE_AGENT_STATUSES.has(status))) return { words: "Running now", live: true };
+  if (status === "permission_blocked") return { words: "Waiting on a permission", live: false };
+  if (status === "done") return { words: "Done", live: false };
+  if (status === "dormant") return { words: "Dormant", live: false };
+  if (status === "stopped") return { words: "Stopped", live: false };
+  if (status === "hibernated") return { words: "Parked", live: false };
+  return { words: "Idle", live: false };
+}
+
+/** Whether the answer reached the asker. A run's card is the server's to
+ *  deliver (the run takes it as its gate, or gets the message), a silent card
+ *  delivers nothing, and otherwise the answer is a queued message: still
+ *  pending on the session, or taken once the session moved after it. */
+export function answerDeliveryWords(
+  decision: Pick<SessionDecisionItem, "status" | "silent" | "workflow_run_id" | "resolved_at">,
+  session: AskingSessionRow | undefined,
+  live: boolean,
+): string | null {
+  if (decision.status !== "answered" || decision.silent || !session) return null;
+  if (decision.workflow_run_id) return "its run took your answer";
+  if (session.has_pending) return "your answer is waiting to be delivered";
+  if (live || Number(session.updated_at ?? 0) >= Number(decision.resolved_at ?? Infinity)) return "it received your answer";
+  return "your answer is waiting to be delivered";
+}
+
+/** The asking session after an answer: a way into it, what it is doing now
+ *  (its live status and pinned state), and whether the answer reached it, so
+ *  the decision page is enough to finish the job (ct-104834). */
+export function AskerAfterAnswer({ decision, className = "" }: { decision: AskingDecision & Pick<SessionDecisionItem, "status" | "silent" | "workflow_run_id" | "resolved_at">; className?: string }) {
+  const id = decision.conversation_id;
+  const s = useTrackedStore([
+    ...askingSessionDeps(id),
+    (st) => st.sessions[id]?.agent_status,
+    (st) => st.sessions[id]?.has_pending,
+    (st) => st.sessions[id]?.updated_at,
+    (st) => st.sessions[id]?.thread_state,
+  ]);
+  const jumpToAsk = useJumpToDecisionAsk(id, decision._id, decision.question);
+  if (isPriorityCard(decision)) return null;
+  const session = s.sessions[id] as AskingSessionRow | undefined;
+  const { words, live } = askerStatusWords((session?.agent_status as string | undefined) || session?.status);
+  const delivery = answerDeliveryWords(decision, session, live);
+  const pinned = typeof session?.thread_state === "string" ? session.thread_state.split("\n")[0] : "";
+  return (
+    <div className={`mt-3 flex flex-col gap-1 text-[12.5px] ${className}`} data-asker-after-answer={live ? "live" : "settled"}>
+      <AskingSessionView decision={decision} session={session} onJumpToAsk={jumpToAsk} />
+      {session && (
+        <div className="text-sol-text-muted">
+          <span className={live ? "text-sol-green" : "text-sol-text"}>{words}</span>
+          {delivery && <span className="text-sol-text-dim"> · {delivery}</span>}
+        </div>
+      )}
+      {pinned && <div className="text-sol-text-dim [overflow-wrap:anywhere]">{pinned}</div>}
     </div>
   );
 }

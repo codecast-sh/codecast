@@ -25,7 +25,7 @@ import { EntityIdPill } from "../EntityIdPill";
 import { Button } from "../ui/button";
 import { AskAgain } from "../line/AskAgain";
 import { DecisionAnswerControls, DecisionRecordedAnswer } from "./DecisionAnswerControls";
-import { PersonChip } from "./DecisionParties";
+import { AskerAfterAnswer, PersonChip } from "./DecisionParties";
 import { SupersededNote } from "../SupersededNote";
 import { ReaskButton } from "../line/widgets/ReaskRun";
 import { answererNameOf, cardAnswerIndexes, cardOutcome, settledAgo } from "./ChangeCardView";
@@ -215,6 +215,7 @@ export function DecisionAnswerPanel({ decision, detail, answerable, a, keys = tr
           <DecisionRecordedAnswer decision={decision} />
           {a.scope && <div className="mt-2 text-[12.5px] text-sol-text-muted" data-decision-approval-scope>{a.scope}{decision.gate_node_id !== CARD_GATE_NODE_ID ? ", not shipping it. Shipping asks again on its own card." : "."}</div>}
           {a.answeredByLine && <div className="mt-2 text-[12px] text-sol-text-dim">{a.answeredByLine}</div>}
+          {decision.status === "answered" && <AskerAfterAnswer decision={decision} />}
         </>
       )}
       {a.changeable && decision.kind === "form" && (
