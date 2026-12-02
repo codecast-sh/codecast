@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
  * React Compiler for the web app: which files it compiles, with what options,
  * and the switch that turns it off. One definition, three consumers:
  *
- * - the Vite build and dev server (vite.config.ts, through plugin-react's
- *   per-file babel hook), on by default;
+ * - the Vite build and dev server (vite.config.ts, through
+ *   @rolldown/plugin-babel, filtered to the listed files), on by default;
  * - `bun test` and the perf harness (test-helpers/reactCompiler.ts), which
  *   never go through Vite and compile only when REACT_COMPILER=1;
  * - scripts/react-compiler-report.ts, which lists what the compiler skipped
@@ -115,13 +115,17 @@ export const REACT_COMPILER_PLUGIN = "babel-plugin-react-compiler";
 export const REACT_COMPILER_RUNTIME = "react/compiler-runtime";
 
 /**
- * plugin-react's per-file babel options: the compiler for a file on the list,
- * nothing for any other. With no plugin, plugin-react skips babel for that
- * file in a production build, so the build pays babel only for the list.
- * The compiler must run first among babel plugins; plugin-react appends its
- * own (Fast Refresh) after the ones returned here.
+ * The Vite build's babel pass (@rolldown/plugin-babel): the compiler alone, on
+ * the listed files and on no others. The include and exclude patterns become
+ * the transform hook's filter, so no other module reaches babel at all; a Vite
+ * id may carry a `?query`. The pass is `enforce: "pre"`, so the compiler reads
+ * the TypeScript source before Vite's own transform adds Fast Refresh.
  */
-export function reactCompilerBabelOptions(id: string, env: Record<string, string | undefined> = process.env) {
-  if (!reactCompilerCompiles(id, env)) return {};
-  return { plugins: [[REACT_COMPILER_PLUGIN, REACT_COMPILER_OPTIONS] as [string, object]] };
+export function reactCompilerBabelPluginOptions(env: Record<string, string | undefined> = process.env) {
+  const files = reactCompilerPathFilter(env);
+  return {
+    include: [new RegExp(files.source.replace(/\$$/, "(?:\\?.*)?$"))],
+    exclude: [NEVER],
+    plugins: [[REACT_COMPILER_PLUGIN, REACT_COMPILER_OPTIONS] as [string, object]],
+  };
 }

@@ -15,6 +15,7 @@ import {
   type ChromeInstance,
 } from "./chrome.js";
 import { isPortFree } from "./ports.js";
+import { loadScaledMs } from "../test-helpers/machineLoad.js";
 
 const CHROME_PATH = findChromeBinary();
 const HAVE_CHROME = CHROME_PATH !== null;
@@ -392,7 +393,7 @@ describe.if(HAVE_CHROME)("launchChrome — real Chrome", () => {
     );
     expect(typeof (res as { Browser?: string }).Browser).toBe("string");
     expect((res as { Browser: string }).Browser).toMatch(/Chrome|Chromium/i);
-  }, 20000);
+  }, loadScaledMs(20000));
 
   test("two simultaneous instances get distinct ports and PIDs", async () => {
     const portA = await pickPort(39700);
@@ -423,7 +424,7 @@ describe.if(HAVE_CHROME)("launchChrome — real Chrome", () => {
     )) as { Browser?: string };
     expect(verA.Browser).toBeTruthy();
     expect(verB.Browser).toBeTruthy();
-  }, 25000);
+  }, loadScaledMs(25000));
 
   test.each([3000, 0])("stopChrome terminates the process with a %ims grace period", async (timeoutMs) => {
     const port = await pickPort(39800);
@@ -438,7 +439,7 @@ describe.if(HAVE_CHROME)("launchChrome — real Chrome", () => {
     expect(isPidAlive(inst.pid)).toBe(false);
     // CDP port released.
     expect(await isPortFree(port)).toBe(true);
-  }, 20000);
+  }, loadScaledMs(20000));
 
   test("launch errors with explicit bad binary path", async () => {
     await expect(
