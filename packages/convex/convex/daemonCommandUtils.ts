@@ -49,6 +49,19 @@ export async function findSessionCommandByRequest(ctx: DbCtx, userId: Id<"users"
 }
 
 /**
+ * The commands bound to one request id, for a reader that must not fail as a
+ * whole: up to two, so a caller tells "one" from "ambiguous" without the throw
+ * findSessionCommandByRequest uses to refuse a write.
+ */
+export async function sessionCommandsByRequest(ctx: DbCtx, userId: Id<"users">, requestId: string): Promise<Doc<"daemon_commands">[]> {
+  validateSessionCommandRequestId(requestId);
+  return ctx.db.query("daemon_commands")
+    .withIndex("by_user_request", (q: any) => q.eq("user_id", userId).eq("request_id", requestId)).take(2);
+}
+
+export const AMBIGUOUS_SESSION_COMMAND_ERROR = "Two commands share this request, so neither result can be trusted";
+
+/**
  * One daemon command as the web's sessionCommands collection holds it. Keyed by
  * the client's request id when the command carries one, so the row a store
  * action painted on the click is the row this settles; otherwise by the

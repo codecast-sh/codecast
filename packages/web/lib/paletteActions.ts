@@ -222,6 +222,11 @@ const PALETTE_LABEL_EXACT = 1.6;
 // "New task"): below a label that starts with the query, above a keyword hit.
 const PALETTE_LABEL_WORDS = 1.25;
 const PALETTE_COMPOSE = 0.1;
+// A found object (channel, teammate, goal, role, project, task, doc, plan)
+// whose name is exactly the query: above every conversation row and every
+// partial title hit, so typing a channel's or a doc's name opens it, still
+// under a command the query names (PALETTE_LABEL_WORDS).
+const PALETTE_NAME_EXACT = 0.24;
 // A to-do, note or routine whose title holds the query ranks above one found
 // only in its words further in, and one whose title starts with it above
 // both. Both stay under a command the query names (PALETTE_LABEL_WORDS).
@@ -262,6 +267,31 @@ const ALIAS_SEP = "\u2062";
  *  keywords. */
 export function paletteValue(label: string | readonly string[], keywords = ""): string {
   return `${typeof label === "string" ? label : label.join(ALIAS_SEP)}${LABEL_END} ${keywords}`;
+}
+
+/** A found object's cmdk value: its row prefix, the names it answers to in
+ *  full (a role's name and its `@handle`), then any other words it is found
+ *  by. paletteItemScore lifts the row when the query is one of the names. */
+export function paletteNamedValue(prefix: string, names: string | readonly (string | undefined | null)[], keywords = ""): string {
+  const list = (typeof names === "string" ? [names] : names).filter((n): n is string => !!n);
+  return `${prefix} ${list.join(ALIAS_SEP)}${LABEL_END} ${keywords}`;
+}
+
+/** A leading `#` or `@` is how a channel or a handle is written; the name
+ *  is the same without it. */
+function bareName(text: string): string {
+  return text.trim().replace(/^[#@]/, "");
+}
+
+/** The query is this name in full, a `#` or `@` before either aside. */
+export function paletteNameIs(name: string | undefined | null, search: string): boolean {
+  const needle = bareName(search.toLowerCase());
+  return !!needle && !!name && bareName(name.toLowerCase()) === needle;
+}
+
+/** The query is one of the row's names (paletteNamedValue). */
+function nameExact(value: string, search: string): boolean {
+  return parsedValue(value).title.split(ALIAS_SEP).some((name) => paletteNameIs(name, search));
 }
 
 /** A Pages row's cmdk value: its label and its aliases (the
@@ -312,9 +342,11 @@ function hasEveryWord(hay: string, words: string[]): boolean {
 const PALETTE_FILTER_VALUE = 2;
 const PALETTE_FILTER_NAME = 0.5;
 
-/** cmdk filter score: 0 hides, higher ranks first. cmdk then sorts groups by
- *  their best item, so a row that creates from the typed query (`__compose__`)
- *  must score below a real match. Scoring it with matches puts
+/** cmdk filter score: 0 hides, higher ranks first within a group. cmdk
+ *  1.1.1 keeps groups in the order they mount (its group sort looks a group
+ *  up by an id it never writes), so the palette orders its groups itself. A
+ *  row that creates from the typed query (`__compose__`) must score below a
+ *  real match. Scoring it with matches puts
  *  "Files: New note" at the top and Enter creates a note instead of opening
  *  the hit. */
 export function paletteItemScore(value: string, search: string): number {
@@ -323,6 +355,9 @@ export function paletteItemScore(value: string, search: string): number {
   if (value.startsWith("__filter__o")) return PALETTE_FILTER_NAME;
   if (value.startsWith(PALETTE_TAIL_MORE)) return PALETTE_MORE;
   if (value.startsWith(PALETTE_TAIL_SEARCH)) return PALETTE_FULL_SEARCH;
+  const found = value.startsWith(PALETTE_KIND) || value.startsWith(PALETTE_ORG) || value.startsWith(PALETTE_LIVE)
+    || value.startsWith("__entity__") || value.startsWith("__chat__") || value.startsWith("__teammate__");
+  if (found && nameExact(value, search)) return PALETTE_MATCH + PALETTE_NAME_EXACT;
   if (value.startsWith(PALETTE_KIND)) return PALETTE_MATCH + Math.max(PALETTE_TITLE_WORDS, titleHit(value, search));
   if (value.startsWith(PALETTE_ORG) || value.startsWith(PALETTE_LIVE)) return PALETTE_MATCH + PALETTE_ORG_LIFT + titleHit(value, search);
   if (value.startsWith("__entity__")) return PALETTE_MATCH + titleHit(value, search);

@@ -11,6 +11,7 @@ import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { canAccessConversation } from "./lib/access";
 import { runnerDeviceOf } from "./lib/runnerDevice";
+import { templateMoveRefusal } from "./lib/templateHost";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
 import { canReadSessionCommand, requireSessionCommandTarget, findSessionCommandByRequest } from "./daemonCommandUtils";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -98,35 +99,21 @@ export async function resolveOwnerDevice(
 }
 
 /**
- * Union of `local_project_roots` across the user's currently-online devices.
- *
- * Replaces the legacy per-user `users.local_project_roots`, which every daemon
- * overwrote on each heartbeat — so a multi-machine user (e.g. a local Mac plus a
- * remote one) saw the field flip-flop every 30s, and the recent-projects filter
- * flickered with it. Per-device roots are stable, so unioning the online ones
- * gives every machine's real checkouts at once.
- *
- * Returns [] when no device is online / reporting — callers treat that as
- * "don't filter" (show unfiltered rather than nothing).
+ * Every project folder any of the person's machines reports, online or not,
+ * cloud hosts included: the new-session picker lists one set of projects for
+ * the person across all their machines and routes each pick to a machine that
+ * holds it. Roots are stored state, so a sleeping machine's folders count.
  */
-export async function getOnlineLocalRoots(
+export async function getAllDeviceRoots(
   ctx: { db: any },
   userId: Id<"users">,
 ): Promise<string[]> {
-  const now = Date.now();
   const devices = await ctx.db
     .query("devices")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
     .collect();
   const roots = new Set<string>();
-  for (const d of devices) {
-    // A remote box's roots are its own $HOME work dirs — surfacing them as
-    // project suggestions invites blank/new sessions onto the remote. New
-    // sessions belong to local checkouts; the remote is reached by explicit move.
-    if (d.is_remote) continue;
-    if (now - d.last_seen >= DEVICE_ONLINE_MS) continue;
-    for (const r of d.local_project_roots ?? []) roots.add(r);
-  }
+  for (const d of devices) for (const r of d.local_project_roots ?? []) roots.add(r);
   return Array.from(roots);
 }
 
@@ -510,6 +497,8 @@ export async function performMoveSessionToDevice(
 ): Promise<{ ok: true; command_id: string | undefined; owner_device_id: string }> {
   const conv = await ctx.db.get(args.conversation_id);
   if (!conv || conv.register_only || conv.user_id.toString() !== userId.toString()) throw new Error(moveRefusal(conv, "not your conversation"));
+  const pinned = await templateMoveRefusal(ctx, conv, args.owner_device_id);
+  if (pinned) throw new Error(`This session can't move: ${pinned}`);
   const priorDeviceId = conv.owner_device_id as string | undefined;
   // A move onto a HOST merges into its main checkout of the repo, which the
   // sessions already there keep sharing the way they share a laptop folder.
@@ -687,6 +676,8 @@ export async function performReassignToDevice(
   if (!conv || conv.register_only) throw new Error(moveRefusal(conv, "not your conversation"));
   const replay = args.request_id !== undefined && await findSessionCommandByRequest(ctx, userId, args.request_id);
   if (replay) return { ok: true, command_id: replay._id, device_id: args.device_id, label: "" };
+  const pinned = await templateMoveRefusal(ctx, conv, args.device_id);
+  if (pinned) throw new Error(`This session can't move: ${pinned}`);
   const device = await ownDevice(ctx, userId, args.device_id);
   // A session the caller OWNS but a teammate RUNS, or a move onto a team
   // machine, can't be re-homed by a plain device restamp — the destination
@@ -872,6 +863,8 @@ export async function performReparentSessionToDevice(
   assertNotRegisterOnly(conv);
   const device = await resolveSessionLaunchDevice(ctx, userId, args.device_id);
   if (!device) throw new Error("Unknown device: choose one of your machines or one your team shares");
+  const pinned = await templateMoveRefusal(ctx, conv, args.device_id);
+  if (pinned) throw new Error(`This session can't move: ${pinned}`);
   // Whose daemon and account the session runs under after the move.
   const runnerId: Id<"users"> = device.user_id;
   const onTeamMachine = runnerId.toString() !== userId.toString();
