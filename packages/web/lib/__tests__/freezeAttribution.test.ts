@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { REPLAY_LIMITS } from "@codecast/shared/contracts/replay";
 import { LONG_FRAME_MS, summarizeLongFrame, watchLongFrames, type LongFrameEntry } from "../freezeAttribution";
 
 const frame = (over: Partial<LongFrameEntry> = {}): LongFrameEntry => ({
@@ -78,6 +79,13 @@ describe("summarizeLongFrame", () => {
     expect(mark.layout).toBe(50);
   });
 
+  test("a long function name is kept whole", () => {
+    const fn = `useConversationMessages.${"applyIncomingWindow".repeat(7)}`.slice(0, 150);
+    expect(fn).toHaveLength(150);
+    const mark = summarizeLongFrame(frame({ scripts: [{ duration: 900, invoker: "FrameRequestCallback", sourceFunctionName: fn }] }))!;
+    expect(mark.scripts[0].fn).toBe(fn);
+  });
+
   test("the worst case fits the recorder's 2,000 character limit for a mark", () => {
     const long = "x".repeat(400);
     const scripts = Array.from({ length: 30 }, (_, i) => ({
@@ -90,8 +98,10 @@ describe("summarizeLongFrame", () => {
       sourceCharPosition: 123_456_789,
     }));
     const mark = summarizeLongFrame(frame({ duration: 9_999_999, blockingDuration: 9_999_999, scripts }))!;
+    mark.nodes = 9_999_999;
     expect(mark.scripts).toHaveLength(5);
-    expect(JSON.stringify(mark).length).toBeLessThan(2_000);
+    expect(mark.scripts[0].fn).toHaveLength(150);
+    expect(JSON.stringify(mark).length).toBeLessThanOrEqual(REPLAY_LIMITS.mark_data_max_chars);
   });
 });
 
@@ -140,6 +150,20 @@ describe("watchLongFrames", () => {
 
     stop();
     expect(state.disconnected).toBe(true);
+  });
+
+  test("each mark carries the page's element count", () => {
+    const state = installObserver(["long-animation-frame"]);
+    const originalDocument = (globalThis as any).document;
+    (globalThis as any).document = { getElementsByTagName: (tag: string) => ({ length: tag === "*" ? 48_213 : 0 }) };
+    try {
+      const marks: Array<Record<string, unknown>> = [];
+      watchLongFrames((_, data) => marks.push(data));
+      state.deliver!([frame({ startTime: 0 })]);
+      expect(marks[0].nodes).toBe(48_213);
+    } finally {
+      (globalThis as any).document = originalDocument;
+    }
   });
 
   test("a recorder that throws does not break the observer", () => {

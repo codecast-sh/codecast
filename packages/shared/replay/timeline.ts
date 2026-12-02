@@ -19,6 +19,12 @@ export interface TimelineOptions {
 const VIEW_PREVIEW_CHARS = 280;
 const STACK_LINES = 4;
 const MESSAGE_CHARS = 300;
+const MARK_CHARS = 160;
+/**
+ * Marks printed whole: a long frame names the code behind a freeze, and its
+ * data is already bounded by REPLAY_LIMITS.mark_data_max_chars on the way in.
+ */
+const WHOLE_MARKS = new Set(["long_frame"]);
 
 interface Entry {
   text: string;
@@ -96,7 +102,9 @@ function line(e: ReplayEvent, times: number, from: number): Entry {
     case "view":
       return entry(`view: ${abbreviateOutline(e.outline)}`, false, true);
     case "mark":
-      return entry(`mark ${e.name}${e.data ? ` ${clip(JSON.stringify(e.data), 160)}` : ""}`);
+      return entry(
+        `mark ${e.name}${e.data ? ` ${clip(JSON.stringify(e.data), WHOLE_MARKS.has(e.name) ? REPLAY_LIMITS.mark_data_max_chars : MARK_CHARS)}` : ""}`,
+      );
   }
 }
 

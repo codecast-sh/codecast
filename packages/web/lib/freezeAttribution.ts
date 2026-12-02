@@ -22,6 +22,13 @@ const MAX_SCRIPTS = 5;
 const MIN_SCRIPT_MS = 10;
 /** At most one mark per this window, so a struggling page does not fill the ring. */
 const MIN_GAP_MS = 1_000;
+/**
+ * A function name is kept this long: a bundled name such as
+ * `useConversationMessages.applyIncomingWindowToStore…` is the only thing
+ * that ties a freeze to a callback, and five scripts at every cap still fit
+ * the recorder's 2,000-character limit for a mark.
+ */
+const FN_CHARS = 150;
 
 type ScriptTiming = {
   duration: number;
@@ -52,6 +59,8 @@ export type LongFrameMark = {
   layout: number;
   /** Script time summed over the whole frame, listed or not. */
   script: number;
+  /** Elements in the page when the mark was written: how much there was to lay out. */
+  nodes?: number;
   scripts: Array<{ ms: number; forced: number; type: string; by: string; fn: string; src: string; at: number }>;
 };
 
@@ -92,9 +101,9 @@ export function summarizeLongFrame(entry: LongFrameEntry, minMs: number = LONG_F
     .map((s) => ({
       ms: Math.round(s.duration),
       forced: Math.round(s.forcedStyleAndLayoutDuration ?? 0),
-      type: s.invokerType ?? "",
+      type: (s.invokerType ?? "").slice(0, 20),
       by: invokerOf(s.invoker),
-      fn: (s.sourceFunctionName ?? "").slice(0, 40),
+      fn: (s.sourceFunctionName ?? "").slice(0, FN_CHARS),
       src: fileOf(s.sourceURL),
       at: s.sourceCharPosition ?? -1,
     }));
@@ -127,6 +136,7 @@ export function watchLongFrames(mark: (name: string, data: Record<string, unknow
       const summary = summarizeLongFrame(worst);
       if (!summary) return;
       lastAt = worst.startTime;
+      if (typeof document !== "undefined") summary.nodes = document.getElementsByTagName("*").length;
       try {
         mark("long_frame", summary);
       } catch {

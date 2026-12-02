@@ -93,6 +93,33 @@ describe("renderTimeline", () => {
     expect(at - 2).toBeGreaterThan((lines.length - at - 2) * 1.5);
   });
 
+  test("prints a long frame whole, and clips other marks as before", () => {
+    // A long_frame mark with every field at its cap (packages/web/lib/freezeAttribution.ts).
+    const scripts = Array.from({ length: 5 }, (_, i) => ({
+      ms: 9_999_990 + i,
+      forced: 999_999,
+      type: "resolve-promise",
+      by: `B${i}${"b".repeat(58)}`,
+      fn: `F${i}${"f".repeat(148)}`,
+      src: `S${i}${"s".repeat(55)}.js`,
+      at: 123_456_780 + i,
+    }));
+    const data = { ms: 9_999_999, blocking: 9_999_999, render: 9_999_999, layout: 9_999_999, script: 9_999_999, nodes: 9_999_999, scripts };
+    expect(JSON.stringify(data).length).toBeLessThanOrEqual(2_000);
+    const events = parseReplayEvents([
+      { type: "mark", t: 0, name: "long_frame", data },
+      { type: "mark", t: 1, name: "step", data: { note: "n".repeat(400) } },
+    ]);
+    const lines = renderTimeline(events).split("\n");
+    const frame = lines.find((l) => l.includes("mark long_frame"))!;
+    expect(frame).not.toContain("…");
+    expect(frame).toContain('"nodes":9999999');
+    for (const s of scripts) for (const v of [s.fn, s.by, s.src, String(s.at)]) expect(frame).toContain(v);
+    const step = lines.find((l) => l.includes("mark step"))!;
+    expect(step).toContain("…");
+    expect(step.length).toBeLessThan(200);
+  });
+
   test("the default cap is the cached column's 32 KB", () => {
     const many: ReplayEvent[] = Array.from({ length: 5000 }, (_, i) => ({ type: "mark" as const, t: i, name: `step-${i}-${"x".repeat(20)}` }));
     expect(renderTimeline(many).length).toBeLessThanOrEqual(32 * 1024);
