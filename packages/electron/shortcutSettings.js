@@ -6,6 +6,9 @@ const DEFAULT_SHORTCUTS = {
   toggleWindow: "CommandOrControl+Alt+Space",
   togglePalette: "Control+Alt+Space",
   newSession: "Control+Shift+N",
+  // Unbound until the person binds it: a global chord is taken from every
+  // other app, and this one is new.
+  screenshotSession: "",
   toggleEnv: "CommandOrControl+Alt+L",
   toggleAgentDock: "Control+Alt+A",
 };

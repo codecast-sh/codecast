@@ -202,6 +202,7 @@ export function createComposeSlice(set: any, get: any): ComposeSliceState {
         if (stamp.guess !== undefined) row._start_guess = stamp.guess;
         if (stamp.from === null) delete row._start_from;
         else if (stamp.from !== undefined) row._start_from = stamp.from;
+        if (stamp.hint !== undefined) row._start_hint = stamp.hint;
       }
     }),
   };

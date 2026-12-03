@@ -25,6 +25,8 @@ import { ComposeRolePicker, useRoleRecipient } from "./ComposeRolePicker";
 import { Minus, Maximize2, ChevronUp, X } from "lucide-react";
 
 import { useWatchEffect } from "../hooks/useWatchEffect";
+import { useComposeDrop } from "../hooks/useComposeDrop";
+import type { ComposeShot } from "../lib/desktopComposeShot";
 import { ReviewComposerContext, type ReviewComposer } from "./reviewContext";
 import { quoteToComposer, submitReview } from "../lib/reviewActions";
 import { Button } from "./ui/button";
@@ -62,7 +64,7 @@ const typedFor = (id: string | null, opened: string) => {
  * non-modal, one of several along the bottom edge, collapsible to its title
  * bar. A docked composer owns the keyboard only while focus is inside it.
  */
-export function ComposeView({ initialQuery, context, onClose, closeGuardRef, instance, onPictureOpen }: { initialQuery?: string; context?: ComposeContext; onClose?: () => void; closeGuardRef?: React.MutableRefObject<(() => void) | null>; instance?: ComposeInstance; /** The modal opened or closed a picture full size: its host moves it to the bottom of the screen meanwhile. */ onPictureOpen?: (open: boolean) => void }) {
+export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRef, instance, onPictureOpen }: { initialQuery?: string; context?: ComposeContext; /** A screenshot the desktop shell framed for this open (lib/desktopComposeShot): attached to a fresh session. */ shot?: ComposeShot; onClose?: () => void; closeGuardRef?: React.MutableRefObject<(() => void) | null>; instance?: ComposeInstance; /** The modal opened or closed a picture full size: its host moves it to the bottom of the screen meanwhile. */ onPictureOpen?: (open: boolean) => void }) {
   const router = useRouter();
   const docked = instance?.mode === "dock";
   const collapsed = docked && !!instance?.collapsed;
@@ -124,7 +126,8 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
   // blank session.
   useMountEffect(() => {
     const store = useInboxStore.getState();
-    const resumeStubId = standalone && !initialQuery && !context ? findKeptComposeDraft(store) : null;
+    // A screenshot starts a session of its own, never an older kept draft.
+    const resumeStubId = standalone && !initialQuery && !context && !shot ? findKeptComposeDraft(store) : null;
     const resumed = resumeStubId ? store.sessions[resumeStubId] : undefined;
     const ctx = store.currentConversation;
     // Caller context > current conversation (unless a project-filter chip is
@@ -173,6 +176,8 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
     if (context?.deviceId && sid !== resumeStubId) store.setSessionTargetDevice(sid, context.deviceId, { picked: true });
     if (context?.linkedTask && sid !== resumeStubId) bindComposeTask(store, sid, context.linkedTask);
     if (context?.start && sid !== resumeStubId) bindComposeStart(store, sid, context.start);
+    // The app in front when the screenshot was framed hints at its workspace (ComposeStartRow).
+    if (shot?.app) store.stampStubStart(sid, { hint: shot.app });
     if (context?.launch && sid !== resumeStubId) bindComposeLaunch(store, sid, context.launch);
     setSessionId(sid);
     setRestored(sid === resumeStubId);
@@ -232,42 +237,8 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
     };
   });
 
-  // Dropped-image support, mirroring ConversationView's <main> drop zone. The
-  // old "New Session" surface was a full-page blank conversation which had that
-  // zone; without this the browser's default drop handling navigates to the
-  // image file — nuking the popup and the draft. onDropFiles hands the files to
-  // MessageInput's uploadImage, same as the in-conversation path.
-  const dropFilesRef = useRef<((files: File[]) => void) | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const dragCounterRef = useRef(0);
-
-  const handleDragEnter = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dragCounterRef.current++;
-    if (e.dataTransfer.types.includes("Files")) setIsDragging(true);
-  }, []);
-
-  const handleDragOver = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-  }, []);
-
-  const handleDragLeave = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dragCounterRef.current--;
-    if (dragCounterRef.current === 0) setIsDragging(false);
-  }, []);
-
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dragCounterRef.current = 0;
-    setIsDragging(false);
-    const files = Array.from(e.dataTransfer.files);
-    if (files.length > 0 && dropFilesRef.current) dropFilesRef.current(files);
-  }, []);
+  // Files dragged onto the composer, and a screenshot framed for this open.
+  const { dropFilesRef, isDragging, dropZone } = useComposeDrop(shot, sessionId);
 
   // --- guarded dismissal ----------------------------------------------------
   // Raw dismissal. In-app overlay: the host owns it. Standalone palette window:
@@ -654,7 +625,7 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
           : collapsed ? "w-[280px] max-w-full rounded-t-lg border-b-0 slide-in-from-bottom-4"
           : "w-[460px] max-w-full [--frame-h:calc(100vh-5rem)] max-h-[var(--frame-h)] rounded-t-xl border-b-0 slide-in-from-bottom-4"
       }`}
-      onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+      {...dropZone}>
       {isDragging && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-sol-bg/95" style={{ animation: "fadeIn 150ms ease-out" }}>
           <div className="border-2 border-dashed border-sol-cyan rounded-xl p-12 text-center">

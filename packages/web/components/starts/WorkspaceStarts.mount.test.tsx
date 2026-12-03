@@ -230,6 +230,19 @@ describe("the composer's start row", () => {
     expect(row()).toMatchObject({ project_path: LB, picked_device_id: "laptop", agent_type: "codex", model: "gpt-5", effort: "low" });
   });
 
+  test("a screenshot framed over an app opens on that app's workspace; the prompt's own words win over it", async () => {
+    useInboxStore.getState().stampStubStart(STUB, { hint: "Littlebird" });
+    await mount(<ComposeStartRow conversationId={STUB} />);
+    expect(row().project_path).toBe(LB);
+    expect(host.querySelector('[data-start="tLB"] [data-start-guessed]')).not.toBeNull();
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "this is how codecast should draw it" } } as any }));
+    expect(row().project_path).toBe(CC);
+    // The prompt stops naming one: the screenshot's app is what is left to go by.
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "this is how it should draw" } } as any }));
+    expect(row().project_path).toBe(LB);
+    expect(host.querySelector('[data-start="tLB"] [data-start-guessed]')).not.toBeNull();
+  });
+
   test("a start opened by name is not moved by the prompt", async () => {
     useInboxStore.getState().stampStubStart(STUB, { picked: true });
     await mount(<ComposeStartRow conversationId={STUB} />);

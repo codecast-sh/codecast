@@ -36,8 +36,10 @@ export type StartsClientUI = {
  *  prompt is no longer followed. _start_guess: the folder the prompt's guess
  *  put on the stub; a different folder later is the person's own.
  *  _start_from: the folder the stub was in before the guess moved it, where
- *  it goes back once the prompt names no workspace. */
-export type StubStart = { _start_n?: number; _start_picked?: boolean; _start_guess?: string; _start_from?: string };
+ *  it goes back once the prompt names no workspace. _start_hint: the app that
+ *  was in front when the session's screenshot was framed, which the guess
+ *  reads when the prompt names no workspace. */
+export type StubStart = { _start_n?: number; _start_picked?: boolean; _start_guess?: string; _start_from?: string; _start_hint?: string };
 
 /** The start stamp on a stub row. */
 export const stubStart = (row: unknown): StubStart => (row ?? {}) as StubStart;
@@ -47,8 +49,9 @@ export const stubStart = (row: unknown): StubStart => (row ?? {}) as StubStart;
  *  again on the machine the caller set (setSessionTargetDevice). `picked`:
  *  the person chose. `guess`: the prompt's guess is moving the stub to this
  *  folder, stamped before the move so the move is not read as the person's
- *  own; `from` is the folder it leaves (null forgets it). */
-export type StartStamp = { applied?: boolean; picked?: boolean; guess?: string; from?: string | null };
+ *  own; `from` is the folder it leaves (null forgets it). `hint`: the app in
+ *  front when the session's screenshot was framed. */
+export type StartStamp = { applied?: boolean; picked?: boolean; guess?: string; from?: string | null; hint?: string };
 
 type SendState = {
   sessions: Record<string, any>;
