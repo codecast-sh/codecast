@@ -7,7 +7,7 @@
 // place, follows the workspace the prompt names until the person picks one
 // themselves, and pins what is set now as that workspace's start.
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { Pin, Sparkles } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { agentDisplayName, deviceDisplayName } from "@codecast/shared/contracts";
@@ -18,7 +18,7 @@ import { useRecentProjectsFeed } from "../../hooks/useRecentProjectsFeed";
 import { repoName } from "../../lib/machinePicker";
 import type { SessionMachine } from "../../lib/sessionMachines";
 import {
-  guessStart, sameStart, stampStubStart, startComposeContext, startFromRow, stubStart, teamOfProject, workspaceStartOptions,
+  guessStart, sameStart, startComposeContext, startFromRow, startsRosterSig, stubStart, teamOfProject, workspaceStartOptions,
   type StartOption, type WorkspaceStart,
 } from "../../lib/sessionStarts";
 import { TeamCrest } from "../team/TeamCrest";
@@ -28,26 +28,29 @@ const RING = "focus-visible:outline focus-visible:outline-2 focus-visible:outlin
 
 type Team = { _id: unknown; name?: string; icon?: string; icon_color?: string };
 
-/** Each workspace's start, with its team row for the crest. */
+/** Each workspace's start, with its team row for the crest. The roster is
+ *  read through its signature, so a machine's heartbeat redraws nothing. */
 function useStartOptions(): Array<StartOption & { team?: Team }> {
   const src = useInboxStore(useShallow((s) => ({
     teams: s.teams as Team[],
     recentProjects: s.recentProjects,
-    machineRoster: s.machineRoster,
+    roster: startsRosterSig(s.machineRoster),
     saved: s.clientState.ui?.workspace_starts,
   })));
   return useMemo(
-    () => workspaceStartOptions({ teams: src.teams, recentProjects: src.recentProjects, machineRoster: src.machineRoster, clientState: { ui: { workspace_starts: src.saved } } })
+    () => workspaceStartOptions({ teams: src.teams, recentProjects: src.recentProjects, machineRoster: useInboxStore.getState().machineRoster, clientState: { ui: { workspace_starts: src.saved } } })
       .map((o) => ({ ...o, team: src.teams?.find((t) => String(t._id) === o.teamId) })),
-    [src.teams, src.recentProjects, src.machineRoster, src.saved],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- src.roster stands in for the churny roster
+    [src.teams, src.recentProjects, src.roster, src.saved],
   );
 }
 
 /** A start in a line: folder, machine, agent, model, effort. */
 function useStartSummary(): (start: WorkspaceStart) => string {
-  const roster = useInboxStore((s) => s.machineRoster) as SessionMachine[];
+  const roster = useInboxStore((s) => startsRosterSig(s.machineRoster));
   return useCallback((start: WorkspaceStart) => {
-    const machine = start.device ? roster.find((d) => d.device_id === start.device) : undefined;
+    const machines = useInboxStore.getState().machineRoster as SessionMachine[];
+    const machine = start.device ? machines.find((d) => d.device_id === start.device) : undefined;
     return [
       start.project && repoName(start.project),
       machine && deviceDisplayName(machine),
@@ -55,6 +58,7 @@ function useStartSummary(): (start: WorkspaceStart) => string {
       start.model?.replace(/^claude-/, ""),
       start.effort,
     ].filter(Boolean).join(" · ");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new callback when a machine's name or folders change
   }, [roster]);
 }
 
@@ -65,13 +69,17 @@ function RecentProjectsFeed() {
   return null;
 }
 
-/** The rail's starts: one press opens the composer on that workspace. */
+/** The rail's starts: one press opens the composer on that workspace. The
+ *  rail is always mounted, so with the switch off it subscribes to nothing
+ *  but the switch. */
 export function RailWorkspaceStarts() {
-  const on = useIsModernExperimental();
+  return useIsModernExperimental() ? <RailStarts /> : null;
+}
+
+function RailStarts() {
   const options = useStartOptions();
   const summary = useStartSummary();
   const openCompose = useInboxStore((s) => s.openCompose);
-  if (!on) return null;
   if (options.length === 0) return <RecentProjectsFeed />;
   return (
     <div data-rail-starts="" className={`mt-1.5 grid gap-1.5 ${options.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
@@ -97,16 +105,21 @@ export function RailWorkspaceStarts() {
 /** The composer's start row. Drawn only over a stub that has not been sent:
  *  a created session changes folder through the project picker's own
  *  reconfigure. */
-export function ComposeStartRow({ conversationId, className }: { conversationId: string; className?: string }) {
-  const on = useIsModernExperimental();
+export function ComposeStartRow(props: { conversationId: string; className?: string }) {
+  return useIsModernExperimental() ? <StartRow {...props} /> : null;
+}
+
+function StartRow({ conversationId, className }: { conversationId: string; className?: string }) {
   const options = useStartOptions();
   const summary = useStartSummary();
   const row = useInboxStore(useShallow((s) => {
     const sess = s.sessions[s.resolveLiveSessionId(conversationId)];
     if (!sess) return undefined;
+    const stamp = stubStart(sess);
     return {
       _id: sess._id as string, project_path: sess.project_path, target_device_id: sess.target_device_id,
-      agent_type: sess.agent_type, model: sess.model, effort: sess.effort, picked: stubStart(sess)._start_picked === true,
+      agent_type: sess.agent_type, model: sess.model, effort: sess.effort,
+      picked: stamp._start_picked === true, guess: stamp._start_guess,
     };
   }));
   const recentProjects = useInboxStore((s) => s.recentProjects);
@@ -119,46 +132,51 @@ export function ComposeStartRow({ conversationId, className }: { conversationId:
   const activeTeam = teamOfProject(recentProjects, row?.project_path);
   const active = options.find((o) => o.teamId === activeTeam);
   const current = startFromRow(row);
+  // The prompt put the stub on this workspace and the person has left it there.
+  const guessed = !row?.picked && !!row?.guess && row.guess === row.project_path ? activeTeam : null;
 
-  // Which workspace the row was moved to by the prompt, and whether the
-  // person has since chosen for themselves (a start by name, a chip here, or
-  // a folder in the project picker), after which the prompt is not followed.
-  const [guessed, setGuessed] = useState<string | null>(null);
-  const handRef = useRef(false);
-  const guessProjectRef = useRef<string | null>(null);
-  const firstProjectRef = useRef(row?.project_path);
-
-  const apply = useCallback((o: StartOption, how: "hand" | "guess") => {
+  // A chip: the person chose this workspace's start, all of it.
+  const pick = useCallback((o: StartOption) => {
     const st = useInboxStore.getState();
     const cur = st.sessions[st.resolveLiveSessionId(conversationId)];
     if (!cur) return;
     const id = cur._id as string;
-    if (how === "guess") guessProjectRef.current = o.start.project ?? null;
     if (o.start.project && o.start.project !== cur.project_path) st.updateSessionProject(id, o.start.project);
     if (o.start.agent && o.start.agent !== cur.agent_type) st.setConversationAgent(id, o.start.agent);
     // A saved start names its model and effort, "the agent's own" included.
     if (o.saved) st.setConversationModel(id, { model: o.start.model ?? null, effort: o.start.effort ?? null });
-    stampStubStart(st, id, { deviceId: o.start.device, ...(how === "hand" ? { picked: true } : {}) });
-    if (how === "hand") handRef.current = true;
-    setGuessed(how === "guess" ? o.teamId : null);
+    st.stampStubStart(id, { deviceId: o.start.device, picked: true });
   }, [conversationId]);
 
-  const guessId = useInboxStore((s) => (on ? guessStart(s.drafts[stubId]?.draft_message, options) : null));
+  // The prompt names one workspace: the stub moves to its folder, until the
+  // person chooses for themselves. The fact that they chose is on the stub
+  // (_start_picked), so it holds through a redraw and a reopened composer.
+  const guessId = useInboxStore((s) => guessStart(s.drafts[stubId]?.draft_message, options));
   useWatchEffect(() => {
-    if (!guessId || handRef.current || row?.picked || guessId === activeTeam) return;
-    const o = options.find((x) => x.teamId === guessId);
-    if (o) apply(o, "guess");
+    if (!guessId || row?.picked || guessId === activeTeam) return;
+    const project = options.find((x) => x.teamId === guessId)?.start.project;
+    const st = useInboxStore.getState();
+    const cur = st.sessions[st.resolveLiveSessionId(conversationId)];
+    if (!project || !cur || stubStart(cur)._start_picked) return;
+    // Stamped before the move, so the move is not read as the person's own.
+    // A guess moves the folder and nothing else: the machine, agent, model
+    // and effort stay as the person has them, and the machine follows the
+    // folder as it does for any folder change.
+    st.stampStubStart(cur._id as string, { guess: project });
+    st.updateSessionProject(cur._id as string, project);
   }, [guessId]);
-  // A folder the person picked themselves: neither the one the composer
-  // opened on nor one the prompt chose.
+  // A folder change that is not the guess's is the person's own (the project
+  // picker): from then on the prompt is not followed.
+  const lastProjectRef = useRef(row?.project_path);
   useWatchEffect(() => {
     const p = row?.project_path;
-    if (!p || p === firstProjectRef.current || p === guessProjectRef.current) return;
-    handRef.current = true;
-    setGuessed(null);
+    if (p === lastProjectRef.current) return;
+    lastProjectRef.current = p;
+    if (!p || row?.picked || p === row?.guess) return;
+    useInboxStore.getState().stampStubStart(stubId, { picked: true });
   }, [row?.project_path]);
 
-  if (!on || !row || isConvexId(row._id) || options.length === 0) return null;
+  if (!row || isConvexId(row._id) || options.length === 0) return null;
 
   // The pin: this workspace's start, or with no workspace the account's own
   // new-session defaults (settings, Agents).
@@ -192,7 +210,7 @@ export function ComposeStartRow({ conversationId, className }: { conversationId:
               aria-checked={selected}
               data-start={o.teamId}
               title={summary(o.start)}
-              onClick={() => apply(o, "hand")}
+              onClick={() => pick(o)}
               className={`flex h-7 min-w-0 items-center gap-1.5 rounded-control border px-2 text-xs font-medium transition-colors duration-press ${RING} ${
                 selected
                   ? "border-sol-cyan bg-sol-cyan/10 text-sol-text"

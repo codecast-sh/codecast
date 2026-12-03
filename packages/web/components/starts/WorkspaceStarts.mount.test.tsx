@@ -2,7 +2,7 @@
 // starts, and the composer row's switch, pin and prompt guess.
 // Run: cd packages/web && bun test --isolate components/starts/WorkspaceStarts.mount.test.tsx
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { act, type ReactNode } from "react";
+import { act, Profiler, type ReactNode } from "react";
 import { JSDOM } from "jsdom";
 import { replaceGlobals } from "../../test-helpers/globals";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
@@ -22,7 +22,6 @@ const restoreGlobals = replaceGlobals({
 const { createRoot } = await import("react-dom/client");
 const { ThemeContext } = await import("../ThemeProvider");
 const { useInboxStore } = await import("../../store/inboxStore");
-const { stampStubStart } = await import("../../lib/sessionStarts");
 // The rail feeds the recent folders its starts are drawn from; the query
 // itself needs a Convex client, so the test counts the mounts instead. The
 // module's only export.
@@ -104,6 +103,31 @@ describe("the rail's workspace starts", () => {
     expect(opened).toEqual([{ projectPath: CC, gitRoot: CC, agentType: "codex", launch: { deviceId: "studio", model: "gpt-5", effort: "high" } }]);
   });
 
+  test("a machine's heartbeat redraws nothing, switch on or off; a change to its folders does", async () => {
+    let commits = 0;
+    const beat = (patch: Record<string, unknown>) => act(() => useInboxStore.setState({
+      machineRoster: [{ device_id: "studio", label: "Mac Studio", local_project_roots: [LB, CC], ...patch }] as any,
+    }));
+    const counted = <Profiler id="rail" onRender={() => { commits++; }}><RailWorkspaceStarts /></Profiler>;
+    seed({});
+    await mount(counted);
+    commits = 0;
+    for (let i = 0; i < 5; i++) await beat({ last_seen: i, online: i % 2 === 0 });
+    await beat({ local_project_roots: [LB] });
+    expect(commits).toBe(0);
+    await act(() => root!.unmount());
+
+    seed({ modern_experimental: true });
+    await mount(counted);
+    commits = 0;
+    for (let i = 0; i < 5; i++) await beat({ last_seen: i, online: i % 2 === 0 });
+    expect(commits).toBe(0);
+    expect(host.querySelectorAll("[data-rail-starts] [data-start]")).toHaveLength(2);
+    await beat({ local_project_roots: [LB] });
+    expect(commits).toBeGreaterThan(0);
+    expect([...host.querySelectorAll("[data-rail-starts] [data-start]")].map((b) => b.getAttribute("data-start"))).toEqual(["tLB"]);
+  });
+
   test("nothing without the switch, or outside Modern", async () => {
     seed({});
     await mount(<><RailWorkspaceStarts /><ComposeStartRow conversationId={STUB} /></>);
@@ -138,8 +162,46 @@ describe("the composer's start row", () => {
     expect(host.querySelector("[data-start-guessed]")).toBeNull();
   });
 
+  test("a folder the person moved back stays put through a reopened composer and more typing", async () => {
+    await mount(<ComposeStartRow conversationId={STUB} />);
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "the leave banner overlaps in littlebird" } } as any }));
+    expect(row().project_path).toBe(LB);
+    // The person moves it back in the project picker.
+    await act(() => useInboxStore.getState().updateSessionProject(STUB, CC));
+    expect(row().project_path).toBe(CC);
+    expect(row()._start_picked).toBe(true);
+    // The composer is closed and opened again, and the prompt edited.
+    await act(() => root!.unmount());
+    await mount(<ComposeStartRow conversationId={STUB} />);
+    expect(row().project_path).toBe(CC);
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "the leave banner overlaps in littlebird, on phones" } } as any }));
+    expect(row().project_path).toBe(CC);
+    expect(host.querySelector("[data-start-guessed]")).toBeNull();
+  });
+
+  test("the guessed mark holds through a reopened composer", async () => {
+    await mount(<ComposeStartRow conversationId={STUB} />);
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "littlebird sync" } } as any }));
+    await act(() => root!.unmount());
+    await mount(<ComposeStartRow conversationId={STUB} />);
+    expect(row().project_path).toBe(LB);
+    expect(row()._start_picked).toBeUndefined();
+    expect(host.querySelector('[data-start="tLB"] [data-start-guessed]')).not.toBeNull();
+  });
+
+  test("a guess moves the folder only: the machine, agent, model and effort the person set stay", async () => {
+    seed({ modern_experimental: true, workspace_starts: { tLB: { project: LB, device: "laptop", agent: "codex", model: "gpt-5", effort: "low" } } });
+    useInboxStore.setState({ sessions: { [STUB]: { _id: STUB, project_path: CC, target_device_id: "cloud", picked_device_id: "cloud", agent_type: "claude_code", model: "claude-fable-5-2", effort: "high" } } as any });
+    await mount(<ComposeStartRow conversationId={STUB} />);
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "littlebird: the sync drops rows" } } as any }));
+    expect(row()).toMatchObject({ project_path: LB, picked_device_id: "cloud", target_device_id: "cloud", agent_type: "claude_code", model: "claude-fable-5-2", effort: "high" });
+    // The chip is the person asking for that workspace's saved start, all of it.
+    await act(() => chips()[0].click());
+    expect(row()).toMatchObject({ project_path: LB, picked_device_id: "laptop", agent_type: "codex", model: "gpt-5", effort: "low" });
+  });
+
   test("a start opened by name is not moved by the prompt", async () => {
-    stampStubStart(useInboxStore.getState(), STUB, { picked: true });
+    useInboxStore.getState().stampStubStart(STUB, { picked: true });
     await mount(<ComposeStartRow conversationId={STUB} />);
     await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "something in littlebird" } } as any }));
     expect(row().project_path).toBe(CC);

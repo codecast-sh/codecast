@@ -18,8 +18,9 @@
 import type { DraftImageRow } from "../lib/draftImages";
 import { flushDraftWrite } from "../lib/pendingDraftWrites";
 import { isConvexId } from "../lib/entityLinks";
-import { stampStubStart } from "../lib/sessionStarts";
+import type { StartStamp } from "../lib/sessionStarts";
 import { withoutUndo } from "@platform/engine";
+import { sync } from "./mutativeMiddleware";
 
 /** `agentType` starts the composer on that agent rather than the default
  *  (the empty inbox's "Ask the assistant" start). `linkedTask` binds the
@@ -65,7 +66,12 @@ export type ComposeSliceState = {
   setComposeCollapsed: (id: number, collapsed: boolean) => void;
   /** The dock shortcut: minimize the modal when one is up, else open a docked composer. */
   toggleComposeDock: () => void;
+  /** Write a workspace start's stamp on a new-session stub (local only; the
+   *  fields and what each means: StartStamp, lib/sessionStarts). */
+  stampStubStart: (id: string, stamp: StartStamp) => void;
 };
+
+type StubDraft = { sessions: Record<string, any>; conversations: Record<string, any> };
 
 /** A composer opened for a task (a compose link) is born bound to it: the
  *  create carries the stub's _linkedObject (createSessionFromStub), and the
@@ -95,11 +101,9 @@ export function bindComposeStart(
 
 /** Stamp a workspace start's machine, model and effort on a compose stub, so
  *  its pickers open on them (lib/sessionStarts). The folder and the agent
- *  ride the stub's own create (ComposeContext.projectPath / agentType).
- *  `store` is the state read after the stub was made: the stamp goes only on
- *  rows it can see. */
+ *  ride the stub's own create (ComposeContext.projectPath / agentType). */
 export function bindComposeLaunch(
-  store: Parameters<typeof stampStubStart>[0] & {
+  store: Pick<ComposeSliceState, "stampStubStart"> & {
     setConversationModel: (id: string, opts: { model?: string | null; effort?: string | null }) => void;
   },
   stubId: string,
@@ -108,7 +112,7 @@ export function bindComposeLaunch(
   // Opening is not a choice to undo: the stamp is where the pickers start.
   withoutUndo(() => {
     // Opened on a start by name: the prompt's own guess leaves it alone.
-    stampStubStart(store, stubId, { deviceId: launch.deviceId, picked: true });
+    store.stampStubStart(stubId, { deviceId: launch.deviceId, picked: true });
     if (launch.model || launch.effort) store.setConversationModel(stubId, { model: launch.model ?? null, effort: launch.effort ?? null });
   });
 }
@@ -188,5 +192,18 @@ export function createComposeSlice(set: any, get: any): ComposeSliceState {
       if ((get().composes as ComposeInstance[]).some((c) => c.mode === "modal")) get().dockCompose();
       else get().openCompose(undefined, undefined, { dock: true });
     },
+    stampStubStart: sync(function (this: StubDraft, id: string, stamp: StartStamp) {
+      for (const row of [this.sessions[id], this.conversations[id]]) {
+        if (!row) continue;
+        if ("deviceId" in stamp) {
+          // The start's machine is a pick made on purpose (setSessionTargetDevice's `picked`).
+          row.picked_device_id = stamp.deviceId ?? null;
+          if (stamp.deviceId) row.target_device_id = stamp.deviceId;
+          row._start_n = (row._start_n ?? 0) + 1;
+        }
+        if (stamp.picked !== undefined) row._start_picked = stamp.picked;
+        if (stamp.guess !== undefined) row._start_guess = stamp.guess;
+      }
+    }),
   };
 }

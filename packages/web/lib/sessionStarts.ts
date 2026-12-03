@@ -4,6 +4,7 @@
 // saved (client_state.ui.workspace_starts, the composer's pin) is used as it
 // is; a workspace with none saved starts in its most recent folder and leaves
 // the rest to the ordinary defaults (machinePicker, defaultAgent).
+import { makeCollectionSig } from "@platform/engine";
 import type { ComposeContext } from "../store/composeSlice";
 import { pathOnMyMachines, repoName, type MachineCandidate } from "./machinePicker";
 
@@ -30,32 +31,21 @@ export type StartsClientUI = {
 /** What a start leaves on a new-session stub, local only. _start_n counts the
  *  starts applied to the stub in place, so the machine picker opens again on
  *  the start's machine (picked_device_id). _start_picked: the person chose
- *  this start by name, so a guess from the prompt leaves it. */
-export type StubStart = { _start_n?: number; _start_picked?: boolean };
+ *  where this session runs (a start by name, or a folder of their own), so the
+ *  prompt is no longer followed. _start_guess: the folder the prompt's guess
+ *  put on the stub; a different folder later is the person's own. */
+export type StubStart = { _start_n?: number; _start_picked?: boolean; _start_guess?: string };
 
 /** The start stamp on a stub row. */
 export const stubStart = (row: unknown): StubStart => (row ?? {}) as StubStart;
 
-type StampStore = {
-  sessions: Record<string, unknown>;
-  conversations: Record<string, unknown>;
-  setSessionTargetDevice: (id: string, deviceId: string | null, opts?: { picked?: boolean }) => void;
-  syncRecord: (field: string, id: string, record: any) => void;
-};
-
-/** Apply a workspace start to a new-session stub: its machine as the stub's
+/** One write of the stamp (the store's stampStubStart, store/composeSlice).
+ *  `deviceId` present: a start is applied, its machine becomes the stub's
  *  picked one (a start that names none clears an earlier start's and hands
- *  the machine back to the defaults), and whether the person chose the start
- *  by name. */
-export function stampStubStart(st: StampStore, id: string, start: { deviceId?: string | null; picked?: boolean }): void {
-  if (!st.sessions[id] && !st.conversations[id]) return;
-  st.setSessionTargetDevice(id, start.deviceId ?? null, { picked: true });
-  const stamp: StubStart = {
-    _start_n: (stubStart(st.sessions[id] ?? st.conversations[id])._start_n ?? 0) + 1,
-    ...(start.picked !== undefined ? { _start_picked: start.picked } : {}),
-  };
-  for (const field of ["sessions", "conversations"] as const) if (st[field][id]) st.syncRecord(field, id, stamp);
-}
+ *  the machine back to the defaults). `picked`: the person chose. `guess`:
+ *  the prompt's guess is moving the stub to this folder; stamped before the
+ *  move, so the move is not read as the person's own. */
+export type StartStamp = { deviceId?: string | null; picked?: boolean; guess?: string };
 
 export type StartOption = {
   teamId: string;
@@ -100,11 +90,14 @@ export function workspaceStartOptions(s: StartsState): StartOption[] {
   return out;
 }
 
-/** A change-detection digest of what workspaceStartOptions reads, so a
- *  subscriber wakes only when a start could differ. */
-export function workspaceStartsSig(s: StartsState): string {
-  return JSON.stringify(workspaceStartOptions(s));
-}
+/** What the starts read off the machine roster: each machine's folders and
+ *  name. A subscriber signs the roster with this, so a machine's heartbeat
+ *  (last_seen, online) wakes nobody. */
+const rosterSig = makeCollectionSig<Record<string, any>>((d) =>
+  [d.device_id, d.label, d.display_name, d.cloud_host?.name, d.platform, d.is_remote, (d.local_project_roots ?? []).join("\n")].join("|"),
+);
+export const startsRosterSig = (roster: readonly unknown[] | null | undefined): string =>
+  roster ? rosterSig(roster as unknown as Record<string, Record<string, any>>) : "";
 
 /** The compose context that opens a composer on a start. */
 export function startComposeContext(start: WorkspaceStart): ComposeContext {
