@@ -15,6 +15,8 @@ import {
   mergeNavigatorSources,
   topVisibleIndexFromRects,
   resolveNavigatorCurrentId,
+  navigatorReferenceIndex,
+  shownCurrentId,
   navigatorHeaderLabels,
   countCommentsByMessage,
   matchIndex,
@@ -720,5 +722,40 @@ describe("resolveNavigatorAuthors", () => {
     const rows = buildNavigatorRows(merged);
     const a = resolveNavigatorAuthors(rows, { ownerId: "u_jason", viewerId: "u_ashot", lookup });
     expect(a.byRow.get("stub")?.label).toBe("You");
+  });
+});
+
+describe("navigatorReferenceIndex", () => {
+  // Timeline: prompt 0, reply 1, prompt 2, reply 3, prompt 4 (newest), reply 5.
+  const navIndices = [0, 2, 4];
+  const timelineIds = ["p0", "r1", "p2", "r3", "p4", "r5"];
+
+  test("mid-feed, the prompt at or above the top visible row is current", () => {
+    const idx = navigatorReferenceIndex(3, new Set([3, 4, 5]), false);
+    expect(resolveNavigatorCurrentId(navIndices, timelineIds, idx, null)).toBe("p2");
+  });
+
+  test("at the end of the feed, the newest prompt on screen is current", () => {
+    const idx = navigatorReferenceIndex(3, new Set([3, 4, 5]), true);
+    expect(resolveNavigatorCurrentId(navIndices, timelineIds, idx, null)).toBe("p4");
+  });
+});
+
+describe("shownCurrentId", () => {
+  const rows = [{ _id: "p1" }, { _id: "p2" }, { _id: "s1" }, { _id: "p3" }, { _id: "s2" }];
+  const humans = rows.filter((r) => r._id.startsWith("p"));
+
+  test("a shown current row highlights itself", () => {
+    expect(shownCurrentId(rows, humans, "p3")).toBe("p3");
+  });
+
+  test("a hidden session message after the last prompt hands the highlight to that prompt", () => {
+    expect(shownCurrentId(rows, humans, "s2")).toBe("p3");
+    expect(shownCurrentId(rows, humans, "s1")).toBe("p2");
+  });
+
+  test("nothing shown at or before the current row highlights nothing", () => {
+    expect(shownCurrentId(rows, [{ _id: "p3" }], "p2")).toBeNull();
+    expect(shownCurrentId(rows, humans, null)).toBeNull();
   });
 });

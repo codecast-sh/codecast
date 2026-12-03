@@ -1,4 +1,5 @@
 import { foreignTaskSource } from "@codecast/shared/tasks";
+import { nodeIcon, presenterReturnBody } from "./runnerText";
 import { CONTINUE_BANNER_KINDS, FOREIGN_TEXT_CAPS, capForeignText, escapeForeignControlChars, inlineForeignText, fromConvexAgentType, toConvexAgentType, resolveAgentLaunch, type AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { splitReviewNote } from "./reviewNote";
 import { definitionLaunchFlags } from "../agentLaunch.js";
@@ -799,7 +800,7 @@ async function waitOnStation(
     const sent = await cliCall(options, "/cli/messages/send", {
       to: presenter,
       ...(options.runSession ? { from: options.runSession } : {}),
-      body: `The run is back at this station, with you. Your brief as it stands now:\n\n${buildNodePrompt(node, graph, context)}`,
+      body: presenterReturnBody(context, buildNodePrompt(node, graph, context)),
       wake: true,
     });
     const since = typeof before?.at === "number" ? before.at : null;
@@ -2984,17 +2985,4 @@ function resolveHumanGateTarget(
     return graph.nodes.get(target)!;
   }
   return null;
-}
-
-function nodeIcon(node: WorkflowNode): string {
-  switch (node.type) {
-    case "start": return "◆";
-    case "exit": return "■";
-    case "human": return "◇";
-    case "command": return "▶";
-    case "agent": return "◉";
-    case "prompt": return "○";
-    case "call": return "◇";
-    default: return "·";
-  }
 }
