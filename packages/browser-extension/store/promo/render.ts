@@ -17,7 +17,10 @@ const CFT = process.env.PROMO_CHROME || path.join(os.homedir(), "Library/Caches/
 if (!fs.existsSync(CFT)) throw new Error(`no Chrome for Testing at ${CFT}; set PROMO_CHROME to an unbranded Chrome binary`);
 const dir = import.meta.dir;
 const prof = `/tmp/codecast-promo-prof-${Date.now()}`;
-const chrome = spawn(CFT, [`--user-data-dir=${prof}`, "--headless=new", "--remote-debugging-port=0", "--no-first-run", "--hide-scrollbars", "--force-device-scale-factor=1", "about:blank"], { stdio: "ignore" });
+// --use-mock-keychain: a throwaway profile needs no real cookie key, and the
+// keychain's shared "Chromium Safe Storage" item makes Chrome for Testing ask
+// for the login password on the desktop (keychainArgs, cli workspace/chrome.ts).
+const chrome = spawn(CFT, [`--user-data-dir=${prof}`, "--headless=new", "--remote-debugging-port=0", "--no-first-run", "--hide-scrollbars", "--force-device-scale-factor=1", ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []), "about:blank"], { stdio: "ignore" });
 let port = 0;
 for (let i = 0; i < 100 && !port; i++) { await Bun.sleep(200); try { port = parseInt(fs.readFileSync(`${prof}/DevToolsActivePort`, "utf-8").split("\n")[0], 10); } catch {} }
 if (!port) throw new Error("no port");
