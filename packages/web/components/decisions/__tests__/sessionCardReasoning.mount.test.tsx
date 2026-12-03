@@ -479,3 +479,27 @@ test("on the docked card, Return asks and the card stays; ⌘Return answers with
   useInboxStore.getState().clearDraft("decision:d7");
   await act(() => root.unmount());
 });
+
+// ct-105279: on an ordinary `cast decide` card the box under the options asks
+// the session that asked as well as answering, so the control that opens it
+// must say so before it is pressed. Labelled only for answering, people left
+// the decision for the session's conversation to ask there.
+test("on an ordinary decision, the control that opens the own-words box says it can ask the session, before it is opened", async () => {
+  const { useInboxStore } = await import("../../../store/inboxStore");
+  useInboxStore.getState().syncTable("sessionDecisions", [{
+    _id: "d7", short_id: "sd-7", conversation_id: "c1", status: "pending", blocking: true, created_at: Date.now() - 60_000,
+    question: "Which shim?", options: [{ label: "Swift" }, { label: "Fork" }],
+  } as any]);
+  const card = { ...item(true), key: "decide:d7", decisionId: "d7", question: "Which shim?" };
+  const stepper: any = { position: 1, total: 1, onDone: () => {}, onSkip: () => {}, onPrev: () => {} };
+  const { pane, unmount } = await mount(<SessionDecisionCard item={card} stepper={stepper} />);
+  expect(pane.querySelector("textarea")).toBeNull();
+  const opener = Array.from(pane.querySelectorAll<HTMLButtonElement>("button")).find((b) => /own words|\bask\b/i.test(b.textContent ?? ""));
+  expect(opener).toBeDefined();
+  // The closed control names asking, not only answering.
+  expect(opener!.textContent).toMatch(/\bask\b/i);
+  await act(() => { opener!.click(); });
+  expect(pane.querySelector("textarea")!.getAttribute("placeholder")).toContain("session that asked");
+  useInboxStore.getState().clearDraft("decision:d7");
+  unmount();
+});
