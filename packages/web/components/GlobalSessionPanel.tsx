@@ -1303,6 +1303,10 @@ function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity
 // The TRIGGERS section. Expanded: one TriggerRowItem per armed schedule.
 // Collapsed: the header itself is the briefing — count, soonest next fire, and
 // how many outcomes landed since the section was last toggled ("N new").
+// The roster draws its rows a page at a time: a few hundred armed triggers
+// drawn at once froze the page for over a second on open (ct-105285).
+const TRIGGER_DOCK_PAGE = 40;
+
 // -- The schedule dock --
 // The schedules' home. The session list stays a list of ONE kind of thing
 // (conversations); every armed schedule lives in this single always-visible
@@ -1310,8 +1314,8 @@ function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity
 // when the next fires, how many outcomes landed since you last looked, and a
 // red accent when one failed or flagged itself. Expanding opens a roster
 // overlay of full schedule rows (same anatomy as /schedules); CLOSING it marks
-// the briefing read (schedules_seen_at) — while open, the per-row "new" pills
-// stay visible so the count on the bar points at something.
+// read the outcomes whose rows were drawn (schedules_seen_at) — while open, the
+// per-row "new" pills stay visible so the count on the bar points at something.
 function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, onOpenSession }: {
   rows: TriggerRow[];
   unreadCount: number;
@@ -1329,6 +1333,11 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
   // flattened, which is what the keyboard cursor walks.
   const groups = useMemo(() => groupTriggerRowsByHome(rows), [rows]);
   const ordered = useMemo(() => groups.flatMap((g) => g.rows), [groups]);
+  // How many rows (in reading order) the roster draws; grows as the person
+  // scrolls or arrows toward the end.
+  const [limit, setLimit] = useState(TRIGGER_DOCK_PAGE);
+  const drawnRef = useRef({ ordered, limit });
+  drawnRef.current = { ordered, limit };
   // Home sessions for the headers. Subscribed only while the roster is open
   // (the dock bar is always mounted), and on the structural signature, so
   // heartbeats never re-render a closed dock.
@@ -1337,10 +1346,25 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
   // derived from schedules_seen_at, so stamping on open erased them the moment
   // the roster appeared — you'd see "4 new" on the bar and nothing marked
   // inside. While open, the pills stay; every exit path funnels through here.
+  // Only what was drawn counts as seen: when an unread row lay past the drawn
+  // window, the mark stops just short of the oldest such outcome, so it (and
+  // anything newer) still reads as new next time.
   const close = useCallback(() => {
-    useInboxStore.getState().updateClientUI({ schedules_seen_at: Date.now() });
+    const { ordered: all, limit: drawn } = drawnRef.current;
+    let seenAt = Date.now();
+    for (const r of all.slice(drawn)) {
+      if (r.unread && r.task.last_run_at) seenAt = Math.min(seenAt, r.task.last_run_at - 1);
+    }
+    useInboxStore.getState().updateClientUI({ schedules_seen_at: seenAt });
     setOpen(false);
   }, []);
+  const growTo = useCallback((n: number) => {
+    setLimit((l) => (n > l ? Math.ceil(n / TRIGGER_DOCK_PAGE) * TRIGGER_DOCK_PAGE : l));
+  }, []);
+  const onRosterScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) growTo(drawnRef.current.limit + 1);
+  }, [growTo]);
   // The roster is a popup, and popups owe the keyboard everything the mouse
   // gets: Esc exits, arrows move a cursor, Enter opens the selected schedule.
   // Arrow keys only bind once the roster is open, so global shortcuts and the
@@ -1354,14 +1378,7 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
       }
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        setCursor((c) => {
-          const next = e.key === "ArrowDown" ? Math.min(c + 1, ordered.length - 1) : Math.max(c - 1, 0);
-          const id = ordered[next]?.task._id;
-          if (id) {
-            document.querySelector(`[data-schedrow="${id}"]`)?.scrollIntoView({ block: "nearest" });
-          }
-          return next;
-        });
+        setCursor((c) => (e.key === "ArrowDown" ? Math.min(c + 1, ordered.length - 1) : Math.max(c - 1, 0)));
         return;
       }
       if (e.key === "Enter") {
@@ -1376,9 +1393,24 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, ordered, cursor, onOpen, close]);
-  // A closed roster has no cursor — reopening starts fresh in mouse mode.
+  // The cursor may walk past the drawn window: draw up to it, then bring its
+  // row into view once it exists.
+  const scrolledCursorRef = useRef(-1);
   useWatchEffect(() => {
-    if (!open) setCursor(-1);
+    if (cursor < 0 || scrolledCursorRef.current === cursor) return;
+    if (cursor >= limit) return growTo(cursor + 1);
+    scrolledCursorRef.current = cursor;
+    const id = ordered[cursor]?.task._id;
+    if (id) document.querySelector(`[data-schedrow="${id}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [cursor, ordered, limit, growTo]);
+  // A closed roster has no cursor and draws its first page again — reopening
+  // starts fresh in mouse mode.
+  useWatchEffect(() => {
+    if (!open) {
+      setCursor(-1);
+      scrolledCursorRef.current = -1;
+      setLimit(TRIGGER_DOCK_PAGE);
+    }
   }, [open]);
   if (rows.length === 0) return null;
   // Real triggers keep the recurring/one-time split; loops get their own word
@@ -1407,7 +1439,7 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
         <>
           {/* Click-away backdrop: anywhere outside the roster closes it. */}
           <div className="fixed inset-0 z-10" onClick={close} aria-hidden />
-          <div className="animate-sched-roster-in absolute bottom-full left-0 right-0 max-h-[55vh] overflow-y-auto bg-sol-bg border-t border-sol-border/60 shadow-[0_-8px_24px_rgba(0,0,0,0.18)] z-20">
+          <div onScroll={onRosterScroll} className="animate-sched-roster-in absolute bottom-full left-0 right-0 max-h-[55vh] overflow-y-auto bg-sol-bg border-t border-sol-border/60 shadow-[0_-8px_24px_rgba(0,0,0,0.18)] z-20">
             {/* Roster header: what this popup holds and the two exits — the
                 full page, and creating a new schedule without hunting for it.
                 Solid alt band (not the row background) so the popup's edge
@@ -1429,6 +1461,7 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
             {(() => {
               let i = 0;
               return groups.map((g) => {
+                if (i >= limit) return null;
                 const home = g.homeId ? st.sessions[g.homeId] : undefined;
                 return (
                   <div key={g.key}>
@@ -1446,6 +1479,7 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
                     />
                     {g.rows.map((r) => {
                       const idx = i++;
+                      if (idx >= limit) return null;
                       return (
                         <TriggerRowItem
                           key={r.task._id}
