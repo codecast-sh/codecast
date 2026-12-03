@@ -1,7 +1,7 @@
 import { findAndReplace } from "mdast-util-find-and-replace";
 import remarkGfm from "remark-gfm";
 import type { Options as ReactMarkdownOptions } from "react-markdown";
-import { isConvexId, isEntityId, bareEntityIdRegex, entityMentionRegex, entityTypeFromId, parseEntityUrl, parsePublishedPageUrl, parseModPaneUrl, parseClaudeArtifactUrl, parseLinkPreviewUrl, parseMessageRefUrl, messageRefPayload, contextualPrRefRegex, contextualPrRefPayload, splitContextualPrRefs, deployRunRefRegex, splitDeployRunRef } from "./entityLinks";
+import { isConvexId, isEntityId, bareEntityIdRegex, entityMentionRegex, entityTypeFromId, parseEntityUrl, parsePublishedPageUrl, parseModPaneUrl, parseClaudeArtifactUrl, parseLinkPreviewUrl, parseMessageRefUrl, messageRefPayload, parseSessionMessageRef, sessionMessageRefRegex, contextualPrRefRegex, contextualPrRefPayload, splitContextualPrRefs, deployRunRefRegex, splitDeployRunRef } from "./entityLinks";
 import { FILE_PATH_SCAN_RE, mentionFromMatch, parseFilePathHref } from "./filePathLinks";
 import { mdastText } from "./remarkEntityCards";
 import { filesHref } from "./vault/vaultHref";
@@ -23,6 +23,10 @@ const MENTION_RE = entityMentionRegex();
 // conversation's repository, or prints back verbatim where there is none.
 const CONTEXTUAL_PR_RE = contextualPrRefRegex();
 const DEPLOY_RUN_RE = deployRunRefRegex();
+// A session's message named by line (`jx72x09:3091`, what `cast read` prints)
+// or by id (`jx7d8av#<message id>`, what `cast search` prints): a message
+// reference, so it draws as the message's pill, or its card alone on a line.
+const SESSION_MESSAGE_RE = sessionMessageRefRegex();
 // `bug-14`: an object of a kind some mod declares (lib/mods/objects). The scan
 // is the shape alone; whether the prefix is a kind is asked per match, at
 // parse time, because kinds arrive with the mods rather than at build time.
@@ -345,6 +349,15 @@ export function remarkEntityIds() {
             url: `mention://${name.trim()}`,
             children: [{ type: "text", value: `@${name.trim()}` }],
           };
+        },
+      ],
+      [
+        SESSION_MESSAGE_RE,
+        (match: string) => {
+          const ref = parseSessionMessageRef(match);
+          if (!ref) return false;
+          const payload = messageRefPayload(ref);
+          return { type: "link", url: `entity://${payload}`, children: [{ type: "text", value: payload }] };
         },
       ],
       [
