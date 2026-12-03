@@ -2,6 +2,7 @@
 
 import { useLocation } from "react-router";
 import { useChatUnread } from "../hooks/useChatSync";
+import { useWaitingOnPerson } from "../hooks/useNeedsInputCount";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { PANE_EMBED, appDocumentTitle } from "../lib/browserPane";
 import { pathLabel } from "../lib/pathLabel";
@@ -29,11 +30,16 @@ export function WindowTitle() {
 // One writer for the whole title: a second writer re-asserting its own part
 // on a timer is how the title used to flicker between two names.
 //
-// Unread mentions lead it. Only mentions: an unread COUNT turns every busy
-// afternoon into a number that never reaches zero, and being named is the one
-// thing worth interrupting a different app for.
+// The lead count is what waits on the person: unread mentions, plus their
+// sessions in Needs You (the sidebar Inbox count's rows) other than the one on
+// screen. Not unread messages: an unread COUNT turns every busy afternoon into
+// a number that never reaches zero. A session waiting on them is the one other
+// thing worth interrupting the conversation they are typing in for.
 function useWindowTitle(path: string) {
   const { mentions } = useChatUnread();
+  const waiting = useWaitingOnPerson(!PANE_EMBED);
+  const onScreen = useInboxStore((s) => s.currentSessionId);
+  const othersWaiting = waiting.filter((row) => row._id !== onScreen).length;
   const title = useInboxStore((s) => {
     const label = pathLabel(path);
     // An inbox window titles by the session it is SHOWING (the store pointer);
@@ -50,8 +56,8 @@ function useWindowTitle(path: string) {
     return appDocumentTitle(surface, rest, PANE_EMBED);
   });
   useWatchEffect(() => {
-    const lead = PANE_EMBED ? 0 : mentions;
+    const lead = PANE_EMBED ? 0 : mentions + othersWaiting;
     const next = lead > 0 ? `(${lead}) ${title}` : title;
     if (document.title !== next) document.title = next;
-  }, [title, mentions]);
+  }, [title, mentions, othersWaiting]);
 }
