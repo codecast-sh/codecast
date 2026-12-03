@@ -46,10 +46,13 @@ function restart(id: string) {
   requestSessionRestart(id, ghostRestartContextFor(id)).catch(() => toast.error("Could not restart the session"));
 }
 
-/** Answer, Restart or Open: what the person can do about a session right here. */
+/** Answer, Restart or Open: what the person can do about a session right here.
+ *  Open is left out when Answer already goes to the conversation, so no two
+ *  buttons on a row lead to the same page. */
 export function ActivityActions({ item, size = "sm" }: { item: ActivityItem; size?: "sm" | "xs" }) {
   const primary = primaryAction(item);
   const open = `/conversation/${item.id}`;
+  const showOpen = primary?.href !== open;
   return (
     <span data-activity-actions className="flex shrink-0 items-center gap-1.5" onClick={stop}>
       {primary?.kind === "restart" ? (
@@ -62,9 +65,11 @@ export function ActivityActions({ item, size = "sm" }: { item: ActivityItem; siz
           <Link href={primary.href!}>{primary.label}</Link>
         </Button>
       ) : null}
-      <Button asChild variant={primary ? "ghost" : "outline"} size={size} data-activity-action="open" className={primary ? "hidden sm:inline-flex" : undefined}>
-        <Link href={open}>Open</Link>
-      </Button>
+      {showOpen && (
+        <Button asChild variant={primary ? "ghost" : "outline"} size={size} data-activity-action="open" className={primary ? "hidden sm:inline-flex" : undefined}>
+          <Link href={open}>Open</Link>
+        </Button>
+      )}
     </span>
   );
 }
