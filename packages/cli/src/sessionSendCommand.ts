@@ -23,10 +23,12 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
       "The text is injected into the target session as a new turn, attributed to\n" +
       "this session so the recipient (and the dashboard) can see who sent it. You\n" +
       "can message any session you can see in the feed (your own, or one shared\n" +
-      "with a team you're in). A message that has not reached the target after a\n" +
-      "few minutes stays queued, and your session is told why: the target is\n" +
-      "offline, or idle while its machine fails to deliver. Waiting on a busy\n" +
-      "session of your own is not reported.\n\n" +
+      "with a team you're in). A message the target cannot take yet stays queued\n" +
+      "and is delivered when it can: when it goes idle, or when its machine comes\n" +
+      "back. Your session is told only when there is something for you to do: the\n" +
+      "target no longer exists, its terminal cannot take the message, or its\n" +
+      "arrival was never confirmed. A wait is not reported, however long:\n" +
+      "cast send <session_id> --status shows where each send stands.\n\n" +
       "A send to a killed session stops and says what restarting it would cost,\n" +
       "unless it is your own worker; pass --wake when it truly has to act. The\n" +
       "refused message is kept in a file, and the refusal prints the one command\n" +
@@ -115,7 +117,8 @@ export function printSendResult(result: any, print: (text: string) => void, opts
   const teamNote = result.cross_user ? ` ${c.dim}(teammate's session)${c.reset}` : "";
   const arrives = arrivalOf(result);
   if (arrives === "when_online") {
-    print(`${c.yellow}…${c.reset} queued for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}. You'll be told if it is still waiting after a few minutes.`);
+    const statusId = result.to_short_id || opts.target;
+    print(`${c.yellow}…${c.reset} queued for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}. It is kept until then and a wait is not reported${statusId ? `: cast send ${statusId} --status shows where it stands` : ""}.`);
   } else if (arrives === "held" || arrives === "with_owner" || arrives === "never") {
     print(`${c.yellow}…${c.reset} queued for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}.`);
   } else {
