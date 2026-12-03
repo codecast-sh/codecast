@@ -1,7 +1,7 @@
 import { mutation, query, internalMutation, internalAction } from "./functions";
 import { isTeamOwnedConversation } from "./lib/viewerTriage";
 import { roleRunner } from "./lib/seatPlace";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import { Id } from "./_generated/dataModel";
 import { getAuthenticatedActor, getAuthenticatedUserId } from "./pendingMessages";
@@ -286,7 +286,9 @@ async function reparentSessionCore(
   // A session of another team keeps the older refusal below; this one is for a
   // session routed to the role's team that the team cannot see.
   if (targetRole?.team_id && String(conversation.team_id ?? "") === String(targetRole.team_id) && !(await roleMayHoldSession(ctx, targetRole, conversation))) {
-    throw new Error(`That session is private to you, and @${targetRole.handle} is a role your team can read; share the session with the team first, or keep it under you`);
+    // An expected refusal, not a failure: a ConvexError's data reaches the
+    // person who dropped the card, where a plain Error reads "Server Error".
+    throw new ConvexError({ code: "FORBIDDEN", message: `That session is private to you, and @${targetRole.handle} is a role your team can read; share the session with the team first, or keep it under you` });
   }
   const ownersModel = await (known ? known.batch.ownersModel(conversation) : ownersModelOn(ctx, conversation));
   rememberOrgRecord(ctx, conversation);

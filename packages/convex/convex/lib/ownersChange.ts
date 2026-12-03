@@ -2,6 +2,7 @@
 // people and roles, the one owners write under the session_owners feature, and
 // the roster an owners picker offers. Split out of sessionOwnership.ts for its
 // max-lines pin; its mutations and queries stay there.
+import { ConvexError } from "convex/values";
 import type { Id } from "../_generated/dataModel";
 import { liveRoleByHandle, requireRole } from "./orgAccess";
 import { roleMayHoldSession } from "./sessionTell";
@@ -129,7 +130,7 @@ export async function resolveOwnerRole(ctx: { db: any }, authUserId: Id<"users">
   const role = await requireRole(ctx, authUserId, byHandle ? String(byHandle._id) : trimmed, "access");
   assertRoleMayOwn(conversation, role);
   if (!(await roleMayHoldSession(ctx, role, conversation))) {
-    throw new Error(`That session is private to you, and @${role.handle} is a role your team can read; share the session with the team first`);
+    throw new ConvexError({ code: "FORBIDDEN", message: `That session is private to you, and @${role.handle} is a role your team can read; share the session with the team first` });
   }
   return role;
 }
