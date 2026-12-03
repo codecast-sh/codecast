@@ -14,6 +14,7 @@ import { AgentLogoSvg } from '@/components/AgentLogo';
 import { MobileIdentityFace, useSessionIdentityRow } from '@/components/identity';
 import { openAppRoute } from '@/lib/links';
 import { mobileNotificationRoute } from '@/lib/linkRoutes';
+import { captureError } from '@/lib/analytics';
 import { cleanNotificationBody } from '@codecast/web/lib/notificationText';
 import {
   notificationActor,
@@ -286,7 +287,14 @@ export default function NotificationsScreen() {
 
   const handlePress = (notification: Notification) => {
     if (!notification.read) markAsRead(notification._id);
-    openAppRoute(router, mobileNotificationRoute(notification));
+    try {
+      openAppRoute(router, mobileNotificationRoute(notification));
+    } catch (err) {
+      captureError(err instanceof Error ? err : new Error(String(err)), {
+        where: 'NotificationsScreen.handlePress',
+        type: notification.type,
+      });
+    }
   };
 
   const handleMarkRead = (notification: Notification) => {

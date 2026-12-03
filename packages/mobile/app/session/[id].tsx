@@ -9,7 +9,8 @@ import { ConversationSlideOut, useConversationDrawer } from '@/components/inbox/
 import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, Share, View as RNView, Image, Pressable, Modal, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
 import { TextInput, Text as RNText } from '@/components/Themed';
 import { useLocalSearchParams, Stack, useRouter, useFocusEffect, router } from 'expo-router';
-import { useQuery, useMutation } from 'convex/react';
+import { useMutation } from 'convex/react';
+import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { Id } from '@codecast/convex/convex/_generated/dataModel';
 import { memo, useState, useCallback, useEffect, useRef, useMemo, type ReactNode } from 'react';
@@ -3030,10 +3031,10 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // on every edit), so the side-table query subscribes on intent: from the
   // moment the actions menu opens, which is ahead of the "View Diff" tap.
   const [diffWanted, setDiffWanted] = useState(false);
-  const gitDiffData = useQuery(
+  const gitDiffData = useQueryNoThrow(
     api.conversations.getConversationGitDiff,
     (diffWanted || diffExpanded) && isReal ? { conversation_id: id as Id<"conversations"> } : "skip"
-  );
+  ).data;
 
   const pendingPermissions = usePendingPermissions(isReal ? (id as string) : null);
 
@@ -3262,10 +3263,10 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // The server list covers the whole thread (materialized at ingest), so the
   // gallery no longer stops at the loaded message window; the window scan
   // merges in for inline base64 images and un-swept history.
-  const serverSessionImages = useQuery(
+  const serverSessionImages = useQueryNoThrow(
     api.messages.getConversationImages,
     isReal ? { conversation_id: id as Id<"conversations"> } : "skip"
-  );
+  ).data;
   const allSessionImages = useMemo(() => {
     const entries = mergeSessionImages(
       serverSessionImages ?? [],
