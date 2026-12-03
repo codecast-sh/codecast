@@ -156,6 +156,8 @@ describe("workflow/runner (a presenter sent back its brief)", () => {
     expect(await runWorkflow(told, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, presenterGraceMs: 50 } as RunOptions)).toBe("completed");
     const back = routed("/cli/messages/send").map((c) => String(c.body.body)).find((b) => b.startsWith("The run is back at this station"));
     expect(back).toContain("What brought the run back: Decide: no open decision of yours stands here, so nobody has been asked.");
+    // The reason leads the message, before the whole brief: led by the brief, a return read as the same brief re-sent.
+    expect(back!.split("\n")[0]).toBe("The run is back at this station, with you. What brought it back: Decide: no open decision of yours stands here, so nobody has been asked.");
   }, 20000);
 
   test("a presenter that comes back keeps the station: nothing is retired and no second hand starts", async () => {
