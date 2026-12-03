@@ -95,7 +95,9 @@ export function bindComposeStart(
 
 /** Stamp a workspace start's machine, model and effort on a compose stub, so
  *  its pickers open on them (lib/sessionStarts). The folder and the agent
- *  ride the stub's own create (ComposeContext.projectPath / agentType). */
+ *  ride the stub's own create (ComposeContext.projectPath / agentType).
+ *  `store` is the state read after the stub was made: the stamp goes only on
+ *  rows it can see. */
 export function bindComposeLaunch(
   store: Parameters<typeof stampStubStart>[0] & {
     setConversationModel: (id: string, opts: { model?: string | null; effort?: string | null }) => void;

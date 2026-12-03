@@ -96,12 +96,12 @@ describe("the rail's workspace starts", () => {
   });
 
   test("a saved start opens with its machine, agent, model and effort", async () => {
-    seed({ modern_experimental: true, workspace_starts: { tCC: { project: CC, device: "studio", agent: "codex_cli", model: "gpt-5", effort: "high" } } });
+    seed({ modern_experimental: true, workspace_starts: { tCC: { project: CC, device: "studio", agent: "codex", model: "gpt-5", effort: "high" } } });
     const opened: unknown[] = [];
     useInboxStore.setState({ openCompose: ((_q: unknown, ctx: unknown) => { opened.push(ctx); }) as typeof real.openCompose });
     await mount(<RailWorkspaceStarts />);
     await act(() => host.querySelector<HTMLButtonElement>('[data-rail-starts] [data-start="tCC"]')!.click());
-    expect(opened).toEqual([{ projectPath: CC, gitRoot: CC, agentType: "codex_cli", launch: { deviceId: "studio", model: "gpt-5", effort: "high" } }]);
+    expect(opened).toEqual([{ projectPath: CC, gitRoot: CC, agentType: "codex", launch: { deviceId: "studio", model: "gpt-5", effort: "high" } }]);
   });
 
   test("nothing without the switch, or outside Modern", async () => {

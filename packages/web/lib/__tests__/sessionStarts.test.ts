@@ -26,9 +26,9 @@ describe("workspaceStartOptions", () => {
   });
 
   test("a saved folder no machine holds falls back to the workspace's recent one, keeping the rest", () => {
-    const saved = { tCC: { project: "/gone/codecast", agent: "codex_cli" } };
+    const saved = { tCC: { project: "/gone/codecast", agent: "codex" } };
     const cc = workspaceStartOptions({ teams, recentProjects, machineRoster: roster, clientState: { ui: { workspace_starts: saved } } }).find((o) => o.teamId === "tCC")!;
-    expect(cc.start).toEqual({ project: "/u/a/code/codecast", agent: "codex_cli" });
+    expect(cc.start).toEqual({ project: "/u/a/code/codecast", agent: "codex" });
   });
 });
 
@@ -72,8 +72,8 @@ describe("the pin", () => {
 
 describe("startComposeContext", () => {
   test("carries the folder and agent on the context and the rest as the launch", () => {
-    expect(startComposeContext({ project: "/p", device: "d", agent: "codex_cli", model: "m", effort: "high" })).toEqual({
-      projectPath: "/p", gitRoot: "/p", agentType: "codex_cli", launch: { deviceId: "d", model: "m", effort: "high" },
+    expect(startComposeContext({ project: "/p", device: "d", agent: "codex", model: "m", effort: "high" })).toEqual({
+      projectPath: "/p", gitRoot: "/p", agentType: "codex", launch: { deviceId: "d", model: "m", effort: "high" },
     });
   });
 });
