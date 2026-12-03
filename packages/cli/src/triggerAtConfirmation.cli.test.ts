@@ -20,7 +20,7 @@ async function triggerAdd(args: string[], env: Record<string, string> = {}) {
   try {
     const child = Bun.spawn(
       [process.execPath, '--no-env-file', join(root, 'packages/cli/src/main.ts'), 'trigger', 'add', 'Check the build', '--parent', 'jx7297y', ...args],
-      { env: { PATH: process.env.PATH!, HOME: home, NODE_ENV: 'test', ...env }, stdout: 'pipe', stderr: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' },
+      { env: { PATH: process.env.PATH!, HOME: home, NODE_ENV: 'test', CODECAST_NO_AUTOSTART: '1', ...env }, stdout: 'pipe', stderr: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' },
     );
     const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     return { code, out: out.replace(/\x1b\[[0-9;]*m/g, ''), err };
@@ -59,7 +59,7 @@ test('--at help says a time with no zone is read in this machine\'s time zone', 
   for (const sub of ['add', 'update']) {
     const child = Bun.spawn(
       [process.execPath, '--no-env-file', join(root, 'packages/cli/src/main.ts'), 'trigger', sub, '--help'],
-      { env: { PATH: process.env.PATH!, HOME: tmpdir(), NODE_ENV: 'test' }, stdout: 'pipe', stderr: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' },
+      { env: { PATH: process.env.PATH!, HOME: tmpdir(), NODE_ENV: 'test', CODECAST_NO_AUTOSTART: '1' }, stdout: 'pipe', stderr: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' },
     );
     const [code, out] = await Promise.all([child.exited, new Response(child.stdout).text()]);
     expect(code).toBe(0);
