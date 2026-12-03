@@ -146,6 +146,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setSessionTargetDevice: DRAFT,
   setStableContextPrefs: DRAFT,
   setStubTeam: DRAFT,
+  stampStubStart: DRAFT,
   setSessionNewProject: DRAFT,
 
   // Creates
