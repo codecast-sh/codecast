@@ -37,7 +37,7 @@ async function triggerUpdate(args: string[]) {
   try {
     const child = Bun.spawn(
       [process.execPath, '--no-env-file', join(root, 'packages/cli/src/main.ts'), 'trigger', 'update', TASK_ID, ...args],
-      { env: { PATH: process.env.PATH!, HOME: home, NODE_ENV: 'test' }, stdout: 'pipe', stderr: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' },
+      { env: { PATH: process.env.PATH!, HOME: home, NODE_ENV: 'test', CODECAST_NO_AUTOSTART: '1' }, stdout: 'pipe', stderr: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' },
     );
     const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     return { code, out: out.replace(/\x1b\[[0-9;]*m/g, ''), err, updates };
