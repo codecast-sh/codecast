@@ -5,7 +5,8 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { formatToolName } from "@codecast/shared/render";
 import { publicUrl } from "@codecast/shared/entities";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
-import { parseMessageRefPayload, truncateEntityLabel, type MessageRef } from "../lib/entityLinks";
+import { parseMessageRefPayload, sessionLineRefId, truncateEntityLabel, type MessageRef } from "../lib/entityLinks";
+import { useSessionLineMessage } from "../hooks/useSessionLineMessage";
 import { cleanTitle } from "../lib/conversationProcessor";
 import { stripMarkdown } from "../lib/notificationText";
 import { MessageBlock, type SharedMessageData } from "../app/share/message/[token]/SharedMessageView";
@@ -22,7 +23,8 @@ import { identityPrefsNow } from "../hooks/useIdentityPrefs";
 // (/share/message/<token>) or in place (/conversation/<id>#msg-<id>). Both
 // resolve to the same payload the share page renders, so the card previews the
 // message itself, rich, and expands into the share page's message blocks
-// without leaving the conversation. The chrome is ObjectCardFrame, the same
+// without leaving the conversation. A message named by session and line
+// (`jx72x09:3091`, what `cast read` prints) resolves to its id first. The chrome is ObjectCardFrame, the same
 // card every other shared object renders as; the pill is the in-prose twin.
 
 type Resolution = {
@@ -43,20 +45,22 @@ type Resolution = {
  */
 function useMessageRef(payload: string): Resolution {
   const ref = parseMessageRefPayload(payload);
+  const lineId = useSessionLineMessage(ref?.kind === "line" ? ref.session : null, ref?.kind === "line" ? ref.from : null);
+  const messageId = ref?.kind === "message" ? ref.id : ref?.kind === "line" ? lineId : null;
   const { data: shared } = useQueryNoThrow(
     api.messages.getSharedMessage,
     ref?.kind === "share" ? { share_token: ref.token } : "skip",
   );
   const { data: inPlace } = useQueryNoThrow(
     api.messages.webGet,
-    ref?.kind === "message" ? { id: ref.id, with_reply: true } : "skip",
+    messageId ? { id: messageId, with_reply: true } : "skip",
   );
-  const data = (ref?.kind === "share" ? shared : inPlace) as SharedMessageData | null | undefined;
+  const data = (ref?.kind === "share" ? shared : ref?.kind === "line" && lineId === null ? null : inPlace) as SharedMessageData | null | undefined;
   const href =
     ref?.kind === "share"
       ? `/share/message/${ref.token}`
-      : ref && data?.conversation?._id
-        ? `/conversation/${data.conversation._id}#msg-${ref.id}`
+      : messageId && data?.conversation?._id
+        ? `/conversation/${data.conversation._id}#msg-${messageId}`
         : "#";
   // A copy takes the message's link, which renders as this message again where it is pasted.
   const copyRef = href === "#" ? undefined : publicUrl(href);
@@ -166,7 +170,7 @@ export function SharedMessageCard({ refId, count }: { refId: string; count: numb
       href={href}
       copyRef={copyRef}
       openLabel={ref.kind === "share" ? "Open shared message" : "Open in session"}
-      footerId={ref.kind === "share" ? "shared message" : `msg-${ref.id.slice(0, 7)}`}
+      footerId={ref.kind === "share" ? "shared message" : ref.kind === "line" ? sessionLineRefId(ref) : `msg-${ref.id.slice(0, 7)}`}
       resolved={!!data}
       served={data !== undefined}
       header={{
@@ -176,10 +180,13 @@ export function SharedMessageCard({ refId, count }: { refId: string; count: numb
           ) : (
             <MessageSquareQuote className={`h-3.5 w-3.5 ${ACCENT.session.text}`} />
           ),
-        title: data ? title : <span className="font-mono text-sol-text-dim">{refId}</span>,
+        title: data ? title : <span className="font-mono text-sol-text-dim">{ref.kind === "line" ? sessionLineRefId(ref) : refId}</span>,
         meta: data ? (
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta text-sol-text-muted">
             <span className={`whitespace-nowrap font-medium ${message?.role === "user" ? "text-sol-blue" : "text-sol-orange"}`}>{author}</span>
+            {ref.kind === "line" && ref.to > ref.from && (
+              <span className="whitespace-nowrap before:mr-1.5 before:content-['·']">lines {ref.from}–{ref.to}</span>
+            )}
             {count_ > 1 && (
               <span className="whitespace-nowrap before:mr-1.5 before:content-['·']">{count_} messages</span>
             )}
@@ -204,8 +211,10 @@ export function SharedMessagePill({ refId }: { refId: string }) {
   const lead = message ? messageLead(message) : "";
   const label = data
     ? truncateEntityLabel(lead || cleanTitle(data.conversation.title || "message"))
-    : "message";
-  const tooltip = data ? `${roleLabel(message, data)} in ${cleanTitle(data.conversation.title || "Conversation")}` : undefined;
+    : ref.kind === "line" ? sessionLineRefId(ref) : "message";
+  const tooltip = data
+    ? `${roleLabel(message, data)} in ${cleanTitle(data.conversation.title || "Conversation")}${ref.kind === "line" ? ` (${sessionLineRefId(ref)})` : ""}`
+    : undefined;
   return (
     <Link
       href={href}

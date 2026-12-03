@@ -33,7 +33,9 @@ describe("cast spawn review_for_task", () => {
     expect(row.review_of_task_id).toBe("tasks_1");
     expect(row.org_role_id).toBeUndefined();
     expect(row.spawned_by_conversation_id).toBeUndefined();
-    expect(tables.org_roles[0].counters.hands).toBe(1);
+    // The hand is its own row; the role row every spawn reads is never written.
+    expect(((tables as any).org_role_hands ?? []).map((h: any) => h.conversation_id)).toEqual([result.conversation_id]);
+    expect(tables.org_roles[0].counters).toBeUndefined();
   });
 
   test("the role's cap gates the review hand too", async () => {
@@ -48,6 +50,7 @@ describe("cast spawn review_for_task", () => {
     const row = await db.get(result.conversation_id);
     expect(row.review_of_task_id).toBe("tasks_1");
     expect(tables.org_roles[0].counters).toBeUndefined();
+    expect((tables as any).org_role_hands ?? []).toHaveLength(0);
   });
 
   test("an unknown task is refused", async () => {

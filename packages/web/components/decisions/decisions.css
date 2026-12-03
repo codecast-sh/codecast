@@ -1,15 +1,20 @@
 /* The decision document (docs/architecture/decisions-as-documents.md D4).
    A reading page, not a card: the question is set large in the serif the
    docs use, the meta is a definition grid that collapses to one column on a
-   phone, the ladder is a rail of hops, and the options are full width rows. */
+   phone, the ladder is a rail of hops, and the options are full width rows.
+   The question scales with the page's own width (a pane beside others is
+   narrow on a wide window), and a long question one step smaller, so it
+   leaves the rest of the decision on screen. */
+.decision-doc { container-type: inline-size; }
 .decision-doc .decision-question {
   font-family: var(--font-serif), serif;
   font-weight: 500;
-  font-size: clamp(1.4rem, 1.1rem + 1.4vw, 2rem);
+  font-size: clamp(1.2rem, 0.6rem + 2.4cqi, 2rem);
   line-height: 1.2;
   letter-spacing: -0.01em;
   text-wrap: balance;
 }
+.decision-doc .decision-question[data-long] { font-size: clamp(1.1rem, 0.5rem + 1.9cqi, 1.6rem); line-height: 1.25; }
 .decision-doc .decision-kicker {
   font-size: var(--fs-mark);
   text-transform: uppercase;
