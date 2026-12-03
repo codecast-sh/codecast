@@ -16744,6 +16744,7 @@ trigger
   .option("--mode <mode>", "Agent mode: apply (can act) or propose (read-only). Prefer --safe.")
   .option("--project-path <path>", "Project path for agent cwd")
   .addOption(new Option("--project <path>").hideHelp())
+  .option("--device <name>", "Move the trigger to another machine of yours (device id prefix, label or hostname): its daemon runs it from the next firing, with the same id and history")
   .option("--agent <type>", "Agent type: claude or codex")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id); 'default' clears the pin")
   .option("--max-runtime <duration>", "Max runtime (e.g., 10m)")
@@ -16830,6 +16831,15 @@ trigger
     // commander gives options.wake === false for --no-wake, so an explicit
     // clear is distinguishable from the flag never being passed.
     if (options.wake !== undefined) body.wake_creator = options.wake;
+    // The trigger runs only on the device it is bound to (TaskScheduler.canServeTask);
+    // --device names it the way cast trigger add --device does.
+    if (options.device !== undefined) {
+      const { convexClient } = await import("./remote/cli.js");
+      const { pickOwnDevice } = await import("./migrate/pickDevice.js");
+      const { client, token, api } = await convexClient();
+      const devices: any[] = await client.query(api.devices.listDevices, { api_token: token });
+      body.created_device_id = (await pickOwnDevice(devices, options.device, "--device", () => client.query(api.devices.listAgentBoxes, { api_token: token }))).device_id;
+    }
 
     if (Object.keys(body).length === 1) {
       console.error("Nothing to update. Pass at least one of --prompt/--title/--in/--at/--every/--on/--safe/--mode/--project/--agent/--model/--max-runtime/--precheck/--precheck-mode/--for/--spawn/--parent/--thread/--wake.");
@@ -16919,6 +16929,7 @@ trigger
           return convShortIds[String(val)] ?? String(val).slice(0, 7);
         }
         if (field === "wake_creator") return val ? "on" : "off";
+        if (field === "created_device_id") return String(val).slice(0, 8);
         if (field === "interval_ms" || field === "max_runtime_ms") return formatMs(val);
         if (field === "run_at") return new Date(val).toLocaleString();
         if (field === "event_filter") return val.event_type + (val.action ? `/${val.action}` : "");

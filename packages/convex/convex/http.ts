@@ -3131,6 +3131,7 @@ http.route({
         originating_conversation_id: body.originating_conversation_id,
         target_conversation_id: body.target_conversation_id,
         wake_creator: body.wake_creator,
+        created_device_id: body.created_device_id,
         originating_session_ref: body.originating_session_ref,
         target_session_ref: body.target_session_ref,
         created_by_session_ref: body.created_by_session_ref,
