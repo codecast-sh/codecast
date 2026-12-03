@@ -3,7 +3,6 @@
 // person's words still on their way (local echoes), each once. Pure. A
 // decision's thread reads its own rows (lib/decisionThread.ts) and shares the
 // owner words and the echo settling below.
-import type { DecisionThreadItem } from "../store/inboxStore";
 import { isRefusedDispatchError } from "../store/mutativeMiddleware";
 
 export type DiscussionEntryState = "sending" | "delivering" | "waiting" | "answered";
@@ -38,16 +37,6 @@ export function discussionThread(row: { turns?: readonly ThreadTurn[] } | undefi
     if (!known.has(s.client_id)) out.push({ client_id: s.client_id, text: s.text, by: null, at: s.at, state: "sending", reply: null });
   }
   return out.sort((a, b) => a.at - b.at);
-}
-
-/** Why the owner answers for it, in a person's words. */
-export function ownerReason(via: NonNullable<DecisionThreadItem["owner"]>["via"]): string {
-  switch (via) {
-    case "asker": return "It asked this question.";
-    case "run": return "It started the run that asks this.";
-    case "lead": return "It leads this project, and the session that asked is gone.";
-    case "workspace": return "It is the workspace's agent, and nobody else answers for this question.";
-  }
 }
 
 /** The line under an ask while it has no reply. */
