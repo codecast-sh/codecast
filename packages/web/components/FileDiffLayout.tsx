@@ -23,7 +23,7 @@ import {
   Link2,
 } from "lucide-react";
 import { Button } from "./ui/button";
-import { FilePatchDiff } from "./DiffView";
+import { FilePatchDiff, type DiffSelection } from "./DiffView";
 import { landOnDiffRow, topDiffRow } from "./diffPaneRows";
 import { parsePatch, getFileStatus, type DiffLineAnchor } from "../lib/patchParser";
 import { cn, copyToClipboard } from "../lib/utils";
@@ -671,6 +671,28 @@ function FlowDiffView({
   const pathOf = (f: DiffFile) => f.originalFilename ?? f.filename;
   const files = useMemo(() => treeOrder(givenFiles), [givenFiles]);
 
+  // One selection handler per file, kept across renders. The address hook
+  // hands over a fresh flow each render, and a fresh arrow per card defeats
+  // DiffView's memo: a jump to one file redrew every file's diff (ct-105169).
+  const onSelectLines = useRef(flow.onSelectLines);
+  onSelectLines.current = flow.onSelectLines;
+  const selectionHandlers = useRef(new Map<string, (next: DiffSelection | null) => void>());
+  const selectionHandlerFor = (path: string) => {
+    let handler = selectionHandlers.current.get(path);
+    if (!handler) {
+      handler = (next) => {
+        if (!next) return;
+        onSelectLines.current(path, {
+          side: next.side,
+          lineNumber: next.range.start,
+          ...(next.range.end !== next.range.start ? { lineEnd: next.range.end } : {}),
+        });
+      };
+      selectionHandlers.current.set(path, handler);
+    }
+    return handler;
+  };
+
   // Open or shut, per file. A viewed file folds by default, the way a reader
   // puts a finished page face down; their own click wins either way.
   const [folded, setFolded] = useState<Map<string, boolean>>(new Map());
@@ -932,14 +954,7 @@ function FlowDiffView({
                     // Every line has an address here, so every line shows its number.
                     showLineNumbers
                     selection={selection}
-                    onSelectionChange={(next) => {
-                      if (!next) return;
-                      flow.onSelectLines(path, {
-                        side: next.side,
-                        lineNumber: next.range.start,
-                        ...(next.range.end !== next.range.start ? { lineEnd: next.range.end } : {}),
-                      });
-                    }}
+                    onSelectionChange={selectionHandlerFor(path)}
                     commentContext={commentContextFor?.(path)}
                     {...lineThreadProps(lineThreads, file)}
                   />
