@@ -586,3 +586,27 @@ export function classifyLivePaneFor(agentType: AgentClientId, paneContent: strin
     ? classifyGlyphlessClientPaneState(paneContent, glyphless)
     : classifyTmuxLiveState(paneContent);
 }
+
+/** Whether reconcileStatusFromPane reads live tmux panes for `agentType`.
+ *  antigravity paints a persistent busy/idle footer ("esc to cancel" vs
+ *  "? for shortcuts" under ─ / >), so whole-pane busy-first classification
+ *  is authoritative; the remaining GLYPHLESS_PROMPT_CLIENTS stay transcript-driven. */
+export function usesPaneStatusReconcile(agentType: AgentClientId): boolean {
+  return agentType === "antigravity" || !GLYPHLESS_PROMPT_CLIENTS.has(agentType);
+}
+
+/** Live pane busy/idle observation for reconcileStatusFromPane, or null when
+ *  this client's status is reconciled from its transcript instead. */
+export function paneReconcileObservation(
+  agentType: AgentClientId,
+  paneContent: string,
+  extractLiveRegion: (pane: string) => string,
+): { state: TmuxLiveState; turnRunning: boolean } | null {
+  if (!usesPaneStatusReconcile(agentType)) return null;
+  if (agentType === "antigravity") {
+    const state = classifyLivePaneFor(agentType, paneContent);
+    return { state, turnRunning: state === "busy" };
+  }
+  const region = extractLiveRegion(paneContent);
+  return { state: classifyTmuxLiveState(region), turnRunning: claudeTurnRunningOnPane(region) };
+}

@@ -9,7 +9,7 @@ import { EventEmitter } from "events";
 import * as path from "path";
 import * as fs from "fs";
 import { RecursiveWatcher } from "./recursiveWatcher.js";
-import { antigravitySessionIdFromPath } from "./antigravityPaths.js";
+import { antigravitySessionIdFromOpenFile, antigravitySessionIdFromPath } from "./antigravityPaths.js";
 import { dirFilterByDepth, type WalkFile } from "./fsWalk.js";
 import { CLAUDE_UUID_RE } from "./resumeCommand.js";
 import { AGENT_CLIENTS, type AgentClientId } from "@codecast/shared/contracts";
@@ -410,5 +410,9 @@ export function agentSessionFromTranscriptPath(
     const sessionId = config.extractSessionId(filePath);
     if (sessionId) return { agentType: clientId, sessionId };
   }
+  // A live `agy` holds presence/<uuid>.lock and conversations/<uuid>.db open
+  // beside brain/<uuid>/ rather than keeping transcript_full.jsonl open.
+  const agyId = antigravitySessionIdFromOpenFile(filePath);
+  if (agyId) return { agentType: "antigravity", sessionId: agyId };
   return null;
 }

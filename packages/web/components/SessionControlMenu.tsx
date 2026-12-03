@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useConvex } from "convex/react";
 import { toast } from "sonner";
 import { ArrowLeft, ArrowRight, ArrowRightLeft, ChevronRight, ChevronUp, MoveRight, Send, Split } from "lucide-react";
-import { AGENT_MODEL_CONFIG, cloudAgentLaunch, cloudAgentLaunchWords, findModelOption, isCloudAgentBranch, modelAgentKey, type ConvexAgentType } from "@codecast/shared/contracts";
+import { AGENT_MODEL_CONFIG, cloudAgentLaunch, cloudAgentLaunchWords, findModelOption, formatCatalogModelLabel, isCloudAgentBranch, modelAgentKey, splitJoinedModelEffort, type ConvexAgentType } from "@codecast/shared/contracts";
 import { useShortcuts } from "../shortcuts";
 import { MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -258,7 +258,8 @@ function useModelControl(conversationId: string | undefined, agentType: string |
  */
 function modelLabel(agentType: string | undefined, model: string): string {
   const launch = cloudAgentLaunch(agentType, model);
-  return launch ? cloudAgentLaunchWords(launch).join(" · ") : formatModel(model);
+  if (launch) return cloudAgentLaunchWords(launch).join(" · ");
+  return formatCatalogModelLabel(model, agentType) ?? formatModel(model, agentType);
 }
 
 export function SessionControlPanel({
@@ -465,10 +466,12 @@ export function HeaderModelControl({
 
   useWatchEffect(() => {
     if (!picked) return;
+    const joinedStore = splitJoinedModelEffort(agentType, storeModel);
+    const effectiveStoreEffort = storeEffort ?? joinedStore?.effort;
     const modelAck = picked.model === undefined
-      || modelOptionKey(storeModel, agentType) === (picked.model === "default" ? "default" : picked.model);
+      || modelOptionKey(joinedStore?.model ?? storeModel, agentType) === (picked.model === "default" ? "default" : picked.model);
     const effortAck = picked.effort === undefined
-      || (picked.effort === "default" ? !storeEffort : storeEffort === picked.effort);
+      || (picked.effort === "default" ? !effectiveStoreEffort : effectiveStoreEffort === picked.effort);
     if (modelAck && effortAck) setPicked(null);
   }, [picked, storeModel, storeEffort, agentType]);
 
@@ -476,12 +479,13 @@ export function HeaderModelControl({
   useWatchEffect(() => { setPicked(null); }, [agentType]);
 
   const blank = (messageCount ?? 0) === 0;
+  const joinedStore = storeModel ? splitJoinedModelEffort(agentType, storeModel) : null;
   const overlayModel = picked?.model !== undefined
     ? modelStampForPick(agentType, picked.model)
-    : (modelFitsAgent(storeModel, agentType) ? storeModel : undefined);
+    : (modelFitsAgent(storeModel, agentType) ? (joinedStore ? joinedStore.model : storeModel) : undefined);
   const overlayEffort = picked?.effort !== undefined
     ? (picked.effort === "default" ? undefined : picked.effort)
-    : storeEffort;
+    : (storeEffort ?? joinedStore?.effort);
 
   // The panel is the owner's; a blank session still gets it (switch agent,
   // hand off, launch-rail model), so the only gate is ownership.

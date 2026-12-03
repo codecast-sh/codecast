@@ -434,7 +434,7 @@ import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDelive
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { followsCredentialStore, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxEnvNamesSession, tmuxSessionEnvUpdates, withoutSessionIds } from "./processEnv.js";
 import { latestJsonlPermissionModeFromFile, resumeEffortFlagFromFile, resumeModelFlagFromFile } from "./resumeCommand.js";
-import { backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, composerScrolledPastCaret, composerTextStart, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
+import { backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, composerScrolledPastCaret, composerTextStart, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
 import {
   fetchExport,
   hasResumableMessages,
@@ -10636,8 +10636,8 @@ export { generateTitleFromMessage } from "./workers/ingestMetadata.js";
 // unlike the older pi/grok classifiers, which predate that seam and exist in
 // both places) and is wired into the daemon's classifier map below.
 import { classifyCursorTranscriptTail, classifyGrokTranscriptTail, classifyMuseTranscriptTail, classifyOpencodeTranscriptTail, classifyPiTranscriptTail } from "./workers/ingestMetadata.js";
-import { classifyAntigravityTranscriptTail } from "./antigravityTranscript.js";
-import { antigravitySessionIdFromPath } from "./antigravityPaths.js";
+import { antigravityLastModel, classifyAntigravityTranscriptTail } from "./antigravityTranscript.js";
+import { ANTIGRAVITY_CONVERSATION_ID_RE, antigravityOpenFileCandidates, antigravitySessionIdFromPath } from "./antigravityPaths.js";
 export { classifyGrokTranscriptTail, classifyOpencodeTranscriptTail, classifyPiTranscriptTail };
 
 // Every watcher event, the command poll and the sweeps read the state file
@@ -14749,10 +14749,11 @@ async function matchStartedStub(client: AgentClientId, sessionId: string, projec
 // facts passes them, since a read is eight git processes.
 async function adoptStartedStub(client: AgentClientId, conversationId: string, sessionId: string, projectPath: string | undefined, conversationCache: ConversationCache, knownGitInfo?: GitInfo): Promise<string> {
   const tmuxEntry = startedSessionTmux.get(conversationId);
+  const resolvedProjectPath = projectPath || tmuxEntry?.projectPath;
   conversationCache[sessionId] = conversationId;
   saveConversationCache(conversationCache);
-  const gitInfo = knownGitInfo ?? (projectPath ? await getGitInfo(projectPath) : undefined);
-  void pushSessionIdBinding(conversationId, sessionId, projectPath || undefined, gitInfo?.repoRoot || gitInfo?.root, gitInfo?.remoteUrl);
+  const gitInfo = knownGitInfo ?? (resolvedProjectPath ? await getGitInfo(resolvedProjectPath) : undefined);
+  void pushSessionIdBinding(conversationId, sessionId, resolvedProjectPath || undefined, gitInfo?.repoRoot || gitInfo?.root, gitInfo?.remoteUrl);
   if (tmuxEntry) {
     registerManagedStartedSession(conversationId, sessionId, tmuxEntry.tmuxSession);
     if (tmuxEntry.sessionId && tmuxEntry.sessionId !== sessionId) {
@@ -14808,7 +14809,7 @@ async function processTranscriptDeltaSessionPass(
     // (pi: the session header; grok: the sibling summary.json); the containing
     // slug dir decodes back to it only lossily (see decodePiCwdSlug — and
     // grok's long-path hash dirs don't decode at all).
-    const projectPath = client === "pi" && !mirror
+    let projectPath = client === "pi" && !mirror
       ? ingest.metadata.cwd ?? decodePiCwdSlug(path.basename(path.dirname(filePath)))
       : mirror || client === "muse" || client === "cursor" || client === "antigravity"
         // muse's date-sharded dirs carry no cwd — only the log's own
@@ -14818,6 +14819,10 @@ async function processTranscriptDeltaSessionPass(
         // cwd either; conversation_summaries.db does (ingest metadata).
         ? ingest.metadata.cwd ?? undefined
       : ingest.metadata.cwd ?? decodeGrokCwdSlug(path.basename(path.dirname(path.dirname(filePath)))) ?? undefined;
+    if (!mirror && client === "antigravity" && !projectPath && !conversationCache[sessionId]) {
+      const proc = await findSessionProcess(sessionId, "antigravity").catch(() => null);
+      if (proc) projectPath = (await processCwdCache.cwds([proc.pid]).catch(() => new Map<number, string | null>())).get(proc.pid) ?? undefined;
+    }
     // Cursor's transcripts and cloud mirrors are judged at their watcher's
     // event, which can find a Cursor folder the transcript does not record.
     if (!mirror && client !== "cursor" && transcriptOutOfScope(client, sessionId, projectPath)) return;
@@ -15679,22 +15684,25 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
       }
     } catch {}
 
-    // Strategy A1c: cursor-agent writes no registry, but the live process holds
-    // its chat's store.db open (~/.cursor/chats/<md5(cwd)>/<chatId>/store.db).
-    if (agentType === "cursor") {
-      const { findCursorCliChat } = await import("./workers/cursorObservation.js");
-      const chat = await findCursorCliChat(process.env.HOME || "", sessionId).catch(() => null);
-      if (!chat) return null;
-      for (const pid of await pidsWithFileOpen(path.join(chat.dir, "store.db"))) {
-        const tty = await ttyOfPid(pid);
-        if (!tty) continue;
-        const tmuxTarget = await findTmuxPaneForTty(tty).catch(() => null);
-        const result = { pid, tty, sessionId };
-        cacheSessionProcess(sessionId, result, tmuxTarget || undefined);
-        log(`Found cursor session ${shortId(sessionId)} via open chat store: pid=${pid}${tmuxTarget ? ` tmux=${tmuxTarget}` : ""}`);
-        return result;
+    // Strategy A1c/A1d: cursor-agent (store.db) and agy (presence/<uuid>.lock,
+    // conversations/<uuid>.db) write no session registry and carry no id in
+    // fresh-launch argv, so match the live process by the per-session file it holds open.
+    if (agentType === "cursor" || (agentType === "antigravity" && ANTIGRAVITY_CONVERSATION_ID_RE.test(sessionId))) {
+      const files = agentType === "cursor"
+        ? await import("./workers/cursorObservation.js").then(({ findCursorCliChat }) => findCursorCliChat(process.env.HOME || "", sessionId)).then((c) => c ? [path.join(c.dir, "store.db")] : []).catch(() => [])
+        : antigravityOpenFileCandidates(sessionId, process.env.HOME || "");
+      for (const openFile of files) {
+        for (const pid of await pidsWithFileOpen(openFile)) {
+          const tty = await ttyOfPid(pid);
+          if (!tty) continue;
+          const tmuxTarget = await findTmuxPaneForTty(tty).catch(() => null);
+          const result = { pid, tty, sessionId };
+          cacheSessionProcess(sessionId, result, tmuxTarget || undefined);
+          log(`Found ${agentType} session ${shortId(sessionId)} via open file: pid=${pid}${tmuxTarget ? ` tmux=${tmuxTarget}` : ""}`);
+          return result;
+        }
       }
-      return null;
+      if (agentType === "cursor") return null;
     }
 
     // Strategy A2: Codex live-session matching by open JSONL file (works for non-resume iTerm sessions)
@@ -16816,21 +16824,10 @@ function reconcileStatusFromPane(
   syncService: SyncService,
 ): void {
   if (isSupersededAppServerSession(sessionId, conversationId)) return;
-  // The claude-chrome classifier below cannot read GLYPHLESS_PROMPT_CLIENTS
-  // panes — worse than "unknown" for grok, whose ❯ composer stays visible for
-  // the whole turn while its busy chrome (header spinner, "Esc:cancel",
-  // "[stop]") sits OUTSIDE the live region: a mid-turn grok pane classifies
-  // "idle" here and this backstop would settle a working session every health
-  // check, flapping against the sync path's "working". These clients' turn
-  // state is transcript-driven instead (processTranscriptDeltaSession /
-  // processOpencodeSession classify the tail on every sync), so skipping the
-  // pane is a no-op, not a gap. pi/opencode already no-op'd here ("unknown");
-  // this makes the exclusion explicit and safe for glyphed liars.
-  if (GLYPHLESS_PROMPT_CLIENTS.has(detectSessionAgentType(sessionId))) return;
-  const region = extractTmuxLiveRegion(paneContent);
-  const state = classifyTmuxLiveState(region);
+  const obs = paneReconcileObservation(detectSessionAgentType(sessionId), paneContent, extractTmuxLiveRegion);
+  if (!obs) return;
   const stored = lastSentAgentStatus.get(sessionId);
-  let target = paneReconcileTarget(state, stored, claudeTurnRunningOnPane(region));
+  let target = paneReconcileTarget(obs.state, stored, obs.turnRunning);
   if (!target) return;
   // A pane-confirmed settle goes through the same verdict as a Stop hook, so a
   // turn whose hook was lost still lands on its declared / inferred status.
@@ -16845,7 +16842,7 @@ function reconcileStatusFromPane(
     }
     return;
   }
-  log(`[STATUS-PANE-RECONCILE] ${sessionId.slice(0, 8)} stored=${stored ?? "none"} pane=${state} -> ${target}`);
+  log(`[STATUS-PANE-RECONCILE] ${sessionId.slice(0, 8)} stored=${stored ?? "none"} pane=${obs.state} -> ${target}`);
   sendAgentStatus(syncService, conversationId, sessionId, target);
 }
 
@@ -18132,8 +18129,8 @@ export class UnreadableScreenError extends Error {
 // An agent at its own login screen: nothing typed into the pane can sign it
 // in, so the message is held with the one step that frees it.
 function signedOutError(agentType: string | undefined, screen?: string): InputBlockedError {
-  const agent = agentType === "cursor" ? "cursor-agent" : agentType ?? "the agent";
-  const login = agentType === "cursor" ? "cursor-agent login" : agentType === "codex" || agentType === "grok" ? `${agentType} login` : "its login";
+  const agent = agentType === "cursor" ? "cursor-agent" : agentType === "antigravity" ? "agy" : agentType ?? "the agent";
+  const login = agentType === "cursor" ? "cursor-agent login" : agentType === "antigravity" ? "agy" : agentType === "codex" || agentType === "grok" || agentType === "muse" ? `${agentType} login` : "its login";
   return new InputBlockedError(`${agent} is signed out on this machine`, `${agent} is signed out on this machine: run \`${login}\` there, then restart the session`, screen);
 }
 
@@ -24794,7 +24791,8 @@ export async function reconcileStatusFromTranscript(sessionId: string, syncServi
   // transcript on the loop unless a prime got there first. The scan is
   // caches its offset, so on an unchanged transcript this is one stat.
   if (file.agentType === "claude") await primeOpenTaskScan(file.path, sessionId);
-  if (paneManaged) return;
+  if (paneManaged && usesPaneStatusReconcile(file.agentType)) return;
+  if (!(stored === "working" || stored === "thinking" || stored === "idle" || stored === "connected" || stored === "waiting" || stored === "dormant" || stored === "done")) return;
   // The prime yielded. A hook that landed meanwhile already moved the status,
   // and a verdict built on the stored value above would publish over it; the
   // next tick reconciles from fresh inputs. The tail is read after the yield
@@ -27010,8 +27008,12 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       log(`grok stable rules skipped on resume: ${err instanceof Error ? err.message : String(err)}`, "warn");
     }
   }
+  let resumeModel = opts?.model;
+  if (agentType === "antigravity" && !resumeModel && !opts?.effort && jsonlPath) {
+    try { resumeModel = antigravityLastModel(readFileTailSync(jsonlPath)) ?? antigravityLastModel(jsonlContent) ?? undefined; } catch {}
+  }
   const nonClaudeResumeCmd = buildNonClaudeResumeCommand(agentType, sessionId, {
-    model: opts?.model,
+    model: resumeModel,
     effort: opts?.effort,
     forkFromSessionId,
     stableRulesFile,

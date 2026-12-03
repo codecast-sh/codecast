@@ -123,14 +123,29 @@ function compact(input: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined && v !== ""));
 }
 
+function arrayOfObjects(value: unknown): Record<string, unknown>[] | null {
+  let raw = value;
+  if (typeof raw === "string") {
+    try { raw = JSON.parse(raw); } catch { return null; }
+  }
+  if (!Array.isArray(raw)) return null;
+  const out = raw.filter((item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item));
+  return out.length > 0 ? out : null;
+}
+
+function isCanceledStatus(status: unknown): boolean {
+  const s = text(status).toUpperCase();
+  return s === "CANCELED" || s === "CANCELLED";
+}
+
 /**
  * agy's tool calls in the shape every renderer already draws (Bash, Read,
- * Edit, Write, WebSearch, Agent). agy names its tools in snake_case and its
- * arguments in PascalCase, every value a string ("StartLine": "1", "Overwrite":
- * "True"), so passed through raw they drew as bare `run_command` chips with no
- * command, path or diff (jx79syt, 2026-11-22). Argument names were read off
- * real transcripts (agy 1.5.14). Tools with no counterpart (manage_task,
- * send_message, manage_subagents, ask_question) keep their own name and args.
+ * Edit, MultiEdit, Write, WebSearch, Agent, TodoWrite, AskUserQuestion).
+ * agy names its tools in snake_case and its arguments in PascalCase, sometimes
+ * stringifying values ("StartLine": "1", "Overwrite": "True"), so passed
+ * through raw they drew as bare chips with no command, path or diff. Tools
+ * with no counterpart (manage_task, send_message, manage_subagents) keep their
+ * own name and args.
  */
 export function normalizeAntigravityToolCall(name: string, args: Record<string, unknown>): { name: string; input: Record<string, unknown> } {
   switch (name) {
@@ -155,11 +170,33 @@ export function normalizeAntigravityToolCall(name: string, args: Record<string, 
         }),
       };
     }
-    case "edit_file":
+    case "edit_file": {
+      const multi = arrayOfObjects(args.Edits);
+      if (multi) {
+        const edits = multi
+          .map((e) => {
+            const oldStr = str(e.Target);
+            const newStr = str(e.Replacement);
+            return oldStr !== undefined || newStr !== undefined
+              ? { ...(oldStr !== undefined ? { old_string: oldStr } : {}), ...(newStr !== undefined ? { new_string: newStr } : {}) }
+              : null;
+          })
+          .filter((e): e is Record<string, string> => e !== null);
+        if (edits.length > 0) {
+          return { name: "MultiEdit", input: { ...compact({ file_path: str(args.Path) }), edits } };
+        }
+      }
+      const oldStr = str(args.Target);
+      const newStr = str(args.Replacement);
       return {
         name: "Edit",
-        input: compact({ file_path: str(args.Path), old_string: str(args.Target), new_string: str(args.Replacement) }),
+        input: {
+          ...compact({ file_path: str(args.Path) }),
+          ...(oldStr !== undefined ? { old_string: oldStr } : {}),
+          ...(newStr !== undefined ? { new_string: newStr } : {}),
+        },
       };
+    }
     case "write_file":
       return { name: "Write", input: compact({ file_path: str(args.Path), content: str(args.Content) }) };
     case "search_web":
@@ -169,6 +206,39 @@ export function normalizeAntigravityToolCall(name: string, args: Record<string, 
         name: "Agent",
         input: compact({ description: str(args.Role), subagent_type: str(args.TypeName), prompt: str(args.Prompt) }),
       };
+    case "update_steps": {
+      const steps = arrayOfObjects(args.steps);
+      if (!steps) return { name, input: args };
+      const todos = steps.map((s, i) => {
+        const rawStatus = str(s.status) ?? "pending";
+        return {
+          id: String(i + 1),
+          content: str(s.title) ?? "",
+          status: rawStatus === "done" ? "completed" : rawStatus,
+        };
+      });
+      return { name: "TodoWrite", input: { todos } };
+    }
+    case "ask_question": {
+      const qs = arrayOfObjects(args.questions);
+      if (!qs) return { name, input: args };
+      const questions = qs.map((q) => {
+        const rawOptions = Array.isArray(q.options) ? q.options : [];
+        const options = rawOptions.flatMap((o) => {
+          if (typeof o === "string") return [{ label: o }];
+          if (o && typeof o === "object" && !Array.isArray(o) && typeof (o as { label?: unknown }).label === "string") {
+            return [o as Record<string, unknown>];
+          }
+          return [];
+        });
+        return {
+          question: str(q.question) ?? "",
+          options,
+          ...(truthy(q.is_multi_select) ? { multiSelect: true } : {}),
+        };
+      });
+      return { name: "AskUserQuestion", input: { questions } };
+    }
     default:
       return { name, input: args };
   }
@@ -231,7 +301,13 @@ export function parseAntigravityTranscript(content: string): ParsedMessage[] {
       case "GENERIC": {
         const next = pending.shift();
         if (!next) return;
-        const result: ToolResult = { toolUseId: next.call.id, content: text(row.content) };
+        const status = text(row.status).toUpperCase();
+        const isError = status === "ERROR" || isCanceledStatus(row.status);
+        const result: ToolResult = {
+          toolUseId: next.call.id,
+          content: text(row.content) || text(row.error),
+          ...(isError ? { isError: true } : {}),
+        };
         next.message.toolResults = [...(next.message.toolResults ?? []), result];
         return;
       }
@@ -249,20 +325,36 @@ export function parseAntigravityTranscript(content: string): ParsedMessage[] {
   return messages;
 }
 
+/** The last recorded model stamp on a PLANNER_RESPONSE in an agy transcript
+ *  (e.g. "gemini-4-neon-xhigh"), or null when none is present. */
+export function antigravityLastModel(content: string): string | null {
+  const all = rows(content);
+  for (let i = all.length - 1; i >= 0; i--) {
+    const row = all[i]!;
+    if (row.type === "PLANNER_RESPONSE") {
+      const m = text(row.model).trim();
+      if (m) return m;
+    }
+  }
+  return null;
+}
+
 type TranscriptTurnState = "idle" | "active" | "unknown";
 
 /**
  * Whether the conversation's last finished step ended the turn. agy writes a
- * step only once it is DONE, so the tail is always a completed step:
+ * step only once it is DONE (or CANCELED/ERROR), so the tail is always a
+ * completed step:
  *   - a response with words and no tool calls is the turn's answer → idle
- *   - an error row is the end of a failed turn unless agy retries → idle
- *   - a response that made calls, a tool result, the user's prompt or agy's
- *     own system notice all mean more steps are coming → active
+ *   - an error row or a canceled step ends the turn → idle
+ *   - a response that made calls, a non-canceled tool result, the user's
+ *     prompt or agy's own system notice all mean more steps are coming → active
  */
 export function classifyAntigravityTranscriptTail(tailContent: string): TranscriptTurnState {
   const all = rows(tailContent);
   for (let i = all.length - 1; i >= 0; i--) {
     const row = all[i]!;
+    if (isCanceledStatus(row.status)) return "idle";
     switch (row.type) {
       case "PLANNER_RESPONSE": {
         const calls = Array.isArray(row.tool_calls) && row.tool_calls.length > 0;

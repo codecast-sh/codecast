@@ -1438,7 +1438,7 @@ function AssistantBlockImpl({
           </span>
           {/* The hosted assistant is the author, whatever model answered; its
               model stays in the tooltip above for a developer. */}
-          {model && !bubble && !isHostedAgentType(agentType) && <span className="text-sol-text-dim text-meta font-mono truncate" title={`Model: ${model}`}>{formatModel(model)}</span>}
+          {model && !bubble && !isHostedAgentType(agentType) && <span className="text-sol-text-dim text-meta font-mono truncate" title={`Model: ${model}`}>{formatModel(model, agentType)}</span>}
           <a
             href={`#msg-${messageId}`}
             className="text-sol-text-dim hover:text-sol-text-muted text-xs transition-colors"

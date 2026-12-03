@@ -6,7 +6,7 @@ import {
   chooseClaudeTailMessagesForTokenBudget,
   type ExportResult,
 } from "./jsonlGenerator.js";
-import { AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, findModelOption, type AgentClientId, localAgentClient } from "@codecast/shared/contracts";
+import { AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, findModelOption, splitJoinedModelEffort, type AgentClientId, localAgentClient } from "@codecast/shared/contracts";
 import { appendModelEffortFlags } from "./launchCommand.js";
 
 import { CLAUDE_UUID_RE } from "./syncScope.js";
@@ -263,11 +263,14 @@ export function buildNonClaudeResumeCommand(
   } else {
     base = client.resumeCmd(sessionId);
   }
+  const joined = splitJoinedModelEffort(agentType, opts.model);
+  const effectiveModel = joined ? joined.model : opts.model;
+  const effectiveEffort = opts.effort ?? joined?.effort;
   const modelFlags: string[] = [];
   appendModelEffortFlags(modelFlags, {
     agentType,
-    modelAlias: opts.model ? findModelOption(agentType, opts.model)?.cliAlias : undefined,
-    requestedEffort: opts.effort,
+    modelAlias: effectiveModel ? findModelOption(agentType, effectiveModel)?.cliAlias : undefined,
+    requestedEffort: effectiveEffort,
   });
   const withFlags = (args?: string | null, permFlags?: string | null): string => {
     let extra = args || "";

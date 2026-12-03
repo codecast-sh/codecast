@@ -4,6 +4,7 @@ import {
   AGENT_MODEL_CONFIG,
   cloudAgentProviderForLaunch,
   modelAgentKey,
+  splitJoinedModelEffort,
 } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
 import { withoutUndo } from "../store/undoStack";
@@ -87,7 +88,8 @@ export function stepEffort(viewId: string, dir: 1 | -1, blank: boolean): boolean
     toast("This agent takes no effort level from codecast");
     return true;
   }
-  const next = stepEffortLevel(levels, live?.effort, dir);
+  const effectiveEffort = live?.effort ?? splitJoinedModelEffort(agentType, live?.model)?.effort;
+  const next = stepEffortLevel(levels, effectiveEffort, dir);
   if (next === null) { pulse(conversationId, true); return true; }
 
   const burst = bursts.get(conversationId);
