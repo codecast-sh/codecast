@@ -18,7 +18,7 @@ import { useRecentProjectsFeed } from "../../hooks/useRecentProjectsFeed";
 import { repoName } from "../../lib/machinePicker";
 import type { SessionMachine } from "../../lib/sessionMachines";
 import {
-  guessStart, sameStart, startComposeContext, startFromRow, teamOfProject, workspaceStartOptions,
+  guessStart, sameStart, stampStubStart, startComposeContext, startFromRow, stubStart, teamOfProject, workspaceStartOptions,
   type StartOption, type WorkspaceStart,
 } from "../../lib/sessionStarts";
 import { TeamCrest } from "../team/TeamCrest";
@@ -106,7 +106,7 @@ export function ComposeStartRow({ conversationId, className }: { conversationId:
     if (!sess) return undefined;
     return {
       _id: sess._id as string, project_path: sess.project_path, target_device_id: sess.target_device_id,
-      agent_type: sess.agent_type, model: sess.model, effort: sess.effort, picked: sess._start_picked === true,
+      agent_type: sess.agent_type, model: sess.model, effort: sess.effort, picked: stubStart(sess)._start_picked === true,
     };
   }));
   const recentProjects = useInboxStore((s) => s.recentProjects);
@@ -138,7 +138,7 @@ export function ComposeStartRow({ conversationId, className }: { conversationId:
     if (o.start.agent && o.start.agent !== cur.agent_type) st.setConversationAgent(id, o.start.agent);
     // A saved start names its model and effort, "the agent's own" included.
     if (o.saved) st.setConversationModel(id, { model: o.start.model ?? null, effort: o.start.effort ?? null });
-    st.stampStubStart(id, { deviceId: o.start.device, ...(how === "hand" ? { picked: true } : {}) });
+    stampStubStart(st, id, { deviceId: o.start.device, ...(how === "hand" ? { picked: true } : {}) });
     if (how === "hand") handRef.current = true;
     setGuessed(how === "guess" ? o.teamId : null);
   }, [conversationId]);

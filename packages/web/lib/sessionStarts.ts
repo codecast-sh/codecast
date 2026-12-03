@@ -16,6 +16,47 @@ export type WorkspaceStart = {
   effort?: string;
 };
 
+/** The Experimental switch's own keys in client_state.ui (ClientUI). Both are
+ *  stamped, so they follow the person; they act only where Modern is on. */
+export type StartsClientUI = {
+  /** Modern's Experimental switch (useIsModernExperimental): one-press starts
+   *  per workspace in the rail and the composer's start row. */
+  modern_experimental?: boolean;
+  /** One saved start per workspace, by team id: written by the composer's
+   *  pin, read wherever a workspace start opens. */
+  workspace_starts?: Record<string, WorkspaceStart>;
+};
+
+/** What a start leaves on a new-session stub, local only. _start_n counts the
+ *  starts applied to the stub in place, so the machine picker opens again on
+ *  the start's machine (picked_device_id). _start_picked: the person chose
+ *  this start by name, so a guess from the prompt leaves it. */
+export type StubStart = { _start_n?: number; _start_picked?: boolean };
+
+/** The start stamp on a stub row. */
+export const stubStart = (row: unknown): StubStart => (row ?? {}) as StubStart;
+
+type StampStore = {
+  sessions: Record<string, unknown>;
+  conversations: Record<string, unknown>;
+  setSessionTargetDevice: (id: string, deviceId: string | null, opts?: { picked?: boolean }) => void;
+  syncRecord: (field: string, id: string, record: any) => void;
+};
+
+/** Apply a workspace start to a new-session stub: its machine as the stub's
+ *  picked one (a start that names none clears an earlier start's and hands
+ *  the machine back to the defaults), and whether the person chose the start
+ *  by name. */
+export function stampStubStart(st: StampStore, id: string, start: { deviceId?: string | null; picked?: boolean }): void {
+  if (!st.sessions[id] && !st.conversations[id]) return;
+  st.setSessionTargetDevice(id, start.deviceId ?? null, { picked: true });
+  const stamp: StubStart = {
+    _start_n: (stubStart(st.sessions[id] ?? st.conversations[id])._start_n ?? 0) + 1,
+    ...(start.picked !== undefined ? { _start_picked: start.picked } : {}),
+  };
+  for (const field of ["sessions", "conversations"] as const) if (st[field][id]) st.syncRecord(field, id, stamp);
+}
+
 export type StartOption = {
   teamId: string;
   name: string;

@@ -27,6 +27,7 @@ import { lastCloudLaunch } from "../cloudAgents/lanes";
 import { StableContextPicker } from "../StableContextCards";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { ComposeStartRow } from "../starts/WorkspaceStarts";
+import { stubStart } from "../../lib/sessionStarts";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import { toast } from "sonner";
 import { toastWriteError } from "../../lib/dispatchBinding";
@@ -1365,7 +1366,7 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
   // A workspace start applied in place (ComposeStartRow) names a machine on
   // the stub; the project picker reads that pick when it mounts, so each
   // start mounts it again.
-  const startN = useInboxStore((s) => s.sessions[s.resolveLiveSessionId(conversation._id)]?._start_n ?? 0);
+  const startN = useInboxStore((s) => stubStart(s.sessions[s.resolveLiveSessionId(conversation._id)])._start_n ?? 0);
   // The machine picker's logic lives in ProjectSwitcher (a machine pick scopes
   // the folder list), but it renders down on the Context line — this slot is
   // the portal target StableContextPicker mounts at the end of that line.

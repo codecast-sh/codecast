@@ -22,6 +22,7 @@ const restoreGlobals = replaceGlobals({
 const { createRoot } = await import("react-dom/client");
 const { ThemeContext } = await import("../ThemeProvider");
 const { useInboxStore } = await import("../../store/inboxStore");
+const { stampStubStart } = await import("../../lib/sessionStarts");
 // The rail feeds the recent folders its starts are drawn from; the query
 // itself needs a Convex client, so the test counts the mounts instead. The
 // module's only export.
@@ -138,7 +139,7 @@ describe("the composer's start row", () => {
   });
 
   test("a start opened by name is not moved by the prompt", async () => {
-    useInboxStore.getState().stampStubStart(STUB, { picked: true });
+    stampStubStart(useInboxStore.getState(), STUB, { picked: true });
     await mount(<ComposeStartRow conversationId={STUB} />);
     await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "something in littlebird" } } as any }));
     expect(row().project_path).toBe(CC);
