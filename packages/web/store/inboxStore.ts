@@ -263,6 +263,7 @@ import { stampSessionCommand } from "./sessionCommandStamp";
 // `isConvexId` from the store keep working.
 import { isConvexId } from "../lib/entityLinks";
 import { pathOnMyMachines, savedDefaultProject, wakesOnUse, type MachineCandidate } from "../lib/machinePicker";
+import type { WorkspaceStart } from "../lib/sessionStarts";
 import type { DeviceNameSource } from "@codecast/shared/contracts";
 import { machineChipKey, projectAxisLabel, projectAxisNoun, projectChipLabel, workProjectChipKey, workProjectOf, type WorkProjectSource } from "./workProjects";
 import { pendingJoinRow } from "../lib/teamMachines";
@@ -710,6 +711,12 @@ export type InboxSession = {
   // (TeamSessionSwitch). Team is folded into createSession as `team`;
   // Personal, or no pick, changes nothing.
   _team?: "mine" | "team";
+  // Local only: the machine a workspace start names (lib/sessionStarts), for
+  // the machine picker to open on. `n` counts stamps, so a later start
+  // outranks a hand pick made under an earlier one. _start_picked: the
+  // person chose this start by name, so a guess from the prompt leaves it.
+  _start_device?: { id: string; n: number };
+  _start_picked?: boolean;
   // Local-only "kept draft" marker for a deferred compose stub the user chose
   // to keep instead of abandoning. It is what makes a 0-message blank VISIBLE
   // in the inbox (placeInboxRows' engaged-blank gate) and immune to the
@@ -2003,6 +2010,13 @@ export type ClientUI = {
    *  spawner, one strip above the page, and no rail beside the board. Stamped,
    *  so it follows the person; it acts only where Modern is on. */
   modern_focused?: boolean;
+  /** Modern's Experimental switch (isModernExperimental): one-press starts
+   *  per workspace in the rail and the composer's start row. Stamped; it acts
+   *  only where Modern is on. */
+  modern_experimental?: boolean;
+  /** One saved start per workspace, by team id (lib/sessionStarts): written
+   *  by the composer's pin, read wherever a workspace start opens. */
+  workspace_starts?: Record<string, WorkspaceStart>;
   /** The phone's own Modern choice (packages/mobile/lib/mobileLook.ts). Absent or null: the phone follows modern_style. */
   mobile_modern_style?: boolean | null;
   /** The phone's text size for conversations and composers (packages/mobile/lib/textSize.ts). Absent: medium. */
@@ -6030,6 +6044,13 @@ export function isModernFocused(ui: { modern_style?: boolean; visual_style?: str
   return ui?.modern_focused === true && showsModern(ui);
 }
 
+// Modern experimental: the Modern style with its Experimental switch on
+// (settings, Appearance). Like Focused, it follows the style this device
+// draws, so Classic and Minimal never see it.
+export function isModernExperimental(ui: { modern_style?: boolean; visual_style?: string; modern_experimental?: boolean } | undefined): boolean {
+  return ui?.modern_experimental === true && showsModern(ui);
+}
+
 // Whether spawned workers nest under their spawner: in Modern focused, where
 // the rail lists the main agents and each names its workers. Every other style
 // lists every worker as its own row, as it always has.
@@ -7038,6 +7059,9 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // in-place switches, reconfigure/create stamps for launches.
   setConversationModel: (id: string, opts: { model?: string | null; effort?: string | null }) => void;
   setStubTeam: (id: string, team: "mine" | "team") => void;
+  /** Stamp a workspace start on a new-session stub (local only): its
+   *  machine, and whether the person picked it by name. */
+  stampStubStart: (id: string, start: { deviceId?: string; picked?: boolean }) => void;
   // Stamp per-session stable-context launch prefs on a NEW-session stub row
   // (local-only; folded into createSession by createSessionFromStub, same
   // lifecycle as the model/effort stamps). mode: "team" | "solo" | "off";
@@ -13980,6 +14004,14 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // (createSessionFromStub); only Team is sent.
   setStubTeam: sync(function (this: Draft, id: string, team: "mine" | "team") {
     for (const row of [this.sessions[id], this.conversations[id]] as any[]) if (row) row._team = team;
+  }),
+
+  stampStubStart: sync(function (this: Draft, id: string, start: { deviceId?: string; picked?: boolean }) {
+    for (const row of [this.sessions[id], this.conversations[id]] as any[]) {
+      if (!row) continue;
+      if (start.deviceId) row._start_device = { id: start.deviceId, n: (row._start_device?.n ?? 0) + 1 };
+      if (start.picked !== undefined) row._start_picked = start.picked;
+    }
   }),
 
   setStableContextPrefs: sync(function (this: Draft, id: string, prefs: { mode?: string | null; exclude?: string[] | null }) {
