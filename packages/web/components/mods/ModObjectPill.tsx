@@ -44,6 +44,9 @@ export function ModObjectPill({ shortId }: { shortId: string }) {
   // The status's own color on the icon, the way a task's disc says where it stands.
   const iconTone = kind && row?.status ? statusTone(kind, row.status) : undefined;
 
+  // A slug id is words, so prose can spell one by accident ("node-based"): once the mod says no such row, it is prose again.
+  if (kind?.ids === "slug" && !row && !loading) return <>{shortId}</>;
+
   return (
     <Popover open={hoverOpen} onOpenChange={setHoverOpen}>
       <PopoverAnchor asChild>

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildCleanThread, cleanKeepsSystemRow } from "./cleanThread";
+import { buildCleanThread, cleanKeepsSystemRow, cleanMainLines } from "./cleanThread";
 import { formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import type { Message, TimelineItem, UserMessageKind } from "../components/conversation/types";
 
@@ -92,5 +92,43 @@ describe("cleanKeepsSystemRow", () => {
   test("the person's own message that never arrived stays, as does anything else that explains silence", () => {
     expect(cleanKeepsSystemRow(formatDeliveryFailedNotice({ writes: 3, submitted: false, message: "ship it" }), "delivery_failed")).toBe(true);
     expect(cleanKeepsSystemRow("You've hit your limit", undefined)).toBe(true);
+  });
+});
+
+describe("cleanMainLines", () => {
+  const lines = (items: TimelineItem[], kinds: Record<string, UserMessageKind["kind"]>, complete = true) =>
+    cleanMainLines({
+      timeline: items,
+      anchors: ["fp"],
+      rows: build(items, kinds),
+      userKindOf: (id) => (kinds[id] ? ({ kind: kinds[id] } as UserMessageKind) : undefined),
+      complete,
+    });
+
+  test("a line that only did machine work after the fork point draws nothing, so its chip carries no count and no colleague's words", () => {
+    const items = [
+      row({ _id: "a0", role: "assistant", content: "Your choice was already applied.", message_uuid: "fp" }),
+      row({ _id: "s1", role: "user", content: "<session-message from=\"jx79wf1\">From the report fork, two findings</session-message>" }),
+      row({ _id: "a1", role: "assistant", content: "Checking both.", tool_calls: [bash("cast brief")] }),
+      row({ _id: "t1", role: "user", content: "routine fired" }),
+      row({ _id: "a2", role: "assistant", content: "Nothing new." }),
+    ];
+    expect(lines(items, { s1: "session_message", t1: "scheduled_task" })).toEqual({ fp: { preview: undefined, drawnSize: 0 } });
+  });
+
+  test("the person's next message names the line, and the count is what draws", () => {
+    const items = [
+      row({ _id: "a0", role: "assistant", content: "Done.", message_uuid: "fp" }),
+      row({ _id: "t1", role: "user", content: "routine fired" }),
+      row({ _id: "a1", role: "assistant", content: "Nothing new." }),
+      row({ _id: "u1", role: "user", content: "what about ads?\nand listings" }),
+      row({ _id: "a2", role: "assistant", content: "Ads are running." }),
+    ];
+    expect(lines(items, { t1: "scheduled_task" })).toEqual({ fp: { preview: "what about ads?", drawnSize: 2 } });
+  });
+
+  test("while later pages are unloaded the count is unknown", () => {
+    const items = [row({ _id: "a0", role: "assistant", content: "Done.", message_uuid: "fp" })];
+    expect(lines(items, {}, false).fp.drawnSize).toBeNull();
   });
 });
