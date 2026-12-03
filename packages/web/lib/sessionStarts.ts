@@ -6,6 +6,7 @@
 // the rest to the ordinary defaults (machinePicker, defaultAgent).
 import { makeCollectionSig } from "@platform/engine";
 import type { ComposeContext } from "../store/composeSlice";
+import { isConvexId } from "./entityLinks";
 import { pathOnMyMachines, repoName, type MachineCandidate } from "./machinePicker";
 
 /** One workspace's saved start. Absent fields fall to the ordinary defaults. */
@@ -48,6 +49,29 @@ export const stubStart = (row: unknown): StubStart => (row ?? {}) as StubStart;
  *  folder, stamped before the move so the move is not read as the person's
  *  own; `from` is the folder it leaves (null forgets it). */
 export type StartStamp = { applied?: boolean; picked?: boolean; guess?: string; from?: string | null };
+
+type SendState = {
+  sessions: Record<string, any>;
+  pendingSessionCreates: Record<string, unknown>;
+  pendingMessages: Record<string, unknown[] | undefined>;
+  resolveLiveSessionId: (id: string) => string;
+};
+
+/** The new-session stub behind `conversationId` while a start may still move
+ *  it: a local row whose first send has not gone out. From the send on (a
+ *  create in flight, a first message waiting or failed under the stub, or the
+ *  created row itself) the session's folder is its agent's working folder,
+ *  which only the project picker's reconfigure moves, so nothing of a start
+ *  writes it: not a chip, not a guess, and not a guess's undo, which a send
+ *  emptying the draft would otherwise read as "the prompt names nothing".
+ *  Null then. */
+export function unsentStub<S extends SendState>(s: S, conversationId: string): S["sessions"][string] | null {
+  const row = s.sessions[s.resolveLiveSessionId(conversationId)];
+  if (!row) return null;
+  const id = String(row._id);
+  if (isConvexId(id) || s.pendingSessionCreates[id] || s.pendingMessages[id]?.length || (row.message_count ?? 0) > 0) return null;
+  return row;
+}
 
 export type StartOption = {
   teamId: string;

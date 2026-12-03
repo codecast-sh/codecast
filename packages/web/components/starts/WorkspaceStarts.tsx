@@ -11,14 +11,14 @@ import { useCallback, useMemo, useRef } from "react";
 import { Pin, Sparkles } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { agentDisplayName, deviceDisplayName } from "@codecast/shared/contracts";
-import { useInboxStore, isConvexId } from "../../store/inboxStore";
+import { useInboxStore } from "../../store/inboxStore";
 import { useIsModernExperimental } from "../../hooks/useVisualStyle";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useRecentProjectsFeed } from "../../hooks/useRecentProjectsFeed";
 import { repoName } from "../../lib/machinePicker";
 import type { SessionMachine } from "../../lib/sessionMachines";
 import {
-  guessStart, sameStart, startComposeContext, startFromRow, startsRosterSig, stubStart, teamOfProject, workspaceStartOptions,
+  guessStart, sameStart, startComposeContext, unsentStub, startFromRow, startsRosterSig, stubStart, teamOfProject, workspaceStartOptions,
   type StartOption, type WorkspaceStart,
 } from "../../lib/sessionStarts";
 import { TeamCrest } from "../team/TeamCrest";
@@ -107,12 +107,9 @@ function RailStarts() {
  *  reconfigure. */
 export function ComposeStartRow(props: { conversationId: string; className?: string }) {
   const on = useIsModernExperimental();
-  // Nothing here may touch a session that exists: its folder is the agent's
-  // working folder, and only the project picker's reconfigure moves that.
-  const stub = useInboxStore((s) => {
-    const sess = s.sessions[s.resolveLiveSessionId(props.conversationId)];
-    return !!sess && !isConvexId(String(sess._id));
-  });
+  // Nothing here may touch a session once its first send has gone out
+  // (unsentStub): the row leaves with the send.
+  const stub = useInboxStore((s) => !!unsentStub(s, props.conversationId));
   return on && stub ? <StartRow {...props} /> : null;
 }
 
@@ -143,8 +140,8 @@ function StartRow({ conversationId, className }: { conversationId: string; class
   // A chip: the person chose this workspace's start, all of it.
   const pick = useCallback((o: StartOption) => {
     const st = useInboxStore.getState();
-    const cur = st.sessions[st.resolveLiveSessionId(conversationId)];
-    if (!cur || isConvexId(String(cur._id))) return;
+    const cur = unsentStub(st, conversationId);
+    if (!cur) return;
     const id = cur._id as string;
     if (o.start.project && o.start.project !== cur.project_path) st.updateSessionProject(id, o.start.project);
     if (o.start.agent && o.start.agent !== cur.agent_type) st.setConversationAgent(id, o.start.agent);
@@ -163,8 +160,8 @@ function StartRow({ conversationId, className }: { conversationId: string; class
   const guessId = useInboxStore((s) => guessStart(s.drafts[stubId]?.draft_message, options));
   useWatchEffect(() => {
     const st = useInboxStore.getState();
-    const cur = st.sessions[st.resolveLiveSessionId(conversationId)];
-    if (!cur || isConvexId(String(cur._id))) return;
+    const cur = unsentStub(st, conversationId);
+    if (!cur) return;
     const id = cur._id as string;
     const stamp = stubStart(cur);
     if (stamp._start_picked) return;

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { guessStart, sameStart, startComposeContext, startFromRow, teamOfProject, workspaceStartOptions } from "../sessionStarts";
+import { guessStart, sameStart, startComposeContext, startFromRow, startsRosterSig, teamOfProject, unsentStub, workspaceStartOptions } from "../sessionStarts";
 
 const teams = [{ _id: "tLB", name: "Littlebird" }, { _id: "tCC", name: "Codecast" }, { _id: "tNone", name: "Empty" }];
 const recentProjects = [
@@ -75,5 +75,42 @@ describe("startComposeContext", () => {
     expect(startComposeContext({ project: "/p", device: "d", agent: "codex", model: "m", effort: "high" })).toEqual({
       projectPath: "/p", gitRoot: "/p", agentType: "codex", launch: { deviceId: "d", model: "m", effort: "high" },
     });
+  });
+});
+
+describe("unsentStub", () => {
+  const REAL = "jx7000000000000000000000realsess";
+  const state = (over: Record<string, unknown> = {}) => ({
+    sessions: { stub: { _id: "stub", message_count: 0 }, [REAL]: { _id: REAL, message_count: 0 } } as Record<string, any>,
+    pendingSessionCreates: {} as Record<string, unknown>,
+    pendingMessages: {} as Record<string, unknown[]>,
+    resolveLiveSessionId: (id: string) => id,
+    ...over,
+  });
+
+  test("a local stub is a start's to move until its first send goes out", () => {
+    expect(unsentStub(state(), "stub")?._id).toBe("stub");
+    expect(unsentStub(state(), "gone")).toBeNull();
+  });
+
+  test("not once the create is in flight, a first message waits or failed under it, or the session exists", () => {
+    expect(unsentStub(state({ pendingSessionCreates: { stub: Promise.resolve("x") } }), "stub")).toBeNull();
+    expect(unsentStub(state({ pendingMessages: { stub: [{ _isFailed: true }] } }), "stub")).toBeNull();
+    expect(unsentStub(state({ sessions: { stub: { _id: "stub", message_count: 1 } } }), "stub")).toBeNull();
+    expect(unsentStub(state(), REAL)).toBeNull();
+    // A view still holding the stub's id after the rekey reads the created row.
+    expect(unsentStub(state({ resolveLiveSessionId: () => REAL }), "stub")).toBeNull();
+  });
+});
+
+describe("startsRosterSig", () => {
+  const machine = (over: Record<string, unknown> = {}) => ({ device_id: "studio", label: "Mac Studio", local_project_roots: ["/a"], last_seen: 1, online: true, ...over });
+
+  test("a heartbeat leaves it alone; a machine's folders or name change it", () => {
+    const sig = startsRosterSig([machine()]);
+    expect(startsRosterSig([machine({ last_seen: 2, online: false })])).toBe(sig);
+    expect(startsRosterSig([machine({ local_project_roots: ["/a", "/b"] })])).not.toBe(sig);
+    expect(startsRosterSig([machine({ label: "Studio" })])).not.toBe(sig);
+    expect(startsRosterSig(null)).toBe("");
   });
 });
