@@ -5,6 +5,7 @@ import * as path from "node:path";
 import {
   accountSwitchRestartReason,
   deviceClaimSettled,
+  healedTokenRestartReason,
   previousAccountToClaim,
   readDeviceAccountBearer,
   readDeviceAccountStamp,
@@ -49,5 +50,19 @@ describe("device account switch", () => {
     expect(deviceClaimSettled(undefined)).toBe(false);
     expect(deviceClaimSettled({ moved: 3, more: false })).toBe(true);
     expect(deviceClaimSettled({ moved: 0, more: false, error: "the two accounts do not share a team" })).toBe(true);
+  });
+});
+
+describe("healed token restart", () => {
+  const HERE = "newdev0000000001";
+  test("a daemon still presenting the pre-move token restarts once the heal wrote one bound here", () => {
+    expect(healedTokenRestartReason("cxb_old.olddev000000001", `cxb_new.${HERE}`, HERE)).toMatch(/olddev000000001/);
+  });
+  test("no restart before the heal lands, after it, or for unbound tokens", () => {
+    expect(healedTokenRestartReason("cxb_old.olddev000000001", "cxb_old.olddev000000001", HERE)).toBeNull();
+    expect(healedTokenRestartReason(`cxb_new.${HERE}`, `cxb_new.${HERE}`, HERE)).toBeNull();
+    expect(healedTokenRestartReason("plain", "plain2", HERE)).toBeNull();
+    expect(healedTokenRestartReason("cxb_old.olddev000000001", "cxb_other.thirddev00000001", HERE)).toBeNull();
+    expect(healedTokenRestartReason(null, `cxb_new.${HERE}`, HERE)).toBeNull();
   });
 });

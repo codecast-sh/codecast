@@ -12,8 +12,9 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, ChevronLeft, ChevronRight, Circle, CircleDot, GitBranch, Loader2, Pause, X, XCircle } from "lucide-react";
 import { flowName } from "@codecast/shared/contracts/flowPool";
 import { useRunWorkflow, useSessionRun, useWorkflowRun } from "../hooks/useSyncWorkflows";
-import { flowContext, flowOrigin, runStanding, stepTarget, type FlowFocus, type FlowOrigin, type FlowStation, type StationState } from "../lib/flowContext";
-import { formatRunDuration } from "../lib/workflowRun";
+import { flowContext, flowOrigin, runStanding, sessionCarriesRun, stationItems, stepTarget, type FlowFocus, type FlowOrigin, type FlowStation, type StationItem, type StationState } from "../lib/flowContext";
+import { compactAge } from "../lib/threadState";
+import { formatRunDuration, outputFacts, scriptLine } from "../lib/workflowRun";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { useInboxStore } from "../store/inboxStore";
 import { runHref } from "../lib/decisionLinks";
@@ -57,6 +58,10 @@ export function FlowContextOf({ run: given, focus: givenFocus, className }: { ru
   // A station that ran no session (a command, a check) opens here, under the strip; one that did opens its page.
   const [peek, setPeek] = useState<number | null>(null);
   const [showAhead, setShowAhead] = useState(false);
+  // Fan-outs a person opened; the one holding the station in view is always open.
+  const [openGroups, setOpenGroups] = useState<Set<number>>(() => new Set());
+  const items = useMemo(() => stationItems(ctx.stations), [ctx.stations]);
+  const now = useCoarseNow(60_000);
   const pickRun = (i: number) => { const r: any = runs[i]; if (r) { setPeek(null); setPickedId(r._id === given._id ? null : r._id); } };
   const here = peek ?? ctx.focus;
   // The station in view is in view however narrow the pane: the row scrolls itself, never the page.
@@ -81,6 +86,9 @@ export function FlowContextOf({ run: given, focus: givenFocus, className }: { ru
   };
   const standing = runStanding(run, ctx);
   const open = peek != null ? ctx.stations[peek] : null;
+  const alive = run.status === "running" || run.status === "paused" || run.status === "pending";
+  const age = !alive && run.updated_at ? compactAge(now - run.updated_at) : null;
+  const toggleGroup = (from: number) => setOpenGroups((g) => { const n = new Set(g); n.has(from) ? n.delete(from) : n.add(from); return n; });
 
   return (
     <nav
@@ -93,58 +101,90 @@ export function FlowContextOf({ run: given, focus: givenFocus, className }: { ru
         else if (e.key === "Escape" && open) { e.stopPropagation(); setPeek(null); }
       }}
     >
-      <div className="flex items-center gap-2 px-2 pt-1.5">
-        <GitBranch className="w-3.5 h-3.5 shrink-0 text-sol-violet" />
-        <Link href={runHref(run._id)} className="font-medium text-sol-violet hover:underline truncate" title="Open the run">{name}</Link>
-        <span className={MARK[standing.state].color}>{standing.words}</span>
-        {runs.length > 1 && (
-          <span className="flex items-center gap-0.5 shrink-0 text-sol-text-dim" data-flow-runs>
-            <button type="button" onClick={() => pickRun(runIndex - 1)} disabled={runIndex <= 0} className="p-0.5 rounded hover:text-sol-text hover:bg-sol-bg-alt disabled:opacity-30" aria-label="Earlier run" title="Earlier run"><ChevronLeft className="w-3 h-3" /></button>
-            <span className="tabular-nums">run {runIndex + 1}/{runs.length}</span>
-            <button type="button" onClick={() => pickRun(runIndex + 1)} disabled={runIndex >= runs.length - 1} className="p-0.5 rounded hover:text-sol-text hover:bg-sol-bg-alt disabled:opacity-30" aria-label="Later run" title="Later run"><ChevronRight className="w-3 h-3" /></button>
-          </span>
-        )}
-        {ctx.lineChanged && (
-          <span className="px-1.5 py-px rounded border border-sol-orange/40 text-sol-orange" title="This run ran an earlier version of the flow; its stations are the ones it ran" data-line-changed>
-            flow changed
-          </span>
-        )}
-        <span className="ml-auto flex items-center gap-0.5 shrink-0">
-          <span className="tabular-nums text-sol-text-dim mr-1">{here + 1}/{ctx.stations.length}</span>
+      {/* One row: the run's facts, then its stations. A pane too narrow for both puts the stations on a line of their own rather than squeezing them away. */}
+      <div className="flex flex-wrap items-center gap-x-1.5 pl-2 pr-1 py-1 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0 max-w-full">
+          <GitBranch className="w-3.5 h-3.5 shrink-0 text-sol-violet" />
+          <Link href={runHref(run._id)} className="min-w-0 max-w-[16rem] truncate font-medium text-sol-violet hover:underline" title={`${name} · open the run`}>{name}</Link>
+          <span className={`min-w-0 max-w-[12rem] truncate ${MARK[standing.state].color}`} title={standing.words}>{standing.words}</span>
+          {age && <span className="shrink-0 tabular-nums text-sol-text-dim" title={new Date(run.updated_at).toLocaleString()}>{age} ago</span>}
+          {ctx.lineChanged && (
+            <span className="shrink-0 whitespace-nowrap text-sol-orange" title="This run ran an earlier version of the flow; its stations are the ones it ran" data-line-changed>
+              · older flow
+            </span>
+          )}
+          {runs.length > 1 && (
+            <span className="flex items-center shrink-0 text-sol-text-dim" data-flow-runs>
+              <button type="button" onClick={() => pickRun(runIndex - 1)} disabled={runIndex <= 0} className="p-0.5 rounded hover:text-sol-text hover:bg-sol-bg-alt disabled:opacity-30" aria-label="Earlier run" title="Earlier run"><ChevronLeft className="w-3 h-3" /></button>
+              <span className="tabular-nums whitespace-nowrap">run {runIndex + 1} of {runs.length}</span>
+              <button type="button" onClick={() => pickRun(runIndex + 1)} disabled={runIndex >= runs.length - 1} className="p-0.5 rounded hover:text-sol-text hover:bg-sol-bg-alt disabled:opacity-30" aria-label="Later run" title="Later run"><ChevronRight className="w-3 h-3" /></button>
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-0.5 min-w-0 flex-1 basis-[14rem]">
           <StepButton dir="prev" target={ctx.stations[prev]} onClick={() => go(prev)} />
-          <StepButton dir="next" target={ctx.stations[next]} onClick={() => go(next)} />
-        </span>
-      </div>
-      <ol ref={rowRef} className="relative flex items-center gap-0 px-2 pt-1 pb-1.5 overflow-x-auto [scrollbar-width:thin]">
-        {origin.map((o) => (
-          <li key={o.key} className="flex items-center shrink-0" data-flow-origin={o.key}>
-            <OriginChip o={o} />
-            <span className="w-2.5 h-px shrink-0 bg-sol-border/60" aria-hidden />
-          </li>
-        ))}
-        {ctx.stations.map((s, i) => (
-          <li key={`${s.id}:${i}`} className="flex items-center shrink-0" data-station={s.id} data-focus={i === ctx.focus || undefined} data-here={i === here || undefined}>
-            {i > 0 && <span className={`w-2.5 h-px shrink-0 ${s.state === "next" ? "bg-sol-border/40" : "bg-sol-border"}`} aria-hidden />}
-            <StationChip s={s} here={i === here} onPeek={() => setPeek(peek === i ? null : i)} />
-          </li>
-        ))}
-        {ctx.ahead.length > 0 && (
-          <li className="flex items-center shrink-0" data-flow-ahead={ctx.ahead.length}>
-            <span className="w-2.5 h-px shrink-0 bg-sol-border/40" aria-hidden />
-            {showAhead && ctx.ahead.map((s, i) => (
-              <span key={`${s.id}:ahead:${i}`} className="flex items-center shrink-0">
-                {i > 0 && <span className="w-2.5 h-px shrink-0 bg-sol-border/30" aria-hidden />}
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 whitespace-nowrap text-sol-text-dim/70" title={`${s.label} · not reached yet`}>
-                  <Circle className="w-3 h-3 shrink-0" />{s.label}
+          <ol ref={rowRef} className="relative min-w-0 flex-1 flex items-center gap-0 overflow-x-auto [scrollbar-width:none] [mask-image:linear-gradient(to_right,transparent,black_14px,black_calc(100%-14px),transparent)] px-2">
+          {origin.map((o) => (
+            <li key={o.key} className="flex items-center shrink-0" data-flow-origin={o.key}>
+              <OriginChip o={o} />
+              <span className="w-2.5 h-px shrink-0 bg-sol-border/60" aria-hidden />
+            </li>
+          ))}
+          {items.map((it, k) => {
+            const first = it.kind === "one" ? it.index : it.from;
+            const join = k > 0
+              ? <span className={`w-2.5 h-px shrink-0 ${ctx.stations[first].state === "next" ? "bg-sol-border/40" : "bg-sol-border"}`} aria-hidden />
+              : null;
+            if (it.kind === "one") {
+              const s = ctx.stations[it.index];
+              return (
+                <li key={`${s.id}:${it.index}`} className="flex items-center shrink-0" data-station={s.id} data-focus={it.index === ctx.focus || undefined} data-here={it.index === here || undefined}>
+                  {join}
+                  <StationChip s={s} here={it.index === here} onPeek={() => setPeek(peek === it.index ? null : it.index)} />
+                </li>
+              );
+            }
+            const holdsHere = here >= it.from && here <= it.to;
+            const expanded = holdsHere || openGroups.has(it.from);
+            return (
+              <li key={`group:${it.from}`} className="flex items-center shrink-0" data-station-group={it.name} data-here={holdsHere && !expanded ? true : undefined}>
+                {join}
+                <GroupChip it={it} expanded={expanded} here={holdsHere} onToggle={() => toggleGroup(it.from)} />
+                {expanded && (
+                  <span className="flex items-center shrink-0 ml-0.5 pl-0.5 border-l border-sol-border/50">
+                    {ctx.stations.slice(it.from, it.to + 1).map((s, j) => {
+                      const i = it.from + j;
+                      return (
+                        <span key={`${s.id}:${i}`} className="flex items-center shrink-0" data-station={s.id} data-focus={i === ctx.focus || undefined} data-here={i === here || undefined}>
+                          <StationChip s={s} name={s.member} here={i === here} onPeek={() => setPeek(peek === i ? null : i)} />
+                        </span>
+                      );
+                    })}
+                  </span>
+                )}
+              </li>
+            );
+          })}
+          {ctx.ahead.length > 0 && (
+            <li className="flex items-center shrink-0" data-flow-ahead={ctx.ahead.length}>
+              <span className="w-2.5 h-px shrink-0 bg-sol-border/40" aria-hidden />
+              {showAhead && ctx.ahead.map((s, i) => (
+                <span key={`${s.id}:ahead:${i}`} className="flex items-center shrink-0">
+                  {i > 0 && <span className="w-2.5 h-px shrink-0 bg-sol-border/30" aria-hidden />}
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 whitespace-nowrap text-sol-text-dim/70" title={`${s.label} · not reached yet`}>
+                    <Circle className="w-3 h-3 shrink-0" />{s.label}
+                  </span>
                 </span>
-              </span>
-            ))}
-            <button type="button" onClick={() => setShowAhead((v) => !v)} className="ml-1 px-1.5 py-0.5 rounded-md text-sol-text-dim hover:text-sol-text hover:bg-sol-bg-alt whitespace-nowrap tabular-nums" aria-expanded={showAhead}>
-              {showAhead ? "hide ahead" : `${ctx.ahead.length} ahead`}
-            </button>
-          </li>
-        )}
-      </ol>
+              ))}
+              <button type="button" onClick={() => setShowAhead((v) => !v)} className="ml-1 px-1.5 py-0.5 rounded-md text-sol-text-dim hover:text-sol-text hover:bg-sol-bg-alt whitespace-nowrap tabular-nums" aria-expanded={showAhead}>
+                {showAhead ? "hide ahead" : `${ctx.ahead.length} ahead`}
+              </button>
+            </li>
+          )}
+          </ol>
+          <StepButton dir="next" target={ctx.stations[next]} onClick={() => go(next)} />
+        </div>
+      </div>
       {open && <StationPeek s={open} onClose={() => setPeek(null)} />}
     </nav>
   );
@@ -158,7 +198,7 @@ function OriginChip({ o }: { o: FlowOrigin }) {
   );
 }
 
-function StationChip({ s, here, onPeek }: { s: FlowStation; here: boolean; onPeek: () => void }) {
+function StationChip({ s, name, here, onPeek }: { s: FlowStation; name?: string; here: boolean; onPeek: () => void }) {
   const m = MARK[s.state];
   const Icon = s.current && s.state !== "waiting" ? CircleDot : m.icon;
   const tone = here ? `${m.ring} text-sol-text font-medium` : "border-transparent text-sol-text-muted";
@@ -166,7 +206,8 @@ function StationChip({ s, here, onPeek }: { s: FlowStation; here: boolean; onPee
   const body = (
     <>
       <Icon className={`w-3.5 h-3.5 shrink-0 ${m.color}`} />
-      {s.label}
+      {name ?? s.label}
+      {s.visits && <span className="tabular-nums text-sol-text-dim" title={`Ran ${s.visits} times`}>×{s.visits}</span>}
     </>
   );
   const cls = `inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border whitespace-nowrap hover:bg-sol-bg-alt hover:text-sol-text ${tone}`;
@@ -174,6 +215,27 @@ function StationChip({ s, here, onPeek }: { s: FlowStation; here: boolean; onPee
     <Link href={s.href} className={cls} title={title} aria-current={here ? "step" : undefined}>{body}</Link>
   ) : (
     <button type="button" onClick={onPeek} className={cls} title={title} aria-current={here ? "step" : undefined} aria-expanded={here}>{body}</button>
+  );
+}
+
+/** A fan-out folded into one chip: its name, its worst member's state, and how many of its members finished. */
+function GroupChip({ it, expanded, here, onToggle }: { it: Extract<StationItem, { kind: "group" }>; expanded: boolean; here: boolean; onToggle: () => void }) {
+  const m = MARK[it.state];
+  const total = it.to - it.from + 1;
+  const tone = here && !expanded ? `${m.ring} text-sol-text font-medium` : "border-transparent text-sol-text-muted";
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      disabled={here}
+      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border whitespace-nowrap hover:bg-sol-bg-alt hover:text-sol-text disabled:cursor-default ${tone}`}
+      title={`${it.name}: ${it.done} of ${total} done${here ? "" : expanded ? " · hide them" : " · show each"}`}
+      aria-expanded={expanded}
+    >
+      <m.icon className={`w-3.5 h-3.5 shrink-0 ${m.color}`} />
+      {it.name}
+      <span className="tabular-nums text-sol-text-dim">{it.done === total ? `×${total}` : `${it.done}/${total}`}</span>
+    </button>
   );
 }
 
@@ -191,9 +253,33 @@ function StationPeek({ s, onClose }: { s: FlowStation; onClose: () => void }) {
         {s.started_at && <span className="tabular-nums text-sol-text-dim">{new Date(s.started_at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>}
         <button type="button" onClick={onClose} className="ml-auto p-0.5 rounded text-sol-text-dim hover:text-sol-text" aria-label="Close"><X className="w-3 h-3" /></button>
       </div>
-      {s.output
-        ? <pre className="max-h-60 overflow-auto px-2 pb-2 whitespace-pre-wrap break-words font-mono text-meta leading-snug text-sol-text-muted">{s.output}</pre>
-        : <div className="px-2 pb-2 text-sol-text-dim">{s.state === "next" ? "Not reached yet" : "Printed nothing"}</div>}
+      {s.output ? <PeekOutput output={s.output} /> : <div className="px-2 pb-2 text-sol-text-dim">{s.state === "next" ? "Not reached yet" : "Printed nothing"}</div>}
+    </div>
+  );
+}
+
+/** A station's output read the way a person reads it: its sentence first, its yes/no facts beside, the raw text on ask. */
+function PeekOutput({ output }: { output: string }) {
+  const [raw, setRaw] = useState(false);
+  const sentence = scriptLine(output);
+  const facts = useMemo(() => outputFacts(output).map((f) => ({ k: f.key, v: f.value })), [output]);
+  const plain = !sentence || sentence === output;
+  return (
+    <div className="px-2 pb-2 space-y-1.5">
+      {!plain && <p className="text-[12.5px] leading-snug text-sol-text">{sentence}</p>}
+      {facts.length > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {facts.map((f) => (
+            <span key={f.k} className={`px-1.5 py-px rounded border text-meta ${f.v === false ? "border-sol-red/30 text-sol-red" : f.v === true ? "border-sol-green/30 text-sol-green" : "border-sol-border text-sol-text-muted"}`}>
+              {typeof f.v === "boolean" ? `${f.v ? "" : "not "}${f.k}` : `${f.k} ${f.v}`}
+            </span>
+          ))}
+        </div>
+      )}
+      {plain || raw
+        ? <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-snug text-sol-text-muted">{output}</pre>
+        : null}
+      {!plain && <button type="button" onClick={() => setRaw((v) => !v)} className="text-meta text-sol-text-dim hover:text-sol-text">{raw ? "Hide raw output" : "Raw output"}</button>}
     </div>
   );
 }
@@ -208,10 +294,10 @@ function StepButton({ dir, target, onClick }: { dir: "prev" | "next"; target?: F
   );
 }
 
-/** The strip on a session's own page: the run it works in, as its own run, or as a station of its parent log's run.
- *  Asks the server only for a session that can be in one (it points at a run, or a parent spawned it). */
-export function SessionFlowContext({ conversationId, ownRunId, parentId, className }: { conversationId: string; ownRunId?: string | null; parentId?: string | null; className?: string }) {
+/** The strip on a session's own page: the run it works in, as its own run, or as a station of its parent log's run,
+ *  while `sessionCarriesRun` says the page still needs it. Asks the server only for a session that can be in one (it points at a run, or a parent spawned it). */
+export function SessionFlowContext({ conversationId, ownRunId, parentId, isRunLog, className }: { conversationId: string; ownRunId?: string | null; parentId?: string | null; isRunLog?: boolean; className?: string }) {
   const run = useSessionRun(ownRunId || parentId ? conversationId : null, ownRunId);
-  if (!run) return null;
+  if (!run || !sessionCarriesRun(run, conversationId, isRunLog)) return null;
   return <FlowContextOf run={run} focus={{ conversationId }} className={className} />;
 }

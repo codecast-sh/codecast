@@ -150,16 +150,16 @@ const detailRetention = (maxRows: number) => (rows: any[], now: number): { keep:
 // 30d window as the cache retention above — age them out at hydration. Legacy
 // entries without a timestamp get stamped `now` and age out one window later.
 // include/field entries are local-first writes awaiting server acknowledgment:
-// never expired — except field locks on fields the registry declares
-// unprotected (tasks.comments), which no current build can create; stale ones
-// persisted by older builds would override every server push forever.
-const { isUnprotectedField } = deriveRegistryMaps(CLIENT_SYNC_REGISTRY as any);
-
+// never expired — except field locks no action holds: on a field the registry
+// declares unprotected (tasks.comments), or on a collection that is not
+// local-first (chatReads.last_read_at, which older builds mirrored from a
+// sibling window's send). No current build creates either, and a persisted one
+// would override every server push forever.
 export function expireExcludeTombstones(
   pending: Record<string, any>,
   now: number,
 ): Record<string, any> {
-  return engineExpireExcludeTombstones(pending, now, SESSION_CACHE_TTL_MS, isUnprotectedField);
+  return engineExpireExcludeTombstones(pending, now, SESSION_CACHE_TTL_MS, (key, field) => !actionLocksField(key, field));
 }
 
 // The Messages feed's own sends (mySends): the newest rows, contiguous from
@@ -332,6 +332,7 @@ export const COLLECTION_RETENTION: Record<string, (rows: any[], now: number) => 
   deployDetails: detailRetention(DETAIL_ROW_CAPS.deployDetails),
   deployLines: detailRetention(DETAIL_ROW_CAPS.deployLines),
   priorityDetails: detailRetention(DETAIL_ROW_CAPS.priorityDetails),
+  commitCi: detailRetention(DETAIL_ROW_CAPS.commitCi),
   externalEvents: partitionExternalEventRetention,
   settingsData: (rows) => {
     const keep: any[] = [];

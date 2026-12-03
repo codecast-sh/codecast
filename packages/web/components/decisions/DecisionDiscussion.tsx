@@ -3,8 +3,8 @@
 // shared comment components (components/comments): replies, @mentions of
 // people, roles and sessions, edit and delete your own, markdown with pills
 // and pasted images, drafts that survive navigation, resolve, and the reader's
-// unread line. Comments are for people; the decision's own session (for a
-// flow card, its presenter) hears the thread when someone asks it, and its
+// unread line. Comments are for people. The line page's Talk panel opens the
+// block in ask mode, where the words reach the decision's session and its
 // answer fills a placeholder here. The same block sits on the decision page,
 // the queue card, the change card and the Threads page.
 import { Suspense, useMemo, useRef, useState, type ComponentType } from "react";
@@ -12,13 +12,10 @@ import { MessageSquare } from "lucide-react";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useInboxStore } from "../../store/inboxStore";
 import { useDecisionComments, useDecisionThreadFeed, useDecisionThreadReadAt, useDecisionThreadUnread } from "../../hooks/useDecisionThread";
-import { ownerReason } from "../../lib/decisionDiscussion";
 import { askDecisionSession, decisionThreadComments, discussDecision, markDecisionThreadRead, newDecisionCommentId, sendDecisionComment } from "../../lib/decisionThread";
 import { isThreadResolved, type CommentThread as ThreadModel } from "../../lib/commentThread";
 import { cn } from "../../lib/utils";
 import { toast } from "sonner";
-import { modernButton } from "../ui/modernLook";
-import { useIsModernStyle } from "../../hooks/useVisualStyle";
 import { lazyNamed } from "../../lib/lazyNamed";
 
 const refusedToast = (why: string | null) => { if (why) toast.error(why); };
@@ -38,17 +35,12 @@ const LazyThread = lazyNamed(() => threadModule as Promise<{ CommentThread: Comp
  *  `askerName` names the session when it is the one that asked, where the
  *  surface calls it by what it is (a line run's session is titled after its
  *  pipeline step). `compact` (a card) leaves the thread unread until the
- *  person opens it; elsewhere showing it reads it. `askFirst` opens the box
- *  on asking the session (a surface whose point is talking to it). `noAsk`
- *  drops the ask button, for a page that opens the session itself.
- *  `onDiscuss` replaces what "Discuss with …" opens, for a host that answers
- *  the decision in its own words itself (the session's docked card). */
-export function DecisionDiscussion({ decisionId, compact = false, className, open: openProp, onOpenChange, bare = false, askerName, askFirst = false, noAsk = false, onDiscuss }: { decisionId: string; compact?: boolean; className?: string; open?: boolean; onOpenChange?: (open: boolean) => void; bare?: boolean; askerName?: string; askFirst?: boolean; noAsk?: boolean; onDiscuss?: () => void }) {
+ *  person opens it; elsewhere showing it reads it. `askFirst` sends every
+ *  comment to the session as well (a surface whose point is talking to it). */
+export function DecisionDiscussion({ decisionId, compact = false, className, open: openProp, onOpenChange, bare = false, askerName, askFirst = false }: { decisionId: string; compact?: boolean; className?: string; open?: boolean; onOpenChange?: (open: boolean) => void; bare?: boolean; askerName?: string; askFirst?: boolean }) {
   const [openOwn, setOpenOwn] = useState(false);
   const open = openProp ?? openOwn;
   const setOpen = (o: boolean) => { setOpenOwn(o); onOpenChange?.(o); };
-  // "Discuss with …" opens the box so that the next comment also asks the session.
-  const [asking, setAsking] = useState(askFirst);
 
   const unread = useDecisionThreadUnread(decisionId);
   const rows = useDecisionComments(decisionId);
@@ -76,18 +68,7 @@ export function DecisionDiscussion({ decisionId, compact = false, className, ope
   useWatchEffect(() => { if (reading && unread > 0 && rows.length > 0) markDecisionThreadRead(decisionId); }, [reading, unread, rows.length, decisionId]);
 
   const name = (owner?.via === "asker" && askerName) || owner?.name || "the session that asked";
-  // Asked from a card away from its session (an inbox or flow card), the session wakes and the card leaves the
-  // needs-input list, so the asking session becomes the selected conversation and the reply is followed there.
-  // A surface built around talking to it (askFirst) keeps its own chat in place.
-  const followAsker = () => {
-    const store = useInboxStore.getState();
-    if (!askFirst && sessionId && store.currentSessionId !== sessionId) store.requestNavigate(sessionId);
-  };
-  const ask = () => {
-    void askDecisionSession(decisionId).then(refusedToast);
-    followAsker();
-  };
-  const discuss = onDiscuss ?? (() => { setAsking(true); setOpen(true); });
+  const ask = askFirst ? () => { void askDecisionSession(decisionId).then(refusedToast); } : undefined;
 
   const shown = open || comments.length > 0;
   const Thread = (LoadedThread ?? LazyThread) as ThreadComponent;
@@ -95,7 +76,6 @@ export function DecisionDiscussion({ decisionId, compact = false, className, ope
     if (bare) return null;
     return (
       <div className={cn("flex flex-wrap items-center gap-2", className)} data-decision-discussion onClick={(e) => e.stopPropagation()}>
-        <AskButton name={name} title={owner ? ownerReason(owner.via) : undefined} onClick={discuss} />
         <button type="button" onClick={() => setOpen(true)} className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12.5px] text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text transition-colors" data-discuss-button>
           <MessageSquare className="h-3.5 w-3.5" />Comment
         </button>
@@ -110,25 +90,17 @@ export function DecisionDiscussion({ decisionId, compact = false, className, ope
           thread={thread}
           conversationId={sessionId}
           variant="global"
-          header={noAsk ? undefined : (
-            <div className="mb-1 flex flex-wrap items-center gap-2">
-              <AskButton name={name} title={owner ? ownerReason(owner.via) : undefined} onClick={discuss} />
-            </div>
-          )}
           authed={!!me}
           canWrite={open || !compact}
           currentUserId={me}
           composerAutoFocus={open}
           scopeKey={`decision:${decisionId}`}
           mentionTeamId={teamId}
-          placeholder={asking ? `Ask ${name}…` : "Comment for the team"}
+          placeholder={askFirst ? `Ask ${name}…` : "Comment for the team"}
           readAt={frozenReadAt.current}
           onAdd={async ({ content, parentCommentId }) => {
             const parent = parentCommentId?.startsWith("dcstub-") ? undefined : parentCommentId;
-            if (!asking) { refusedToast(await sendDecisionComment(decisionId, content, newDecisionCommentId(), parent)); return; }
-            const why = await discussDecision(decisionId, content, parent);
-            refusedToast(why);
-            if (!why) { if (!askFirst) setAsking(false); followAsker(); }
+            refusedToast(askFirst ? await discussDecision(decisionId, content, parent) : await sendDecisionComment(decisionId, content, newDecisionCommentId(), parent));
           }}
           onEdit={(commentId, content) => { void useInboxStore.getState().editDecisionComment(commentId, content).then((r: any) => refusedToast(r?.error ?? null)); }}
           onDelete={(commentId) => { void useInboxStore.getState().deleteDecisionComment(commentId).then((r: any) => refusedToast(r?.error ?? null)); }}
@@ -146,13 +118,3 @@ export function DecisionDiscussion({ decisionId, compact = false, className, ope
   );
 }
 
-/** Talking the decision over with its session, as plain as the answer buttons. */
-function AskButton({ name, title, onClick }: { name: string; title?: string; onClick: () => void }) {
-  // Modern adds the button look; Classic's class string stays as it was.
-  const m = useIsModernStyle();
-  return (
-    <button type="button" onClick={onClick} title={title} className={`inline-flex items-center gap-1.5 rounded-md border border-sol-cyan/40 px-2 py-0.5 text-[12.5px] text-sol-cyan hover:bg-sol-cyan/10 transition-colors${m ? ` ${modernButton({ variant: "soft", tone: "cyan", size: "sm" })}` : ""}`} data-decision-ask>
-      <MessageSquare className="h-3.5 w-3.5" />Discuss with {name}
-    </button>
-  );
-}
