@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { hibernate, results, rewindFiles } from "./sessionCommands";
-import { enqueueHibernateSession, enqueueResumeSession } from "./daemonCommandUtils";
+import { AMBIGUOUS_SESSION_COMMAND_ERROR, enqueueHibernateSession, enqueueResumeSession } from "./daemonCommandUtils";
 import { makeFakeDb } from "./testDb";
 import { normalizeWorkStateFilter } from "./inboxFilters";
 import { computeInboxSessions, computeSessionsLiveness, sendEscapeToSession } from "./conversations";
@@ -188,11 +188,28 @@ for (const duplicateKind of ["hibernate_session", "resume_session", "kill_sessio
     await f.db.patch(first.command_id, { executed_at: 100, result: "hibernated" });
     await f.db.insert("daemon_commands", { ...f.db._tables.daemon_commands[0], _id: "duplicate", command: duplicateKind, executed_at: undefined });
     await expect((hibernate as any)._handler(f.ctx, f.args)).rejects.toThrow("more than one");
-    await expect((results as any)._handler(f.ctx, { request_ids: [f.args.request_id] })).rejects.toThrow("more than one");
-    await expect((results as any)._handler(f.ctx, { command_ids: [first.command_id] })).rejects.toThrow("more than one");
+    for (const lookup of [{ request_ids: [f.args.request_id] }, { command_ids: [first.command_id] }]) {
+      const [row] = await (results as any)._handler(f.ctx, lookup);
+      expect(row).toMatchObject({ _id: f.args.request_id, result: null, error: AMBIGUOUS_SESSION_COMMAND_ERROR });
+      expect(row.executed_at).not.toBeNull();
+    }
     expect(f.db._tables.daemon_commands).toHaveLength(2);
   });
 }
+
+test("one ambiguous request settles alone: the rest of its batch still answers", async () => {
+  const f = fixture();
+  const first = await (hibernate as any)._handler(f.ctx, f.args);
+  await f.db.insert("daemon_commands", { ...f.db._tables.daemon_commands[0], _id: "duplicate" });
+  await f.db.insert("conversations", { _id: "conv2", user_id: "owner", session_id: "session2", owner_device_id: "device" });
+  await f.db.insert("managed_sessions", { _id: "managed2", user_id: "owner", conversation_id: "conv2", session_id: "session2" });
+  const clean = await (hibernate as any)._handler(f.ctx, { request_id: "clean", conversation_id: "conv2", session_id: "session2", owner_device_id: "device" });
+  await f.db.patch(clean.command_id, { executed_at: 200, result: "hibernated" });
+  const rows = await (results as any)._handler(f.ctx, { request_ids: [f.args.request_id, "clean"] });
+  expect(rows).toHaveLength(2);
+  expect(rows.find((r: any) => r._id === f.args.request_id)).toMatchObject({ command_id: first.command_id, error: AMBIGUOUS_SESSION_COMMAND_ERROR });
+  expect(rows.find((r: any) => r._id === "clean")).toMatchObject({ command_id: clean.command_id, executed_at: 200, result: "hibernated", error: null });
+});
 
 for (const requestId of ["", " ", "request ", " request", "request\n", "a,b", "é", "x".repeat(129), null, 123, {}]) {
   test(`invalid request ID ${JSON.stringify(requestId)} cannot create or alias a command`, async () => {
