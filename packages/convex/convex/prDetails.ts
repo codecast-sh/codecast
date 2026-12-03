@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { action, internalMutation } from "./functions";
 import { api, internal } from "./_generated/api";
 import { patchPullRequest } from "./prShepherd";
+import { checkOutputValidator } from "./lib/checkOutputValidator";
 
 export const apply = internalMutation({
   args: {
@@ -17,6 +18,7 @@ export const apply = internalMutation({
       name: v.string(), status: v.string(), updated_at: v.number(),
       conclusion: v.optional(v.string()), url: v.optional(v.string()), external_id: v.optional(v.string()),
       suite_id: v.optional(v.string()), event: v.optional(v.string()), app: v.optional(v.string()),
+      output: v.optional(checkOutputValidator),
     }))),
   },
   handler: async (ctx, args): Promise<boolean> => {

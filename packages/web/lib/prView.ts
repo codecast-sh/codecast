@@ -31,6 +31,8 @@ export type PrCheck = {
   external_id?: string;
   suite_id?: string;
   event?: string;
+  /** What a run that did not pass reported (GitHub's check_run.output): its findings. */
+  output?: { title?: string; summary?: string; text?: string };
 };
 
 export const CHECK_OUTCOME_ACCENT: Record<CheckOutcome, ExternalEventAccent> = {

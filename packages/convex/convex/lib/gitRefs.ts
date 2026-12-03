@@ -215,7 +215,39 @@ export type CheckEntry = {
   // "gitguardian", ...). Present on the check_run payload itself, so it tells
   // an Actions check from another app's before any workflow_run arrives.
   app?: string;
+  // What the run reported (check_run.output), kept only for a run that did
+  // not pass: its title, summary and detail text are the check's findings,
+  // the reason a person opens the Checks tab. Capped by checkOutput.
+  output?: CheckOutput;
 };
+
+export type CheckOutput = { title?: string; summary?: string; text?: string };
+
+/** Characters kept of a check run's summary and of its detail text. */
+export const CHECK_OUTPUT_MAX = { summary: 4000, text: 8000 } as const;
+
+function capped(value: unknown, max: number): string | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  return value.length > max ? `${value.slice(0, max)}\n…` : value;
+}
+
+/**
+ * The findings a check run reported (GitHub's check_run.output), or undefined
+ * when it passed, is still running or reported nothing. A passing run's output
+ * is not kept: nobody needs it and every PR row would carry it.
+ */
+export function checkOutput(run: { conclusion?: string | null; output?: any }): CheckOutput | undefined {
+  if (!run.conclusion || PASSING_CONCLUSIONS.has(run.conclusion)) return undefined;
+  const output = run.output;
+  if (!output) return undefined;
+  const kept: CheckOutput = {
+    title: capped(output.title, 300),
+    summary: capped(output.summary, CHECK_OUTPUT_MAX.summary),
+    text: capped(output.text, CHECK_OUTPUT_MAX.text),
+  };
+  if (!kept.title && !kept.summary && !kept.text) return undefined;
+  return Object.fromEntries(Object.entries(kept).filter(([, v]) => v !== undefined)) as CheckOutput;
+}
 
 /** The app slug GitHub Actions stamps on every check_run it owns. */
 export const GITHUB_ACTIONS_APP = "github-actions";

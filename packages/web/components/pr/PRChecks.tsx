@@ -97,6 +97,27 @@ function SendButton({ onClick, label, title }: { onClick: () => void; label: str
   );
 }
 
+/**
+ * What a failed check reported, under its row: the title and summary in full,
+ * the longer detail text one press away. This is the reason the check is red,
+ * so the person deciding on the pull request reads it here, not on GitHub.
+ */
+function CheckFindings({ output }: { output: NonNullable<PrCheck["output"]> }) {
+  const text = output.text && output.text !== output.summary ? output.text : undefined;
+  return (
+    <div className="mt-2 space-y-1.5 border-t border-sol-red/20 pt-2 pl-[26px]">
+      {output.title && <div className="text-[12px] font-medium text-sol-text">{output.title}</div>}
+      {output.summary && <div className="whitespace-pre-wrap break-words text-[12px] text-sol-text-muted">{output.summary}</div>}
+      {text && (
+        <details>
+          <summary className="cursor-pointer text-meta text-sol-text-dim hover:text-sol-text">Details</summary>
+          <div className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-sol-text-muted">{text}</div>
+        </details>
+      )}
+    </div>
+  );
+}
+
 function CheckRows({ checks, send }: { checks: PrCheck[] | undefined; send?: SendChecks }) {
   const rows = [...(checks ?? [])].sort(compareChecks);
   const fold = foldChecks(checks);
@@ -150,17 +171,20 @@ function CheckRows({ checks, send }: { checks: PrCheck[] | undefined; send?: Sen
           return (
             <div
               key={check.external_id ?? `${checkLabel(check)}:${check.suite_id ?? ""}`}
-              className="pr-rise flex items-center gap-2.5 rounded-lg border px-3 py-2 transition-colors hover:border-sol-border"
+              className="pr-rise rounded-lg border px-3 py-2 transition-colors hover:border-sol-border"
               style={{ borderColor: accentSoft(accent, 25), background: accentSoft(accent, 5) }}
             >
-              {check.url ? (
-                <a href={check.url} target="_blank" rel="noopener noreferrer" className={className}>{body}</a>
-              ) : (
-                <div className={className}>{body}</div>
-              )}
-              {send && outcome === "failed" && (
-                <SendButton onClick={() => send([check])} label="Send to agent" title="Send this failure to an agent with how to read its log" />
-              )}
+              <div className="flex items-center gap-2.5">
+                {check.url ? (
+                  <a href={check.url} target="_blank" rel="noopener noreferrer" className={className}>{body}</a>
+                ) : (
+                  <div className={className}>{body}</div>
+                )}
+                {send && outcome === "failed" && (
+                  <SendButton onClick={() => send([check])} label="Send to agent" title="Send this failure to an agent with how to read its log" />
+                )}
+              </div>
+              {outcome === "failed" && check.output && <CheckFindings output={check.output} />}
             </div>
           );
         })}

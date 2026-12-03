@@ -4,6 +4,7 @@ import { action, internalAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { belongsToSearchRepository, scopedRepoSearch } from "./lib/repoSearch";
 import { extractSessionTrailer } from "@codecast/shared/blame";
+import { checkOutput } from "./lib/gitRefs";
 
 const GITHUB_API_BASE = "https://api.github.com";
 
@@ -1667,6 +1668,7 @@ export const listPRChecks = internalAction({
         external_id: String(run.id),
         suite_id: run.check_suite?.id == null ? undefined : String(run.check_suite.id),
         app: run.app?.slug ?? undefined,
+        output: checkOutput(run),
       })),
       ...statuses.map((status) => ({
         name: status.context as string,

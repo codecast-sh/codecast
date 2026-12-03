@@ -1,4 +1,5 @@
 import { automaticReviewValidator } from "./lib/automaticReviewValidator";
+import { checkOutputValidator } from "./lib/checkOutputValidator";
 import { permissionRemovalValidator } from "./lib/permissionRemoval";
 import { ruleRequestValidator } from "./lib/permissionRuleRequest";
 import { distributionValidator, updateStateValidator } from "./lib/deviceUpdate";
@@ -4113,6 +4114,8 @@ export default defineSchema({
       suite_id: v.optional(v.string()),
       event: v.optional(v.string()),
       app: v.optional(v.string()),
+      // A failed run's findings (lib/gitRefs checkOutput).
+      output: v.optional(checkOutputValidator),
     }))),
     checks_state: v.optional(v.string()),
     // Reasons that piled up since the last wake was DELIVERED. Several events

@@ -44,6 +44,7 @@ import {
 } from "./prShepherd";
 import {
   type CheckEntry,
+  checkOutput,
   GITHUB_ACTIONS_APP,
   commitRecordedBy,
   commitUrl,
@@ -1245,6 +1246,7 @@ async function readCheckRun(
     suite_id: suiteId,
     event: await checkSuiteEvent(ctx, repository, suiteId),
     app: run.app?.slug ?? undefined,
+    output: checkOutput(run),
   };
   return { prs, item: { entry, actor: actorFrom(payload), sha: run.head_sha ?? undefined } };
 }
