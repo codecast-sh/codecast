@@ -32,6 +32,9 @@ export type ComposeContext = {
   agentType?: string;
   linkedTask?: { _id: string; short_id: string; title?: string; status?: string };
   start?: SessionStart;
+  /** A workspace start's machine, model and effort (lib/sessionStarts),
+   *  stamped on the stub so the pickers open on them. */
+  launch?: { deviceId?: string; model?: string; effort?: string };
 };
 
 /** What a new session is born linked to besides its task: createSession's
@@ -86,6 +89,22 @@ export function bindComposeStart(
   start: SessionStart,
 ): void {
   store.syncRecord("sessions", stubId, { _start: start });
+}
+
+/** Stamp a workspace start's machine, model and effort on a compose stub, so
+ *  its pickers open on them (lib/sessionStarts). The folder and the agent
+ *  ride the stub's own create (ComposeContext.projectPath / agentType). */
+export function bindComposeLaunch(
+  store: {
+    stampStubStart: (id: string, start: { deviceId?: string | null; picked?: boolean }) => void;
+    setConversationModel: (id: string, opts: { model?: string | null; effort?: string | null }) => void;
+  },
+  stubId: string,
+  launch: NonNullable<ComposeContext["launch"]>,
+): void {
+  // Opened on a start by name: the prompt's own guess leaves it alone.
+  store.stampStubStart(stubId, { deviceId: launch.deviceId, picked: true });
+  if (launch.model || launch.effort) store.setConversationModel(stubId, { model: launch.model ?? null, effort: launch.effort ?? null });
 }
 
 /** The draft content held for a compose stub, or null when there is none worth

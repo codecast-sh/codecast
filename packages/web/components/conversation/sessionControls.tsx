@@ -26,6 +26,7 @@ import { useCloudAgentConnectedTo } from "../cloudAgents/credentials";
 import { lastCloudLaunch } from "../cloudAgents/lanes";
 import { StableContextPicker } from "../StableContextCards";
 import { ErrorBoundary } from "../ErrorBoundary";
+import { ComposeStartRow } from "../starts/WorkspaceStarts";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import { toast } from "sonner";
 import { toastWriteError } from "../../lib/dispatchBinding";
@@ -1361,6 +1362,10 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
   const projectsRef = useRef<PickerHandle | null>(null);
   const agentsRef = useRef<PickerHandle | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  // A workspace start applied in place (ComposeStartRow) names a machine on
+  // the stub; the project picker reads that pick when it mounts, so each
+  // start mounts it again.
+  const startN = useInboxStore((s) => s.sessions[s.resolveLiveSessionId(conversation._id)]?._start_n ?? 0);
   // The machine picker's logic lives in ProjectSwitcher (a machine pick scopes
   // the folder list), but it renders down on the Context line — this slot is
   // the portal target StableContextPicker mounts at the end of that line.
@@ -1438,9 +1443,10 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
           <ComposeRolePicker page picked={role.picked} onPick={role.onPick} onDone={role.onDone} className="w-full max-w-3xl px-4 mb-1" />
         )}
         {role?.picked ? null : <>
+        {!hosted && <ComposeStartRow conversationId={String(conversation._id)} className="max-w-3xl px-4 mb-2" />}
         {hosted ? <HostedComposeIntro /> : (
           <ErrorBoundary name="ProjectSwitcher" level="inline">
-            <ProjectSwitcher conversation={conversation} handleRef={projectsRef} machineSlot={machineSlot} headline modeSlot={modeSlot} />
+            <ProjectSwitcher key={startN} conversation={conversation} handleRef={projectsRef} machineSlot={machineSlot} headline modeSlot={modeSlot} />
           </ErrorBoundary>
         )}
         {slots.foot && createPortal(
@@ -1486,8 +1492,9 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
         <HostedComposeIntro />
       ) : (
         <>
+          <ComposeStartRow conversationId={String(conversation._id)} className="px-4 mb-2" />
           <ErrorBoundary name="ProjectSwitcher" level="inline">
-            <ProjectSwitcher conversation={conversation} handleRef={projectsRef} machineSlot={machineSlot} />
+            <ProjectSwitcher key={startN} conversation={conversation} handleRef={projectsRef} machineSlot={machineSlot} />
           </ErrorBoundary>
           <div className="flex-1" />
           <div className="w-full px-4 mb-2 flex items-center"><NewSessionProjectToggle conversation={conversation} /><span className="ml-2 inline-flex"><NewSessionSharing conversationId={String(conversation._id)} /></span><span className="ml-2 inline-flex min-w-0"><StartLinkNotice conversationId={String(conversation._id)} /></span></div>

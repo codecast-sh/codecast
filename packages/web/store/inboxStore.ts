@@ -272,6 +272,7 @@ import { stampSessionCommand } from "./sessionCommandStamp";
 import { isConvexId } from "../lib/entityLinks";
 import { noteReopenedBlank } from "../lib/navTrail";
 import { pathOnMyMachines, savedDefaultProject, wakesOnUse, type MachineCandidate } from "../lib/machinePicker";
+import type { WorkspaceStart } from "../lib/sessionStarts";
 import type { DeviceNameSource } from "@codecast/shared/contracts";
 import { priorityRankOfForFilters, type PriorityRankOf } from "./priorityChips";
 export { cardPriorityRankOf, priorityChipRows, priorityRankOfFromState, type PriorityRankOf } from "./priorityChips";
@@ -728,6 +729,12 @@ export type InboxSession = ToolBlockerRow & {
   // or Full as `team_visibility`. Ignored for a Team pick, which the team
   // reads whole; no pick sends nothing, so the folder rule decides.
   _visibility?: TeamShareMode;
+  // Local only, a workspace start (lib/sessionStarts). _start_n counts the
+  // starts applied to this stub in place, so the machine picker opens again
+  // on the start's machine (picked_device_id). _start_picked: the person
+  // chose this start by name, so a guess from the prompt leaves it.
+  _start_n?: number;
+  _start_picked?: boolean;
   // Local-only "kept draft" marker for a deferred compose stub the user chose
   // to keep instead of abandoning. It is what makes a 0-message blank VISIBLE
   // in the inbox (placeInboxRows' engaged-blank gate) and immune to the
@@ -2039,6 +2046,13 @@ export type ClientUI = HuddleClientUI & {
    *  spawner, one strip above the page, and no rail beside the board. Stamped,
    *  so it follows the person; it acts only where Modern is on. */
   modern_focused?: boolean;
+  /** Modern's Experimental switch (useIsModernExperimental): one-press starts
+   *  per workspace in the rail and the composer's start row. Stamped; it acts
+   *  only where Modern is on. */
+  modern_experimental?: boolean;
+  /** One saved start per workspace, by team id (lib/sessionStarts): written
+   *  by the composer's pin, read wherever a workspace start opens. */
+  workspace_starts?: Record<string, WorkspaceStart>;
   /** The phone's own Modern choice (packages/mobile/lib/mobileLook.ts). Absent or null: the phone follows modern_style. */
   mobile_modern_style?: boolean | null;
   /** The phone's text size for conversations and composers (packages/mobile/lib/textSize.ts). Absent: medium. */
@@ -7206,6 +7220,10 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setConversationModel: (id: string, opts: { model?: string | null; effort?: string | null }) => void;
   setStubTeam: (id: string, team: "mine" | "team") => void;
   setStubVisibility: (id: string, visibility: TeamShareMode) => void;
+  /** Apply a workspace start to a new-session stub (local only): its
+   *  machine as the stub's picked one (null hands it back to the defaults),
+   *  and whether the person chose the start by name. */
+  stampStubStart: (id: string, start: { deviceId?: string | null; picked?: boolean }) => void;
   // Stamp per-session stable-context launch prefs on a NEW-session stub row
   // (local-only; folded into createSession by createSessionFromStub, same
   // lifecycle as the model/effort stamps). mode: "team" | "solo" | "off";
@@ -14212,6 +14230,18 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
   setStubVisibility: sync(function (this: Draft, id: string, visibility: TeamShareMode) {
     for (const row of [this.sessions[id], this.conversations[id]] as any[]) if (row) row._visibility = visibility;
+  }),
+
+  stampStubStart: sync(function (this: Draft, id: string, start: { deviceId?: string | null; picked?: boolean }) {
+    for (const row of [this.sessions[id], this.conversations[id]] as any[]) {
+      if (!row) continue;
+      // The start's machine is a pick made on purpose (setSessionTargetDevice's
+      // `picked`); a start that names none clears an earlier start's.
+      row.picked_device_id = start.deviceId ?? null;
+      if (start.deviceId) row.target_device_id = start.deviceId;
+      row._start_n = (row._start_n ?? 0) + 1;
+      if (start.picked !== undefined) row._start_picked = start.picked;
+    }
   }),
 
   setStableContextPrefs: sync(function (this: Draft, id: string, prefs: { mode?: string | null; exclude?: string[] | null }) {
