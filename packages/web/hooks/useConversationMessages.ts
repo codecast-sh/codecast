@@ -18,6 +18,9 @@ import { deepenConversation, fetchMessagesAround, fetchOlderMessages, fetchOlder
 
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_PENDING: Message[] = [];
+// While the person types, an open conversation's live tail and meta wait for a
+// pause in the keys before they are written, never longer than this (ct-105434).
+const LIVE_TYPING_MAX_DEFER_MS = 2000;
 
 // The tail anchor for a fresh visit: one ms below the newest cached row, so
 // the still-streaming newest row is inside the subscribed range from the first
@@ -370,7 +373,7 @@ export function useConversationMessages(
     if (res.has_more && res.last_timestamp != null) {
       setTailState({ id: conversationId, anchor: res.last_timestamp - 1 });
     }
-  }, [conversationId, forkCopying]));
+  }, [conversationId, forkCopying]), { deferWhileTypingMs: LIVE_TYPING_MAX_DEFER_MS });
 
   // Fork completion: the locally seeded window carries the PARENT's row ids;
   // the server's copied rows have new ids the tail (anchored on the seed)
@@ -419,7 +422,7 @@ export function useConversationMessages(
     const store = useInboxStore.getState();
     store.syncRecord("conversations", conversationId, withClearedInboxStamps(meta));
     if (meta.content_access === "summary") store.dropConversationContent(conversationId);
-  }, [conversationId]));
+  }, [conversationId]), { deferWhileTypingMs: LIVE_TYPING_MAX_DEFER_MS });
 
   // =============================================
   // USER MESSAGES: full (non-paginated) navigable list → store cache
