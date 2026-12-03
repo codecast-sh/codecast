@@ -3094,8 +3094,10 @@ const ConversationViewInner = (
         // Held for a while rather than trusted once: height settling has a long
         // tail (late images, fonts), and the hold re-aims on each size change
         // until the reader takes the view.
+        // The hold aims in this frame's rAF and its scroll event moves
+        // lastScrollTopRef; reading scrollTop here would force a layout
+        // inside the click that opened the conversation.
         scrollToEdgeRef.current('bottom', { bailOnUserScroll: true, holdMs: 8000 });
-        lastScrollTopRef.current = sc.scrollTop;
         setTimeout(() => {
           paginationCooldownRef.current = 0;
           sc.dispatchEvent(new Event('scroll'));

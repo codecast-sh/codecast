@@ -110,7 +110,7 @@ export function createScrollHold(v: HoldVirtualizer, getEl: () => HTMLElement | 
   };
 
   return {
-    /** Aim at `target` now and keep it there for `holdMs` of visible time. */
+    /** Aim at `target` this frame and keep it there for `holdMs` of visible time. */
     set(target: HoldTarget, o: { holdMs: number; bail?: () => boolean }) {
       const sc = getEl();
       if (!sc) return;
@@ -118,7 +118,16 @@ export function createScrollHold(v: HoldVirtualizer, getEl: () => HTMLElement | 
       hold = { target, bail: o.bail, budget: o.holdMs, since: hidden() ? null : Date.now() };
       lastTotal = v.getTotalSize();
       watch(sc);
-      apply();
+      // The first aim waits for the frame's own rAF, which still runs before
+      // that frame paints. A hold is set from a layout effect, inside the
+      // click or key press that swapped the transcript in, and aiming there
+      // reads the scroller's geometry and forces a layout of the whole page
+      // inside the press. A size change before then is covered by this aim.
+      const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : null;
+      if (!raf) { apply(); return; }
+      if (applyQueued) return;
+      applyQueued = true;
+      raf(() => { applyQueued = false; apply(); });
     },
     /** Feed the virtualizer's onChange here. Re-aims only when sizes moved,
      *  in a microtask: onChange fires inside React's commit (a row's measure

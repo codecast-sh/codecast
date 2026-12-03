@@ -107,6 +107,7 @@ describe("createScrollHold", () => {
       const { v, el, runFrames } = setup(Array.from({ length: 50 }, (_, i) => `k${i}`));
       const hold = createScrollHold(v, () => el as any);
       hold.set("bottom", { holdMs: 1000 });
+      queued.splice(0).forEach((f) => f()); // the first aim, in its frame
       runFrames();
       // Only the hold reads scrollTop (the virtualizer hears offsets through
       // its observer), so its reads count the re-aims.
@@ -125,6 +126,30 @@ describe("createScrollHold", () => {
       queued.splice(0).forEach((f) => f());
       expect(reads).toBeGreaterThan(afterFirst);
       runFrames();
+      expect(el.scrollHeight - el.scrollTop - el.clientHeight).toBeLessThanOrEqual(1);
+    } finally {
+      (globalThis as any).requestAnimationFrame = realRaf;
+    }
+  });
+
+  // A hold is set from a layout effect inside the press that swapped the
+  // transcript in: reading geometry there forces a layout of the whole page
+  // inside the press. The first aim waits for the frame's rAF (before paint).
+  test("setting a hold reads no geometry until the frame", () => {
+    const queued: Array<() => void> = [];
+    const realRaf = (globalThis as any).requestAnimationFrame;
+    (globalThis as any).requestAnimationFrame = (fn: () => void) => { queued.push(fn); return queued.length; };
+    try {
+      const { v, el, runFrames } = setup(Array.from({ length: 50 }, (_, i) => `k${i}`));
+      let reads = 0;
+      const top = Object.getOwnPropertyDescriptor(el, "scrollTop")!;
+      Object.defineProperty(el, "scrollTop", { get() { reads++; return top.get!.call(el); }, set(t: number) { top.set!.call(el, t); }, configurable: true });
+      const hold = createScrollHold(v, () => el as any);
+      hold.set("bottom", { holdMs: 1000 });
+      expect(reads).toBe(0);
+      queued.splice(0).forEach((f) => f());
+      runFrames();
+      expect(reads).toBeGreaterThan(0);
       expect(el.scrollHeight - el.scrollTop - el.clientHeight).toBeLessThanOrEqual(1);
     } finally {
       (globalThis as any).requestAnimationFrame = realRaf;

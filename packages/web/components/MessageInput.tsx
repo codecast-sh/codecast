@@ -1484,6 +1484,11 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // app-code frame in typing CPU profiles, so it only runs where the CSS
     // property doesn't exist.
     el.style.height = "auto";
+    // An empty box is one row (rows={1}) and needs no measure. It is empty
+    // right after a send and on most conversation switches, where the read
+    // would run inside the press, after the transcript's DOM changed, and lay
+    // out the whole page there.
+    if (message.length === 0) { setIsMultiline(false); return; }
     const sh = el.scrollHeight;
     el.style.height = sh + "px";
     setIsMultiline(sh > 36);
