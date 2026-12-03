@@ -1,4 +1,4 @@
-// A huddle's board view, its Scribe and its live feeds: presses that carry a
+// A huddle's board, its Scribe and its live feeds: presses that carry a
 // request to the server and resolve to its answer, each riding `dispatch` to
 // the side effect of the same name (convex dispatch.ts). The drafts paint
 // nothing: the live transcript is a query, not a store row. What a surface
@@ -10,19 +10,12 @@ import { asyncAction } from "./mutativeMiddleware";
 
 /** How a person's huddles start, per workspace key (clientState.ui, lib/calls/huddleSettings). */
 export type HuddleClientUI = {
-  // On the board, and with Scribe invited.
-  huddleBoardView?: Record<string, boolean>;
+  // With Scribe invited.
   huddleAutoScribe?: Record<string, boolean>;
-  // The workspaces where the person has been shown the board's "Next time"
-  // banner: it shows once per person per workspace, ever.
-  huddleNextTimeSeen?: Record<string, true>;
 };
 
 /** A Scribe press on its way, by room key (useScribe). */
 export type ScribePress = "invite" | "remove";
-
-/** What one person did with the board's banners in one call (lib/calls/huddleSettings boardBannerState). */
-export type BannerMemo = { dismissed?: true; invited?: true; nextShown?: true; nextClosed?: true };
 
 /** Which Scribe a removal names: seated (its route's target) or joining (its claim's `at`);
  *  `give_back`: the inviter handing back its own claim whose agent failed to start. */
@@ -30,12 +23,10 @@ export type ScribeRef = { target: string } | { claim: number } | { give_back: nu
 
 export type HuddleSliceState = {
   scribePresses: Record<string, ScribePress>;
-  /** By call key (room|transcript): held across switching views and back, gone with the window. */
-  huddleBanners: Record<string, BannerMemo>;
 };
 
 export type HuddleSliceActions = HuddleSliceState & {
-  /** The call's board for this person's board view, made if the call has none, never pinned (callStage.openCallBoard). */
+  /** The call's board to open, made if the call has none, pinning nothing (callStage.openCallBoard). */
   openCallBoard: (roomKey: string) => Promise<{ doc_id: string } | undefined>;
   /** Ask for the call's Scribe (transcriptsScribe.inviteScribe); resolves to the claim answer, so the claimer spawns the agent.
    *  `auto`: the person's standing setting, refused once somebody removed Scribe from the call. */
@@ -52,20 +43,14 @@ export type HuddleSliceActions = HuddleSliceState & {
   ) => Promise<unknown>;
   /** Mark or clear this window's Scribe press for a room. */
   noteScribePress: (roomKey: string, press: ScribePress | null) => void;
-  noteHuddleBanner: (callKey: string, patch: BannerMemo) => void;
 };
 
 export function createHuddleSlice(set: any, get: () => HuddleSliceState): HuddleSliceActions {
   return {
     scribePresses: {},
-    huddleBanners: {},
     noteScribePress: (roomKey, press) => {
       const { [roomKey]: _gone, ...rest } = get().scribePresses;
       set({ scribePresses: press ? { ...rest, [roomKey]: press } : rest });
-    },
-    noteHuddleBanner: (callKey, patch) => {
-      const banners = get().huddleBanners;
-      set({ huddleBanners: { ...banners, [callKey]: { ...banners[callKey], ...patch } } });
     },
     openCallBoard: asyncAction(function (this: any, roomKey: string) {
       return { roomKey };

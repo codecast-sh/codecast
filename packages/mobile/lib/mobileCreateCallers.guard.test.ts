@@ -98,11 +98,12 @@ describe("mobile new-session launch options", () => {
   // is not a no-op: a target short-circuits routing past the rung that prefers
   // the machine holding the checkout, and stable_mode overrides `cast stable`.
   test("only explicit non-default picks are stamped", () => {
-    // The folder list is scoped only by intent: an explicit machine pick, else
-    // the machine the person's saved default or last hand pick names. A
-    // heuristic default never scopes it.
+    // The folder list is the person's across every machine. The defaulted
+    // folder fits the machine intent names: an explicit pick, else the
+    // machine the saved default or last hand pick names, never a heuristic.
     expect(sheetSource).toContain("const scopedDeviceId = deviceId ?? intendedDeviceId;");
-    expect(sheetSource).toContain("useScopedRecentProjects({ scopedDeviceId,");
+    expect(sheetSource).toContain("useNewSessionProjects({ machines: rawDevices,");
+    expect(sheetSource).toContain("firstServableProject(rawDevices, recentProjects, scopedDeviceId)");
     // The sheet paints from the store on open: machines and folders are fed
     // app-wide (StoreSyncBridge), never queried when the sheet appears.
     expect(sheetSource).not.toContain("api.devices.listDevices");

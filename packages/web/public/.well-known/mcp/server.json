@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "sh.codecast/codecast",
+  "title": "Codecast",
+  "description": "Read your codecast docs, tasks, plans, published pages and agent sessions. Read only, OAuth.",
+  "version": "1.0.0",
+  "websiteUrl": "https://codecast.sh/documentation/connect-agents",
+  "repository": {
+    "url": "https://github.com/codecast-sh/codecast",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://codecast.sh/mcp"
+    }
+  ]
+}
