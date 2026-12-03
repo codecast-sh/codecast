@@ -1,4 +1,5 @@
 import {
+  browserApiErrorsIntegration,
   captureException as captureSentryException,
   init as initSentry,
   setUser as setSentryUser,
@@ -149,6 +150,16 @@ export function initAnalytics(input: AnalyticsConfig) {
       dsn: config.sentryDsn,
       environment: config.environment,
       enabled: !isDev,
+      // BrowserApiErrors wraps every listener passed to addEventListener by
+      // default, so a long-animation-frame entry names Sentry's wrapper
+      // instead of the listener that ran, and a freeze cannot be traced to
+      // its code. Errors thrown in listeners still reach the global onerror
+      // handler; only the per-listener wrap is dropped. Timers, rAF and XHR
+      // keep their wraps.
+      integrations: (defaults) =>
+        defaults.map((i) =>
+          i.name === "BrowserApiErrors" ? browserApiErrorsIntegration({ eventTarget: false }) : i,
+        ),
       // Without this every captured error becomes an issue, including the
       // environment conditions above that nobody can fix. An app adds its own
       // known-benign messages through config.extraIgnoreErrors.

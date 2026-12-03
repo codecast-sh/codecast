@@ -40,6 +40,7 @@ mock.module("@sentry/react", () => ({
   init: record(sentryCalls, "init"),
   setUser: record(sentryCalls, "setUser"),
   captureException: record(sentryCalls, "captureException"),
+  browserApiErrorsIntegration: (options: unknown) => ({ name: "BrowserApiErrors", options }),
 }));
 
 const web = await import("./web");
@@ -117,7 +118,14 @@ describe("initAnalytics (web)", () => {
     expect(options.environment).toBe("production");
     expect(options.enabled).toBe(true);
     expect(options.tracesSampleRate).toBeUndefined();
-    expect(options.integrations).toBeUndefined();
+    // The defaults stay as they are, except that BrowserApiErrors no longer
+    // wraps addEventListener listeners, so a long frame names the real one.
+    const defaults = [{ name: "Breadcrumbs" }, { name: "BrowserApiErrors" }, { name: "GlobalHandlers" }];
+    expect(options.integrations(defaults)).toEqual([
+      { name: "Breadcrumbs" },
+      { name: "BrowserApiErrors", options: { eventTarget: false } },
+      { name: "GlobalHandlers" },
+    ]);
     expect(options.initialScope.tags).toEqual({ platform: "web", app: "codecast" });
   });
 
