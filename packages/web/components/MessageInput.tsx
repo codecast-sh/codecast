@@ -368,7 +368,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const hostedConversation = isHostedAgentType(agentType) || storeHosted;
   // A video dropped or pasted in is a screen recording for the session
   // (hooks/useScreenRecordingAttach): the agent gets its words and frames.
-  const screenRec = useScreenRecordingAttach(conversationId, isConvexId(conversationId) && !hostedConversation);
+  // A new session's composer takes one too: it is bound to the session its
+  // first message creates. A hosted agent has no machine to cut frames on.
+  const screenRec = useScreenRecordingAttach(conversationId, !hostedConversation);
   // Any other file dropped, pasted or picked is uploaded and reaches the agent
   // as a path on its own machine (hooks/useFileAttach).
   const fileAttach = useFileAttach();
