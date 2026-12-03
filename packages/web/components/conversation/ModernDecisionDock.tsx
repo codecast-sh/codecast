@@ -34,6 +34,11 @@ const WORDS_PLACEHOLDER: Record<OwnWordsKeys, string> = {
 // person's own answer, already given. Where the options are not drawn here,
 // the same words name the option under the question.
 //
+// The ask's thread is one row here (DecisionThreadPeek): how many comments,
+// who spoke last, the start of their words. The whole thread reads in the
+// sheet, which the row opens. Drawn whole on the dock it stood taller than
+// the window and left the transcript no height at all.
+//
 // What is typed is the caller's to hold: it outlives the card, which is
 // drawn again for each ask.
 //
@@ -73,7 +78,7 @@ export function ModernDecisionDock({ question, excerpt, kicker, aside, options, 
   onAnswerText?: (text: string, mode: "ask" | "answer") => void;
   /** What Return does with the words: ask the session (⌘Return answers), only ask, or send them as the answer. */
   textKeys?: OwnWordsKeys;
-  /** The ask's thread, where words asked from here and the session's reply show. */
+  /** The ask's thread as one row: words asked from here and the session's reply show on it, and it opens the whole thread. */
   thread?: ReactNode;
   onOpen: () => void;
   /** Its options can be pressed from here. */
@@ -147,7 +152,7 @@ export function ModernDecisionDock({ question, excerpt, kicker, aside, options, 
           data-decision-excerpt
           className="-mt-1.5 mb-3 block w-full min-w-0 text-left text-ui leading-5 text-sol-text-muted [overflow-wrap:anywhere] transition-colors hover:text-sol-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring/60"
         >
-          <span className="line-clamp-3 whitespace-pre-wrap">{excerpt}</span>
+          <span className="line-clamp-3 whitespace-pre-wrap">{excerpt.replace(/\n\s*\n+/g, "\n")}</span>
         </button>
       )}
       {proceeding && <div className="-mt-1.5 mb-3 text-meta text-sol-text-dim" data-decision-proceeding="">{proceeding}</div>}

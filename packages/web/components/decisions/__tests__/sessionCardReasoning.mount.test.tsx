@@ -126,13 +126,16 @@ test("in the queue an advisory card opens as the sheet, with its place in the qu
   unmount();
 });
 
-test("the sheet seats the reasoning and the options as the two cells of one grid, so a wide pane can set them side by side", async () => {
+test("the sheet seats the reasoning, the options and the thread as cells of one grid, so a wide pane can set the options beside the other two", async () => {
   const { pane, unmount } = await mount(<SessionDecisionCard item={item(true)} stepper={null} />);
   const grid = pane.querySelector(".decision-sheet-grid")!;
   expect(grid.getAttribute("data-split")).toBe("true");
-  expect(grid.children).toHaveLength(2);
+  expect(grid.children).toHaveLength(3);
   expect(grid.children[0].classList.contains("decision-sheet-context")).toBe(true);
   expect(grid.children[1].classList.contains("decision-sheet-options")).toBe(true);
+  // The thread's cell: empty, so drawn as nothing, until someone writes in the thread.
+  expect(grid.children[2].classList.contains("decision-sheet-thread")).toBe(true);
+  expect(grid.children[2].childElementCount).toBe(0);
   unmount();
 });
 
@@ -141,7 +144,9 @@ test("a question with no reasoning keeps one column", async () => {
   const { pane, unmount } = await mount(<SessionDecisionCard item={bare} stepper={null} />);
   const grid = pane.querySelector(".decision-sheet-grid")!;
   expect(grid.getAttribute("data-split")).toBe("false");
-  expect(grid.children).toHaveLength(1);
+  // The options, and the thread's cell after them, which draws nothing while empty.
+  expect([...grid.children].map((c) => c.className.split(" ")[0])).toEqual(["decision-sheet-options", "decision-sheet-thread"]);
+  expect(grid.children[1].childElementCount).toBe(0);
   unmount();
 });
 
@@ -477,5 +482,49 @@ test("on the docked card, Return asks and the card stays; ⌘Return answers with
   expect(calls.at(-1)).toBe("answer:go with 1");
   useInboxStore.setState({ commentOnDecision: real.commentOnDecision, askDecisionSession: real.askDecisionSession, answerDecision: real.answerDecision });
   useInboxStore.getState().clearDraft("decision:d7");
+  await act(() => root.unmount());
+});
+
+// The docked card shares the pane with the transcript, so its thread is one
+// row there, never the comments themselves: drawn whole, a long reply stood
+// the card taller than the window. The row opens the sheet, which has it all.
+test("the docked card draws its thread as one row that opens the sheet, and is capped so it cannot take the pane", async () => {
+  const { useInboxStore } = await import("../../../store/inboxStore");
+  const before = useInboxStore.getState().decisionComments;
+  const reply = `The failed review is run 47080523142.\n\n${"- one more line of a long reply\n".repeat(80)}`;
+  useInboxStore.setState({ decisionComments: {
+    q1: { _id: "q1", decision_id: "d8", content: "where can I see this review?", created_at: Date.now() - 120_000, author_kind: "user", author_user_id: "u2", author_name: "Amey" },
+    q2: { _id: "q2", decision_id: "d8", content: reply, created_at: Date.now() - 60_000, author_kind: "agent", agent_status: "done", author_name: "Slackbot work", decision_session_id: "c8" },
+  } } as any);
+  const pane = document.createElement("div");
+  document.body.appendChild(pane);
+  const root = createRoot(pane);
+  await act(() => root.render(<MemoryRouter>{modern(<Thread conversationId="c8" asks={[{ ...ask(8), conversationId: "c8" }]} />)}</MemoryRouter>));
+  const card = () => pane.querySelector<HTMLElement>("[data-session-decision]")!;
+  expect(card().classList.contains("decision-fold")).toBe(true);
+  expect(card().className).toContain("max-h-[55%]");
+  expect(card().className).toContain("overflow-y-auto");
+  const row = pane.querySelector<HTMLElement>("[data-decision-thread-peek]")!;
+  expect(row.getAttribute("data-decision-thread-peek")).toBe("2");
+  expect(row.textContent).toContain("Slackbot work");
+  // None of the thread's own drawing is on the dock.
+  expect(pane.querySelector("[data-decision-thread]")).toBeNull();
+  expect(pane.textContent).not.toContain("one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line");
+  // The sheet loads its thread beside itself and scrolls to it over two frames; both settle inside the act.
+  // jsdom has no scrollIntoView, so the one put here also says what was brought into view.
+  const proto = dom.window.HTMLElement.prototype as any;
+  const shown: Element[] = [];
+  proto.scrollIntoView = function (this: Element) { shown.push(this); };
+  await act(async () => { row.click(); await new Promise((r) => setTimeout(r, 100)); });
+  expect(card().classList.contains("decision-sheet")).toBe(true);
+  // The sheet holds the whole thread, and opening from the row lands on it.
+  expect(pane.querySelector("[data-decision-thread]")!.textContent).toContain("where can I see this review?");
+  expect(shown.length).toBe(1);
+  expect(shown[0] === pane.querySelector("[data-decision-thread]")).toBe(true);
+  // It reads in its own cell under the reasoning, not inside the options' narrow column.
+  expect(pane.querySelector(".decision-sheet-grid > .decision-sheet-thread > [data-decision-thread]")).not.toBeNull();
+  expect(pane.querySelector(".decision-sheet-options [data-decision-thread]")).toBeNull();
+  delete proto.scrollIntoView;
+  useInboxStore.setState({ decisionComments: before } as any);
   await act(() => root.unmount());
 });

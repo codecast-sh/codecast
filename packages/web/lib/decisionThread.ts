@@ -36,6 +36,17 @@ export function decisionThreadComments(rows: readonly DecisionCommentRow[], sess
     }));
 }
 
+/** Bring a card's thread into view once the card has drawn it: the docked
+ *  card's thread row opens the sheet, and the thread sits under the options
+ *  there. Two frames: the sheet commits in the first, its lazily loaded thread
+ *  lays out by the second. */
+export function revealDecisionThread(root: { current: HTMLElement | null }): void {
+  if (typeof requestAnimationFrame !== "function") return;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    root.current?.querySelector("[data-decision-thread]")?.scrollIntoView({ block: "start" });
+  }));
+}
+
 /** The Threads row id of a decision's thread (threadInbox `${kind}:${root_key}`). */
 export const decisionThreadRowId = (decisionId: string) => `decision:decision:${decisionId}`;
 export const decisionThreadRootKey = (decisionId: string) => `decision:${decisionId}`;

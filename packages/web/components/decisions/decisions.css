@@ -135,7 +135,13 @@
   }
   .decision-sheet-grid[data-split="true"] > .decision-sheet-context { max-width: var(--conv-col-w, 56rem); }
   .decision-sheet-grid[data-split="true"] > .decision-sheet-options { position: sticky; top: 0; }
+  /* The thread sits under the reasoning at the same measure, and the options
+     stand beside both, so they stay in view down the whole of a long thread. */
+  .decision-sheet-grid[data-split="true"] > .decision-sheet-thread { grid-column: 1; max-width: var(--conv-col-w, 56rem); }
+  .decision-sheet-grid[data-split="true"]:has(> .decision-sheet-thread:not(:empty)) > .decision-sheet-options { grid-column: 2; grid-row: 1 / span 2; }
 }
+/* A thread nobody has written in draws nothing, and takes no row. */
+.decision-sheet-thread:empty { display: none; }
 
 /* The compact card (the queue, a task, a gate) reads like the document page,
    at list density: the question set in the same serif, the context in the
