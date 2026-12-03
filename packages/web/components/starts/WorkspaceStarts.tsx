@@ -106,7 +106,14 @@ function RailStarts() {
  *  a created session changes folder through the project picker's own
  *  reconfigure. */
 export function ComposeStartRow(props: { conversationId: string; className?: string }) {
-  return useIsModernExperimental() ? <StartRow {...props} /> : null;
+  const on = useIsModernExperimental();
+  // Nothing here may touch a session that exists: its folder is the agent's
+  // working folder, and only the project picker's reconfigure moves that.
+  const stub = useInboxStore((s) => {
+    const sess = s.sessions[s.resolveLiveSessionId(props.conversationId)];
+    return !!sess && !isConvexId(String(sess._id));
+  });
+  return on && stub ? <StartRow {...props} /> : null;
 }
 
 function StartRow({ conversationId, className }: { conversationId: string; className?: string }) {
@@ -132,38 +139,52 @@ function StartRow({ conversationId, className }: { conversationId: string; class
   const activeTeam = teamOfProject(recentProjects, row?.project_path);
   const active = options.find((o) => o.teamId === activeTeam);
   const current = startFromRow(row);
-  // The prompt put the stub on this workspace and the person has left it there.
-  const guessed = !row?.picked && !!row?.guess && row.guess === row.project_path ? activeTeam : null;
 
   // A chip: the person chose this workspace's start, all of it.
   const pick = useCallback((o: StartOption) => {
     const st = useInboxStore.getState();
     const cur = st.sessions[st.resolveLiveSessionId(conversationId)];
-    if (!cur) return;
+    if (!cur || isConvexId(String(cur._id))) return;
     const id = cur._id as string;
     if (o.start.project && o.start.project !== cur.project_path) st.updateSessionProject(id, o.start.project);
     if (o.start.agent && o.start.agent !== cur.agent_type) st.setConversationAgent(id, o.start.agent);
     // A saved start names its model and effort, "the agent's own" included.
     if (o.saved) st.setConversationModel(id, { model: o.start.model ?? null, effort: o.start.effort ?? null });
-    st.stampStubStart(id, { deviceId: o.start.device, picked: true });
+    // The start's machine is a pick made on purpose; a start that names none
+    // clears an earlier start's and hands the machine back to the defaults.
+    st.setSessionTargetDevice(id, o.start.device ?? null, { picked: true });
+    st.stampStubStart(id, { applied: true, picked: true });
   }, [conversationId]);
 
-  // The prompt names one workspace: the stub moves to its folder, until the
-  // person chooses for themselves. The fact that they chose is on the stub
-  // (_start_picked), so it holds through a redraw and a reopened composer.
+  // The prompt names one workspace: the stub moves to its folder, and back
+  // once the prompt names none, until the person chooses for themselves. The
+  // fact that they chose is on the stub (_start_picked), so it holds through
+  // a redraw and a reopened composer.
   const guessId = useInboxStore((s) => guessStart(s.drafts[stubId]?.draft_message, options));
   useWatchEffect(() => {
-    if (!guessId || row?.picked || guessId === activeTeam) return;
-    const project = options.find((x) => x.teamId === guessId)?.start.project;
     const st = useInboxStore.getState();
     const cur = st.sessions[st.resolveLiveSessionId(conversationId)];
-    if (!project || !cur || stubStart(cur)._start_picked) return;
+    if (!cur || isConvexId(String(cur._id))) return;
+    const id = cur._id as string;
+    const stamp = stubStart(cur);
+    if (stamp._start_picked) return;
+    // Where a guess left it, and the person has not moved it since.
+    const onGuess = !!stamp._start_guess && stamp._start_guess === cur.project_path;
+    if (!guessId) {
+      const back = onGuess ? stamp._start_from : undefined;
+      if (!back || back === cur.project_path) return;
+      st.stampStubStart(id, { guess: back, from: null });
+      st.updateSessionProject(id, back);
+      return;
+    }
+    const project = guessId === activeTeam ? undefined : options.find((x) => x.teamId === guessId)?.start.project;
+    if (!project) return;
     // Stamped before the move, so the move is not read as the person's own.
     // A guess moves the folder and nothing else: the machine, agent, model
     // and effort stay as the person has them, and the machine follows the
     // folder as it does for any folder change.
-    st.stampStubStart(cur._id as string, { guess: project });
-    st.updateSessionProject(cur._id as string, project);
+    st.stampStubStart(id, { guess: project, from: (onGuess ? stamp._start_from : undefined) ?? cur.project_path ?? null });
+    st.updateSessionProject(id, project);
   }, [guessId]);
   // A folder change that is not the guess's is the person's own (the project
   // picker): from then on the prompt is not followed.
@@ -175,8 +196,10 @@ function StartRow({ conversationId, className }: { conversationId: string; class
     if (!p || row?.picked || p === row?.guess) return;
     useInboxStore.getState().stampStubStart(stubId, { picked: true });
   }, [row?.project_path]);
+  // The prompt names this workspace, it put the stub here, and the person has left it.
+  const guessed = !!guessId && guessId === activeTeam && !row?.picked && !!row?.guess && row.guess === row.project_path ? activeTeam : null;
 
-  if (!row || isConvexId(row._id) || options.length === 0) return null;
+  if (!row || options.length === 0) return null;
 
   // The pin: this workspace's start, or with no workspace the account's own
   // new-session defaults (settings, Agents).

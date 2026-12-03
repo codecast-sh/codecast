@@ -104,6 +104,7 @@ export function bindComposeStart(
  *  ride the stub's own create (ComposeContext.projectPath / agentType). */
 export function bindComposeLaunch(
   store: Pick<ComposeSliceState, "stampStubStart"> & {
+    setSessionTargetDevice: (id: string, deviceId: string | null, opts?: { picked?: boolean }) => void;
     setConversationModel: (id: string, opts: { model?: string | null; effort?: string | null }) => void;
   },
   stubId: string,
@@ -112,7 +113,8 @@ export function bindComposeLaunch(
   // Opening is not a choice to undo: the stamp is where the pickers start.
   withoutUndo(() => {
     // Opened on a start by name: the prompt's own guess leaves it alone.
-    store.stampStubStart(stubId, { deviceId: launch.deviceId, picked: true });
+    if (launch.deviceId) store.setSessionTargetDevice(stubId, launch.deviceId, { picked: true });
+    store.stampStubStart(stubId, { applied: true, picked: true });
     if (launch.model || launch.effort) store.setConversationModel(stubId, { model: launch.model ?? null, effort: launch.effort ?? null });
   });
 }
@@ -195,14 +197,11 @@ export function createComposeSlice(set: any, get: any): ComposeSliceState {
     stampStubStart: sync(function (this: StubDraft, id: string, stamp: StartStamp) {
       for (const row of [this.sessions[id], this.conversations[id]]) {
         if (!row) continue;
-        if ("deviceId" in stamp) {
-          // The start's machine is a pick made on purpose (setSessionTargetDevice's `picked`).
-          row.picked_device_id = stamp.deviceId ?? null;
-          if (stamp.deviceId) row.target_device_id = stamp.deviceId;
-          row._start_n = (row._start_n ?? 0) + 1;
-        }
+        if (stamp.applied) row._start_n = (row._start_n ?? 0) + 1;
         if (stamp.picked !== undefined) row._start_picked = stamp.picked;
         if (stamp.guess !== undefined) row._start_guess = stamp.guess;
+        if (stamp.from === null) delete row._start_from;
+        else if (stamp.from !== undefined) row._start_from = stamp.from;
       }
     }),
   };

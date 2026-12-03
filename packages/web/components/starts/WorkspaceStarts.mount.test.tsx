@@ -37,7 +37,7 @@ const host = document.createElement("div");
 document.body.append(host);
 let root: ReturnType<typeof createRoot> | null = null;
 const initial = useInboxStore.getState();
-const real = { openCompose: initial.openCompose, updateClientUI: initial.updateClientUI };
+const real = { openCompose: initial.openCompose, updateClientUI: initial.updateClientUI, updateSessionProject: initial.updateSessionProject };
 
 function seed(ui: Record<string, unknown>) {
   useInboxStore.setState({
@@ -177,6 +177,36 @@ describe("the composer's start row", () => {
     await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "the leave banner overlaps in littlebird, on phones" } } as any }));
     expect(row().project_path).toBe(CC);
     expect(host.querySelector("[data-start-guessed]")).toBeNull();
+  });
+
+  test("a guess is undone when the prompt stops naming the workspace, and never after the person chose", async () => {
+    await mount(<ComposeStartRow conversationId={STUB} />);
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "the leave banner overlaps in littlebird" } } as any }));
+    expect(row().project_path).toBe(LB);
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "the leave banner overlaps" } } as any }));
+    expect(row().project_path).toBe(CC);
+    expect(row()._start_picked).toBeUndefined();
+    expect(host.querySelector("[data-start-guessed]")).toBeNull();
+    expect(chips().map((c) => c.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+    // Named again, it follows again; once the person takes that folder as
+    // their own (the chip), losing the name moves nothing.
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "littlebird banner" } } as any }));
+    expect(row().project_path).toBe(LB);
+    await act(() => chips()[0].click());
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "banner" } } as any }));
+    expect(row().project_path).toBe(LB);
+  });
+
+  test("a session that already exists is never moved by its prompt, and draws no row", async () => {
+    const REAL = "jx7000000000000000000000realsess"; // 32 chars => a created session
+    useInboxStore.setState({ sessions: { [REAL]: { _id: REAL, project_path: CC, target_device_id: "studio", agent_type: "claude_code", message_count: 0 } } as any });
+    const moves: unknown[] = [];
+    useInboxStore.setState({ updateSessionProject: ((...a: unknown[]) => { moves.push(a); }) as typeof real.updateSessionProject });
+    await mount(<ComposeStartRow conversationId={REAL} />);
+    await act(() => useInboxStore.setState({ drafts: { [REAL]: { draft_message: "the leave banner overlaps in littlebird" } } as any }));
+    expect(moves).toEqual([]);
+    expect((useInboxStore.getState().sessions[REAL] as any).project_path).toBe(CC);
+    expect(host.querySelector("[data-compose-starts]")).toBeNull();
   });
 
   test("the guessed mark holds through a reopened composer", async () => {
