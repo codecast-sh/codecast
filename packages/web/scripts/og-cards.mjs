@@ -14,8 +14,10 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { availableParallelism } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import satori from "satori";
 import { initWasm, Resvg } from "@resvg/resvg-wasm";
 
@@ -254,45 +256,83 @@ function card(props) {
   return props.art ? artCard(props) : textCard(props);
 }
 
-/** resvg's wasm may be initialized once per process. */
-let wasmReady = null;
+/** resvg's wasm may be initialized once per thread. */
+let ready = null;
+function setup() {
+  ready ??= initWasm(readFileSync(require.resolve("@resvg/resvg-wasm/index_bg.wasm"))).then(() =>
+    [400, 700].map((weight) => ({
+      name: "JetBrains Mono",
+      weight,
+      style: "normal",
+      data: readFileSync(join(HERE, "og-fonts", `JetBrainsMono-${weight}.ttf`)),
+    })),
+  );
+  return ready;
+}
+
+async function renderJob(job) {
+  const fonts = await setup();
+  const svg = await satori(card({ ...job.props, art: loadArt(job.props.art) }), { width: CARD_WIDTH, height: CARD_HEIGHT, fonts });
+  const png = new Resvg(svg, { fitTo: { mode: "width", value: CARD_WIDTH } }).render().asPng();
+  mkdirSync(dirname(job.file), { recursive: true });
+  writeFileSync(job.file, png);
+}
+
+if (!isMainThread && workerData?.ogCards) {
+  parentPort.on("message", (job) =>
+    renderJob(job).then(
+      () => parentPort.postMessage({ path: job.path }),
+      (err) => parentPort.postMessage({ path: job.path, error: String(err?.message ?? err) }),
+    ),
+  );
+}
 
 /**
  * Writes <outDir><cardImagePath(path)> for every entry and returns the set of
  * paths that got a card. A route whose card fails keeps the site default image.
+ * Cards render on up to `threads` worker threads (one card takes ~300 ms of one
+ * core, and the site has over a hundred).
  */
-export async function renderCards({ entries, cardHeading, cardImagePath, outDir, mark }) {
-  wasmReady ??= initWasm(readFileSync(require.resolve("@resvg/resvg-wasm/index_bg.wasm")));
-  await wasmReady;
-  const fonts = [400, 700].map((weight) => ({
-    name: "JetBrains Mono",
-    weight,
-    style: "normal",
-    data: readFileSync(join(HERE, "og-fonts", `JetBrainsMono-${weight}.ttf`)),
+export async function renderCards({ entries, cardHeading, cardImagePath, outDir, mark, threads = Math.min(8, availableParallelism()) }) {
+  const queue = entries.map((entry) => ({
+    path: entry.path,
+    file: join(outDir, ...cardImagePath(entry.path).split("/").filter(Boolean)),
+    props: {
+      path: entry.path,
+      heading: cardHeading(entry),
+      description: entry.description,
+      mark,
+      art: entry.card?.art,
+      section: sectionOf(entry.path),
+      color: SOL[entry.card?.color] ?? entry.card?.color ?? accentFor(entry.path),
+    },
   }));
   const written = new Set();
-  for (const entry of entries) {
-    try {
-      const svg = await satori(
-        card({
-          path: entry.path,
-          heading: cardHeading(entry),
-          description: entry.description,
-          mark,
-          art: loadArt(entry.card?.art),
-          section: sectionOf(entry.path),
-          color: SOL[entry.card?.color] ?? entry.card?.color ?? accentFor(entry.path),
-        }),
-        { width: CARD_WIDTH, height: CARD_HEIGHT, fonts },
-      );
-      const png = new Resvg(svg, { fitTo: { mode: "width", value: CARD_WIDTH } }).render().asPng();
-      const file = join(outDir, ...cardImagePath(entry.path).split("/").filter(Boolean));
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, png);
-      written.add(entry.path);
-    } catch (err) {
-      console.error(`social card FAILED for ${entry.path} (it keeps the default image):`, err?.message ?? err);
-    }
+  const done = (path, error) => {
+    if (error) console.error(`social card FAILED for ${path} (it keeps the default image):`, error);
+    else written.add(path);
+  };
+  const n = Math.max(1, Math.min(threads, queue.length));
+  if (n === 1) {
+    for (const job of queue) await renderJob(job).then(() => done(job.path), (err) => done(job.path, err?.message ?? err));
+    return written;
   }
+  await Promise.all(
+    Array.from({ length: n }, () =>
+      new Promise((resolve) => {
+        const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { ogCards: true } });
+        let current = null;
+        const next = () => {
+          current = queue.shift() ?? null;
+          if (current) worker.postMessage(current);
+          else worker.terminate().then(resolve, resolve);
+        };
+        worker.on("message", (m) => { done(m.path, m.error); next(); });
+        worker.on("error", (err) => { if (current) done(current.path, err?.message ?? err); resolve(); });
+        next();
+      }),
+    ),
+  );
+  for (const job of queue) done(job.path, "every card worker stopped");
   return written;
 }
