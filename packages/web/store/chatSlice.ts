@@ -831,7 +831,7 @@ function excludeRow(draft: ChatDraft, collection: string, id: string): void {
 /** The room disappears for the viewer now: the channel row, their read rows
  *  and the rail row go. Each server row's removal is tombstoned so it reaches
  *  disk and a push that predates it cannot re-add the row; a push that carries
- *  the row AGAIN lifts the tombstone (liftExcludesForIncoming), because the
+ *  the row AGAIN lifts the tombstone (incomingLiftsExcludes), because the
  *  server saying "you can read this" outranks a local removal — that is what
  *  lets a rejoined room, or a DM reopened under the same dm_key, come back. */
 function retireChannelRows(draft: ChatDraft, channelId: string): void {
@@ -1551,32 +1551,6 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
 
 // ── Sync configuration ──────────────────────────────────────────────────────
 
-/** Spread into SYNC_REGISTRY. Every collection is a delta overlay so one
- *  channel's page never prunes another's, and the two collections with an
- *  optimistic create carry the altKey that supersedes their stub. */
-/** A delta table's exclude tombstone never clears on its own (absence is not
- *  deletion there), so a room retired locally (retireChannelRows) would stay
- *  hidden even after the server sends it again. Here the server's word wins: a
- *  row carried by a push is readable, so its tombstone is lifted and the row
- *  lands. Runs after the merge, which skipped the row on the tombstone. */
-export function liftExcludesForIncoming(collection: string) {
-  return (draft: any, table: Record<string, unknown>, incoming: Array<{ _id: string }>) => {
-    let lifted: Record<string, unknown> | null = null;
-    for (const row of incoming) {
-      const key = `${collection}:${row._id}`;
-      if (draft.pending[key]?.type !== "exclude") continue;
-      delete draft.pending[key];
-      // Copy the plain table the sync just assigned, never the draft: spreading
-      // draft[collection] copies a child draft per row into a frozen object
-      // finalize cannot clean, and every row then commits as a revoked proxy.
-      (lifted ??= { ...table })[row._id] = row;
-    }
-    // A synced collection is a frozen whole (inboxStore.syncTable), so a lifted
-    // row lands by replacing the object, never by writing into it.
-    if (lifted) draft[collection] = Object.freeze(lifted);
-  };
-}
-
 /** Sync options for a team's listChannels push, whose `channels` and `reads`
  *  are the COMPLETE visible set for that team: a cached row of the team the
  *  push omits is a room the viewer can no longer read (left, removed, the
@@ -1593,10 +1567,13 @@ export function teamChannelPushOpts(teamId: string) {
   };
 }
 
+/** Spread into SYNC_REGISTRY. Every collection is a delta overlay so one
+ *  channel's page never prunes another's, and the two collections with an
+ *  optimistic create carry the altKey that supersedes their stub. */
 export const CHAT_SYNC_REGISTRY = {
   // The stub carries client_id === its own stub id; the server row arrives with
   // the same client_id and rekeys the stub onto the real _id.
-  chatChannels: { isDelta: true, altKey: "client_id", transform: liftExcludesForIncoming("chatChannels") },
+  chatChannels: { isDelta: true, altKey: "client_id", incomingLiftsExcludes: true },
   chatMessages: {
     isDelta: true,
     altKey: "client_id",
@@ -1616,7 +1593,7 @@ export const CHAT_SYNC_REGISTRY = {
   },
   // One row per (viewer, channel), so the channel is the natural key — the same
   // shape bucketAssignments uses for its per-conversation row.
-  chatReads: { isDelta: true, altKey: "channel_id", transform: liftExcludesForIncoming("chatReads") },
+  chatReads: { isDelta: true, altKey: "channel_id", incomingLiftsExcludes: true },
   // The complete set for the team rides every listChannels push: snapshot, so
   // an unlink prunes.
   chatSlackLinks: { isDelta: false },
