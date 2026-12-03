@@ -166,8 +166,15 @@ export type SyncOpts = {
   merge?: Record<string, MergeSpec>;
   altKey?: string;
   keepSelected?: string;
-  transform?: (draft: any, result: any, incoming: any, initialized: boolean, prev?: any) => void;
+  // Runs after the merge has landed. For a collection, `result` is the table
+  // just committed: read it, never write into it or into draft[field] (a
+  // collection may be frozen, and a copy made through the draft carries
+  // drafts). To change rows, return a replacement table built from `result`;
+  // syncTable commits it. A singleton or list transform edits `result` in place.
+  transform?: (draft: any, result: any, incoming: any, initialized: boolean, prev?: any) => Record<string, any> | void;
   extra?: Record<string, any>;
+  // A row the push carries lifts its own exclude tombstone (applySyncTable).
+  incomingLiftsExcludes?: boolean;
   // When true, `incoming` is treated as a partial set of changed records:
   // missing rows in `prev` are preserved instead of being dropped. Used for
   // delta-cursor queries. Soft-deletes arrive as updated rows; hard deletes are

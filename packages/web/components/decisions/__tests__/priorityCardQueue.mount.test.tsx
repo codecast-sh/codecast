@@ -2,9 +2,8 @@ import { replaceGlobals } from "../../../test-helpers/globals";
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 
 // A priority card belongs to its person alone and is acted on only through the
-// card (isPriorityCard): the "one at a time" stepper draws the card itself,
-// never the session it sits in, and the inbox panel lists it by its short form,
-// under no session's name.
+// card (isPriorityCard): the inbox panel lists it by its short form, under no
+// session's name, and its row opens the card's own decision page.
 
 import { JSDOM } from "jsdom";
 import { closeDomWindow } from "../../../test-helpers/domGlobals";
@@ -52,12 +51,8 @@ const queue = [item("card", CONV_A, "Alpha", CARD_ID), item("b1", CONV_B, "Beta"
 
 const realQueueModule = { ...(await import("../../../hooks/useDecisionQueue")) };
 mock.module("../../../hooks/useDecisionQueue", () => ({ ...realQueueModule, useDecisionQueue: () => queue }));
-mock.module("../../../app/inbox/QueuePageClient", () => ({
-  InboxConversation: ({ sessionId }: { sessionId: string }) => <div data-conv={sessionId} />,
-}));
 
 const { useInboxStore } = await import("../../../store/inboxStore");
-const { DecisionQueue } = await import("../../DecisionQueue");
 const { InboxDecisionQueue } = await import("../InboxDecisionQueue");
 const React = await import("react");
 const { createRoot } = await import("react-dom/client");
@@ -96,17 +91,6 @@ describe("a priority card in the queue", () => {
     // The session it sits in is not named; the other session's ask still sits under its own.
     expect(container.textContent).not.toContain("Alpha");
     expect(container.textContent).toContain("Beta");
+    expect(row.getAttribute("href")).toBe(`/decisions/${CARD_ID}`);
   }, 30_000);
-
-  test("the stepper draws the card itself, not the session it sits in, and answering it steps on", async () => {
-    await act(async () => root.render(<MemoryRouter><DecisionQueue initialKey="card" /></MemoryRouter>));
-    expect(container.querySelector("[data-decision-queue-card]")).not.toBeNull();
-    expect(container.querySelector("[data-priority-card]")).not.toBeNull();
-    expect(container.querySelector(`[data-conv="${CONV_A}"]`)).toBeNull();
-    expect(container.querySelector("[data-decision-queue-step]")!.getAttribute("data-decision-queue-step")).toBe("1/2");
-    // Accept none: the card is answered through the store, and the stepper moves to the next decision.
-    await act(async () => { container.querySelector<HTMLElement>('[data-option="1"]')!.click(); });
-    expect(useInboxStore.getState().sessionDecisions[CARD_ID].status).toBe("dismissed");
-    expect(container.querySelector(`[data-conv="${CONV_B}"]`)).not.toBeNull();
-  });
 });
