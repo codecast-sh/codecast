@@ -13,6 +13,7 @@ import { Check, Laptop } from "lucide-react";
 import { SNIPPET_CATEGORIES, type SnippetDescriptor } from "@codecast/shared/contracts";
 import { useDevices, type Device } from "../DeviceBadge";
 import { SetupThisMachine } from "../EmptyState";
+import { cliJustConnected } from "../../lib/cliConnected";
 import { snippetEnabledOn } from "../../lib/newSnippets";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { cn } from "../../lib/utils";
@@ -40,9 +41,11 @@ export function ConnectStep({ choice: { chosen, onToggle, onToggleAll } }: { cho
   }, [online.map((d) => `${d.device_id}:${d.settings ? 1 : 0}`).join(" ")]);
 
   const allOn = picked.length === features.length;
-  // Set once the desktop app finished its setup: the machine's first
-  // heartbeat is seconds away, and the card says it is on its way.
-  const [linking, setLinking] = useState(false);
+  // Set once this computer is connected but has not checked in yet: the
+  // desktop app finished its setup here, or `cast auth` signed a terminal in
+  // from this tab moments ago. Its first heartbeat is seconds away, so the
+  // card waits for it instead of handing out the install again.
+  const [linking, setLinking] = useState<"terminal" | "desktop" | null>(() => (cliJustConnected() ? "terminal" : null));
 
   return (
     <div className="space-y-6">
@@ -60,8 +63,13 @@ export function ConnectStep({ choice: { chosen, onToggle, onToggleAll } }: { cho
               <Laptop className="h-4 w-4 text-sol-text-muted" />
               {linking ? "Waiting for this computer" : "Connect this computer"}
             </div>
-            <SetupThisMachine onConnected={() => setLinking(true)} accent auto />
-            <p className="mt-2 text-xs text-sol-text-dim">Claude Code, Codex, Cursor and Gemini</p>
+            {linking === "terminal" && <p className="text-xs text-sol-text-dim">Finish any setup questions in your terminal.</p>}
+            {!linking && (
+              <>
+                <SetupThisMachine onConnected={() => setLinking("desktop")} accent auto />
+                <p className="mt-2 text-xs text-sol-text-dim">Claude Code, Codex, Cursor and Gemini</p>
+              </>
+            )}
           </div>
         )}
         {offlineNames.length > 0 && (
