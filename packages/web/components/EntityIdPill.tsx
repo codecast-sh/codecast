@@ -619,7 +619,7 @@ export function EntityAwareCode({ children, className, ...allProps }: any) {
 /**
  * A pull request named by number alone (`pr:#N|<as written>`, minted by
  * remarkEntityIds) completes to `owner/repo#N` from the repository the
- * conversation knows that PR in, else its own (pullRequestRepository), and wears a pill that reads as the text written. With no
+ * conversation knows that PR in alone, else its own (pullRequestRepository), and wears a pill that reads as the text written. With no
  * repository in context it is not a reference at all and prints back verbatim,
  * and neither is a lone `#N` the conversation does not know as a pull request.
  */

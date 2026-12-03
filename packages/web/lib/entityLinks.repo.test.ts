@@ -113,10 +113,13 @@ describe("pull requests named outright", () => {
     ).toEqual({ ids: ["union-ai/union#15"], numbers: [12, 13] });
   });
 
-  test("a PR number belongs to the session's repository, else the one repository the conversation knows it in", () => {
+  test("a PR number belongs to the one repository the conversation knows it in, else the session's", () => {
     const known = new Set(["jasonbenn/sit#1", "o/r#2", "x/y#2"]);
-    // A session in a real repository keeps its own, even when a linked upstream PR shares the number.
+    // When several known PRs share the number, a session in a real repository keeps its own.
     expect(pullRequestRepository(2, known, "A/B")).toBe("a/b");
+    // A PR known in one repository links there, even from a session in another.
+    expect(pullRequestRepository(1, known, "A/B")).toBe("jasonbenn/sit");
+    expect(pullRequestRepository(3, known, "A/B")).toBe("a/b");
     expect(pullRequestRepository(1, known, null)).toBe("jasonbenn/sit");
     expect(pullRequestRepository(2, known, null)).toBeNull();
     expect(pullRequestRepository(3, known, null)).toBeNull();
