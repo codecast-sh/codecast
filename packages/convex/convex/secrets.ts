@@ -1295,11 +1295,42 @@ export const recordReads = internalMutation({
       // An Ask first value reaching this user's agents the first time joins their daemon's feed (redactionRows); a reveal reached only their screen.
       if (kind !== "revealed" && row.ask_first && !(await reachedUser(ctx, row, args.user_id))) await bumpRedaction(ctx, row.workspace);
       await recordSecretEvent(ctx, row, kind, { actor: args.user_id, conversation_id: args.conversation_id, purpose: args.purpose });
-      if (args.kind === "read") {
-        await ctx.db.patch(row._id, { last_used_at: now, last_used_by_conversation: args.conversation_id, use_count: (row.use_count ?? 0) + 1 });
-      }
+      if (args.kind === "read") await ctx.scheduler.runAfter(USE_TALLY_DELAY_MS, internal.secrets.tallyUse, { id: row._id, through: now });
     }
     return null;
+  },
+});
+
+/**
+ * A read leaves its use on the row later. Patching the row inside the read
+ * made every concurrent read of one secret conflict on it, and a burst (a
+ * fleet starting with the same key, 22 in one minute on 2026-12-02) failed
+ * the reads themselves after Convex's retries. The read's event is the
+ * record; `tallyUse` runs USE_TALLY_DELAY_MS later and folds the read events
+ * since the row's last_used_at into use_count, last_used_at and
+ * last_used_by_conversation. By then every read that started before the
+ * cutoff has committed, so nothing is counted twice or skipped, and the
+ * first tally of a burst counts it all: the later ones find nothing and
+ * write nothing.
+ */
+const USE_TALLY_DELAY_MS = 10_000;
+const USE_TALLY_SETTLE_MS = 3_000;
+const USE_KINDS = new Set(["read", "signed_in"]);
+
+export const tallyUse = internalMutation({
+  args: { id: v.id("secrets"), through: v.number() },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.id);
+    if (!row) return 0;
+    const from = row.last_used_at ?? 0;
+    const through = Math.max(args.through, Date.now() - USE_TALLY_SETTLE_MS);
+    if (through <= from) return 0;
+    const events = await ctx.db.query("secret_events").withIndex("by_secret_at", (q) => q.eq("secret_id", args.id).gt("at", from).lte("at", through)).collect();
+    const uses = events.filter((e) => USE_KINDS.has(e.kind));
+    const last = uses.at(-1);
+    if (!last) return 0;
+    await ctx.db.patch(row._id, { last_used_at: last.at, last_used_by_conversation: last.conversation_id, use_count: (row.use_count ?? 0) + uses.length });
+    return uses.length;
   },
 });
 

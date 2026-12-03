@@ -6,7 +6,7 @@
 // imported, so the markdown pipeline (which the store's own graph reaches) can
 // call this without a cycle.
 
-import { EXTERNAL_OBJECT_ID_RE, OBJECT_REF_SCAN_SOURCE, OBJECT_SHORT_ID_RE, type ModObjectKind } from "@codecast/shared/contracts/mods";
+import { EXTERNAL_OBJECT_ID_RE, EXTERNAL_SLUG_ID_RE, MAX_SLUG_ID, OBJECT_REF_SCAN_SOURCE, OBJECT_SHORT_ID_RE, type ModObjectKind } from "@codecast/shared/contracts/mods";
 import { activeWorkspaceKeyOf } from "../workspaceScope";
 
 export type KindEntry = ModObjectKind & { mod: string; modTitle?: string };
@@ -37,17 +37,23 @@ export function objectKind(prefix: string | undefined): KindEntry | undefined {
   return prefix ? objectKinds().get(prefix) : undefined;
 }
 
-/** The kind an external id (`contact-3f9a21bc`) names and the other system's id inside it, when its prefix is an external kind. */
+/**
+ * The kind an external id names and the other system's id inside it, when its prefix is an external kind and the
+ * id has that kind's shape: `contact-3f9a21bc` (8 hex or a uuid), or `node-who-is-in-scope` for a kind whose ids are slugs.
+ */
 export function externalObjectRef(text: string): { kind: KindEntry; id: string } | undefined {
-  const m = EXTERNAL_OBJECT_ID_RE.exec((text || "").toLowerCase());
-  const kind = m ? objectKinds().get(m[1]) : undefined;
-  return kind?.external ? { kind, id: m![2] } : undefined;
+  const lower = (text || "").toLowerCase();
+  const kind = objectKinds().get(lower.slice(0, lower.indexOf("-")));
+  if (!kind?.external) return undefined;
+  const m = (kind.ids === "slug" ? EXTERNAL_SLUG_ID_RE : EXTERNAL_OBJECT_ID_RE).exec(lower);
+  if (!m || (kind.ids === "slug" && m[2].length > MAX_SLUG_ID)) return undefined;
+  return { kind, id: m[2] };
 }
 
-/** True when `text` is `<prefix>-<n>` for a declared kind, or an external id for an external kind. */
+/** True when `text` is `<prefix>-<n>` for a kind codecast stores, or an external id for an external kind. */
 export function isObjectRef(text: string): boolean {
   const m = OBJECT_SHORT_ID_RE.exec((text || "").toLowerCase());
-  return (!!m && objectKinds().has(m[1])) || !!externalObjectRef(text);
+  return (!!m && !!objectKinds().get(m[1]) && !objectKinds().get(m[1])!.external) || !!externalObjectRef(text);
 }
 
 export function objectRefScanRegex(): RegExp {

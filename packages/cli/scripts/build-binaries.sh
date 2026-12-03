@@ -69,7 +69,11 @@ for target in "${targets[@]}"; do
     outfile="$OUTPUT_DIR/codecast-$target"
   fi
 
-  bun scripts/build-with-native.ts src/main.ts --compile --target="bun-$target" --minify --sourcemap --outfile="$outfile"
+  # --no-compile-autoload-dotenv: a compiled bun binary otherwise loads the .env
+  # of whatever directory it runs in into process.env, and every gh, git and
+  # agent cast spawns inherits it. A repo's stale GITHUB_TOKEN made gh answer
+  # 401 inside a flow's merge step (ct-102613).
+  bun scripts/build-with-native.ts src/main.ts --compile --no-compile-autoload-dotenv --target="bun-$target" --minify --sourcemap --outfile="$outfile"
 
   echo "  -> $outfile"
 done
