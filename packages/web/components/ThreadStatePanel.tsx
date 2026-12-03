@@ -14,6 +14,9 @@ import { sessionPullRequestsSig, titledSessionPullRequests, type LinkedPr } from
 import { TextWithMentions } from "./EntityIdPill";
 import { threadStateView, THREAD_STATE_STATUS_META, type ThreadStateView } from "../lib/threadState";
 import { copyText } from "../lib/copyText";
+import { prPath } from "../lib/externalEvents";
+import { contextualPrRefRegex, splitContextualPrRefs } from "@codecast/shared/entities";
+import Link from "next/link";
 import { PriorityPinLineView } from "./priorities/PriorityPinLine";
 import { usePriorityPinLine } from "../hooks/usePriorityPinLine";
 import type { PriorityPinLine } from "@codecast/shared/contracts/priorities";
@@ -220,6 +223,9 @@ export function ThreadStatePanelView({
   const barClass = statusMeta ? statusMeta.bar : tone.bar;
   const canClear = !!onClear;
   const clear = () => onClear?.(view.headline);
+  // The pull requests a number in the headline can lead to: the shepherded one
+  // first, so it wins a number two repositories share.
+  const headlinePrs = prStatus ? [{ repository: prStatus.repository, number: prStatus.number }, ...otherPrs] : otherPrs;
 
   return (
     // z-20 clears the composer's own sticky layer: MessageInput pulls a 64px
@@ -232,12 +238,14 @@ export function ThreadStatePanelView({
           className={`group rounded-xl border border-sol-border/40 border-l-2 ${barClass} bg-sol-bg-alt/60 overflow-hidden animate-in fade-in slide-in-from-bottom-1 duration-200`}
         >
           <div className="flex items-start gap-2 pl-3 pr-1.5 pt-[7px] pb-1.5">
-            <button
-              type="button"
-              onClick={onToggle}
+            {/* Pressing the header folds the panel, except on a pull request the
+                headline names: that is a link to it. A link cannot sit inside a
+                button, so the header is a plain click target and the chevron
+                is the toggle a keyboard reaches. */}
+            <div
+              onClick={(e) => { if (!(e.target as HTMLElement).closest("a")) onToggle(); }}
               title={collapsed ? "Show the full pinned state" : "Collapse the pinned state"}
-              aria-expanded={!collapsed}
-              className="flex flex-wrap items-start gap-x-2.5 gap-y-1 min-w-0 flex-1 text-left"
+              className="flex flex-wrap items-start gap-x-2.5 gap-y-1 min-w-0 flex-1 text-left cursor-pointer"
             >
               {statusMeta ? (
                 <span
@@ -256,12 +264,12 @@ export function ThreadStatePanelView({
               <span
                 className={`min-w-0 text-[13.5px] leading-[1.45] font-semibold text-sol-text ${collapsed ? "flex-1 truncate" : "order-last basis-full break-words sm:order-none sm:basis-0 sm:flex-1"}`}
               >
-                {view.headline}
+                <HeadlineText text={view.headline} prs={headlinePrs} />
               </span>
               {view.stamp && (
                 <span data-cc-tech className={`ml-auto mt-[3px] shrink-0 text-meta ${tone.meta}`}>{view.stamp}</span>
               )}
-            </button>
+            </div>
             <PrStack shepherd={prStatus} prs={otherPrs} />
             <div className="flex items-center shrink-0">
               {canClear && (
@@ -279,6 +287,7 @@ export function ThreadStatePanelView({
                 type="button"
                 onClick={onToggle}
                 aria-label={collapsed ? "Expand" : "Collapse"}
+                aria-expanded={!collapsed}
                 className="p-1 rounded text-sol-text-dim hover:text-sol-text-muted hover:bg-sol-bg-highlight transition-colors"
               >
                 <ChevronDown
@@ -439,4 +448,30 @@ function RowText({ text }: { text: string }) {
       )}
     </>
   );
+}
+
+/** The headline as written, with each pull request number it names that this
+ *  session knows ("PR #22985 open: …") as a link to that pull request. A number
+ *  the session does not know stays text. */
+function HeadlineText({ text, prs }: { text: string; prs: readonly { repository: string; number: number }[] }) {
+  if (prs.length === 0) return <>{text}</>;
+  const parts: React.ReactNode[] = [];
+  let at = 0;
+  for (const m of text.matchAll(contextualPrRefRegex())) {
+    if (m.index! > at) parts.push(text.slice(at, m.index));
+    for (const token of splitContextualPrRefs(m[1], m[2], m[3] ?? "")) {
+      const pr = "number" in token ? prs.find((p) => p.number === token.number) : undefined;
+      const href = pr ? prPath(pr) : null;
+      if ("text" in token) parts.push(token.text);
+      else if (!href) parts.push(token.label);
+      else parts.push(
+        <Link key={m.index! + parts.length} href={href} draggable={false} onClick={(e) => e.stopPropagation()} className="underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-sol-text">
+          {token.label}
+        </Link>,
+      );
+    }
+    at = m.index! + m[0].length;
+  }
+  if (at < text.length) parts.push(text.slice(at));
+  return <>{parts}</>;
 }
