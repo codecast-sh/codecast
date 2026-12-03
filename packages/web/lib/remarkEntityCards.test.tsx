@@ -144,6 +144,8 @@ mock.module("convex/react", () => ({
   useQuery: fakeQuery,
   useQueries: () => ({}),
   useMutation: () => async () => {},
+  // A session line (`jx72x09:3091`) resolves through messageLines.resolve.
+  useConvex: () => ({ action: async () => ({ conversation_id: SESSION_CONVEX_ID, ids: { "3091": MSG_CONVEX_ID } }) }),
   useAction: () => async () => ({ short_id: "rp-7", has_dom: false, cap: null, player_url: null, frame_url: "", expires_at: 0 }),
 }));
 
@@ -311,14 +313,14 @@ describe("shared-object detection", () => {
   test("a bullet list of ids becomes one card row", () => {
     const html = render("- ct-46943\n- pl-476\n- jx84qtv");
     expect(html).toContain('data-card-count="3"');
-    expect(html).not.toContain("<li");
+    expect(html).not.toMatch(/<li[\s>]/);
     expect(html).toContain("Build the card system");
   });
 
   test("a list with prose items keeps its list structure and expands references", () => {
     const html = render("- ct-46943 needs review\n- pl-476");
     expect(html).toContain("entity-card-row");
-    expect(html).toContain("<li");
+    expect(html).toMatch(/<li[\s>]/);
     expect(html).toContain("needs review");
   });
 
@@ -451,7 +453,7 @@ describe("shared conversation messages", () => {
     expect(html).toContain("Build the card system");
     expect(html).toContain("Claude");
     expect(html).toContain("card plugin</strong>");
-    expect(html).toContain("<li");
+    expect(html).toMatch(/<li[\s>]/);
     // Not the raw link.
     expect(html).not.toContain(`>${shareUrl}<`);
   });
@@ -538,6 +540,16 @@ describe("a transcript promotes a staffing proposal alone", () => {
     expect(html).not.toContain("entity-card-row");
     expect(html).toContain("entity-ref");
     expect(html).toMatch(/<p>Proposed it in .*and it waits on you\.<\/p>/);
+  });
+
+  // An agent cites a message by session and line, the numbering cast read prints.
+  test("a session line alone on its line is the message's card; mid-sentence it is a pill", () => {
+    const alone = renderTranscript("Cam set the rule here.\n\njx72x09:3091");
+    expect(alone).toContain('class="entity-card-row"');
+    expect(alone).toContain("jx72x09:3091");
+    const inline = renderTranscript("Cam set the rule (jx72x09:3091) on Nov 10.");
+    expect(inline).not.toContain("entity-card-row");
+    expect(inline).toMatch(/<p>Cam set the rule \(<a[^>]*>.*jx72x09:3091.*<\/a>\) on Nov 10\.<\/p>/);
   });
 
   test("a lone task id stays the inline pill", () => {

@@ -1,0 +1,138 @@
+/* A commit's CI: the mark other pages carry (CiMark) and the commit's CI page (CommitCiPage). */
+.ci-glyph { width: 12px; height: 12px; flex-shrink: 0; }
+[data-tone="passed"] > .ci-glyph, [data-tone="passed"] .ci-tile-v .ci-glyph { color: var(--sol-green); }
+[data-tone="failed"] > .ci-glyph, [data-tone="failed"] .ci-tile-v .ci-glyph { color: var(--sol-red); }
+[data-tone="running"] > .ci-glyph, [data-tone="running"] .ci-tile-v .ci-glyph { color: var(--sol-yellow); }
+[data-tone="stopped"] > .ci-glyph, [data-tone="skipped"] > .ci-glyph, [data-tone="infra"] > .ci-glyph { color: var(--sol-text-dim); }
+[data-tone="infra"][data-counts] > .ci-glyph { color: var(--sol-orange); }
+
+/* The mark. */
+.ci-mark { display: inline-flex; align-items: center; gap: 5px; padding: 1px 7px 1px 6px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; text-decoration: none; line-height: 18px;
+  color: var(--sol-text-muted); background: color-mix(in srgb, var(--sol-text) 6%, transparent); }
+.ci-mark[data-tone="passed"] { color: var(--sol-green); background: color-mix(in srgb, var(--sol-green) 12%, transparent); }
+.ci-mark[data-tone="failed"] { color: var(--sol-red); background: color-mix(in srgb, var(--sol-red) 11%, transparent); }
+.ci-mark[data-tone="running"] { color: var(--sol-yellow); background: color-mix(in srgb, var(--sol-yellow) 14%, transparent); }
+.ci-mark > .ci-glyph { color: currentColor; width: 11px; height: 11px; }
+.ci-mark:hover .ci-mark-word { text-decoration: underline; }
+.ci-mark[data-compact] { padding: 0 6px 0 5px; font-size: 11px; line-height: 16px; }
+.ci-mark-vs { font-weight: 500; color: var(--sol-text-muted); padding-left: 5px; border-left: 1px solid color-mix(in srgb, currentColor 25%, transparent); }
+.ci-mark-vs[data-agree="disagree"] { color: var(--sol-magenta); font-weight: 700; }
+
+/* The page. */
+.ci-page { --ci-rule: color-mix(in srgb, var(--sol-border) 70%, transparent); --ci-sunk: color-mix(in srgb, var(--sol-bg-alt) 70%, var(--sol-bg));
+  --ci-accent: var(--sol-text-dim); max-width: 1080px; margin: 0 auto; padding: 22px 24px 120px; color: var(--sol-text); }
+.ci-page[data-tone="passed"] { --ci-accent: var(--sol-green); }
+.ci-page[data-tone="failed"] { --ci-accent: var(--sol-red); }
+.ci-page[data-tone="running"] { --ci-accent: var(--sol-yellow); }
+.ci-dim { color: var(--sol-text-dim); }
+.ci-tag { font-style: normal; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--sol-text-dim); border: 1px solid var(--ci-rule); border-radius: 4px; padding: 0 4px; margin-left: 6px; vertical-align: 1px; }
+
+.ci-head { display: flex; align-items: flex-start; gap: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--ci-rule); animation: ci-rise .35s ease-out both; }
+.ci-head-main { flex: 1; min-width: 0; }
+.ci-crumb { display: flex; gap: 4px; font-size: 12px; color: var(--sol-text-dim); }
+.ci-crumb a { color: var(--sol-text-muted); text-decoration: none; }
+.ci-crumb a:hover { color: var(--sol-text); }
+.ci-crumb > span:last-child { color: var(--ci-accent); font-weight: 700; letter-spacing: .04em; }
+.ci-title { margin: 4px 0 6px; font-family: var(--font-serif, Georgia, serif); font-size: 22px; line-height: 1.25; font-weight: 500; overflow-wrap: anywhere; }
+.ci-head-meta { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--sol-text-dim); }
+.ci-sha { font-family: var(--font-mono, ui-monospace, monospace); color: var(--ci-accent); text-decoration: none; }
+.ci-sha:hover { text-decoration: underline; }
+.ci-ext { display: inline-flex; align-items: center; gap: 3px; color: var(--sol-text-muted); text-decoration: none; }
+.ci-ext:hover { color: var(--sol-text); }
+.ci-ext svg { width: 11px; height: 11px; }
+
+/* Ours | seam | GitHub. */
+.ci-verdicts { display: grid; grid-template-columns: minmax(0, 1fr) 76px minmax(0, 1fr); margin: 18px 0 6px; border: 1px solid var(--ci-rule); border-radius: 10px; overflow: hidden;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--ci-accent) 7%, var(--sol-card, var(--sol-bg))) 0%, var(--sol-card, var(--sol-bg)) 55%); animation: ci-rise .35s .06s ease-out both; }
+.ci-tile { display: flex; flex-direction: column; gap: 6px; padding: 14px 18px 15px; min-width: 0; }
+.ci-tile + .ci-seam + .ci-tile { border-left: 0; }
+.ci-tile-k { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--sol-text-dim); }
+.ci-tile-v { display: flex; align-items: center; gap: 8px; font-size: 24px; font-weight: 650; letter-spacing: -.01em; }
+.ci-tile-v .ci-glyph { width: 20px; height: 20px; }
+.ci-tile[data-tone="passed"] .ci-tile-v { color: var(--sol-green); }
+.ci-tile[data-tone="failed"] .ci-tile-v { color: var(--sol-red); }
+.ci-tile[data-tone="running"] .ci-tile-v { color: var(--sol-yellow); }
+.ci-tile[data-tone="stopped"] .ci-tile-v { color: var(--sol-text-muted); }
+.ci-tile-facts { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--sol-text-muted); }
+.ci-seam { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-left: 1px dashed var(--ci-rule); border-right: 1px dashed var(--ci-rule); color: var(--sol-text-dim); }
+.ci-seam b { font-size: 26px; line-height: 1; font-weight: 500; }
+.ci-seam span { font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
+.ci-seam[data-agree="agree"] { color: var(--sol-green); }
+.ci-seam[data-agree="disagree"] { color: var(--sol-magenta); background: color-mix(in srgb, var(--sol-magenta) 10%, transparent); }
+.ci-verdicts[data-agree="disagree"] { border-color: color-mix(in srgb, var(--sol-magenta) 45%, var(--ci-rule)); }
+.ci-live { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--sol-yellow); }
+.ci-live[data-quiet] { color: var(--sol-orange); }
+.ci-pulse { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: ci-pulse 1.6s ease-in-out infinite; }
+
+.ci-runs { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; }
+.ci-runs button { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--ci-rule); color: var(--sol-text-muted); background: transparent; }
+.ci-runs button[aria-selected="true"] { color: var(--sol-text); border-color: var(--sol-text-dim); background: var(--ci-sunk); }
+
+.ci-sec { margin-top: 22px; animation: ci-rise .35s .12s ease-out both; }
+.ci-sec-head { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font-size: 13px; font-weight: 700; }
+.ci-sec-aside { font-weight: 400; font-size: 12px; }
+.ci-num { font-size: 11px; font-weight: 600; color: var(--sol-text-dim); background: color-mix(in srgb, var(--sol-text) 7%, transparent); border-radius: 999px; padding: 0 7px; }
+.ci-num[data-tone="failed"] { color: var(--sol-red); background: color-mix(in srgb, var(--sol-red) 12%, transparent); }
+
+/* Failing tests. */
+.ci-fails { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.ci-fail { padding: 10px 12px 10px 14px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--sol-red) 22%, var(--ci-rule)); border-left: 3px solid var(--sol-red); background: color-mix(in srgb, var(--sol-red) 4%, transparent); min-width: 0; }
+.ci-fail-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.ci-fail-test { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.ci-job-chip { flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; color: var(--sol-red); background: color-mix(in srgb, var(--sol-red) 10%, transparent); padding: 1px 7px; border-radius: 4px; border: 1px solid transparent; }
+button.ci-job-chip { cursor: pointer; }
+button.ci-job-chip:hover, button.ci-job-chip[aria-pressed="true"] { border-color: color-mix(in srgb, var(--sol-red) 45%, transparent); }
+.ci-job-chip svg { width: 11px; height: 11px; }
+.ci-where { display: block; margin-top: 4px; font-size: 11.5px; color: var(--sol-text-muted); overflow-wrap: anywhere; }
+.ci-assert { margin: 6px 0 0; padding: 7px 10px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--sol-text); background: var(--ci-sunk); border-radius: 6px; max-height: 220px; overflow: auto; }
+.ci-excerpt { margin-top: 6px; font-size: 12px; }
+.ci-excerpt summary { cursor: pointer; color: var(--sol-text-dim); }
+.ci-excerpt pre { margin: 6px 0 0; padding: 8px 10px; font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--ci-sunk); border-radius: 6px; max-height: 320px; overflow: auto; }
+
+/* Jobs, with their time as a bar against the longest. */
+.ci-jobs { list-style: none; margin: 0; padding: 0; border: 1px solid var(--ci-rule); border-radius: 8px; overflow: hidden; }
+.ci-job { display: grid; grid-template-columns: 14px minmax(160px, 1.3fr) minmax(80px, 1fr) 64px 56px; align-items: center; gap: 10px; padding: 5px 12px; font-size: 12.5px; border-top: 1px solid var(--ci-rule); }
+.ci-job:first-child { border-top: 0; }
+.ci-job[data-open] { background: var(--ci-sunk); }
+.ci-job[data-tone="failed"] .ci-job-name { color: var(--sol-red); font-weight: 600; }
+.ci-job[data-tone="skipped"] .ci-job-name { color: var(--sol-text-dim); }
+.ci-job-name { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+.ci-job-bar { height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--sol-text) 6%, transparent); overflow: hidden; }
+.ci-job-bar i { display: block; height: 100%; border-radius: 2px; background: color-mix(in srgb, var(--sol-green) 55%, transparent); }
+.ci-job[data-tone="failed"] .ci-job-bar i { background: var(--sol-red); }
+.ci-job[data-tone="skipped"] .ci-job-bar i, .ci-job[data-tone="infra"] .ci-job-bar i { background: var(--sol-text-dim); }
+.ci-job-time { text-align: right; font-variant-numeric: tabular-nums; color: var(--sol-text-muted); font-size: 12px; }
+.ci-job-note { grid-column: 2 / -1; font-size: 11.5px; color: var(--sol-text-dim); }
+.ci-log-btn { display: inline-flex; align-items: center; gap: 4px; justify-self: end; font-size: 11.5px; padding: 1px 7px; border-radius: 5px; border: 1px solid var(--ci-rule); color: var(--sol-text-muted); background: transparent; cursor: pointer; }
+.ci-log-btn:hover, .ci-log-btn[aria-pressed="true"] { color: var(--sol-text); border-color: var(--sol-text-dim); }
+.ci-log-btn svg { width: 11px; height: 11px; }
+
+.ci-others { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12.5px; }
+.ci-others li { display: inline-flex; align-items: center; gap: 6px; }
+.ci-others a { display: inline-flex; align-items: center; gap: 3px; color: var(--sol-text); text-decoration: none; }
+.ci-others a:hover { text-decoration: underline; }
+.ci-others svg:not(.ci-glyph) { width: 10px; height: 10px; color: var(--sol-text-dim); }
+
+/* A job's log: a sheet along the bottom of the page. */
+.ci-log { position: sticky; bottom: 0; z-index: 5; margin-top: 18px; height: 56vh; display: flex; flex-direction: column;
+  border: 1px solid var(--sol-border); border-bottom: 0; border-radius: 10px 10px 0 0; background: var(--sol-bg); box-shadow: 0 24px 0 var(--sol-bg), 0 -12px 40px color-mix(in srgb, #000 22%, transparent); animation: ci-sheet .22s ease-out both; }
+.ci-log-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--ci-rule); font-size: 12.5px; }
+.ci-log-head b { font-family: var(--font-mono, ui-monospace, monospace); }
+.ci-log-end { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+.ci-icon-btn { display: inline-flex; padding: 2px; border-radius: 4px; color: var(--sol-text-muted); background: transparent; border: 0; cursor: pointer; }
+.ci-icon-btn:hover { color: var(--sol-text); background: var(--ci-sunk); }
+.ci-icon-btn svg { width: 14px; height: 14px; }
+.ci-log-body { flex: 1; margin: 0; padding: 10px 14px; overflow: auto; font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--ci-sunk); color: var(--sol-text-muted); }
+.ci-log-body mark { display: block; color: var(--sol-text); background: color-mix(in srgb, var(--sol-red) 14%, transparent); box-shadow: -14px 0 0 color-mix(in srgb, var(--sol-red) 14%, transparent), inset 2px 0 0 var(--sol-red); }
+.ci-log-error { padding: 16px; font-size: 12.5px; color: var(--sol-red); }
+
+@keyframes ci-rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes ci-sheet { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes ci-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .ci-head, .ci-verdicts, .ci-sec, .ci-log, .ci-pulse { animation: none; } }
+@media (max-width: 720px) {
+  .ci-verdicts { grid-template-columns: 1fr; }
+  .ci-seam { flex-direction: row; gap: 8px; padding: 6px; border: 0; border-top: 1px dashed var(--ci-rule); border-bottom: 1px dashed var(--ci-rule); }
+  .ci-job { grid-template-columns: 14px minmax(0, 1fr) 56px 50px; }
+  .ci-job-bar { display: none; }
+}
