@@ -1,3 +1,4 @@
+import { uptime } from "node:os";
 import { resourceProbe } from "./resourceProbe.js";
 import { execFileAsync } from "./proc.js";
 import { shortId } from "./sessionProcessMatcher.js";
@@ -349,7 +350,18 @@ export async function captureProcessSnapshot(): Promise<Map<number, ProcessInfo>
 
 export { TTY_TOKEN, noTerminal };
 
-export function parseProcessSnapshot(stdout: string, collectedAt = Date.now()): Map<number, ProcessInfo> {
+/** Slack on the uptime bound: ps rounds etime to the second and reads uptime a moment before or after os.uptime(). */
+const ETIME_UPTIME_SLACK_SEC = 60;
+
+/**
+ * No process is older than the machine's boot. Linux procps computes etime as
+ * uptime minus the process's start, so a process born during the scan, after
+ * ps read the uptime, wraps to an unsigned age of about a million years. One
+ * such row made the server refuse every report from four Linux hosts
+ * (startedAt=-3.8e16, 2026-11-27), so an age past the uptime claims no start.
+ */
+export function parseProcessSnapshot(stdout: string, collectedAt = Date.now(), uptimeSec = uptime()): Map<number, ProcessInfo> {
+  const maxElapsedSec = uptimeSec + ETIME_UPTIME_SLACK_SEC;
   const result = new Map<number, ProcessInfo>();
   for (const line of stdout.split("\n")) {
     const trimmed = line.trim();
@@ -363,7 +375,8 @@ export function parseProcessSnapshot(stdout: string, collectedAt = Date.now()): 
     if (isNaN(pid) || isNaN(ppid) || isNaN(cpu) || isNaN(rss)) continue;
     // etime joined the column list after the other four, so an older daemon's
     // parse of a 4-column line still works and simply carries no start time.
-    const elapsedSec = parts.length > 4 ? parseEtimeSeconds(parts[4]) : undefined;
+    const etimeSec = parts.length > 4 ? parseEtimeSeconds(parts[4]) : undefined;
+    const elapsedSec = etimeSec !== undefined && etimeSec <= maxElapsedSec ? etimeSec : undefined;
     // pgid and tty joined later still, so a line without them reads as before.
     const group = parts.length > 7 && /^\d+$/.test(parts[5]) && TTY_TOKEN.test(parts[6]);
     result.set(pid, {
