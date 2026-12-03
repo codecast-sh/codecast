@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { formatScreenRecordingMessage } from "@codecast/shared/contracts";
+import { isConvexId } from "@codecast/shared/entities";
 
 export type AttachedRecording = {
   file: File;
@@ -40,6 +41,9 @@ export function isRecordingFile(file: File): boolean {
   return file.type === "video/mp4" || file.type === "video/quicktime" || /\.(mov|mp4|m4v)$/i.test(file.name);
 }
 
+/** `conversationId` may still be a new session's stub (its create rides the
+ *  first send): the recording is then begun with no session, and the server
+ *  binds it to the session its sending lands in (lib/screenRecordingSent). */
 export function useScreenRecordingAttach(conversationId: string, enabled: boolean) {
   const convex = useConvex();
   const [recording, setRecording] = useState<AttachedRecording | null>(null);
@@ -53,7 +57,7 @@ export function useScreenRecordingAttach(conversationId: string, enabled: boolea
 
   const attach = useCallback(async (file: File) => {
     if (!enabled) {
-      toast.error("A recording can be sent to a session once it has started");
+      toast.error("This agent can't watch screen recordings");
       return;
     }
     // One recording per turn: a second replaces the first, which is taken back.
@@ -64,7 +68,7 @@ export function useScreenRecordingAttach(conversationId: string, enabled: boolea
     let begun: { transcript_id: Id<"transcripts">; call: string; upload_url: string };
     try {
       begun = await convex.mutation(api.screenRecordings.begin, {
-        conversation_id: conversationId,
+        ...(isConvexId(conversationId) ? { conversation_id: conversationId } : {}),
         mime: file.type || "video/mp4",
         // The upload URL is signed for exactly this many bytes.
         size_bytes: file.size,
