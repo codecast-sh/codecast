@@ -214,10 +214,13 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     if (!canJumpToAsk) return;
     if (!(await jumpToDecisionAsk())) return;
     // The card may be covering the thread (full size). Hand the pane back
-    // so the jump is visible. Do not leave the queue for the list — the
-    // jump already opened the session at the ask.
-    if (!stepper) setSize("line");
-  }, [canJumpToAsk, jumpToDecisionAsk, stepper]);
+    // so the jump is visible, on the queue too: a full sheet keeps the
+    // thread covered and inert, and the scroll lands where nobody sees it.
+    // Do not leave the queue for the list — the jump already opened the
+    // session at the ask; the folded card keeps the queue's place and grows
+    // back on a press or a wheel down.
+    setSize("line");
+  }, [canJumpToAsk, jumpToDecisionAsk]);
 
   const defaultLabel = item.defaultOption !== undefined ? options.find((o) => o.index === item.defaultOption)?.label : undefined;
 
