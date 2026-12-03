@@ -99,6 +99,14 @@ export type Size = "full" | "line";
 // the next ask of that session opens as the sheet too, where the reader is.
 let settledFromSheet: { conversationId: string; at: number } | null = null;
 const CONTINUE_MS = 5_000;
+// What the closed own-words control says, by what its box does: on a
+// `cast decide` card it asks the session too, and a label naming only
+// answering sent people to the conversation to ask (ct-105279).
+const OPENER_LABEL: Record<OwnWordsKeys, string> = {
+  "send": "Or answer in your own words",
+  "ask": "Or ask the session that asked",
+  "ask-or-answer": "Or ask the session, or answer in your own words",
+};
 
 // A jump to a message in this thread (targetNonce is when it was asked for)
 // is a request to read the thread, so the sheet stays out of its way. An old
@@ -638,7 +646,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
           {/* A permission prompt is answered by Approve/Deny only; an infra
               dialog is handled in the session. Neither takes typed answers. */}
           {!isPermissionCard && (
-            <TypeAnswerButton keys onOpen={openOwnWords} />
+            <TypeAnswerButton keys onOpen={openOwnWords} label={OPENER_LABEL[wordsKeys]} />
           )}
         </div>
       )}

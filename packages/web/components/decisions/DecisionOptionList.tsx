@@ -185,11 +185,13 @@ export function DecisionOptionList({
 }
 
 // The typed answer affordance under a list: a low key line, not a fourth
-// option. `keys` shows the t key that opens it.
-export function TypeAnswerButton({ onOpen, keys = false }: { onOpen: () => void; keys?: boolean }) {
+// option. `keys` shows the t key that opens it. `label` names what the box
+// does when it does more than answer (it asks the session on a `cast decide`
+// card), so the closed control says so before it is pressed (ct-105279).
+export function TypeAnswerButton({ onOpen, keys = false, label = "Or answer in your own words" }: { onOpen: () => void; keys?: boolean; label?: string }) {
   return (
     <button type="button" onClick={onOpen} className="flex items-center gap-1.5 text-[12px] text-sol-text-dim hover:text-sol-text transition-colors">
-      {keys && <KeyCap size="xs">t</KeyCap>}<span>Or answer in your own words</span>
+      {keys && <KeyCap size="xs">t</KeyCap>}<span>{label}</span>
     </button>
   );
 }

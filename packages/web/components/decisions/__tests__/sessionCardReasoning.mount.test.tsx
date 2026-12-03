@@ -487,10 +487,10 @@ test("on the docked card, Return asks and the card stays; ⌘Return answers with
 test("on an ordinary decision, the control that opens the own-words box says it can ask the session, before it is opened", async () => {
   const { useInboxStore } = await import("../../../store/inboxStore");
   useInboxStore.getState().syncTable("sessionDecisions", [{
-    _id: "d7", short_id: "sd-7", conversation_id: "c1", status: "pending", blocking: true, created_at: Date.now() - 60_000,
+    _id: "d8", short_id: "sd-8", conversation_id: "c1", status: "pending", blocking: true, created_at: Date.now() - 60_000,
     question: "Which shim?", options: [{ label: "Swift" }, { label: "Fork" }],
   } as any]);
-  const card = { ...item(true), key: "decide:d7", decisionId: "d7", question: "Which shim?" };
+  const card = { ...item(true), key: "decide:d8", decisionId: "d8", question: "Which shim?" };
   const stepper: any = { position: 1, total: 1, onDone: () => {}, onSkip: () => {}, onPrev: () => {} };
   const { pane, unmount } = await mount(<SessionDecisionCard item={card} stepper={stepper} />);
   expect(pane.querySelector("textarea")).toBeNull();
@@ -500,6 +500,6 @@ test("on an ordinary decision, the control that opens the own-words box says it 
   expect(opener!.textContent).toMatch(/\bask\b/i);
   await act(() => { opener!.click(); });
   expect(pane.querySelector("textarea")!.getAttribute("placeholder")).toContain("session that asked");
-  useInboxStore.getState().clearDraft("decision:d7");
+  useInboxStore.getState().clearDraft("decision:d8");
   unmount();
 });
