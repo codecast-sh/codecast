@@ -21,6 +21,16 @@ describe("test-shards", () => {
     expect(shards.map(load).sort()).toEqual([12, 14]);
   });
 
+  test("a shard of parallel workers is never filled past its longest file's time", () => {
+    // Four workers: the 40s file alone sets its shard's time, so the rest go to the other shard.
+    const times = { long: 40, a: 10, b: 10, c: 10, d: 10, e: 10, f: 10 };
+    const shards = shard(Object.keys(times), times, 2, 4);
+    expect(shards.find((s) => s.includes("long"))).toEqual(["long"]);
+    // One worker is the plain least-loaded fill.
+    const load = (s: string[]) => s.reduce((n, f) => n + times[f as keyof typeof times], 0);
+    expect(shard(Object.keys(times), times, 2, 1).map(load)).toEqual([50, 50]);
+  });
+
   test("a file with no recorded time counts as the median", () => {
     const shards = shard(["slow", "new", "x", "y"], { slow: 9, x: 1, y: 1 }, 2);
     expect(shards.find((s) => s.includes("slow"))).toEqual(["slow"]);
