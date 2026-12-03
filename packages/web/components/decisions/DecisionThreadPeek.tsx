@@ -9,11 +9,11 @@
 // replies. A session still answering says so in place of its words.
 import { useMemo } from "react";
 import { ChevronRight, MessageSquare } from "lucide-react";
-import { stripMachineText, stripMarkdown } from "@codecast/shared/contracts/plainText";
 import { useDecisionComments, useDecisionThreadFeed, useDecisionThreadUnread } from "../../hooks/useDecisionThread";
-import { AGENT_REPLY_STALE_MS } from "../../lib/commentThread";
+import { AGENT_REPLY_STALE_MS, messageExcerpt } from "../../lib/commentThread";
 import { useRelativeTime, useStampNow } from "../../lib/conversationFormat";
 import { handoffWords } from "../../lib/decisionThread";
+import { plainCommentText } from "../../lib/notificationText";
 
 /** How much of the last comment is kept for the row; the row itself truncates to its width. */
 const EXCERPT_CHARS = 240;
@@ -29,7 +29,7 @@ export function DecisionThreadPeek({ decisionId, onOpen }: { decisionId: string;
   const words = useMemo(() => {
     if (!last) return "";
     if (last.decision_event) return handoffWords(last);
-    return stripMarkdown(stripMachineText(last.content)).replace(/\s+/g, " ").trim().slice(0, EXCERPT_CHARS);
+    return messageExcerpt(last.content, EXCERPT_CHARS, plainCommentText) ?? "";
   }, [last]);
   if (!last) return null;
   const answering = last.author_kind === "agent" && (last.agent_status === "thinking" || last.agent_status === "streaming") && now - last.created_at <= AGENT_REPLY_STALE_MS;

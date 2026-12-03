@@ -72,6 +72,15 @@ test("pressing the row opens the thread, and what is new is counted on it", asyn
   await unmount();
 });
 
+test("a mention reads as its title and an image as the word, never as their markup", async () => {
+  useInboxStore.setState({ decisionComments: {
+    m1: { _id: "m1", decision_id: "d6", content: "see @[Fix the auth race ct-4102] and ![shot](https://x.test/a.png) before you pick", created_at: now - 5_000, author_kind: "user", author_user_id: "u2", author_name: "Amey" },
+  } } as any);
+  const { host, unmount } = await mount("d6");
+  expect(host.querySelector("[data-decision-thread-peek-words]")!.textContent).toBe("see Fix the auth race and image before you pick");
+  await unmount();
+});
+
 test("a thread with nothing in it draws nothing", async () => {
   const { row, unmount } = await mount("d3");
   expect(row()).toBeNull();

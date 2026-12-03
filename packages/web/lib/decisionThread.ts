@@ -36,15 +36,19 @@ export function decisionThreadComments(rows: readonly DecisionCommentRow[], sess
     }));
 }
 
-/** Bring a card's thread into view once the card has drawn it: the docked
- *  card's thread row opens the sheet, and the thread sits under the options
- *  there. Two frames: the sheet commits in the first, its lazily loaded thread
- *  lays out by the second. */
-export function revealDecisionThread(root: { current: HTMLElement | null }): void {
+/** Open a card's thread from its one-row peek: bring it into view once the
+ *  sheet has drawn it (it sits under the reasoning there, and loads beside the
+ *  card, so it can take a few frames), then mark it read. Read only after it
+ *  drew: the thread fixes its "New" line from the unread mark on first paint,
+ *  so reading sooner would open the thread with no line to show what is new. */
+export function revealDecisionThread(root: { current: HTMLElement | null }, decisionId?: string, frames = 12): void {
   if (typeof requestAnimationFrame !== "function") return;
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    root.current?.querySelector("[data-decision-thread]")?.scrollIntoView({ block: "start" });
-  }));
+  requestAnimationFrame(() => {
+    const thread = root.current?.querySelector("[data-decision-thread]");
+    if (!thread) { if (frames > 1) revealDecisionThread(root, decisionId, frames - 1); return; }
+    thread.scrollIntoView({ block: "start" });
+    if (decisionId) markDecisionThreadRead(decisionId);
+  });
 }
 
 /** The Threads row id of a decision's thread (threadInbox `${kind}:${root_key}`). */

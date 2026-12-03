@@ -310,7 +310,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     else if (isOnThreadRoute()) void jumpToDecisionAsk();
   }, [canJumpToAsk, messages, item.decisionId, item.question, scrollToMessage, jumpToDecisionAsk]);
   const grow = useCallback(() => setSize("full"), []);
-  const openThread = useCallback(() => { setSize("full"); revealDecisionThread(rootRef); }, []);
+  const openThread = useCallback(() => { setSize("full"); revealDecisionThread(rootRef, decideId); }, [decideId]);
   // The pinned state's `You` line names this ask ("answer the card…"); it opens
   // the sheet through here, so the line is a way in, not a dead end.
   useWatchEffect(() => registerDecisionOpener(item.conversationId, grow), [item.conversationId, grow]);
@@ -763,10 +763,10 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   // question itself is the pill's tooltip and one click away. The thread is
   // the main event, so the fold spends one thin row and nothing more.
   const foldTitle = [askingRole ? [`@${askingRole.handle} asks`, question].filter(Boolean).join(": ") : question || "Waiting on you", defaultLabel ? `proceeding with ${defaultLabel}` : null].filter(Boolean).join(" — ");
-  // Modern docks the ask itself (ModernDecisionDock): the question, the first lines of its reasoning, its options as Buttons, its thread as one row, Expand for the sheet. It never takes the pane: past its cap it scrolls inside itself.
+  // Modern docks the ask itself (ModernDecisionDock): the question, the first lines of its reasoning, its options as Buttons, its thread as one row, Expand for the sheet.
   const excerptSource = item.contextMd || poll?.question.detail;
   if (modern) return (
-    <div ref={rootRef} tabIndex={-1} data-session-decision={item.conversationId} className="decision-card decision-fold relative z-20 shrink-0 conv-col mx-auto w-full max-h-[55%] overflow-y-auto px-2 sm:px-3 md:px-4 outline-none" onWheel={(e) => { if (e.deltaY > 0 && stepper) grow(); }}>
+    <div ref={rootRef} tabIndex={-1} data-session-decision={item.conversationId} className="decision-card decision-fold relative z-20 shrink-0 conv-col mx-auto w-full px-2 sm:px-3 md:px-4 outline-none" onWheel={(e) => { if (e.deltaY > 0 && stepper) grow(); }}>
       <ModernDecisionDock question={question} excerpt={excerptSource ? plainParagraphs(excerptSource) : undefined} kicker={askingRole ? `@${askingRole.handle} asks` : stepper ? (session?.title || "Session") : undefined} aside={place ? `${place.position} of ${place.total}` : undefined} options={hosted ? options.map((o) => ({ ...o, label: approvalButtonLabel(o.label) })) : options} recommended={item.defaultOption ?? (hosted ? undefined : options[0]?.index)} proceedingWith={item.defaultOption} proceedingLabel={defaultLabel} text={otherText} onText={setOtherText} othersOpen={allRows} onOthersOpen={onAllRows} others={stepper || !threadAsks ? undefined : threadAsks.flatMap((a, i) => (a.key === item.key ? [] : [{ key: a.key, position: i + 1, question: a.question }]))} onPick={onPick ? (key) => onPick(key, "line") : undefined} held={(i) => !!held(i)} onAnswer={answer} textKeys={wordsKeys} thread={threaded ? <DecisionThreadPeek decisionId={decideId!} onOpen={openThread} /> : undefined} onAnswerText={isPermissionCard || isInfraDialog || richControls ? undefined : answerFreeText} onOpen={grow} answerable={!isPermissionCard && !isInfraDialog && !richControls} collapsed={dockCollapsed} onCollapsed={(v) => useInboxStore.getState().updateClientUI({ decision_dock_folded: v ? item.key : null })} />
     </div>
   );

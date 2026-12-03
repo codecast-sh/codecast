@@ -1,5 +1,5 @@
 import { entityMentionRegex } from "./entityLinks";
-import { ANSI_RE, stripMachineText, stripMarkdown } from "@codecast/shared/contracts/plainText";
+import { ANSI_RE, plainAgentLine, stripMachineText, stripMarkdown } from "@codecast/shared/contracts/plainText";
 
 export { cleanNotificationBody, stripMarkdown } from "@codecast/shared/contracts/plainText";
 
@@ -41,6 +41,11 @@ export function docBodyMarkdown(content: string | undefined | null): string {
 }
 // Shared mention shape: strips `@[Title id]` down to its display text.
 const ENTITY_MENTION_RE = entityMentionRegex();
+
+/** A comment's markdown as plain words for a one-line label: an @[Title id] mention as its title, an image as the word, markup gone. */
+export function plainCommentText(content: string): string {
+  return plainAgentLine(content.replace(/!\[[^\]]*\]\([^)]*\)/g, " image ").replace(ENTITY_MENTION_RE, "$1"));
+}
 
 /**
  * Multi-line plain-text peek at a doc body for hover cards: drops frontmatter,

@@ -488,25 +488,30 @@ test("on the docked card, Return asks and the card stays; ⌘Return answers with
 // The docked card shares the pane with the transcript, so its thread is one
 // row there, never the comments themselves: drawn whole, a long reply stood
 // the card taller than the window. The row opens the sheet, which has it all.
-test("the docked card draws its thread as one row that opens the sheet, and is capped so it cannot take the pane", async () => {
+test("the docked card draws its thread as one row; pressing it opens the sheet at the thread and reads it", async () => {
   const { useInboxStore } = await import("../../../store/inboxStore");
   const before = useInboxStore.getState().decisionComments;
+  const realMark = useInboxStore.getState().markThreadRead;
+  const read: any[][] = [];
   const reply = `The failed review is run 47080523142.\n\n${"- one more line of a long reply\n".repeat(80)}`;
   useInboxStore.setState({ decisionComments: {
     q1: { _id: "q1", decision_id: "d8", content: "where can I see this review?", created_at: Date.now() - 120_000, author_kind: "user", author_user_id: "u2", author_name: "Amey" },
     q2: { _id: "q2", decision_id: "d8", content: reply, created_at: Date.now() - 60_000, author_kind: "agent", agent_status: "done", author_name: "Slackbot work", decision_session_id: "c8" },
-  } } as any);
+  }, markThreadRead: ((...args: any[]) => { read.push(args); }) as any } as any);
   const pane = document.createElement("div");
   document.body.appendChild(pane);
   const root = createRoot(pane);
   await act(() => root.render(<MemoryRouter>{modern(<Thread conversationId="c8" asks={[{ ...ask(8), conversationId: "c8" }]} />)}</MemoryRouter>));
   const card = () => pane.querySelector<HTMLElement>("[data-session-decision]")!;
   expect(card().classList.contains("decision-fold")).toBe(true);
-  expect(card().className).toContain("max-h-[55%]");
-  expect(card().className).toContain("overflow-y-auto");
+  // One scroller in the view, the transcript's: the dock grows to what it holds and never scrolls inside itself.
+  expect(card().className).not.toContain("overflow");
+  expect(card().className).not.toContain("max-h");
   const row = pane.querySelector<HTMLElement>("[data-decision-thread-peek]")!;
   expect(row.getAttribute("data-decision-thread-peek")).toBe("2");
   expect(row.textContent).toContain("Slackbot work");
+  // Docked, nothing is read yet.
+  expect(read).toEqual([]);
   // None of the thread's own drawing is on the dock.
   expect(pane.querySelector("[data-decision-thread]")).toBeNull();
   expect(pane.textContent).not.toContain("one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line");
@@ -524,7 +529,9 @@ test("the docked card draws its thread as one row that opens the sheet, and is c
   // It reads in its own cell under the reasoning, not inside the options' narrow column.
   expect(pane.querySelector(".decision-sheet-grid > .decision-sheet-thread > [data-decision-thread]")).not.toBeNull();
   expect(pane.querySelector(".decision-sheet-options [data-decision-thread]")).toBeNull();
+  // Opened from the row, the thread is read, so the row's "new" count does not outlive the reading.
+  expect(read).toEqual([["decision", "decision:d8"]]);
   delete proto.scrollIntoView;
-  useInboxStore.setState({ decisionComments: before } as any);
+  useInboxStore.setState({ decisionComments: before, markThreadRead: realMark } as any);
   await act(() => root.unmount());
 });
