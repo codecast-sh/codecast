@@ -28,6 +28,7 @@ import { TOOLBAR_BTN, TOOLBAR_BTN_BASE, TOOLBAR_SHELL } from "../toolbarStyles";
 import { isBackgroundBashToolCall } from "../../monitorRows";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { copyToClipboard } from "../../../lib/utils";
+import { QUOTE_MESSAGE_ATTR } from "../../../lib/quoteSelection";
 import { usePendingMessageStatus, queuedToStartIn } from "../../../hooks/useSyncPendingPermissions";
 import { extractAgentSetup, hasAgentSetupMarker, isHostedAgentType, queuedWords, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
 import { AgentToolSetupCard } from "./AgentToolSetupCard";
@@ -628,6 +629,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
       )}
       {displayContent ? <div
         ref={contentRef}
+        {...{ [QUOTE_MESSAGE_ATTR]: messageId }}
         data-cc-prose className={`text-sol-text text-sm ${indent} break-words relative ${effectivelyCollapsed ? "line-clamp-2 whitespace-pre-wrap" : "prose prose-invert prose-sm max-w-none"}`}
         style={!effectivelyCollapsed && !contentExpanded && isOverflowing ? clippedStyle(USER_CONTENT_MAX_HEIGHT) : undefined}
       >

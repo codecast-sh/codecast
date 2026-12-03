@@ -76,3 +76,40 @@ describe("liveSelectionRange", () => {
     expect(liveSelectionRange()).toBe(range);
   });
 });
+
+// ct-105437: the person's own earlier message, in the transcript or pinned over
+// it, quotes the same way an agent's reply does. The pinned bar sits outside
+// any msg-<id> row, so the marker carries the message id itself.
+describe("resolveQuoteSelection outside an agent's reply", () => {
+  function selectIn(el: Element, text: string) {
+    const node = el.firstChild!;
+    const start = node.textContent!.indexOf(text);
+    const range = dom.window.document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, start + text.length);
+    (range as unknown as { getBoundingClientRect: () => object }).getBoundingClientRect = () => ({ left: 10, top: 20, width: 100, height: 16 });
+    stubSelection({ rangeCount: 1, isCollapsed: false, toString: () => text, getRangeAt: () => range });
+  }
+
+  test("a selection in the pinned earlier message quotes that message", async () => {
+    const { resolveQuoteSelection, QUOTE_MESSAGE_ATTR } = await import("../quoteSelection");
+    const doc = dom.window.document;
+    const bar = doc.createElement("div");
+    bar.innerHTML = `<div ${QUOTE_MESSAGE_ATTR}="um-7"><div>pick ADR vs home price, automaker finance debt</div></div>`;
+    doc.body.appendChild(bar);
+    selectIn(bar.querySelector(`[${QUOTE_MESSAGE_ATTR}] > div`)!, "automaker finance debt");
+    expect(resolveQuoteSelection()).toMatchObject({ messageId: "um-7", blockIndex: 0, quote: "automaker finance debt" });
+    bar.remove();
+  });
+
+  test("a selection in unmarked chrome quotes nothing", async () => {
+    const { resolveQuoteSelection } = await import("../quoteSelection");
+    const doc = dom.window.document;
+    const chrome = doc.createElement("div");
+    chrome.innerHTML = `<span>Scroll to bottom</span>`;
+    doc.body.appendChild(chrome);
+    selectIn(chrome.firstElementChild!, "Scroll");
+    expect(resolveQuoteSelection()).toBeNull();
+    chrome.remove();
+  });
+});

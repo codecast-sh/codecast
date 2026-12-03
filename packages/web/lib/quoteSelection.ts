@@ -37,6 +37,27 @@ export function liveSelectionRange(): Range | null {
   return range;
 }
 
+/** Marks the words of a message that are not an agent's reply but can still be
+ *  quoted into the reply: the person's own earlier message in the transcript
+ *  and the earlier message pinned over it. The value is the message id, and
+ *  the marked element is the content column its quote units are counted in. */
+export const QUOTE_MESSAGE_ATTR = "data-quote-message";
+
+// The message and content column a selection anchored at `el` quotes from: an
+// agent's reply body (.cc-msg-review, its message id on the row's msg-<id>),
+// or a region marked with QUOTE_MESSAGE_ATTR. Null anywhere else.
+function quotableContent(el: HTMLElement | null): { messageId: string; contentEl: HTMLElement } | null {
+  const review = el?.closest(".cc-msg-review") as HTMLElement | null;
+  if (review) {
+    const messageId = (review.closest('[id^="msg-"]') as HTMLElement | null)?.id?.slice(4);
+    const contentEl = review.querySelector(":scope > .cc-content") as HTMLElement | null;
+    return messageId && contentEl ? { messageId, contentEl } : null;
+  }
+  const marked = el?.closest(`[${QUOTE_MESSAGE_ATTR}]`) as HTMLElement | null;
+  const messageId = marked?.getAttribute(QUOTE_MESSAGE_ATTR);
+  return marked && messageId ? { messageId, contentEl: marked } : null;
+}
+
 export function resolveQuoteSelection(): QuoteSelection | null {
   const range = liveSelectionRange();
   if (!range) return null;
@@ -52,18 +73,13 @@ export function resolveQuoteSelection(): QuoteSelection | null {
     : range.startContainer.nodeType === 1
       ? (range.startContainer as Element)
       : range.startContainer.parentElement) as HTMLElement | null;
-  const region = anchorEl?.closest(".cc-msg-review") as HTMLElement | null;
-  if (!region) return null; // selection isn't in a reviewable assistant body
-
-  const msgEl = region.closest('[id^="msg-"]') as HTMLElement | null;
-  const messageId = msgEl?.id?.slice(4);
-  if (!messageId) return null;
+  const located = quotableContent(anchorEl);
+  if (!located) return null; // selection isn't in a message body that can be quoted
+  const { messageId, contentEl } = located;
 
   // Which quote unit does the selection start in? Units are the top-level blocks
-  // of the .cc-content column, with lists expanded per <li> — see lib/quoteUnits.
+  // of the content column, with lists expanded per <li> — see lib/quoteUnits.
   // The hover handle resolves the same way, so selection and hover indices agree.
-  const contentEl = region.querySelector(":scope > .cc-content") as HTMLElement | null;
-  if (!contentEl) return null;
   const blockIndex = quoteUnitAt(contentEl, anchorEl)?.index ?? 0;
 
   const rect = range.getBoundingClientRect();

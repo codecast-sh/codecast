@@ -9,6 +9,7 @@ import { CloudAgentLink, CloudAgentMenuItems } from "./cloudAgents";
 import { useCloudAgentActions } from "./cloudAgents/sessionAgent";
 import { firstUserPromptOf, forkFamilyOf } from "../hooks/useForkTree";
 import { conversationTitle, hostedTitle } from "../lib/conversationTitle";
+import { QUOTE_MESSAGE_ATTR } from "../lib/quoteSelection";
 import { sessionRepository } from "../lib/repoNavigation";
 import { repoTreeHref, repoCommitsHref } from "../lib/repoView";
 import { knownPullRequestIds, madeInTranscript, transcriptGitOutcomes } from "../lib/gitToolOutcome";
@@ -5167,7 +5168,11 @@ const ConversationViewInner = (
           ref={stickyElRef}
           className="absolute left-0 right-0 z-[15] px-2 sm:px-3 md:px-4 pt-1 cursor-pointer"
           style={{ top: headerHeight }}
-          onClick={() => {
+          onClick={(e) => {
+            // A drag that selects words in the pinned message ends in a click:
+            // the person is reading or quoting it, so the transcript stays put.
+            const sel = window.getSelection();
+            if (sel && !sel.isCollapsed && sel.anchorNode && e.currentTarget.contains(sel.anchorNode)) return;
             if (activeStickyMsg.index >= 0) {
               virtualizer.scrollToIndex(activeStickyMsg.index, { align: 'start' });
             } else if (activeStickyMsg.id && activeStickyMsg.id !== '__fallback__' && conversation?._id) {
@@ -5237,7 +5242,7 @@ const ConversationViewInner = (
                   );
                 })()}
               </div>
-              <div data-sv-sticky-body className="pl-8 pr-4">
+              <div data-sv-sticky-body className="pl-8 pr-4" {...(activeStickyMsg.id && activeStickyMsg.id !== '__fallback__' ? { [QUOTE_MESSAGE_ATTR]: activeStickyMsg.id } : {})}>
                 {stickyCmd && <SlashCommandChip cmdName={stickyCmd.cmdName} className={stickyCmd.args ? "mb-1.5" : ""} />}
                 {(!stickyCmd || stickyCmd.args) && <MessagePromptPreview
                   content={stickyCmd ? stickyCmd.args : cleanStickyContent(activeStickyMsg.content)}

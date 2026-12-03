@@ -1,5 +1,7 @@
-// Floating toolbar that appears when the user selects text inside an assistant
-// message body (anything inside a .cc-msg-review region). One action — "Quote
+// Floating toolbar that appears when the user selects text inside a message body
+// that can be quoted: an assistant reply (.cc-msg-review), or the person's own
+// earlier message in the transcript or pinned over it (QUOTE_MESSAGE_ATTR, see
+// lib/quoteSelection). One action — "Quote
 // into reply" — which adds the selection to your reply as a rail card with an
 // optional note (same single verb as the per-block hover handle). Positioned at
 // the selection rect via a portal.
