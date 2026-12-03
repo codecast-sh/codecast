@@ -748,11 +748,16 @@ export function GenericListView<T>({
   }, []);
 
   const getTargetItemsForPalette = useCallback((): any[] => {
+    // A customContent surface (cards, a board) replaces the rows, so the list's
+    // cursor and selection are not on screen: target nothing rather than a row
+    // the person cannot see. Such surfaces target their own items through
+    // openPaletteForItems.
+    if (customContent) return [];
     if (selectedIds.size > 0) {
       return visibleItems.filter((item) => selectedIds.has(getItemId(item)));
     }
     return focusedItem ? [focusedItem] : [];
-  }, [selectedIds, visibleItems, focusedItem, getItemId]);
+  }, [customContent, selectedIds, visibleItems, focusedItem, getItemId]);
 
   const openPalette = useCallback((mode: string) => {
     storeOpenPalette({ targets: getTargetItemsForPalette(), targetType: paletteTargetType, mode });
