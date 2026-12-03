@@ -740,6 +740,10 @@ async function main() {
       "--no-default-browser-check",
       "--disable-background-networking",
       "--disable-sync",
+      // A scratch profile needs no real cookie key, and Chrome for Testing
+      // reaching for the shared "Chromium Safe Storage" keychain item puts a
+      // login-password dialog on the desktop (keychainArgs, workspace/chrome.ts).
+      ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []),
       "--window-size=1200,900",
       // On macOS Chrome drops the renderer of every tab that is not the
       // active one into the background scheduling band, which Apple silicon
