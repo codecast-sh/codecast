@@ -309,6 +309,9 @@ export function useSyncInboxSessions() {
   const favoriteSessions = favorites.data;
   const liveness = useSplitQueryNoThrow(api.conversations.sessionsLiveness, isSyncHost ? {} : "skip", "liveness");
   useFeederError("conversations.sessionsLiveness", liveness.error);
+  // Read by the liveness hold below: a failing feed serves cached heartbeats.
+  const livenessFailingRef = useRef(false);
+  livenessFailingRef.current = liveness.error !== undefined;
   const sessionLiveness = liveness.data;
   const clientStateQ = useQueryNoThrow(api.client_state.get, {});
   useFeederError("client_state.get", clientStateQ.error);
@@ -440,8 +443,9 @@ export function useSyncInboxSessions() {
   }, [convex, isSyncHost]), INBOX_RECOVERY_STALE_MS);
 
   // The liveness hold (livenessHold.ts): after a launch from cache, a
-  // suspension or a dropped socket, placement reads the facts at the moment
-  // they were last current until one fresh read lands. Only the host holds:
+  // suspension, a dropped socket or while the liveness query fails, placement
+  // reads the facts at the moment they were last current until one fresh read
+  // lands. Only the host holds:
   // it is the window that runs the read that releases it.
   useWatchEffect(() => {
     if (!isSyncHost) return;
@@ -461,6 +465,7 @@ export function useSyncInboxSessions() {
         return true;
       },
       connected: () => convex.connectionState().isWebSocketConnected,
+      feedFailing: () => livenessFailingRef.current,
       hidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
       onTick: (fn) => subscribeCoarseTick(15_000, fn),
       onConnection: (fn) => convex.subscribeToConnectionState(fn),

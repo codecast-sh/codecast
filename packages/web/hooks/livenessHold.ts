@@ -7,6 +7,9 @@
 // (a phone in the background, a laptop asleep) or a dropped socket leaves the
 // facts as they were while the clock moves on, so every running row slid into
 // Needs You until the subscription caught up (phone 8, web 4, 2026-10-26).
+// A liveness query that keeps failing on a live socket (the server timing out
+// under load, ct-105384) leaves the feeder serving its cached rows just the
+// same, so a failing feed holds as a dropped socket does.
 // The hold keeps each row where it last was, the sync indicator shows, and one
 // round-trip read (`_probe`: never the subscription's possibly pre-sleep
 // cache) started after the latest hold releases it.
@@ -39,6 +42,8 @@ export type LivenessHoldIO = {
   /** One fresh read of the liveness overlay, applied; resolves false when nothing was applied. */
   probe: (signal: AbortSignal) => Promise<boolean>;
   connected: () => boolean;
+  /** Whether the liveness feed's subscription is currently failing (serving cached rows); absent means never. */
+  feedFailing?: () => boolean;
   /** Whether the page is hidden (its timers throttled); absent where timers are never throttled. */
   hidden?: () => boolean;
   /** Subscriptions; each returns its unsubscribe. */
@@ -84,13 +89,14 @@ export function startLivenessHold(io: LivenessHoldIO): () => void {
     if (at !== null) hold(at);
   };
 
-  // Facts are current up to the last moment the process ran with a socket.
+  // Facts are current up to the last moment the process ran with a socket and a healthy feed.
   const check = () => {
     const now = io.now();
     const gap = aliveHidden ? LIVENESS_HIDDEN_SUSPEND_GAP_MS : LIVENESS_SUSPEND_GAP_MS;
+    const current = io.connected() && !(io.feedFailing?.() ?? false);
     if (now - lastAlive > gap) hold(lastAlive);
-    else if (!io.connected() && io.heldAt() == null) hold(lastAlive);
-    if (io.connected()) {
+    else if (!current && io.heldAt() == null) hold(lastAlive);
+    if (current) {
       lastAlive = now;
       aliveHidden = io.hidden?.() ?? false;
     }
