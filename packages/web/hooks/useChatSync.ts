@@ -244,8 +244,13 @@ export type ChannelFeed = {
  * also reports the FLOOR it has paged to contiguously, and the reader shows
  * only rows at or above it. Every page lowers the floor; exhausting history
  * drops it to zero.
+ *
+ * `reachBackTo` is the created_at of a row the reader must be able to show (a
+ * permalink or search hit into history). The row itself may already be in the
+ * store, but it sits below the floor, so the feed pages back until the floor
+ * reaches it.
  */
-export function useChannelMessagesSync(channelId: string | undefined): ChannelFeed {
+export function useChannelMessagesSync(channelId: string | undefined, reachBackTo?: number): ChannelFeed {
   const syncTable = useInboxStore((s) => s.syncTable);
   const convex = useConvex();
   const live = channelId && isConvexId(channelId);
@@ -325,6 +330,13 @@ export function useChannelMessagesSync(channelId: string | undefined): ChannelFe
         if (channelRef.current === forChannel) setIsLoadingOlder(false);
       });
   }, [convex, live, channelId, olderCursor, isLoadingOlder, olderExhausted]);
+
+  // Each landed page lowers the floor and re-runs this, until the target is in
+  // range or history runs out.
+  useWatchEffect(() => {
+    if (reachBackTo === undefined || floor === null || floor <= reachBackTo) return;
+    loadOlder();
+  }, [reachBackTo, floor, loadOlder]);
 
   const retry = useCallback(() => {
     if (!live) return;
