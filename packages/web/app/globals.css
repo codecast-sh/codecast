@@ -1814,7 +1814,13 @@ diffs-container {
 .cc-blocked-pill-pulse {
   animation: ccBlockedPillPulse 0.55s ease-in-out 0.3s 3;
 }
+/* Each press of the header pill remounts this overlay, so the glow plays
+   again even when the banner was already open and in view. */
+.cc-blocked-banner-flash {
+  animation: ccBlockedGlow 1s ease-out 0.15s 2;
+}
 @media (prefers-reduced-motion: reduce) {
+  .cc-blocked-banner-flash,
   .cc-blocked-banner-in,
   .cc-blocked-banner-glow,
   .cc-blocked-pill-pulse {

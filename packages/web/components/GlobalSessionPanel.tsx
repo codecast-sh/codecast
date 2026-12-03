@@ -293,6 +293,7 @@ function BlockedSessionsBanner({
   forced,
   onClearForced,
   fresh,
+  attention,
 }: {
   blocked: InboxSession[];
   onOpen?: (session: InboxSession) => void;
@@ -305,6 +306,12 @@ function BlockedSessionsBanner({
   // A live 0→N transition of the blocked set (not a page-load hydration):
   // replay the entrance with the attention glow so the incident lands.
   fresh?: boolean;
+  // Bumped on every press of the header pill. The press may change nothing
+  // else on screen (banner already open, list already at the top), so each
+  // bump replays a glow over the banner to show the press landed (ct-105226).
+  // An overlay keyed on it replays, rather than a re-key of the banner, so
+  // ticked sessions and the chosen account survive a press.
+  attention?: number;
 }) {
   // Opens expanded when workers are all that is blocked: they start unticked,
   // so the rows are the only place anything can be continued.
@@ -768,7 +775,11 @@ function BlockedSessionsBanner({
   );
 
   return (
-    <div className={`m-2 rounded-md border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2.5 cc-blocked-banner-in ${fresh ? "cc-blocked-banner-glow" : ""}`}>
+    <div
+      data-attention={attention ? String(attention) : undefined}
+      className={`relative m-2 rounded-md border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2.5 cc-blocked-banner-in ${fresh ? "cc-blocked-banner-glow" : ""}`}
+    >
+      {attention ? <span key={attention} aria-hidden className="cc-blocked-banner-flash pointer-events-none absolute inset-0 rounded-md" /> : null}
       {lanes.some((lane) => lane.state === "wait") && <AccountPoolFeeder />}
       <div className="flex items-start gap-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
@@ -2338,8 +2349,10 @@ function SessionListPanelImpl({
   // the permanent trigger. Clicking it force-opens the banner — past the snooze
   // and even for a single blocked session — and scrolls it into view.
   const [blockedBannerForced, setBlockedBannerForced] = useState(false);
+  const [blockedPillPresses, setBlockedPillPresses] = useState(0);
   const openBlockedBanner = useCallback(() => {
     setBlockedBannerForced(true);
+    setBlockedPillPresses((n) => n + 1);
     useInboxStore.getState().setShowFavorites(false);
     scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
@@ -3396,6 +3409,7 @@ function SessionListPanelImpl({
           forced={blockedBannerForced}
           onClearForced={() => setBlockedBannerForced(false)}
           fresh={blockedIncidentTs > 0}
+          attention={blockedPillPresses}
         />
         {showStalePrompt && (
           <div className="m-2 rounded-md border border-sol-yellow/30 bg-sol-yellow/[0.06]">
