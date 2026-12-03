@@ -29,6 +29,8 @@ export interface OrgInitDeps {
   realCwd: () => string;
   /** HTTP for blobs outside the API (a release snapshot's upload and download); global fetch when absent. */
   fetchUrl?: typeof fetch;
+  /** This machine's codecast device id, which a template instance records as its home; the machine's own when absent. */
+  deviceId?: () => string;
 }
 
 export type OrgInitSummary = {

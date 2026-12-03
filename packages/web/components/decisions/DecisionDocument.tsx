@@ -135,7 +135,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
               it, so the first line says what and the second says why. */}
           {decision.card ? <ChangeCardHeadline card={decision.card} question={decision.question} questionFirst className="mt-3" /> : priorityCard ? null : (
             <>
-              <h1 className="mt-3 decision-question text-sol-text">{decision.question}</h1>
+              <h1 className="mt-3 decision-question text-sol-text" data-long={decision.question.length > 140 ? "" : undefined}>{decision.question}</h1>
               {meta}
             </>
           )}
@@ -173,7 +173,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
         {!priorityCard && (discussOpen || discussion.rows.length > 0) && (
           <section className="mt-5" id="discuss" data-decision-discuss-section>
             <h2 className="decision-kicker mb-3">Comments</h2>
-            <DecisionDiscussion decisionId={decision._id} open={discussOpen} onOpenChange={setDiscussOpen} bare noAsk />
+            <DecisionDiscussion decisionId={decision._id} open={discussOpen} onOpenChange={setDiscussOpen} bare />
           </section>
         )}
 
