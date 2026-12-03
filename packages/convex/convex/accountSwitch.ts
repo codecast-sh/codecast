@@ -74,7 +74,7 @@ import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
 import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, CONTEXT_RECOVERY_DELAY_MS, fleetModels } from "@codecast/shared/contracts";
-import { spendCapsOf, withSpendCap } from "./lib/spendCaps";
+import { spendCapsOf } from "./lib/spendCaps";
 import { hasUndeliveredContinue, insertSwitchCommands } from "./lib/switchCommands";
 import { pinModelLimitParks, splitModelLimitParks } from "./lib/modelLimitPins";
 
@@ -2615,8 +2615,9 @@ export const listAccountProfiles = query({
     );
     // A pool copy shows its holder's meter (poolUsageOverlay), the one home.
     const profilesOf = new Map<string, any[]>();
+    // The banner pass depends only on the user: read it once, not per machine.
     const caps = await spendCapsOf(ctx, userId, now);
-    for (const d of shown) profilesOf.set(d.device_id, withSpendCap(await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? []), caps));
+    for (const d of shown) profilesOf.set(d.device_id, await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps));
     return {
       devices: shown
         .map((d) => ({

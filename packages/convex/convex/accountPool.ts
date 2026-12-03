@@ -547,12 +547,16 @@ async function fillUnmeasuredSharedUsage<P extends { name?: string; email?: stri
  * parked session blocks the account whose week resets then, so a stale
  * sub-100 reading cannot be chosen again while that reset is ahead. Copies
  * whose share no longer counts for `userId` are left out. Auto-switch and
- * the web read a pool profile's usage only through here.
+ * the web read a pool profile's usage only through here. The banner pass
+ * (spendCapsOf) reads up to a thousand documents and depends only on the
+ * user, so a caller overlaying several machines reads it once and passes it
+ * as `caps`.
  */
 export async function poolUsageOverlay<P extends { name?: string; email?: string; pool_share_id?: string; usage?: any }>(
   ctx: Ctx,
   userId: Id<"users">,
   profiles: readonly P[],
+  caps?: number[],
 ): Promise<P[]> {
   const out: P[] = [];
   if (profiles.some((p) => p.pool_share_id)) {
@@ -567,7 +571,7 @@ export async function poolUsageOverlay<P extends { name?: string; email?: string
     out.push(...profiles);
   }
   const filled = await fillUnmeasuredSharedUsage(ctx, userId, out);
-  return withSpendCap(filled, await spendCapsOf(ctx, userId, Date.now()));
+  return withSpendCap(filled, caps ?? (await spendCapsOf(ctx, userId, Date.now())));
 }
 
 /**
