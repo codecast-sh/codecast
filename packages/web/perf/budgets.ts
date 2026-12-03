@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", "open-cached", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -454,6 +454,27 @@ await test("priorities-focus", "j twice re-renders only the two priorities the f
       rendered: { PrioritiesView: 2, PriorityBlock: 3, MilestoneRow: 5, DayStrip: 0, HelpingOnStrip: 0 },
       mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
     });
+  }
+});
+
+await test("open-cached", "opening a conversation cached only in IndexedDB lays the page out at most once in the task that delivers the cache (ct-105435)", async () => {
+  await setup("open-cached");
+  // The first open after boot is the one people meet; the second guards that
+  // a warmed process stays within the same budget.
+  for (const r of await twice()) {
+    // The IndexedDB success handler, and the microtasks React flushes behind
+    // it, run as one task the browser cannot paint or take input inside. Each
+    // commit followed by a geometry read (a row's clamp check, the
+    // transcript's scroll bookkeeping) lays the page out again: on a real
+    // account that was a 1.5 s frame with 393 ms of forced layout. One pass is
+    // the most a pre-paint measure needs; a second commit is the clamp it
+    // applies.
+    const { idbTaskLayoutPasses: passes, idbTaskCommits: commits } = r.counts;
+    const over = [
+      passes > 1 && `${passes} layout passes (at most 1)`,
+      commits > 2 && `${commits} commits (at most 2)`,
+    ].filter(Boolean);
+    if (over.length) throw new Error(`the IndexedDB task that delivered the cached messages ran ${over.join(" and ")}; React rendered ${r.detail.idbTaskRenderMs} ms in it, reads: ${r.detail.idbTaskLayoutReads.join("; ")}`);
   }
 });
 

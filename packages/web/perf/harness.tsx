@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "open-cached" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -35,7 +35,13 @@ const ROW = 50;
 const VIEWPORT = 800;
 let layoutReads: string[] = [];
 // Named by the first app frame, or the diff viewer's own (it measures outside the app).
-const readSite = (name: string) => `${name} ${new Error().stack!.split("\n").find((l) => (l.includes("/packages/web/") && !l.includes("/perf/") && !l.includes("/node_modules/")) || l.includes("/@pierre/diffs/"))?.trim().replace(/^at /, "").replace(/\/\S*\/node_modules\//, "") ?? "?"}`;
+// A browser lays the page out again at the first geometry read after the DOM
+// changed. React commits are what change it here, so the first read after a
+// commit is one forced layout pass; reads after it find the layout computed.
+let layoutDirty = false;
+let layoutPasses = 0;
+const readSite = (name: string) => (layoutDirty && (layoutDirty = false, layoutPasses++), readSiteName(name));
+const readSiteName = (name: string) => `${name} ${new Error().stack!.split("\n").find((l) => (l.includes("/packages/web/") && !l.includes("/perf/") && !l.includes("/node_modules/")) || l.includes("/@pierre/diffs/"))?.trim().replace(/^at /, "").replace(/\/\S*\/node_modules\//, "") ?? "?"}`;
 const offsets = new WeakMap<Element, number>();
 // A scroller a workload mounts its subject in (`data-perf-viewport`) is a
 // viewport tall, like a virtualized feed.
@@ -160,6 +166,7 @@ const fiberName = (f: any) => typeName(f.elementType) ?? typeName(f.type);
 (globalThis as any).__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
   supportsFiber: true, renderers: new Map(), inject: () => 1, checkDCE() {}, onScheduleFiberRoot() {}, onCommitFiberUnmount() {}, onPostCommitFiberRoot() {},
   onCommitFiberRoot(_id: number, fiberRoot: any) {
+    layoutDirty = true;
     const before = process.env.PERF_COMMITS ? new Map(rendered) : null;
     const stack = [fiberRoot.current];
     // A subtree this commit never visited keeps last commit's fibers, render
@@ -489,6 +496,75 @@ async function setupAppend(): Promise<Bench> {
   };
 }
 
+// Opening a conversation whose messages are only on disk (ct-105435): a
+// cached account reopened onto a conversation it holds in IndexedDB but not
+// in memory. ConversationView asks ensureHydrated, the IndexedDB read
+// resolves, and its success handler installs the 200 cached rows. A run
+// reports what that one task (the success handler and the microtasks React
+// flushes behind it) did before the browser could paint or take input:
+// React's render time, the rows it mounted, and the reads that force a
+// browser to lay out the page.
+async function putCachedMessages(conv: string, rows: any[]) {
+  const db: IDBDatabase = await new Promise((resolve, reject) => {
+    const req = indexedDB.open("codecast-store");
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction("conversationMessages", "readwrite");
+    tx.objectStore("conversationMessages").put({ convId: conv, messages: rows, latestTimestamp: rows[rows.length - 1].timestamp, pagination: { hasMoreAbove: true, initialized: true } });
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
+async function setupOpenCached(): Promise<Bench> {
+  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  await seedStore(2000);
+  mount();
+  let n = 0;
+  return {
+    run: async () => {
+      const id = convId(100 + n++);
+      await putCachedMessages(id, messages(id, 200));
+      // The task that installs the cached rows: from the store write until the
+      // event loop next yields (a timer queued at the write fires only after
+      // the handler and every microtask behind it, React's sync flush included).
+      let task: { layoutReads: number; layoutPasses: number; renderMs: number; commits: number; rows: number; sites: string[] } | null = null;
+      const unsub = useInboxStore.subscribe((next: any, prev: any) => {
+        if (task || !(next.messages[id]?.length > 0) || prev.messages[id]?.length > 0) return;
+        const reads0 = layoutReads.length, passes0 = layoutPasses, ms0 = renderMs, c0 = commits;
+        task = { layoutReads: 0, layoutPasses: 0, renderMs: 0, commits: 0, rows: 0, sites: [] };
+        setTimeout(() => {
+          task!.layoutReads = layoutReads.length - reads0;
+          task!.layoutPasses = layoutPasses - passes0;
+          task!.sites = layoutReads.slice(reads0);
+          task!.renderMs = renderMs - ms0;
+          task!.commits = commits - c0;
+          task!.rows = host.querySelectorAll("[data-vkey]").length;
+        }, 0);
+      });
+      const report = await measure(async () => {
+        await render(<InboxConversation sessionId={id} isIdle autoFocusInput={false} />);
+        await until(() => host.textContent!.includes(`Last line of answer 199 in ${id.slice(-6)}`), `cached conversation ${id} to paint`);
+        await settle();
+      });
+      unsub();
+      if (!task) throw new Error("perf harness: the cached messages never arrived from IndexedDB");
+      const t = task as { layoutReads: number; layoutPasses: number; renderMs: number; commits: number; rows: number; sites: string[] };
+      report.counts.idbTaskLayoutReads = t.layoutReads;
+      report.counts.idbTaskLayoutPasses = t.layoutPasses;
+      report.counts.idbTaskCommits = t.commits;
+      report.counts.idbTaskRows = t.rows;
+      report.detail.idbTaskRenderMs = [t.renderMs.toFixed(1)];
+      report.detail.idbTaskLayoutReads = tally(t.sites);
+      return report;
+    },
+    reset: async () => { await act(async () => { root.render(null); }); await settle(); },
+  };
+}
+
 // The inbox's session list over a cache of 5,000 sessions, the size a busy
 // account holds. The panel caps what it draws (GLOBAL_CARD_BUDGET), so the
 // cost that grows with the cache is the walk over every row.
@@ -775,6 +851,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "inbox-owners-push": setupInboxOwnersPush,
   "inbox-priorities-pref": () => setupInboxPrioritiesPref(lent),
   diff: setupDiff,
+  "open-cached": setupOpenCached,
 };
 
 /** Builds the workload's world, once per process. */
