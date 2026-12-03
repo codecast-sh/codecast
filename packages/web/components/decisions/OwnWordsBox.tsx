@@ -2,10 +2,9 @@
 
 import type { RefObject } from "react";
 import { KeyCap } from "../KeyboardShortcutsHelp";
-import { isMac } from "../../shortcuts";
 
-/** What Return does in the box: ask the session (⌘Return answers), ask only (a gate takes only its options), or send the words as the answer. */
-export type OwnWordsKeys = "ask-or-answer" | "ask" | "send";
+/** What Return does in the box: ask the session (a gate takes only its options) or send the words as the answer. */
+export type OwnWordsKeys = "ask" | "send";
 
 // The decision card's typed-answer box, with the keys that send it beneath.
 // The card's key handler (decisionCardKeys) acts on them; this only draws them.
@@ -28,7 +27,6 @@ export function OwnWordsBox({ boxRef, value, onChange, placeholder, keys }: {
       />
       <div className="flex items-center gap-2 mt-1 text-meta text-sol-text-dim">
         <KeyCap size="xs">return</KeyCap><span>{keys === "send" ? "send" : "ask"}</span>
-        {keys === "ask-or-answer" && <><KeyCap size="xs">{isMac ? "⌘" : "ctrl"}</KeyCap><KeyCap size="xs">return</KeyCap><span>answer with this</span></>}
         <KeyCap size="xs">esc</KeyCap><span>cancel</span>
       </div>
     </div>
