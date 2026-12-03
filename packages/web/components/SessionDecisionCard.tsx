@@ -9,7 +9,7 @@ import { PermissionStack } from "./PermissionCard";
 import { useInboxStore, getProjectName } from "../store/inboxStore";
 import { type DecisionStepper } from "../hooks/useDecisionQueue";
 import { useDecisionCardKeys } from "./decisionCardKeys";
-import { queueTier, messagesSinceAsk, optionPageSlugs, findDecisionAnchorMessage, decisionDraftKey, type FreeTextMode, type QueueItem } from "../lib/decisionQueue";
+import { queueTier, messagesSinceAsk, optionPageSlugs, findDecisionAnchorMessage, decisionDraftKey, type QueueItem } from "../lib/decisionQueue";
 import { isOnThreadRoute } from "../lib/openSessionAtMessage";
 import { decisionHref, ladderRecommendation, ladderRecommenders } from "../lib/decisionLinks";
 import { DecisionAnswerControls } from "./decisions/DecisionAnswerControls";
@@ -36,7 +36,8 @@ import { KeyCap } from "./KeyboardShortcutsHelp";
 import { PublishedPageEmbed } from "./PublishedPageEmbed";
 import { useHeldOption } from "../lib/agentTabGuard";
 import { NOT_CONFIRMED } from "@codecast/shared/contracts/secrets";
-import { ChevronUp, ChevronDown } from "lucide-react";
+import { ChevronUp, MessagesSquare } from "lucide-react";
+import { DecisionOptionsStrip } from "./decisions/DecisionOptionsStrip";
 import { ShareControl } from "./ShareControl";
 import { policyTeamOf } from "@codecast/shared/contracts";
 import "./decisions/decisions.css";
@@ -48,7 +49,7 @@ import { useIsHostedConversation } from "../hooks/useConversationAgentType";
 import { LANE_COPY } from "./simple/lane";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
 import { ModernDecisionDock } from "./conversation/ModernDecisionDock";
-import { registerDecisionOpener } from "../lib/decisionOpenRegistry";
+import { registerDecisionOpener, threadViewRequestedAt, useFoldOnThreadRequest } from "../lib/decisionOpenRegistry";
 import { plainParagraphs } from "@codecast/shared/contracts/plainText";
 // The decision card lives INSIDE the conversation — it is how a session asks
 // its human something, so it renders wherever the session renders (inbox,
@@ -140,12 +141,13 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const [size, setSize] = useState<Size>(() => {
     if (startSize) return startSize;
     const continuing = settledFromSheet?.conversationId === item.conversationId && Date.now() - settledFromSheet.at < CONTINUE_MS;
-    if (!stepper && jumpedHere(targetNonce)) return "line";
+    if (!stepper && (jumpedHere(targetNonce) || threadViewRequestedAt(item.conversationId) !== undefined)) return "line";
     return item.blocking || stepper || continuing ? "full" : "line";
   });
   useWatchEffect(() => {
     if (!stepper && jumpedHere(targetNonce)) setSize("line");
   }, [targetNonce]);
+  useFoldOnThreadRequest(item.conversationId, stepper ? null : () => setSize("line"));
   const full = size === "full";
   // A typed answer left on this ask (before stepping to another, or on its
   // page) comes back open in the sheet rather than behind the button.
@@ -260,21 +262,16 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     if (gated(index)) void Promise.resolve(sent).then((r) => r !== NOT_CONFIRMED && onDone(), () => {});
     else onDone();
   }, [answerItem, onDone, held, gated]);
-  // Typed words are as often a question about the options as an answer, and
-  // answering with a question closed the card on it. On a `cast decide` card,
-  // Return asks: the words go to the asking session in the card's thread, the
-  // card stays, and the reply lands under them. ⌘Return settles the question
-  // with the words. A gate on a run takes only its options (typed words reach
-  // the run as a question back), so there they always ask. A terminal prompt
-  // has no thread and a hosted conversation's ask is its owner's approval:
-  // both take the words as the answer.
+  // Typed words answer the question. A gate on a run takes only its options,
+  // so there the words go to the run's session as a question in the card's
+  // thread and the card stays.
   const threaded = !!decideId && !hosted;
   const gateOnly = threaded && !!decisionRow?.workflow_run_id;
-  const wordsKeys: OwnWordsKeys = !threaded ? "send" : gateOnly ? "ask" : "ask-or-answer";
-  const answerFreeText = useCallback((text: string, mode: FreeTextMode = "ask") => {
+  const wordsKeys: OwnWordsKeys = gateOnly ? "ask" : "send";
+  const answerFreeText = useCallback((text: string) => {
     const trimmed = text.trim();
     if (!trimmed) return;
-    if (threaded && decideId && (mode === "ask" || gateOnly)) {
+    if (gateOnly && decideId) {
       void discussDecision(decideId, trimmed).then((why) => { if (why) toast.error(why); });
       setOtherText("");
       setOtherOpen(false);
@@ -283,7 +280,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     answerItemFreeText(trimmed);
     toast.success("Answer sent", { description: trimmed.length > 140 ? `${trimmed.slice(0, 140)}…` : trimmed });
     onDone();
-  }, [threaded, gateOnly, decideId, setOtherText, answerItemFreeText, onDone]);
+  }, [gateOnly, decideId, setOtherText, answerItemFreeText, onDone]);
   const dismiss = useCallback(() => { dismissItem(); onDone(); }, [dismissItem, onDone]);
   // A `cast decide` row can be handed on; a terminal prompt and a hosted
   // assistant's ask (only its owner answers) cannot. A trial's stays put, and so does a priority card (THE RULE on isPriorityCard).
@@ -315,8 +312,6 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   // the sheet through here, so the line is a way in, not a dead end.
   useWatchEffect(() => registerDecisionOpener(item.conversationId, grow), [item.conversationId, grow]);
   // The person's own words (answerFreeText says what they do on each kind of card).
-  // "Discuss with …" on a gate's card opens the same box, since there the words always go to the session.
-  const ownWords = !isInfraDialog && !richControls && !isPermissionCard;
   const openOwnWords = useCallback(() => { setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0); }, []);
 
   // Folding swaps the sheet for the pill in one frame, and the eye loses it.
@@ -561,7 +556,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
       {card && <ChangeCardView card={card} density="inline" change={false} recommend={!richControls} summarized={cardBar} />}
       {/* A run's gate is owned by the session that started the run or the
           project's lead, not this log: discuss it with them (ct-58330). */}
-      {decideId && decisionRow?.workflow_run_id && <DecisionDiscussion decisionId={decideId} compact onDiscuss={ownWords ? openOwnWords : undefined} />}
+      {decideId && decisionRow?.workflow_run_id && <DecisionDiscussion decisionId={decideId} compact />}
       {reasoning && (
         <div className="decision-body text-sm text-sol-text-muted border-l-2 border-sol-border pl-4" data-decision-context>
           {reasoning}
@@ -650,7 +645,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
           boxRef={otherRef}
           value={otherText}
           onChange={setOtherText}
-          placeholder={hosted ? LANE_COPY.approval.typeAnswer : threaded ? "Ask the session that asked, or answer in your own words" : "Answer in your own words; this goes to the agent as a message."}
+          placeholder={hosted ? LANE_COPY.approval.typeAnswer : gateOnly ? "Ask the session that asked" : "Answer in your own words; this goes to the agent as a message."}
           keys={wordsKeys}
         />
       )}
@@ -699,13 +694,16 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
             {shareHref && decideId && !hosted && (
               <ShareControl label="decision" path={shareHref} publicShare={{ kind: "decision", id: decideId, token: ((decisionRow ?? detail?.decision) as any)?.share_token, team: policyTeamOf("decisions", decisionRow ?? detail?.decision) }} className="shrink-0" />
             )}
+            {/* The sheet covers the conversation: the way back names it at every width. */}
             {!hosted && <button
               onClick={shrink}
-              className="shrink-0 flex items-center gap-1 pl-2 pr-3 py-0.5 rounded-full border border-sol-border text-meta text-sol-text-muted hover:text-sol-text hover:bg-sol-card transition-colors"
-              title="Fold the question away and read the thread"
+              className="shrink-0 flex items-center gap-1.5 pl-2 pr-3 py-0.5 rounded-full border border-sol-blue/50 text-meta text-sol-blue hover:bg-sol-blue hover:text-sol-bg transition-colors"
+              title="Fold the decision away and show the conversation that asked it"
+              data-decision-open-conversation
             >
-              <ChevronDown className="w-3.5 h-3.5" />
-              <span className="decision-head-wide">Read the thread</span>
+              <MessagesSquare className="w-3.5 h-3.5" />
+              <span className="decision-head-wide">Open the conversation</span>
+              <span className="decision-head-short">Conversation</span>
             </button>}
           </div>
         </div>
@@ -734,25 +732,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
           </div>
         </div>
         {optionsBelow && options.length > 0 && (
-          <button
-            onClick={() => optionsRef.current?.scrollIntoView({ block: "start", behavior: "smooth" })}
-            className="shrink-0 w-full border-t border-sol-border bg-sol-bg hover:bg-sol-card transition-colors"
-            title="The options are below the reasoning: jump to them"
-            data-decision-options-strip
-          >
-            {/* Each answer reads whole: a long one wraps in its column, and in a narrow pane they stack. */}
-            <div className="decision-sheet-col mx-auto w-full px-6 py-2 flex items-start gap-x-4 gap-y-1.5 min-w-0 text-left text-meta leading-snug text-sol-text-muted">
-              <ChevronDown className="w-3.5 h-3.5 mt-px shrink-0 text-sol-text-dim" />
-              <span className="flex flex-1 flex-wrap gap-x-4 gap-y-1.5 min-w-0">
-                {options.map((o, n) => (
-                  <span key={n} className="flex-[1_1_12rem] min-w-0 flex items-start gap-1.5">
-                    {n < 9 && <KeyCap size="xs">{String(n + 1)}</KeyCap>}
-                    <span className="min-w-0 [overflow-wrap:anywhere]">{o.label.replace(" (Recommended)", "")}</span>
-                  </span>
-                ))}
-              </span>
-            </div>
-          </button>
+          <DecisionOptionsStrip options={options} onJump={() => optionsRef.current?.scrollIntoView({ block: "start", behavior: "smooth" })} />
         )}
       </div>
     );

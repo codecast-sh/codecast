@@ -293,6 +293,7 @@ type ConversationData = {
   fork_children?: ForkChild[];
   parent_conversation_id?: string | null;
   workflow_run_id?: string | null;
+  is_workflow_primary?: boolean;
   forked_from?: string;
   forked_from_details?: {
     conversation_id: string;
@@ -940,7 +941,7 @@ function SessionMessageBlock({ from, name, body, timestamp, variant, intent }: {
         {hasRealSender ? (
           // Resolves the sender's title server-side and taps through to the
           // session — same as web's EntityIdPill in this header.
-          <EntityPill shortId={from} />
+          <EntityPill shortId={from} fallback={name} />
         ) : (
           <RNView style={[styles.sessionMessageBadge, isAgentReport && { borderColor: accent + '4d', backgroundColor: accent + '1a' }]}>
             <RNText style={[styles.sessionMessageBadgeText, isAgentReport && { color: accent }]}>{(isAgentReport ? from : name) || 'codecast'}</RNText>
@@ -4409,9 +4410,23 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
               maxFontSizeMultiplier={CHROME_FONT_CAP}
             />
           </Pressable>
-          {/* The prompt list, More, and the compose pencil that starts the
-              next session from here. Huddle, images and the board live in
-              More, where a live huddle is listed first. */}
+          {/* The session's images, the prompt list, More, and the compose
+              pencil that starts the next session from here. Images stay
+              pinned here (magenta, as on web) so the gallery is reachable
+              while the metadata strip is collapsed; huddle and the board
+              live in More, where a live huddle is listed first. */}
+          {allSessionImages.length > 0 && (
+            <TouchableOpacity
+              onPress={openGalleryAtNewest}
+              style={styles.headerIconBtn}
+              hitSlop={{ top: 12, bottom: 12, left: 4, right: 4 }}
+              activeOpacity={0.6}
+              accessibilityRole="button"
+              accessibilityLabel={`${allSessionImages.length} images, open the gallery`}
+            >
+              <Feather name="image" size={17} color={Theme.magenta} />
+            </TouchableOpacity>
+          )}
           {navigatorRows.length > 0 && (
             <MessageListButton count={promptCount} onPress={openNavigatorSheet} />
           )}
@@ -4449,18 +4464,6 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                     <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.metaChipText, codeFont]} numberOfLines={1}>{sessionProject}</RNText>
                   </RNView>
                 ) : null}
-                {allSessionImages.length > 0 && (
-                  <Pressable
-                    onPress={openGalleryAtNewest}
-                    style={styles.metaChip}
-                    hitSlop={6}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${allSessionImages.length} images, open the gallery`}
-                  >
-                    <FontAwesome name="image" size={10} color={Theme.magenta} />
-                    <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.metaChipText}>{allSessionImages.length}</RNText>
-                  </Pressable>
-                )}
                 <SessionPagesChip conversationId={isConvexId(conversation._id) ? String(conversation._id) : null} />
                 {!hosted ? (
                   <ModelSwitcherChip
@@ -4548,6 +4551,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
               conversationId={String(conversation._id)}
               ownRunId={conversation.workflow_run_id}
               parentId={conversation.parent_conversation_id}
+              isRunLog={!!conversation.is_workflow_primary}
               style={styles.floatingFlowContext}
             />
             {searchVisible && (
@@ -6116,6 +6120,7 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     marginBottom: 4,
   },
   sessionMessageLabel: {
+    flexShrink: 0,
     fontSize: 10,
     fontWeight: '600',
     textTransform: 'uppercase',
@@ -6141,6 +6146,7 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     flex: 1,
   },
   sessionMessageTime: {
+    flexShrink: 0,
     fontSize: 10,
     color: Theme.textDim,
     marginLeft: 'auto',
