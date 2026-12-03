@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "switch-click", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -65,6 +65,19 @@ await test("switch", "a warm conversation switch fetches no history and opens th
       // of overscan each side (ConversationView) set how many it mounts.
       domMutations: 21,
     });
+  }
+});
+
+await test("switch-click", "a conversation switch made by a click reads no layout inside the click", async () => {
+  await setup("switch-click");
+  for (const r of await twice()) {
+    // React renders a click's update, its layout effects and its passive
+    // effects inside the event handler, so any geometry read there runs after
+    // the transcript's DOM was swapped and forces the browser to lay out the
+    // whole page before the click returns: the replay's `DIV#root.onclick`
+    // long frames (240-770 ms, up to 383 ms of it forced layout, ct-104894).
+    // Measurements belong after the frame (rAF, a ResizeObserver).
+    expect({ clickLayoutReads: r.counts.clickLayoutReads, sites: r.detail.clickLayoutReads }).toEqual({ clickLayoutReads: 0, sites: [] });
   }
 });
 

@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "switch-click" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -352,16 +352,28 @@ function mount() {
   w.document.body.appendChild(host);
   root = createRoot(host);
   render = async (node) => {
-    await act(async () => {
-      root.render(
-        <ConvexProviderWithAuth client={convex} useAuth={useAuth}>
-          <MemoryRouter>
-            <Profiler id="perf" onRender={(_id, _phase, actualDuration) => { commits++; renderMs += actualDuration; commitMs.push(actualDuration); }}>{node}</Profiler>
-          </MemoryRouter>
-        </ConvexProviderWithAuth>,
-      );
-    });
+    await act(async () => { root.render(tree(node)); });
   };
+}
+
+function tree(node: React.ReactNode) {
+  return (
+    <ConvexProviderWithAuth client={convex} useAuth={useAuth}>
+      <MemoryRouter>
+        <Profiler id="perf" onRender={(_id, _phase, actualDuration) => { commits++; renderMs += actualDuration; commitMs.push(actualDuration); }}>{node}</Profiler>
+      </MemoryRouter>
+    </ConvexProviderWithAuth>
+  );
+}
+
+// The work a click does before the browser may paint: React flushes a discrete
+// update (render, layout effects, and its passive effects) synchronously inside
+// the event handler, so a layout read here is a forced layout inside the click
+// (the replay's `DIV#root.onclick` long frames). Returns the reads it made.
+function renderInClick(node: React.ReactNode): string[] {
+  const start = layoutReads.length;
+  act(() => { root.render(tree(node)); });
+  return layoutReads.slice(start);
 }
 
 const tick = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
@@ -459,6 +471,41 @@ async function setupSwitch(): Promise<Bench> {
   await settle();
   return {
     run: () => measure(async () => { await show(current === a ? b : a); await settle(); }),
+    reset: async () => { await settle(); },
+  };
+}
+
+// The same warm switch, as a click makes it: the switch is rendered inside one
+// synchronous turn, as React does for a sidebar card's click, and the layout
+// reads made in that turn are counted apart (`clickLayoutReads`). The rest of
+// the switch (lazy pieces, timers) settles after it, outside the click.
+async function setupSwitchClick(): Promise<Bench> {
+  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  await seedStore(2000);
+  const [a, b] = [convId(1), convId(2)];
+  for (const id of [a, b]) useInboxStore.getState().setMessages(id, messages(id, 200), { hasMoreAbove: true, initialized: true });
+  mount();
+  let current = a;
+  const painted = (id: string) => until(() => host.textContent!.includes(`Last line of answer 199 in ${id.slice(-6)}`), `conversation ${id} to paint`);
+  for (const id of [a, b, a]) {
+    current = id;
+    await render(<InboxConversation sessionId={id} isIdle autoFocusInput={false} />);
+    await painted(id);
+    await settle();
+  }
+  return {
+    run: async () => {
+      let inClick: string[] = [];
+      const report = await measure(async () => {
+        current = current === a ? b : a;
+        inClick = renderInClick(<InboxConversation sessionId={current} isIdle autoFocusInput={false} />);
+        await painted(current);
+        await settle();
+      });
+      report.counts.clickLayoutReads = inClick.length;
+      report.detail.clickLayoutReads = tally(inClick);
+      return report;
+    },
     reset: async () => { await settle(); },
   };
 }
@@ -765,6 +812,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "palette-type": () => setupPalette("type"),
   "palette-idle": () => setupPalette("idle"),
   switch: setupSwitch,
+  "switch-click": setupSwitchClick,
   append: setupAppend,
   "inbox-load": () => setupInboxLoad(),
   "inbox-heartbeat": () => setupInboxHeartbeat(),
