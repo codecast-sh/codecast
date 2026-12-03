@@ -16,8 +16,9 @@ import { resolveSessionSkills } from "../lib/sessionSkills";
 import { broadcastComposeOptimistic } from "../lib/composeBridge";
 import { agentDisplayName, isHostedAgentType } from "@codecast/shared/contracts";
 import { newConversationAgentType } from "../lib/defaultAgent";
-import { bindComposeStart, bindComposeTask, composeDraftContent, findKeptComposeDraft, type ComposeContext, type ComposeInstance } from "../store/composeSlice";
+import { bindComposeLaunch, bindComposeStart, bindComposeTask, composeDraftContent, findKeptComposeDraft, type ComposeContext, type ComposeInstance } from "../store/composeSlice";
 import { flushDraftWrite } from "../lib/pendingDraftWrites";
+import { withoutUndo } from "../store/undoStack";
 import { settleHostedStart } from "../lib/startHostedConversation";
 import { useOnlyHostedAgent } from "../hooks/usePinnedAgents";
 import { ComposeRolePicker, useRoleRecipient } from "./ComposeRolePicker";
@@ -172,6 +173,8 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
     if (initialQuery) store.setDraft(sid, { draft_message: initialQuery });
     if (context?.linkedTask && sid !== resumeStubId) bindComposeTask(store, sid, context.linkedTask);
     if (context?.start && sid !== resumeStubId) bindComposeStart(store, sid, context.start);
+    // Opening is not a choice to undo: the stamp is where the pickers start.
+    if (context?.launch && sid !== resumeStubId) withoutUndo(() => bindComposeLaunch(store, sid, context.launch!));
     setSessionId(sid);
     setRestored(sid === resumeStubId);
     setSkillCtx({ projectPath: (sid === resumeStubId ? resumed?.project_path : path) || undefined, agentType });
