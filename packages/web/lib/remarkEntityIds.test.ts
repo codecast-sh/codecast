@@ -234,3 +234,27 @@ describe("entityRemarkPlugins the company's objects", () => {
     expect(html).toContain(">or-7</a>");
   });
 });
+
+describe("entityRemarkPlugins session message references", () => {
+  // Agents cite a message the way `cast read` prints it. Before, `jx72x09:3091`
+  // drew a session pill followed by a dead ":3091".
+  test("a session line becomes a message reference", () => {
+    const html = render("Working method (Nov 10, jx72x09:3091).");
+    expect(html).toContain(">msg:jx72x09:3091<");
+    expect(html).not.toContain(">jx72x09<");
+  });
+
+  test("a line range keeps both ends", () => {
+    expect(render("see jx72x09:3091-3095")).toContain(">msg:jx72x09:3091-3095<");
+  });
+
+  test("a search hit (session#message id) is the message itself", () => {
+    expect(render("cast read jx7d8av#k176h4frf8z8k309vn1w4y2qw98jzg57 -c 3")).toContain(">msg:k176h4frf8z8k309vn1w4y2qw98jzg57<");
+  });
+
+  test("a bare session and a time stay what they were", () => {
+    const html = render("jx72x09 at 12:30");
+    expect(html).toContain(">jx72x09<");
+    expect(html).not.toContain("msg:");
+  });
+});

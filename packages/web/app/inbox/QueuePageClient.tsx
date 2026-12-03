@@ -29,7 +29,6 @@ import { ActivityFeed } from "../../components/ActivityFeed";
 import { EmptyState } from "../../components/EmptyState";
 import { useFirstRun } from "../../lib/firstRun";
 import { PlanContextPanel } from "../../components/PlanContextPanel";
-import { WorkflowContextPanel } from "../../components/WorkflowContextPanel";
 import { TriggerContextPanel } from "../../components/TriggerContextPanel";
 import { animatedHideSession } from "../../store/undoActions";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
@@ -204,7 +203,6 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
     [conversation, isOwnSession],
   );
   const activePlanId = (conversation as any)?.active_plan_id;
-  const workflowRunId = (conversation as any)?.workflow_run_id;
   const convSessionId = (conversation as any)?.session_id;
   const agentTaskId = (conversation as any)?.agent_task_id;
   const subHeaderContent = useMemo(() => <>
@@ -218,8 +216,8 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
       agentTaskId={agentTaskId}
     />
     {activePlanId && <PlanContextPanel planId={activePlanId} />}
-    {workflowRunId && <WorkflowContextPanel workflowRunId={workflowRunId} />}
-  </>, [convId, convSessionId, agentTaskId, activePlanId, workflowRunId]);
+    {/* A run's own session shows its run as the flow strip under the header (SessionFlowContext), never a second rail chip. */}
+  </>, [convId, convSessionId, agentTaskId, activePlanId]);
 
   if (!conversation) {
     return <ConversationPlaceholder id={sessionId} />;
