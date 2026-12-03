@@ -340,6 +340,18 @@ export function filterNavigatorRows(
   return pool.filter((m) => `${m.display} ${m.source ?? ""} ${nameOf(m)}`.toLowerCase().includes(q));
 }
 
+// The row the list highlights. The current row can be one the list filters out
+// (a session message delivered after the last prompt, hidden behind the
+// machine-rows chip), so the latest shown row at or before it stands in.
+export function shownCurrentId(rows: { _id: string }[], shown: { _id: string }[], currentId: string | null): string | null {
+  if (!currentId) return null;
+  const at = rows.findIndex((r) => r._id === currentId);
+  if (at < 0) return null;
+  const shownIds = new Set(shown.map((r) => r._id));
+  for (let i = at; i >= 0; i--) if (shownIds.has(rows[i]._id)) return rows[i]._id;
+  return null;
+}
+
 // Where the first case insensitive hit of `query` sits in `text`, or -1.
 export function matchIndex(text: string, query: string): number {
   const q = query.trim().toLowerCase();
@@ -567,6 +579,14 @@ export function topVisibleIndexFromRects(
     }
   }
   return { topVisibleIndex, visible };
+}
+
+// The timeline row the navigator measures from: the top visible row, except at
+// the end of the feed, where nothing scrolls the last rows up to the top, so
+// the bottom visible row stands in and the newest prompt on screen is current.
+export function navigatorReferenceIndex(topVisibleIndex: number, visible: Set<number>, atEnd: boolean): number {
+  if (!atEnd || visible.size === 0) return topVisibleIndex;
+  return Math.max(topVisibleIndex, ...visible);
 }
 
 // Navigator current = the latest navigator row at or above the top visible

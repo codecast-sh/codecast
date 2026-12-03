@@ -99,8 +99,8 @@ test("the card draws the thread: the pass, the comment, the session's answer and
   expect(line).not.toBeNull();
   expect(thread.querySelectorAll("[data-comment-fresh]").length).toBe(2);
   expect(container.querySelector("[data-decision-thread-unread-chip]")!.textContent).toContain("2 new");
-  // Asking the session is a plain button, not an icon.
-  expect(thread.querySelector("[data-decision-ask]")!.textContent).toContain("Discuss with");
+  // The card's thread is for people: no button there asks the session.
+  expect(container.querySelector("[data-decision-ask]")).toBeNull();
   // A card leaves it unread until the person opens it.
   expect(marked).toEqual([]);
   await unmount();
@@ -124,24 +124,5 @@ test("opening the thread reads it", async () => {
   const { container, unmount } = await mount(<DecisionCompactCard decision={decision} />);
   await click(container.querySelector("[data-discuss-button]"));
   expect(marked).toEqual([["decision", "decision:d1"]]);
-  await unmount();
-});
-
-test("discussing from a card away from the session selects that session, so its reply is followed in the inbox", async () => {
-  const navigated: any[] = [];
-  useInboxStore.setState({
-    currentSessionId: "other",
-    askDecisionSession: async (...args: any[]) => { sent.push(["ask", ...args]); return { ok: true }; },
-    requestNavigate: (id: string) => { navigated.push(id); },
-  } as any);
-  const { container, unmount } = await mount(<DecisionCompactCard decision={decision} />);
-  await click(container.querySelector("[data-decision-ask]"));
-  const box = container.querySelector<HTMLTextAreaElement>(".cc-cmt-composer textarea")!;
-  expect(box).not.toBeNull();
-  await type(box, "Why only the cart total?");
-  await act(async () => { box.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
-  await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-  expect(sent.map((s) => s[0])).toEqual(["comment", "ask"]);
-  expect(navigated).toEqual(["c1"]);
   await unmount();
 });

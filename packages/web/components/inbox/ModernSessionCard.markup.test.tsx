@@ -268,6 +268,17 @@ describe("the Modern session card", () => {
     expect(render({ _id: "c-plain-rank" })).not.toContain("data-mc-compact-rank");
   });
 
+  test("a labelled session names its label as a path under its project", () => {
+    const chip = (html: string) => html.slice(html.indexOf('data-mc-chip="project"'), html.indexOf("</span></span>", html.indexOf('data-mc-chip="project"')));
+    const labelled = chip(render({ _id: "c-label" }, { sessionLabel: "outreach" }));
+    expect(labelled).toMatch(/codecast<\/span><span[^>]*>\/<\/span>/);
+    expect(labelled).toContain(">outreach<");
+    // A label that only repeats the project's name is drawn once.
+    expect(chip(render({ _id: "c-same" }, { sessionLabel: "codecast" })).match(/>codecast</g)).toHaveLength(1);
+    // No label: the project alone.
+    expect(chip(render({ _id: "c-none" }))).not.toContain(">/<");
+  });
+
   test("a nested row (a subagent) reads its own state and keeps to its own facts", () => {
     const html = render({ _id: "c-sub", is_subagent: true, parent_conversation_id: "c-lead", is_idle: false, agent_status: "working" } as never, { variant: "working", underParent: true });
     expect(html).toContain('data-mc="nested"');
