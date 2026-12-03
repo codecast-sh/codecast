@@ -10,15 +10,19 @@ import type { VoiceWindowShape } from "../desktop";
  *
  *   the stage   the person expanded the call. Opens on an explicit expand
  *               and nothing else, and stays until they put it away.
- *   the float   the row is popped out (a standing arrangement), or something
- *               is happening (a ring, a burst, a call) while the app is
- *               behind another window and the header cannot reach them. The
- *               float then hides again when the engagement ends, unless it
- *               is popped out.
+ *   the float   the row is popped out (a standing arrangement), or this
+ *               window holds a call, or something else is happening (a ring,
+ *               a burst) while the app is behind another window and the
+ *               header cannot reach them. A call keeps the float up over
+ *               the app's own windows too: the person reaches for End and
+ *               the mic there, and a float that vanished whenever they
+ *               clicked into the app was a control that hid from them. The
+ *               float hides again when the engagement ends, unless it is
+ *               popped out.
  *   the wall    the buddy list, when the person keeps it over their work and
  *               nothing else is showing.
- *   nothing     hidden. With the app in front the header shows the same row,
- *               and two copies of it would be one too many.
+ *   nothing     hidden. With the app in front the header shows the same row
+ *               for a ring or a burst.
  */
 export function voiceHostView(input: {
   /** The row has somebody engaged: a ring either way, a burst, a call. */
@@ -40,6 +44,7 @@ export function voiceHostView(input: {
   const { engaged, inCall, expanded, floating, appFocused, wallWanted, dismissed = false } = input;
   if (inCall && expanded) return "panel";
   if (floating) return "float";
+  if (inCall && !dismissed) return "float";
   if (engaged && !appFocused && !dismissed) return "float";
   if (wallWanted) return "wall";
   return "idle";
