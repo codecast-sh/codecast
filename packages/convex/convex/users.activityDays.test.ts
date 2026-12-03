@@ -14,7 +14,7 @@
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import schema from "./schema";
 import { makeFakeDb, schemaIndexes } from "./testDb";
-import { rollupActivityDay } from "./lib/activityDaily";
+import { fallbackConversationIds, rollupActivityDay } from "./lib/activityDaily";
 import { getUserActivityHeatmap, getUserActivityPunchcard } from "./users";
 
 const OWNER = "u_owner" as any;
@@ -218,6 +218,46 @@ describe("rolled-up activity days", () => {
     });
     await rollupActivityDay({ db: db(t) }, OWNER, OLD);
     expect(t.user_activity_daily[0].day_sessions).toBe(1);
+  });
+
+  test("a day whose events name many conversations rolls up from a resolved live set, with no get apiece", async () => {
+    // Nov 30 2026: one account's day named thousands of conversations through
+    // its events, a `get` each ran past Convex's 4096-read ceiling, and the
+    // hourly sweep failed that day on every run. The sweep now resolves which
+    // exist in chunked queries and the rollup takes that set instead.
+    const event = (id: string, conv: string, ts: number) => ({
+      _id: id,
+      _creationTime: ts,
+      team_id: TEAM,
+      actor_user_id: OWNER,
+      event_type: "session_started",
+      title: id,
+      timestamp: ts,
+      related_conversation_id: conv,
+    });
+    const t = tables([session("c_later", OLD + 2 * DAY, OLD + 2 * DAY + HOUR)], {
+      team_activity_events: [
+        event("e_later", "c_later", OLD + 9 * HOUR),
+        event("e_gone", "c_gone", OLD + 10 * HOUR),
+        event("e_gone2", "c_gone", OLD + 11 * HOUR),
+      ],
+    });
+
+    const ids = await fallbackConversationIds({ db: db(t) }, OWNER, OLD, OLD + DAY);
+    expect(ids.map(String).sort()).toEqual(["c_gone", "c_later"]);
+
+    const noGets = db(t);
+    noGets.get = async (id: string) => {
+      throw new Error(`unexpected get ${id}`);
+    };
+    await rollupActivityDay({ db: noGets }, OWNER, OLD, new Set(["c_later"]));
+    const resolved = t.user_activity_daily.map((r: any) => r.day_sessions);
+
+    // The same day rolled the old way, checking each conversation itself.
+    const t2 = { ...t, user_activity_daily: [] };
+    await rollupActivityDay({ db: db(t2) }, OWNER, OLD);
+    expect(resolved).toEqual([1]);
+    expect(t2.user_activity_daily.map((r: any) => r.day_sessions)).toEqual(resolved);
   });
 
   test("a session that began before the live window stays inside it", async () => {

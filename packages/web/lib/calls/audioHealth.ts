@@ -1,0 +1,66 @@
+// Can this person actually hear each voice in the room?
+//
+// LiveKit relays every voice through the server, and each listener pulls its
+// own copy and plays it through its own <audio> element. So one voice can go
+// quiet for one listener while everybody else hears it: the copy arrives and
+// the element holding it is missing, bound to a track LiveKit has since
+// replaced, or paused by the browser. Nothing in LiveKit's state says so, and
+// on 2026-11-27 a huddle ran for minutes with Ashot hearing Samvit and not
+// Jason while Samvit heard both.
+//
+// The call manager probes every voice on a short beat and hands the readings
+// here. This file only judges them; callManager does the repairs.
+
+export type VoiceElementProbe = {
+  /** The element plays the track LiveKit holds for this voice right now. */
+  current: boolean;
+  /** The element is paused (autoplay refused it, or it stalled). */
+  paused: boolean;
+};
+
+export type VoiceProbe = {
+  identity: string;
+  /** Subscribed with a live track, and the speaker's mic is not muted. */
+  expected: boolean;
+  /** RTP packets received for this voice so far, when the receiver says. */
+  packets: number | null;
+  /** The element this window plays the voice through, or null for none. */
+  element: VoiceElementProbe | null;
+};
+
+/** What is wrong with one voice, or "ok". `missing`: no element at all.
+ *  `stale`: an element bound to a track LiveKit has replaced. `paused`: the
+ *  right element, not playing. */
+export type VoiceFault = "ok" | "missing" | "stale" | "paused";
+
+export function voiceFault(p: VoiceProbe): VoiceFault {
+  if (!p.expected) return "ok";
+  if (!p.element) return "missing";
+  if (!p.element.current) return "stale";
+  if (p.element.paused) return "paused";
+  return "ok";
+}
+
+/** Packets moved since the last beat: the voice is reaching this machine. */
+export function arriving(prev: number | null | undefined, now: number | null): boolean {
+  return prev != null && now != null && now > prev;
+}
+
+/**
+ * The voices to tell the person about: arriving here, faulted, and still
+ * faulted on the beat after a repair was tried. One faulted beat is repaired
+ * quietly; a badge that flashes for a fault already fixed is noise.
+ */
+export function unheardAfter(
+  misses: Map<string, number>,
+  readings: { identity: string; fault: VoiceFault; arriving: boolean }[],
+): string[] {
+  const seen = new Set<string>();
+  for (const r of readings) {
+    seen.add(r.identity);
+    if (r.fault === "ok" || !r.arriving) misses.delete(r.identity);
+    else misses.set(r.identity, (misses.get(r.identity) ?? 0) + 1);
+  }
+  for (const id of [...misses.keys()]) if (!seen.has(id)) misses.delete(id);
+  return [...misses].filter(([, n]) => n >= 2).map(([id]) => id).sort();
+}

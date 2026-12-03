@@ -174,6 +174,7 @@ export const CODECAST_EVENTS = defineCatalog({
   // became of it. `reason` is LiveKit's DisconnectReason name; `ms` is how
   // long the person sat without the room.
   call_media_lost: { reason: { type: "string", max: 32 }, rejoin: { type: "boolean" } },
+  call_audio_fault: { fault: { type: "string", max: 16 }, arriving: { type: "boolean" } },
   call_rejoined: { attempts: COUNT, ms: COUNT },
   call_rejoin_failed: { attempts: COUNT, ms: COUNT },
 });
