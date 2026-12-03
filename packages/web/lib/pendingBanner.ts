@@ -10,6 +10,7 @@
 
 import { UNCONFIRMED_DELIVERY_REASON } from "@codecast/shared/contracts";
 import { MID_TURN_AGENT_STATUSES, isRecoveryContinueClientId, isSessionMessage } from "@codecast/shared/contracts";
+import { PENDING_BOOT_GRACE_MS, PENDING_HOSTED_STALL_MS, PENDING_IDLE_GRACE_MS, PENDING_RESUME_GRACE_MS, PENDING_RETRY_AFTER_MS } from "../components/conversation/pendingSend";
 
 export type LiveAgentStatus =
   | "working"
@@ -295,4 +296,20 @@ export function withDaemonHealth(
 ): PendingDeliveryState {
   if (state === "none" || state === "waiting_to_start" || opts.restartInFlight) return state;
   return opts.daemonDegraded ? "daemon" : state;
+}
+
+/** Whether the bubble for a send made at `sentAt` would by now offer Resend
+ *  ("stuck"), judged from what a row knows: the session's live status and the
+ *  send's age (the grace timers the bubble runs, measured from the send). The
+ *  inbox row reads this so it never says Working / Sending for a send the
+ *  open conversation asks the person to resend (ct-104848). */
+export function pendingSendStuck(agentStatus: LiveAgentStatus | undefined, sentAt: number, now: number, hosted = false): boolean {
+  const age = now - sentAt;
+  return pendingBannerState(agentStatus, {
+    retryEligible: age >= PENDING_RETRY_AFTER_MS,
+    restartInFlight: false,
+    idleGraceElapsed: age >= (hosted ? PENDING_HOSTED_STALL_MS : PENDING_IDLE_GRACE_MS),
+    bootGraceElapsed: !(hosted && agentStatus === "waiting") && age >= (agentStatus === "resuming" ? PENDING_RESUME_GRACE_MS : PENDING_BOOT_GRACE_MS),
+    messageReachedSession: false,
+  }) === "stuck";
 }

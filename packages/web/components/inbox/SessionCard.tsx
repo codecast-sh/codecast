@@ -17,6 +17,7 @@ import { clickBucketChip, clickProjectChip } from "../../store/chipFilterClicks"
 import { workProjectSig } from "../../lib/workProjectSig";
 import { dormantActivityOf } from "../../lib/railActivity";
 import { useInboxStore, useTrackedStore, convHasPendingSend, isUnsentConversation, resolveSessionAuthor, showsBlockedBadge, convBucketMap, getProjectName, railRowPlacement, sidebarStatusOf, type InboxSession, type SessionRoleSnapshot } from "../../store/inboxStore";
+import { pendingSendStuck, type LiveAgentStatus } from "../../lib/pendingBanner";
 import { promptTitle } from "@codecast/shared/contracts/assistant";
 import { useNowWhen } from "../../hooks/useCoarseNow";
 import { latestRestartRow, restartPending } from "../../lib/sessionCommands";
@@ -52,6 +53,17 @@ import { teamHasFeature } from "../../lib/teamFeatureRule";
 // card's single subscription and the value it renders (ct-49746).
 
 /** The card-chrome toggles the row draws, as one string. */
+type PendingRows = Parameters<typeof convHasPendingSend>[0];
+// The send times of a conversation's unconfirmed sends, as a wake signature.
+function sendTimesSig(rows: PendingRows): string {
+  return (rows ?? []).filter((m) => convHasPendingSend([m])).map((m) => m.timestamp ?? "").join(",");
+}
+// A send the agent may still take: unconfirmed, and not one the open
+// conversation's bubble would by now offer to resend (pendingSendStuck).
+function sendStillLanding(rows: PendingRows, agentStatus: LiveAgentStatus | undefined, now: number, hosted: boolean): boolean {
+  return !!rows?.some((m) => convHasPendingSend([m]) && (m.timestamp == null || !pendingSendStuck(agentStatus, m.timestamp, now, hosted)));
+}
+
 function cardChromeSig(clientState: any): string {
   const ui = clientState?.ui;
   return `${ui?.show_model_badge === true ? 1 : 0}${ui?.show_agent_icon !== false ? 1 : 0}${resolveImageThumbs(ui) ? 1 : 0}${ui?.personify_sessions === true ? 1 : 0}${resolveShowBranchPill(ui) ? 1 : 0}${ui?.show_device_icon !== false ? 1 : 0}${resolveShowCharacters(ui) ? 1 : 0}`;
@@ -163,7 +175,9 @@ export const SessionCard = memo(function SessionCard({
   const splitHere = modern && (!!rest.underParent || (!rest.sectionStatus && (!rest.variant || rest.variant === "default")));
   const st = useTrackedStore([
     (s) => s.blockedReviveRequestedAt[cardId],
-    (s) => convHasPendingSend(s.pendingMessages[cardId]),
+    // When each unconfirmed send was made: the row reads whether it is still
+    // landing or stuck (sendStillLanding), and that turns on the send's age.
+    (s) => sendTimesSig(s.pendingMessages[cardId]),
     // This row's restart, from the one sessionCommands home (small: one row
     // per commanded session), Object.is-stable until the row itself changes.
     (s) => latestRestartRow(s.sessionCommands, cardId),
@@ -233,8 +247,12 @@ export const SessionCard = memo(function SessionCard({
   // forever. Project the clock onto what this card actually draws from time —
   // the idle-age label, liveness staleness, the blocked-badge TTL, and the
   // pinned-state age line — and re-render only when one of those flips.
+  const pendingRowsRef = useRef(st.pendingMessages[cardId]);
+  pendingRowsRef.current = st.pendingMessages[cardId];
+  const sendLandingAt = (t: number) => sendStillLanding(pendingRowsRef.current, session.agent_status as LiveAgentStatus | undefined, t, hosted);
   const coarseNow = useNowWhen(
     (t) =>
+      `${sendLandingAt(t) ? 1 : 0}|` +
       `${formatIdleDuration(session.updated_at)}|${sessionIdleAt(session, t) ? 1 : 0}|` +
       `${showsBlockedBadge(session.pending_api_error, false, reviveRequestedAtRef.current, t) ? 1 : 0}|` +
       `${threadStateView(session, session.message_count, t)?.cardLine ?? ""}|` +
@@ -401,7 +419,9 @@ export const SessionCard = memo(function SessionCard({
         // dot, whatever the work state's heartbeat still says.
         // So is one waiting on an OK: it is the person's turn, not work.
         isLive: isLive && !(hosted && (stoppedKind || awaitingOkIds(st.sessionDecisions).has(cardId))),
-        pendingSend: convHasPendingSend(st.pendingMessages[cardId]),
+        // Only a send still landing: one the open conversation would offer to
+        // resend is not Working / Sending here (pendingSendStuck).
+        pendingSend: sendStillLanding(st.pendingMessages[cardId], session.agent_status as LiveAgentStatus | undefined, coarseNow, hosted),
         blockedReviveAt: reviveRequestedAt,
         restarting,
         draft: hasDraft ? ((st.drafts[cardId]?.draft_message as string | undefined) ?? "") : "",
