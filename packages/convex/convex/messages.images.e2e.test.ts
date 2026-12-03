@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { addMessage, addMessages, getConversationImages } from "./messages";
+import { addMessage, addMessages, backfillConversationImages, getConversationImages } from "./messages";
 import { makeFakeDb } from "./testDb";
 
 describe.each([false, true])("gallery index on transcript updates (batch=%s)", batch => {
@@ -56,5 +56,32 @@ describe.each([false, true])("gallery index on transcript updates (batch=%s)", b
     await write({ ...message, images });
     expect((await gallery()).map((r: any) => r.storage_id)).toEqual(["screenshot-1", "screenshot-2"]);
     expect(db._tables.messages).toHaveLength(1);
+  });
+});
+
+describe("backfillConversationImages", () => {
+  const setup = (viewer: string) => {
+    const db = makeFakeDb({
+      users: [{ _id: "author" }, { _id: "assignee" }, { _id: "outsider" }],
+      conversations: [{ _id: "conversation", user_id: "author", owner_user_id: "assignee", is_private: true, message_count: 0, updated_at: 1 }],
+    });
+    const scheduled: unknown[] = [];
+    const ctx = {
+      db, auth: { getUserIdentity: async () => ({ subject: `${viewer}|session` }) },
+      scheduler: { runAfter: async (_ms: number, _fn: unknown, args: unknown) => { scheduled.push(args); return "scheduled"; } },
+    };
+    return { run: () => (backfillConversationImages as any)._handler(ctx, { conversation_id: "conversation" }), scheduled };
+  };
+
+  test("a person the session was assigned to may start the sweep, as the page that calls it believes", async () => {
+    const { run, scheduled } = setup("assignee");
+    await run();
+    expect(scheduled).toEqual([{ conversation_id: "conversation" }]);
+  });
+
+  test("someone who does not own the session is refused", async () => {
+    const { run, scheduled } = setup("outsider");
+    await expect(run()).rejects.toThrow("Can only backfill your own conversations");
+    expect(scheduled).toEqual([]);
   });
 });

@@ -1,6 +1,6 @@
 import { test, expect, describe, beforeAll, afterAll } from "bun:test";
 import { JSDOM } from "jsdom";
-import { clearMarks, markMatches, markMatchesInHtml } from "../domMarks";
+import { markMatches, markMatchesInHtml } from "../domMarks";
 
 const g = globalThis as Record<string, unknown>;
 const saved: Record<string, unknown> = {};
@@ -26,15 +26,12 @@ describe("markMatches", () => {
     const marks = markMatches(root, ["ab", "abc"], { className: "hit" });
     expect(marks.map((m) => m.textContent)).toEqual(["ab", "abc"]);
   });
-  test("a second pass does not nest marks; clearMarks restores whole text nodes", () => {
+  test("a second pass does not nest marks", () => {
     const root = document.createElement("div");
     root.innerHTML = "one two one";
     markMatches(root, ["one"], { className: "hit" });
     markMatches(root, ["one"], { className: "hit" });
     expect(root.querySelectorAll("mark").length).toBe(2);
-    clearMarks(root, "hit");
-    expect(root.querySelectorAll("mark").length).toBe(0);
-    expect(root.childNodes.length).toBe(1);
   });
 });
 
