@@ -45,6 +45,7 @@ import type { OrgLogEntry, OrgLogRow } from "@codecast/shared/contracts/orgChang
 import { applyMoveBack, moveBackEchoed, moveBackIntent, revertMoveBack, type MoveBackIntent } from "./orgMoveBack";
 import { applyOrgChangeIntent, applyOrgProposalIntent, applyOrgUndoIntent, putReplyBack, replyStampEchoed, undoIntentBatches } from "./orgReplyIntents";
 import { fillRolesOnlyTree } from "./orgRolesOnlyTree";
+import { teamVisibleConvTeam } from "@codecast/shared/contracts/managedPolicy";
 export { applyOrgChangeIntent, applyOrgProposalIntent, applyOrgUndoIntent } from "./orgReplyIntents";
 export { fillRolesOnlyTree } from "./orgRolesOnlyTree";
 
@@ -107,6 +108,21 @@ export type ReparentResult = {
    *  is parked and it reads it when it next runs. Never "was told". */
   told?: { sessions: number; roles: number; deferred?: number };
 };
+
+/**
+ * Whether a session row may be filed under a role, by the server's rule
+ * (lib/sessionTell.roleMayHoldSession): a personal role takes any session, a
+ * team role only one its team can see. A session private to its owner is
+ * routed to the team but not visible to it, so a team role refuses it. The
+ * server also reads the owner's membership visibility, which the client does
+ * not hold; this is the row's own half. `row` undefined: the row is not in the
+ * store, so nothing is ruled out.
+ */
+export function roleMayHoldSessionRow(role: { team_id?: string | null }, row: { team_id?: string; is_private?: boolean; auto_shared?: boolean; team_visibility?: string } | null | undefined): boolean {
+  if (!role.team_id || row === undefined) return true;
+  const visibleTo = teamVisibleConvTeam(row);
+  return !!visibleTo && String(visibleTo) === String(role.team_id);
+}
 
 /**
  * The one toast a reparent shows (S11). It must say only what actually

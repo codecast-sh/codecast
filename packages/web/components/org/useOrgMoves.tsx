@@ -17,7 +17,7 @@ import { ArrowRightLeft, ArrowUpToLine, Search } from "lucide-react";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useEventListener } from "../../hooks/useEventListener";
 import { sessionWorkState, useInboxStore, type InboxSession } from "../../store/inboxStore";
-import { managersAfterMove, orgPersonReparentMakesCycle, orgRoleReparentMakesCycle, reparentToastLine } from "../../store/orgSlice";
+import { managersAfterMove, orgPersonReparentMakesCycle, orgRoleReparentMakesCycle, reparentToastLine, roleMayHoldSessionRow } from "../../store/orgSlice";
 import { mayChangeManagers } from "../../store/orgProfile";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "../ui/dialog";
 import { Avatar } from "../tasks/TaskCommentStream";
@@ -107,6 +107,16 @@ export function useOrgMoves(tree: OrgTree | null, people: Pick<OrgPeopleView, "f
     return r ? reparentToastLine(handle ? `@${handle}` : subject.title, targetTitle, "role", r.told) : null;
   }, [tree, teamId, findSession, movePagedSession]);
 
+  /** The server's privacy rule (roleMayHoldSession), read off the inbox row:
+   *  a team role never takes a session its team cannot see. The chart's own
+   *  session rows carry no privacy, so a row the inbox lacks is left to the server. */
+  const sessionMayGoUnderRole = useCallback((sessionId: string, roleId: string): boolean => {
+    const role = tree?.roles.find((r) => r._id === roleId);
+    const st = useInboxStore.getState();
+    const row = (st.sessions as Record<string, any>)[sessionId] ?? (st.conversations as Record<string, any> | undefined)?.[sessionId];
+    return !role || roleMayHoldSessionRow(role, row);
+  }, [tree]);
+
   /** Whether a subject may go under a target at all: allowed, not where it is, no loop. */
   const allowed = useCallback((subject: MoveSubject, target: OrgParentRef | null): boolean => {
     if (!tree) return false;
@@ -123,6 +133,7 @@ export function useOrgMoves(tree: OrgTree | null, people: Pick<OrgPeopleView, "f
       // A session the chart does not hold yet comes from the inbox; the server decides who may file it.
       const s = findSession(subject.id);
       if (s ? !canMoveSession(s) : !useInboxStore.getState().sessions[subject.id]) return false;
+      if (target.kind === "role" && !sessionMayGoUnderRole(subject.id, target.role_id)) return false;
     }
     return !sameTarget(currentParentOf(subject), target);
   }, [tree, canEditRole, canMoveSession, canMovePerson, findSession, currentParentOf]);
@@ -137,14 +148,21 @@ export function useOrgMoves(tree: OrgTree | null, people: Pick<OrgPeopleView, "f
    *  same tick, and one toast says where with an Undo that puts each back where it was. */
   const moveAll = useCallback((subjects: MoveSubject[], target: OrgParentRef | null, targetTitle: string, undoable = true) => {
     const moving = subjects.filter((x) => allowed(x, target));
-    if (!moving.length) return 0;
+    if (!moving.length) {
+      // A drop the privacy rule refuses says why, in the server's words, rather than snapping back silently.
+      if (target?.kind === "role" && subjects.some((x) => x.kind === "session" && !sessionMayGoUnderRole(x.id, target.role_id))) {
+        const handle = tree?.roles.find((r) => r._id === target.role_id)?.handle;
+        toast.error(`That session is private to you, and ${handle ? `@${handle}` : targetTitle} is a role your team can read; share the session with the team first, or keep it under you.`);
+      }
+      return 0;
+    }
     const from = moving.map((x) => ({ subject: x, ref: currentParentOf(x) }));
     const undo = undoable ? { label: "Undo", onClick: () => { for (const f of from) void commit(f.subject, f.ref, titleOf(f.ref)).catch(() => {}); toast.success(moving.length === 1 ? "Moved back." : `${moving.length} moved back.`); } } : undefined;
     const lines = moving.map((x) => commit(x, target, targetTitle).catch(() => null));
     if (moving.length === 1) void lines[0].then((line) => { if (line) toast.success(line, undo ? { action: undo } : undefined); });
     else toast.success(`${moving.length} now report to ${targetTitle}.`, undo ? { action: undo } : undefined);
     return moving.length;
-  }, [allowed, currentParentOf, commit, titleOf]);
+  }, [allowed, currentParentOf, commit, titleOf, sessionMayGoUnderRole, tree]);
 
   const requestMove = useCallback((req: OrgReparentRequest) => {
     // A multi-selection moves what may move; the rest stays where it is.
@@ -170,8 +188,9 @@ export function useOrgMoves(tree: OrgTree | null, people: Pick<OrgPeopleView, "f
       return [...allTargets, top].filter((t) => (t.ref === null || t.ref.kind === "user") && allowed(subject, t.ref)
         || sameTarget(currentParentOf(subject), t.ref));
     }
-    return allTargets.filter((t) => !(subject.kind === "role" && t.ref?.kind === "role" && (t.ref.role_id === subject.id || (tree && orgRoleReparentMakesCycle(tree, subject.id, t.ref)))));
-  }, [allTargets, tree, allowed, currentParentOf]);
+    if (subject.kind === "session") return allTargets.filter((t) => t.ref?.kind !== "role" || sessionMayGoUnderRole(subject.id, t.ref.role_id));
+    return allTargets.filter((t) => !(t.ref?.kind === "role" && (t.ref.role_id === subject.id || (tree && orgRoleReparentMakesCycle(tree, subject.id, t.ref)))));
+  }, [allTargets, tree, allowed, currentParentOf, sessionMayGoUnderRole]);
 
   const ui = (
     <>

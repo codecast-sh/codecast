@@ -15,7 +15,7 @@
 
 import { useShallow } from "zustand/react/shallow";
 import { useInboxStore } from "../store/inboxStore";
-import { reparentToastLine } from "../store/orgSlice";
+import { reparentToastLine, roleMayHoldSessionRow } from "../store/orgSlice";
 import { useOrgRoles } from "./useOrgRoles";
 import type { OwnersEnv } from "./useOwners";
 
@@ -78,17 +78,16 @@ export function useStoreOwnersEnv(
  */
 export function useSessionRoleFacts(conversationId: string) {
   const { roles } = useOrgRoles();
-  // A team role only takes sessions routed to its team; a personal role takes
-  // any (sessionOwnership.performReparentSession). The menu offers only the
-  // roles the server will accept. `undefined` means the row is not in the
-  // store, so the team is unknown and nothing is ruled out.
-  const sessionTeamId = useInboxStore((s) => {
+  // A team role only takes a session its team can see; a personal role takes
+  // any (sessionOwnership.performReparentSession -> roleMayHoldSession). The
+  // menu offers only the roles the server will accept, so a session private to
+  // its owner is offered no team role. `undefined` means the row is not in the
+  // store, so nothing is ruled out.
+  const sessionRow = useInboxStore(useShallow((s) => {
     const row = sessionRowOf(s, conversationId);
-    return row ? ((row.team_id as string | undefined) ?? null) : undefined;
-  });
-  const liveRoles = roles.filter(
-    (r) => r.status !== "retired" && (sessionTeamId === undefined || !r.team_id || r.team_id === sessionTeamId),
-  );
+    return row ? { team_id: row.team_id, is_private: row.is_private, auto_shared: row.auto_shared, team_visibility: row.team_visibility } : undefined;
+  }));
+  const liveRoles = roles.filter((r) => r.status !== "retired" && roleMayHoldSessionRow(r, sessionRow));
   const orgRoleId = useInboxStore((s) => {
     const live = (s as any).resolveLiveSessionId?.(conversationId) ?? conversationId;
     return ((s.sessions as any)?.[live]?.org_role_id ?? (s.conversations as any)?.[conversationId]?.org_role_id) as string | undefined;
