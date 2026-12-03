@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 HERE = os.path.dirname(os.path.abspath(__file__))
 # AC3's gap as delivery enforces it today (3 minutes until Oct 22, 1 since).
-CONTEXT_GAP_MS = int(re.search(r"CONTEXT_MIN_GAP_MS = ([\d_]+)", open(os.path.join(REPO, "packages/convex/convex/transcripts.ts")).read()).group(1).replace("_", ""))
+CONTEXT_GAP_MS = int(re.search(r"CONTEXT_MIN_GAP_MS = ([\d_]+)", open(os.path.join(REPO, "packages/convex/convex/lib/sessionDelivery.ts")).read()).group(1).replace("_", ""))
 HOME = os.path.join(os.environ.get("CODECAST_EVALS_HOME") or os.path.expanduser("~/.local/share/codecast/evals"), "org-comms")
 HARNESS = os.path.join(REPO, "packages/cli/scripts/prompt-dry-run.ts")
 BASELINE = os.path.join(HOME, "baseline.json")
@@ -81,7 +81,7 @@ def relation(msg, convs, short):
     return min(found, key=LINE_ORDER.index) if found else "unresolved"
 
 
-LINE_ORDER = ["parent->worker", "worker->parent", "sibling", "ancestor", "descendant", "role", "peer"]
+LINE_ORDER = ["parent->worker", "worker->parent", "sibling", "ancestor", "descendant", "role", "peer", "unresolved"]
 
 
 def lead(c):
@@ -95,13 +95,19 @@ def place(rc, sc, convs):
     if lead(rc) == sc["_id"]: return "parent->worker"
     if lead(sc) == rc["_id"]: return "worker->parent"
     if lead(sc) and lead(sc) == lead(rc): return "sibling"
+    blind = False
     for a, b in ((rc, sc["_id"]), (sc, rc["_id"])):
-        p, d = lead(a), 0
+        p, d, at = lead(a), 0, a
         while p and d < 6:
             if p == b: return "ancestor" if a is rc else "descendant"
-            p, d = lead(convs.get(p, {})), d + 1
+            at = convs.get(p, {"lineage_unknown": True})
+            p, d = lead(at), d + 1
+        blind |= bool(at.get("lineage_unknown"))
     if rc.get("standing_role_id") or sc.get("standing_role_id"): return "role"
-    return "peer"
+    # A line that ends at a session whose own lead is not on file (looked up by
+    # id, outside the export and the lineage cache) may still run into the
+    # other side: that pair is unplaced, never a peer.
+    return "unresolved" if blind else "peer"
 
 
 def fill_long_lived(convs, short, msgs, user):
@@ -133,7 +139,9 @@ def fill_long_lived(convs, short, msgs, user):
         for r in rows:
             add({"_id": r["id"], "short_id": r["id"][:7], "title": r.get("title"), "parent_conversation_id": None,
                  "standing_role_id": (r.get("role") or {}).get("handle"), "session_id": r.get("session_id"),
-                 "user_id": user if r.get("owned_by_me") else None})
+                 "user_id": user if r.get("owned_by_me") else None,
+                 # `cast sessions` names no lead, so this row cannot say where it sits.
+                 "lineage_unknown": not (r.get("role") or {}).get("handle")})
     return len(want)
 
 
@@ -242,6 +250,19 @@ def main():
 
     keep = ["_id", "_creationTime", "short_id", "title", "user_id", "parent_conversation_id", "spawned_by_conversation_id", "standing_role_id", "org_role_id", "session_id", "workflow_run_id"]
     convs = {r["_id"]: {k: r.get(k) for k in keep} for r in load_jsonl(os.path.join(exp, "convs.jsonl"))}
+    # One export holds only the newest 100,000 sessions (about two weeks by late
+    # November), so a long-lived session's lead falls out of it while it still
+    # sends. Every export is merged into a lineage cache that keeps each
+    # session's row once seen, and a session missing from this export is read
+    # from there.
+    cache_path = os.path.join(HOME, "lineage.jsonl")
+    cached = {r["_id"]: r for r in load_jsonl(cache_path)} if os.path.exists(cache_path) else {}
+    cached.update(convs)
+    if not a.skip_export or not os.path.exists(cache_path):
+        with open(cache_path + ".tmp", "w") as f:
+            for r in cached.values(): f.write(json.dumps(r) + "\n")
+        os.replace(cache_path + ".tmp", cache_path)
+    convs = cached
     runs_path = os.path.join(exp, "workflow_runs.jsonl")
     spawner = {r["_id"]: r.get("spawner_conversation_id") for r in load_jsonl(runs_path)} if os.path.exists(runs_path) else {}
     short = collections.defaultdict(list)

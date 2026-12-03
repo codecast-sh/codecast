@@ -5,6 +5,8 @@ import { TabBarIcon, useTabSignals } from '@/components/nav/TabBarIcon';
 import { AppMenu } from '@/components/nav/AppMenu';
 import { MenuButton } from '@/components/nav/MenuButton';
 import { setAppMenuOpen, useAppMenuOpen } from '@/lib/appMenu';
+import { openCompose } from '@/lib/compose';
+import * as Haptics from 'expo-haptics';
 import { TAB_BAR_HEIGHT, useAppearanceKey, useTheme } from '@/constants/Theme';
 import { TYPE_SCALE } from '@codecast/shared/render/typeScale';
 import { Mono, useMonoFace } from '@/constants/fonts';
@@ -38,7 +40,15 @@ export default function TabLayout() {
 
   // The tabs are memoized on what they read: the pathname changes on every
   // tab press, and rebuilding the navigator then re-rendered every tab.
-  const tabs = useMemo(() => (
+  const tabs = useMemo(() => {
+    const labelStyle = sizeStyle({
+      ...MOBILE_TAB_LABEL_STYLE,
+      // Modern holds words to the type scale's 12pt floor; React
+      // Navigation draws the label, so the Text resolver never sees it.
+      ...(appearance.startsWith('modern') ? { fontSize: TYPE_SCALE.meta.size } : null),
+      fontFamily: labelFace,
+    }, textSize);
+    return (
     <Tabs
       screenOptions={{
         tabBarActiveTintColor: Theme.text,
@@ -49,13 +59,7 @@ export default function TabLayout() {
           borderTopColor: Theme.borderLight,
           height: TAB_BAR_HEIGHT,
         },
-        tabBarLabelStyle: sizeStyle({
-          ...MOBILE_TAB_LABEL_STYLE,
-          // Modern holds words to the type scale's 12pt floor; React
-          // Navigation draws the label, so the Text resolver never sees it.
-          ...(appearance.startsWith('modern') ? { fontSize: TYPE_SCALE.meta.size } : null),
-          fontFamily: labelFace,
-        }, textSize),
+        tabBarLabelStyle: labelStyle,
         headerStyle: {
           ...MOBILE_HEADER_STYLE,
           backgroundColor: Theme.bgAlt,
@@ -98,6 +102,18 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
+        name="new"
+        options={{
+          title: 'New',
+          headerShown: false,
+          // An action, never a place: the app's action color on every tab.
+          tabBarLabelStyle: [labelStyle, { color: Theme.blue }],
+          tabBarAccessibilityLabel: 'New session',
+          tabBarIcon: () => <TabBarIcon name="pencil-square-o" color={Theme.blue} />,
+        }}
+        listeners={{ tabPress: (e) => { e.preventDefault(); void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {}); openCompose(); } }}
+      />
+      <Tabs.Screen
         name="tasks"
         options={{
           title: MOBILE_TAB.tasks.title,
@@ -129,7 +145,8 @@ export default function TabLayout() {
         }}
       />
     </Tabs>
-  ), [Theme, appearance, labelFace, titleFace, textSize, unreadCount, chatMentions, anyLive]);
+    );
+  }, [Theme, appearance, labelFace, titleFace, textSize, unreadCount, chatMentions, anyLive]);
 
   return (
     <SlideOutDrawer enabled={onTab} open={menuOpen} setOpen={setAppMenuOpen} drawer={menuPanel}>
