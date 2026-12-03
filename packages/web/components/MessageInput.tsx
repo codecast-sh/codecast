@@ -28,6 +28,7 @@ import { pendingImageUploads, persistDraftImages, restoreDraftImages, settleDraf
 import { cancelPendingSend } from "../lib/cancelPendingSend";
 import { cancelDraftWrite, scheduleDraftWrite } from "../lib/pendingDraftWrites";
 import { isResentCopyOfSentMessage } from "../lib/staleDraft";
+import { forgetSacred, readSacred, writeSacred } from "../lib/composerSacredInput";
 import type { SkillItem } from "../lib/conversationProcessor";
 import { KeyCap, ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { QUEUE_CHORD } from "../shortcuts/sendChords";
@@ -134,26 +135,6 @@ const CHANNEL_QUERY_RE = /^[a-z0-9_-]*/i;
 // hooks/useSessionRestart so the composer footer ladder, the on-message retry
 // bar, and the header restart strip all report the same real progress.
 
-// Live composer text by key: the session id, and the conversation id beside
-// it. A composer seeds from whichever of its keys was written last. Reading
-// the session key first brought back stale text: while session_id was
-// briefly unset the composer typed under the conversation key alone, and when
-// the id returned the remount restored the session key's older text, losing
-// the words typed in between.
-const sacredInputs = new Map<string, { text: string; seq: number }>();
-let sacredSeq = 0;
-function writeSacred(keys: string[], text: string): void {
-  const seq = ++sacredSeq;
-  for (const key of keys) sacredInputs.set(key, { text, seq });
-}
-function readSacred(keys: string[]): string | undefined {
-  let best: { text: string; seq: number } | undefined;
-  for (const key of keys) {
-    const entry = sacredInputs.get(key);
-    if (entry && (!best || entry.seq > best.seq)) best = entry;
-  }
-  return best?.text;
-}
 
 // True when a persisted draft is just a copy of a message already sent in this
 // conversation (see lib/staleDraft.ts) — refuse it at restore time. Reads the
@@ -1167,7 +1148,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       // there with the heals applied.
       const flipText = draftTextForPersist();
       if (flipText && seededDraftRef.current !== null && flipText === seededDraftRef.current) {
-        sacredInputs.delete(sacredKeyRef.current);
+        forgetSacred(sacredKeyRef.current);
       } else {
         writeSacred([sacredKeyRef.current, convIdRef.current], flipText);
       }
