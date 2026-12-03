@@ -9,6 +9,7 @@ import { useInboxStore, useTrackedStore, isModernFocused } from "../../store/inb
 import { startTour } from "../../tours/engine";
 import { isInboxSessionView } from "../../lib/inboxRouting";
 import { focusedActionSessionId } from "../../shortcuts/actions";
+import { isForeignSession } from "../../lib/liveEntities";
 import { KeyCap, MenuKeyCaps, ShortcutTooltip } from "../KeyboardShortcutsHelp";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent } from "../ui/dropdown-menu";
 import { CTX_SURFACE, CtxItem, CtxSeparator } from "../ui/context-menu";
@@ -24,7 +25,10 @@ import { useMountEffect } from "../../hooks/useMountEffect";
 // vocabulary (dormant, hide, pin, label) sits one click away behind the
 // "more" button, chords shown beside each. The bar acts on the row the
 // chords act on (focusedActionSessionId), so what the mouse learns transfers
-// to the keys. Hidden by preference means gone — nothing floats over the
+// to the keys. A teammate's session is read-only for triage (isForeignSession,
+// as on its inbox card): with one on screen, or as the target, the bar is not
+// drawn, so it never shows dead verbs nor acts on a session off screen.
+// Hidden by preference means gone — nothing floats over the
 // composer; the palette command and the shortcuts panel bring it back.
 
 type Flash = { verb: TriageVerb; key: number };
@@ -73,6 +77,30 @@ function FlashLine({ flash }: { flash: Flash }) {
   );
 }
 
+type ForeignState = {
+  sessions: Record<string, any>;
+  conversations: Record<string, any>;
+  currentUser?: { _id?: unknown } | null;
+};
+
+function isForeignId(st: ForeignState, id: string | null | undefined): boolean {
+  if (!id) return false;
+  const session = st.sessions[id] ?? st.conversations?.[id];
+  if (!session) return false;
+  return isForeignSession(session, st.conversations?.[id], st.currentUser?._id?.toString?.());
+}
+
+/** The session id in a /conversation/<id> URL, else null. */
+function conversationPageId(pathname: string | null): string | null {
+  if (!pathname?.startsWith("/conversation/")) return null;
+  return pathname.slice("/conversation/".length).split(/[/?#]/)[0] || null;
+}
+
+/** A teammate's session is on screen, or is the bar's target. */
+function triageIsForeign(st: ForeignState, pathname: string | null, activeId: string | null): boolean {
+  return isForeignId(st, conversationPageId(pathname)) || isForeignId(st, activeId);
+}
+
 export function TriageBar() {
   // Mounted once, in DashboardLayout's stage column, and self-gated to the
   // inbox session views — the same predicate the chords use for their
@@ -92,6 +120,11 @@ export function TriageBar() {
     (st) => st.clientState.ui?.zen_mode ?? false,
     (st) => isModernFocused(st.clientState.ui),
     (st) => hasCollectionRows(st.sessions),
+    (st) => triageIsForeign(
+      st,
+      pathname,
+      focusedActionSessionId(st, isInboxSessionView(pathname, st.currentConversation?.source)) ?? null,
+    ),
   ]);
   const onInboxView = isInboxSessionView(pathname, s.currentConversation?.source);
   const activeId = focusedActionSessionId(s, onInboxView) ?? null;
@@ -129,6 +162,8 @@ export function TriageBar() {
   // In Modern focused, verbs with no session to act on are noise: the board
   // with nothing open shows no bar rather than a row of disabled buttons.
   if (!activeId && isModernFocused(s.clientState.ui)) return null;
+  // A teammate's session: triage would hide or park it in its owner's inbox.
+  if (triageIsForeign(s, pathname, activeId)) return null;
 
   const run = (verb: TriageVerb) => {
     if (!activeId) return;
