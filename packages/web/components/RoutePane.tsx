@@ -8,7 +8,7 @@
 // reuse it without a cycle; the lazy registry itself stays in lib/tabLazyPages
 // (the Fast Refresh boundary rule).
 
-import { Suspense, useMemo } from "react";
+import { Suspense, useMemo, useState } from "react";
 import { lazyPage } from "../lib/tabLazyPages";
 import { isFullWidthRoute, PageShell } from "../lib/pageLayout";
 import { RouteFallback } from "./RouteFallback";
@@ -293,8 +293,63 @@ export function usePaneScope({ tabId, path, isActive, isVisible, navigate, leafI
  * One route, rendered as a pane. `navigate` makes the pane self-routing (the
  * TabParamsCtx contract): with it set, `useRouter().push` from inside re-points
  * this pane instead of moving the tab.
+ *
+ * `keepWarm` keeps the last few pages this pane showed mounted and hidden, so
+ * a move back to one (Inbox → Chat → Inbox in one tab) re-shows it instead of
+ * mounting it from scratch inside the click (ct-105426). A hidden page sees
+ * isActive/isVisible false, exactly as a page in a hidden tab does.
  */
-export function RoutePane(props: PaneScope) {
+export function RoutePane(props: PaneScope & { keepWarm?: boolean }) {
+  if (!props.keepWarm) return <RoutePage {...props} />;
+  return <WarmRoutePane {...props} />;
+}
+
+// How many distinct pages one pane holds mounted, the shown one included.
+const WARM_PAGES = 3;
+
+type WarmPage = { key: number; component: React.LazyExoticComponent<any>; path: string; seen: number };
+
+function WarmRoutePane(props: PaneScope) {
+  const matched = useMemo(() => matchRoute(props.path), [props.path]);
+  const [warm, setWarm] = useState<{ pages: WarmPage[]; clock: number }>({ pages: [], clock: 0 });
+
+  // Bring the matched page to the front of the recency order, during render
+  // (React's "adjust state while rendering" pattern, so the switch commits in
+  // one pass). Render order stays the order pages first mounted: reordering
+  // keyed children would move their DOM nodes and drop scroll positions.
+  const current = matched ? warm.pages.find((p) => p.component === matched.component) : undefined;
+  if (matched && (!current || current.path !== props.path || current.seen !== warm.clock)) {
+    const clock = warm.clock + 1;
+    let pages = current
+      ? warm.pages.map((p) => (p === current ? { ...p, path: props.path, seen: clock } : p))
+      : [...warm.pages, { key: clock, component: matched.component, path: props.path, seen: clock }];
+    if (pages.length > WARM_PAGES) {
+      const oldest = pages.reduce((a, b) => (b.seen < a.seen ? b : a));
+      pages = pages.filter((p) => p !== oldest);
+    }
+    setWarm({ pages, clock });
+  }
+
+  return (
+    <>
+      {warm.pages.map((p) => {
+        const shown = p.component === matched?.component;
+        return (
+          <div key={p.key} style={{ display: shown ? "contents" : "none" }}>
+            <RoutePage
+              {...props}
+              path={p.path}
+              isActive={shown && props.isActive}
+              isVisible={shown && (props.isVisible ?? props.isActive)}
+            />
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function RoutePage(props: PaneScope) {
   const { matched, ctxValue } = usePaneScope(props);
 
   if (!matched) return null;
