@@ -20,6 +20,9 @@ export type ForwardToChatPayload = {
   label?: string;
   previewTitle?: string;
   previewText?: string;
+  /** Words the person selected to pass on: shown in the picker and sent as a
+   *  blockquote above the link, so the room reads them without opening it. */
+  quote?: string;
 };
 
 export function openForwardToChat(payload: ForwardToChatPayload) {
@@ -29,7 +32,7 @@ export function openForwardToChat(payload: ForwardToChatPayload) {
   const messageRef = parseMessageRefUrl(payload.url);
   const messages = ref?.type === "session" ? state.messages[entity?._id ?? ref.id] : undefined;
   const message = messageRef?.kind === "message" ? messages?.find((row) => row._id === messageRef.id) : undefined;
-  const previewText = payload.previewText ?? message?.content;
+  const previewText = payload.quote ?? payload.previewText ?? message?.content;
   state.openPalette({
     pick: {
       title: `Send ${payload.label ?? "link"} to…`,
@@ -53,7 +56,8 @@ export function openForwardToChat(payload: ForwardToChatPayload) {
         // link stands alone on its line, which is what promotes it to a
         // preview card in chat (remarkEntityCards) instead of a pill after
         // a line break.
-        const content = [result.note, payload.url].filter(Boolean).join("\n\n");
+        const quote = payload.quote?.trim() ? payload.quote.trim().split("\n").map((line) => `> ${line}`).join("\n") : undefined;
+        const content = [result.note, quote, payload.url].filter(Boolean).join("\n\n");
         store.sendChatMessage(
           channelId,
           content,

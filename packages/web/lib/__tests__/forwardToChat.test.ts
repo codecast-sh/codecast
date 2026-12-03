@@ -55,6 +55,14 @@ describe("openForwardToChat", () => {
     expect(rows[0].content).toBe(`worth a look\n\n${URL}`);
   });
 
+  it("sends selected words as a blockquote between the note and the link", () => {
+    openForwardToChat({ url: URL, label: "selection", quote: "Yes, one is built,\nbut it's off in prod." });
+    expect(currentPick().preview?.text).toBe("Yes, one is built, but it's off in prod.");
+    currentPick().onPick({ kind: "channel", id: CHANNEL, label: "#team" }, { note: "fyi", query: "" });
+    const rows = Object.values(useInboxStore.getState().chatMessages) as any[];
+    expect(rows[0].content).toBe(`fyi\n\n> Yes, one is built,\n> but it's off in prod.\n\n${URL}`);
+  });
+
   it("previews a cached session title before choosing a recipient", () => {
     const id = serverId("session");
     useInboxStore.setState({ sessions: { [id]: { _id: id, title: "Polish the chat send dialog", short_id: "jx7test" } } } as any);

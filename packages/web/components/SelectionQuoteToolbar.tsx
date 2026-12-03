@@ -1,8 +1,9 @@
 // Floating toolbar that appears when the user selects text inside an assistant
-// message body (anything inside a .cc-msg-review region). One action — "Quote
-// into reply" — which adds the selection to your reply as a rail card with an
-// optional note (same single verb as the per-block hover handle). Positioned at
-// the selection rect via a portal.
+// message body (anything inside a .cc-msg-review region). "Quote into reply"
+// adds the selection to your reply as a rail card with an optional note (same
+// verb as the per-block hover handle); with team chat on, "Send to chat" passes
+// the selected words, with a link to their paragraph, to a channel or DM.
+// Positioned at the selection rect via a portal.
 //
 // The same action has a key: `r` (conv.review). The button carries its keycap, so
 // the shortcut is learned from the place you already use. Resolving the selection
@@ -14,6 +15,9 @@ import { liveSelectionRange, resolveQuoteSelection, quoteSelectionIntoReply, typ
 import { MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { FilePathContext, filePathHref, filePathMention } from "../lib/filePathLinks";
 import { openFiles } from "../lib/filesPane";
+import { openForwardToChat } from "../lib/forwardToChat";
+import { messageLink } from "../lib/conversationFormat";
+import { useTeamFeature } from "../lib/teamFeatures";
 
 // A selection that names a file the auto-linker left alone (`packages/web`,
 // a bare `page.tsx`, a path in a code block): any single token with a slash
@@ -65,6 +69,7 @@ export function SelectionQuoteToolbar({ conversationId }: { conversationId: stri
   }, []);
 
   const fileCtx = useContext(FilePathContext);
+  const chatOn = useTeamFeature("chat");
   if (!anchor) return null;
 
   // Same single verb as the per-block handle and the `r` key: quote the selection
@@ -77,6 +82,16 @@ export function SelectionQuoteToolbar({ conversationId }: { conversationId: stri
   const doOpenFile = () => {
     if (!asPath) return;
     openFiles(filePathHref(asPath.path, asPath.line, fileCtx));
+    window.getSelection()?.removeAllRanges();
+    setAnchor(null);
+  };
+
+  const doSendToChat = () => {
+    openForwardToChat({
+      url: messageLink(conversationId, anchor.messageId, anchor.blockIndex),
+      label: "selection",
+      quote: anchor.quote,
+    });
     window.getSelection()?.removeAllRanges();
     setAnchor(null);
   };
@@ -97,6 +112,11 @@ export function SelectionQuoteToolbar({ conversationId }: { conversationId: stri
         ❝ Quote into reply
         <MenuKeyCaps action="conv.review" className="contents" />
       </button>
+      {chatOn && (
+        <button type="button" className="cc-sel-btn" onClick={doSendToChat}>
+          Send to chat
+        </button>
+      )}
       {asPath && (
         <button type="button" className="cc-sel-btn" onClick={doOpenFile} title={`Open ${asPath.path} in Files`}>
           Open in Files
