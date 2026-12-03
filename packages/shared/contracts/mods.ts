@@ -98,6 +98,12 @@ export type ModObjectKind = {
    * the declaring mod answers `object.resolve` with the row, live.
    */
   external?: boolean;
+  /**
+   * The shape of an external kind's ids. `uuid` (the default): 8 hex or a whole uuid.
+   * `slug`: the other system names its rows by words, `<prefix>-<lowercase words joined by hyphens>`
+   * (`node-who-is-in-scope`). A slug id that resolves to nothing stays plain prose.
+   */
+  ids?: "uuid" | "slug";
 };
 
 export const OBJECT_PREFIX_RE = /^[a-z]{2,8}$/;
@@ -111,8 +117,14 @@ export const OBJECT_REF_PREFIX = "obj:";
 export const OBJECT_SHORT_ID_RE = /^([a-z]{2,8})-(\d{1,7})$/;
 /** An external object's id: `<prefix>-<8 hex>` or `<prefix>-<uuid>`, the other system's own id. */
 export const EXTERNAL_OBJECT_ID_RE = /^([a-z]{2,8})-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{8})$/;
-/** Scans prose for object ids of both shapes; a match only becomes a reference when its prefix is a kind that takes that shape. */
-export const OBJECT_REF_SCAN_SOURCE = "\\b[a-z]{2,8}-(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{8}|\\d{1,7})\\b";
+/** An external object's id for a kind whose ids are slugs: `<prefix>-<words>`, at most 80 characters after the prefix. */
+export const EXTERNAL_SLUG_ID_RE = /^([a-z]{2,8})-([a-z0-9]+(?:-[a-z0-9]+)*)$/;
+export const MAX_SLUG_ID = 80;
+/**
+ * Scans prose for object ids of every shape; a match only becomes a reference when its prefix is a kind that takes that shape.
+ * The slug alternative comes last, so `bug-14-style` still finds `bug-14`; a hyphenated phrase it catches that names no kind is rescanned from its next character.
+ */
+export const OBJECT_REF_SCAN_SOURCE = "\\b[a-z]{2,8}-(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\b|[0-9a-f]{8}\\b|\\d{1,7}\\b|[a-z0-9]+(?:-[a-z0-9]+)*\\b)";
 
 export function objectStatusIsDone(kind: Pick<ModObjectKind, "statuses"> | undefined, status: string | undefined): boolean {
   const list = kind?.statuses;
@@ -259,8 +271,10 @@ export function validateManifest(raw: unknown): ManifestCheck {
       if (seen.has(`objects:${prefix}`)) errors.push(`objects: "${prefix}" is declared twice`);
       seen.add(`objects:${prefix}`);
       if (typeof o.title !== "string" || !o.title) errors.push(`objects: "${prefix}" needs a title`);
-      for (const key of Object.keys(o)) if (!["prefix", "title", "plural", "icon", "statuses", "fields", "external"].includes(key)) errors.push(`objects: "${prefix}" has an unknown key "${key}"`);
+      for (const key of Object.keys(o)) if (!["prefix", "title", "plural", "icon", "statuses", "fields", "external", "ids"].includes(key)) errors.push(`objects: "${prefix}" has an unknown key "${key}"`);
       if (o.external !== undefined && typeof o.external !== "boolean") errors.push(`objects: "${prefix}".external must be true or false`);
+      if (o.ids !== undefined && o.ids !== "uuid" && o.ids !== "slug") errors.push(`objects: "${prefix}".ids must be "uuid" or "slug"`);
+      if (o.ids === "slug" && o.external !== true) errors.push(`objects: "${prefix}".ids "slug" needs external: true; stored objects are numbered`);
       if (o.statuses !== undefined && (!isList(o.statuses) || !o.statuses.every((x) => typeof x === "string" && x))) errors.push(`objects: "${prefix}".statuses must be a list of names`);
       if (o.fields !== undefined) {
         if (!o.fields || typeof o.fields !== "object" || Array.isArray(o.fields)) errors.push(`objects: "${prefix}".fields must be an object of name -> { type }`);
