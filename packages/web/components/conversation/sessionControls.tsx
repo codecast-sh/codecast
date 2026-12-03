@@ -25,6 +25,7 @@ import { useCloudAgentConnectedTo } from "../cloudAgents/credentials";
 import { lastCloudLaunch } from "../cloudAgents/lanes";
 import { StableContextPicker } from "../StableContextCards";
 import { ErrorBoundary } from "../ErrorBoundary";
+import { ComposeStartRow } from "../starts/WorkspaceStarts";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import { toast } from "sonner";
 import { toastWriteError } from "../../lib/dispatchBinding";
@@ -137,7 +138,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   const storeSession = useInboxStore(useShallow((s) => {
     const sess = s.sessions[s.resolveLiveSessionId(conversation._id)];
     if (!sess) return undefined;
-    return { _id: sess._id, project_path: sess.project_path, git_root: sess.git_root, owner_device_id: sess.owner_device_id, target_device_id: sess.target_device_id, cloud_placement: sess.cloud_placement };
+    return { _id: sess._id, project_path: sess.project_path, git_root: sess.git_root, owner_device_id: sess.owner_device_id, target_device_id: sess.target_device_id, cloud_placement: sess.cloud_placement, start_device_id: sess._start_device?.id, start_device_n: sess._start_device?.n };
   }));
   const isolatedToggle = useInboxStore((s) => s.isolatedWorktreeMode);
   // The composer's new project switch (NewSessionProjectToggle) words the question.
@@ -190,7 +191,16 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   const devices = useSessionMachines();
   // listDevices comes back sorted by last_seen; chips hold still instead.
   const machineChips = useMemo(() => [...devices].sort(compareMachineChips), [devices]);
-  const [pickedDeviceId, setPickedDeviceId] = useState<string | null>(null);
+  // A hand pick, with the count of workspace-start stamps it was made under
+  // (the stub's _start_device, lib/sessionStarts): a start applied after the
+  // pick names the machine again, and a pick made after the start keeps it.
+  const [handPick, setHandPick] = useState<{ id: string | null; n: number } | null>(null);
+  const startStampN = storeSession?.start_device_n ?? 0;
+  const pickedDeviceId = handPick && handPick.n >= startStampN ? handPick.id : storeSession?.start_device_id ?? null;
+  const setPickedDeviceId = useCallback((id: string | null) => {
+    const st = useInboxStore.getState();
+    setHandPick({ id, n: st.sessions[st.resolveLiveSessionId(conversation._id)]?._start_device?.n ?? 0 });
+  }, [conversation._id]);
   // Machine picker rests as a single pill showing where the session will run;
   // clicking it unfolds the full chip row for an explicit pick.
   const [machinesOpen, setMachinesOpen] = useState(false);
@@ -536,7 +546,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
       ? (isCloudHost(d) ? currentPath : d.local_project_roots?.find((r) => repoName(r) === repoName(currentPath)) ?? currentPath)
       : null;
     handleSwitch(remapped, undefined, d.device_id);
-  }, [currentPath, handleSwitch, updateClientUI]);
+  }, [currentPath, handleSwitch, updateClientUI, setPickedDeviceId]);
 
   // "Run in the cloud" is THIS composer's override: it moves the component-
   // local pick (on → the cloud host; off → what the ladder picks among the
@@ -548,7 +558,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     if (next.pickedDeviceId === null && !cloudMode) return;
     setPickedDeviceId(next.pickedDeviceId);
     handleSwitch(currentPath ?? null, undefined, next.pickedDeviceId);
-  }, [cloudMode, machineChips, machineOpts, currentPath, handleSwitch]);
+  }, [cloudMode, machineChips, machineOpts, currentPath, handleSwitch, setPickedDeviceId]);
 
   // Stamp the selection on the stub row so it rides the deferred create — the
   // machine shown in the row is the machine it runs on, whether or not the user
@@ -1408,6 +1418,7 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
           <ComposeRolePicker page picked={role.picked} onPick={role.onPick} onDone={role.onDone} className="w-full max-w-3xl px-4 mb-1" />
         )}
         {role?.picked ? null : <>
+        {!hosted && <ComposeStartRow conversationId={String(conversation._id)} className="max-w-3xl px-4 mb-2" />}
         {hosted ? <HostedComposeIntro /> : (
           <ErrorBoundary name="ProjectSwitcher" level="inline">
             <ProjectSwitcher conversation={conversation} handleRef={projectsRef} machineSlot={machineSlot} headline modeSlot={modeSlot} />
@@ -1454,6 +1465,7 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
         <HostedComposeIntro />
       ) : (
         <>
+          <ComposeStartRow conversationId={String(conversation._id)} className="px-4 mb-2" />
           <ErrorBoundary name="ProjectSwitcher" level="inline">
             <ProjectSwitcher conversation={conversation} handleRef={projectsRef} machineSlot={machineSlot} />
           </ErrorBoundary>
