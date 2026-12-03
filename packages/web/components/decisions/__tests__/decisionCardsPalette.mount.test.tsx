@@ -5,7 +5,6 @@
 // the actions palette over a decision whose card is not on screen, which is
 // what left a person clicking a palette line that went nowhere (rp-34946).
 import { afterAll, beforeEach, expect, mock, test } from "bun:test";
-import { afterAll, beforeEach, expect, mock, test } from "bun:test";
 import React, { act } from "react";
 import { JSDOM } from "jsdom";
 import { replaceGlobals } from "../../../test-helpers/globals";
