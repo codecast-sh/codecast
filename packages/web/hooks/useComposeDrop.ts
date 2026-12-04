@@ -7,13 +7,10 @@
 // image file, nuking the popup and the draft. The files go to MessageInput's
 // uploadImage through `dropFilesRef` (its onDropFiles), same as the
 // in-conversation path.
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { useWatchEffect } from "./useWatchEffect";
 import type { ComposeShot } from "../lib/desktopComposeShot";
-
-/** How long the framed screenshot waits for the message box to mount. */
-const SHOT_WAIT_TRIES = 40;
-const SHOT_WAIT_MS = 50;
 
 /** A PNG data URL as a file, decoded here: no fetch, so no content policy
  *  or network layer stands between the shell's picture and the composer.
@@ -31,27 +28,41 @@ export function shotFile(dataUrl: string): File | null {
   }
 }
 
+type DropFiles = (files: File[]) => void;
+
 export function useComposeDrop(shot: ComposeShot | undefined, sessionId: string | null) {
-  const dropFilesRef = useRef<((files: File[]) => void) | null>(null);
+  // The message box fills `current` with its own intake when it mounts
+  // (MessageInput's onDropFiles) and empties it when it leaves. A picture
+  // that arrived first is held here and handed over in that same assignment,
+  // so it waits for the box however late the box is, and is never dropped.
+  const heldRef = useRef<File[] | null>(null);
+  const dropFilesRef = useMemo<React.MutableRefObject<DropFiles | null>>(() => {
+    let intake: DropFiles | null = null;
+    return {
+      get current() { return intake; },
+      set current(next: DropFiles | null) {
+        intake = next;
+        const held = heldRef.current;
+        if (!next || !held) return;
+        heldRef.current = null;
+        next(held);
+      },
+    };
+  }, []);
   const [isDragging, setIsDragging] = useState(false);
   const dragCounterRef = useRef(0);
 
-  // The framed screenshot goes in the way a dropped image does, once the
-  // message box has mounted and filled the ref.
-  const shotAttachedRef = useRef(false);
+  // The framed screenshot goes in the way a dropped image does: once per shot.
+  const takenShotRef = useRef<ComposeShot | null>(null);
   useWatchEffect(() => {
-    if (!shot || !sessionId || shotAttachedRef.current) return;
+    if (!shot || !sessionId || takenShotRef.current === shot) return;
+    takenShotRef.current = shot;
     const file = shotFile(shot.image);
-    if (!file) return;
-    let cancelled = false;
-    void (async () => {
-      for (let i = 0; i < SHOT_WAIT_TRIES && !cancelled && !dropFilesRef.current; i++) await new Promise((r) => setTimeout(r, SHOT_WAIT_MS));
-      if (cancelled || shotAttachedRef.current || !dropFilesRef.current) return;
-      shotAttachedRef.current = true;
-      dropFilesRef.current([file]);
-    })();
-    return () => { cancelled = true; };
-  }, [shot, sessionId]);
+    // Said, never swallowed: the person framed a picture and expects it here.
+    if (!file) { toast.error("Couldn't attach the screenshot"); return; }
+    if (dropFilesRef.current) dropFilesRef.current([file]);
+    else heldRef.current = [file];
+  }, [shot, sessionId, dropFilesRef]);
 
   const onDragEnter = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -79,7 +90,7 @@ export function useComposeDrop(shot: ComposeShot | undefined, sessionId: string 
     setIsDragging(false);
     const files = Array.from(e.dataTransfer.files);
     if (files.length > 0 && dropFilesRef.current) dropFilesRef.current(files);
-  }, []);
+  }, [dropFilesRef]);
 
   return { dropFilesRef, isDragging, dropZone: { onDragEnter, onDragOver, onDragLeave, onDrop } };
 }

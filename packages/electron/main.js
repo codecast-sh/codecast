@@ -167,7 +167,7 @@ const SHELL_ORIGINS = shellOrigins({ localDev: LOCAL_DEV_ALLOWED, baseUrl: BASE_
 // that site on purpose (CODECAST_URL=https://local.codecast.sh).
 const LOCAL_CERT_TRUSTED = LOCAL_DEV_ALLOWED || originOf(process.env.CODECAST_URL) === LOCAL_URL;
 
-const { DEFAULT_SHORTCUTS, mergeShortcuts, diffOverrides } = require("./shortcutSettings");
+const { DEFAULT_SHORTCUTS, mergeShortcuts, diffOverrides, shortcutAvailable, defaultsFor } = require("./shortcutSettings");
 
 let mainWindow = null;
 let paletteWindow = null;
@@ -3785,7 +3785,8 @@ shellIpc.handle("get-shortcuts", () => loadSettings());
 // bindings failed to register (owned by another app / malformed).
 shellIpc.handle("get-shortcut-config", () => ({
   shortcuts: loadSettings(),
-  defaults: DEFAULT_SHORTCUTS,
+  // Only what this platform's shell can run: Settings offers a row per key here.
+  defaults: defaultsFor(process.platform),
   issues: shortcutIssues,
 }));
 shellIpc.handle("set-shortcut", (_e, key, accelerator) => {
@@ -3936,8 +3937,8 @@ function registerShortcuts() {
     if (key === "toggleAgentDock" && !loadAgentDock().enabled) continue;
     // Switch Environment exists only where the local site may load (LOCAL_DEV_ALLOWED).
     if (key === "toggleEnv" && !LOCAL_DEV_ALLOWED) continue;
-    // The region picker is the system's own (screencapture), macOS only.
-    if (key === "screenshotSession" && process.platform !== "darwin") continue;
+    // A feature this platform's shell does not have (shortcutSettings.js).
+    if (!shortcutAvailable(key, process.platform)) continue;
     let ok = false;
     // register() returns false when another app already holds the accelerator
     // and throws on a malformed one — both must land in issues, not crash.

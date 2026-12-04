@@ -1,8 +1,9 @@
 import { dom, w, restoreGlobals } from "./fixtures/composeDom";
 import { afterAll, expect, mock, test } from "bun:test";
 
+const errors: string[] = [];
 mock.module("sonner", () => ({
-  toast: Object.assign(() => 1, { error: () => 1, info: () => 1, success: () => 1, warning: () => 1, dismiss: () => {}, loading: () => 1, custom: () => 1, promise: (p: any) => p }),
+  toast: Object.assign(() => 1, { error: (m: unknown) => { errors.push(String(m)); return 1; }, info: () => 1, success: () => 1, warning: () => 1, dismiss: () => {}, loading: () => 1, custom: () => 1, promise: (p: any) => p }),
   Toaster: () => null,
 }));
 import * as navigation from "next/navigation";
@@ -18,7 +19,7 @@ import { ConvexProvider } from "convex/react";
 import { useInboxStore } from "../../store/inboxStore";
 import { composeDraftContent } from "../../store/composeSlice";
 import { stubStart } from "../../lib/sessionStarts";
-import { shotFile } from "../../hooks/useComposeDrop";
+import { shotFile, useComposeDrop } from "../../hooks/useComposeDrop";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 import { offlineConvexClient } from "../../test-helpers/offlineConvex";
 
@@ -115,4 +116,43 @@ test("the shell's data URL becomes a PNG file; anything else becomes none", () =
   expect(file.size).toBe(70);
   expect(shotFile("https://example.com/a.png")).toBeNull();
   expect(shotFile("data:image/png;base64,***")).toBeNull();
+});
+
+// The hook alone, standing in for a composer whose message box mounts late.
+function Probe({ shot, onRef }: { shot: { image: string; app: string | null }; onRef: (ref: { current: ((files: File[]) => void) | null }) => void }) {
+  const { dropFilesRef } = useComposeDrop(shot, "stub");
+  onRef(dropFilesRef);
+  return null;
+}
+
+test("a picture that arrives before the message box waits for it, however late, and goes in once", async () => {
+  let ref!: { current: ((files: File[]) => void) | null };
+  const container = w.document.createElement("div");
+  const root = createRoot(container);
+  const shot = { image: PNG, app: null };
+  await act(() => root.render(<Probe shot={shot} onRef={(r) => { ref = r; }} />));
+  // Far past any timer a poll would have given up on.
+  await flush(2_500);
+  const got: File[][] = [];
+  await act(() => { ref.current = (files) => { got.push(files); }; });
+  expect(got.map((files) => files.map((f) => f.name))).toEqual([["screenshot.png"]]);
+  // The box leaves and comes back (a remount), and the popup re-renders: no second copy.
+  await act(() => { ref.current = null; });
+  await act(() => { ref.current = (files) => { got.push(files); }; });
+  await act(() => root.render(<Probe shot={shot} onRef={(r) => { ref = r; }} />));
+  expect(got).toHaveLength(1);
+  await act(() => root.unmount());
+}, 30_000);
+
+test("a picture that cannot be read is said, not dropped in silence", async () => {
+  errors.length = 0;
+  let ref!: { current: ((files: File[]) => void) | null };
+  const got: File[][] = [];
+  const container = w.document.createElement("div");
+  const root = createRoot(container);
+  await act(() => root.render(<Probe shot={{ image: "data:image/png;base64,***", app: null }} onRef={(r) => { ref = r; }} />));
+  await act(() => { ref.current = (files) => { got.push(files); }; });
+  expect(got).toEqual([]);
+  expect(errors).toEqual(["Couldn't attach the screenshot"]);
+  await act(() => root.unmount());
 });
