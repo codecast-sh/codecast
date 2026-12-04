@@ -138,7 +138,6 @@ function AppearanceSection() {
         />
       </SettingsField>
       {visualStyle === "modern" && <ModernFocusedField />}
-      {visualStyle === "modern" && <ModernExperimentalField />}
       <ColorThemeField />
       {visualStyle === "minimal" && <BubbleColorField />}
     </SettingsSection>
@@ -156,21 +155,6 @@ function ModernFocusedField() {
       description="A shorter rail, one Filter menu in place of the chips, spawned workers folded under the agent that started them, one banner at a time, and no session list beside the inbox board."
     >
       <Switch id="modern-focused" checked={on} onCheckedChange={(v) => updateUI({ modern_focused: v })} aria-label="Modern focused" />
-    </SettingsRow>
-  );
-}
-
-/** Modern's Experimental switch (useIsModernExperimental), shown only
- *  under Modern: what is being tried before it becomes Modern's own. */
-function ModernExperimentalField() {
-  const on = useInboxStore((s) => s.clientState.ui?.modern_experimental === true);
-  const updateUI = useInboxStore((s) => s.updateClientUI);
-  return (
-    <SettingsRow
-      label={<label htmlFor="modern-experimental">Experimental</label>}
-      description="One-press starts for each workspace in the rail, and a start row in the new-session composer that switches workspace, saves a start as that workspace's default and follows the workspace your prompt names."
-    >
-      <Switch id="modern-experimental" checked={on} onCheckedChange={(v) => updateUI({ modern_experimental: v })} aria-label="Modern experimental" />
     </SettingsRow>
   );
 }

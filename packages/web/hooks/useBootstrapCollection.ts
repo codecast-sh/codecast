@@ -99,7 +99,8 @@ export function loadFloorOnce(
   });
 }
 
-function principalOf(s: any): string | null {
+/** The signed-in account a floor is cut for; null while there is none. */
+export function principalOf(s: any): string | null {
   const id = s.currentUser?._id;
   return id ? String(id) : null;
 }

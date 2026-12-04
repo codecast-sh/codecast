@@ -1,7 +1,7 @@
 "use client";
 
-// Workspace starts, Modern's Experimental switch (lib/sessionStarts). Two
-// places draw them. The rail: one button per workspace under New session,
+// Workspace starts, part of Modern (lib/sessionStarts). Two places draw
+// them. The rail: one button per workspace under New session,
 // which opens the composer already set to that workspace's folder, machine,
 // agent, model and effort. The composer: a row that switches workspace in
 // place, follows the workspace the prompt names until the person picks one
@@ -12,9 +12,9 @@ import { Pin, Sparkles } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { agentDisplayName, deviceDisplayName } from "@codecast/shared/contracts";
 import { useInboxStore } from "../../store/inboxStore";
-import { useIsModernExperimental } from "../../hooks/useVisualStyle";
+import { useIsModernStyle } from "../../hooks/useVisualStyle";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
-import { useRecentProjectsFeed } from "../../hooks/useRecentProjectsFeed";
+import { useRecentProjectsOnce } from "../../hooks/useRecentProjectsFeed";
 import { repoName } from "../../lib/machinePicker";
 import type { SessionMachine } from "../../lib/sessionMachines";
 import {
@@ -62,28 +62,25 @@ function useStartSummary(): (start: WorkspaceStart) => string {
   }, [roster]);
 }
 
-/** The rail draws starts from the recent folders, so it feeds them: without
- *  this a window that has not opened a composer yet has none to draw. */
-function RecentProjectsFeed() {
-  useRecentProjectsFeed();
-  return null;
-}
-
-/** The rail's starts: one press opens the composer on that workspace. The
- *  rail is always mounted, so with the switch off it subscribes to nothing
- *  but the switch. */
+/** The rail's starts: one press opens the composer on that workspace.
+ *  Outside Modern it subscribes to nothing. */
 export function RailWorkspaceStarts() {
-  return useIsModernExperimental() ? <RailStarts /> : null;
+  return useIsModernStyle() ? <RailStarts /> : null;
 }
 
 function RailStarts() {
   const options = useStartOptions();
   const summary = useStartSummary();
   const openCompose = useInboxStore((s) => s.openCompose);
-  if (options.length === 0) return <RecentProjectsFeed />;
+  // The rail draws starts from the recent folders, and a window that has not
+  // opened a composer yet may hold none: it reads them once, never as a
+  // subscription (the rail is up for as long as the window is), and not at
+  // all for a person with no team, who has no start to draw.
+  const hasTeams = useInboxStore((s) => (s.teams?.length ?? 0) > 0);
+  useRecentProjectsOnce(hasTeams);
+  if (options.length === 0) return null;
   return (
     <div data-rail-starts="" className={`mt-1.5 grid gap-1.5 ${options.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
-      <RecentProjectsFeed />
       {options.map((o) => (
         <button
           key={o.teamId}
@@ -106,7 +103,7 @@ function RailStarts() {
  *  a created session changes folder through the project picker's own
  *  reconfigure. */
 export function ComposeStartRow(props: { conversationId: string; className?: string }) {
-  const on = useIsModernExperimental();
+  const on = useIsModernStyle();
   // Nothing here may touch a session once its first send has gone out
   // (unsentStub): the row leaves with the send.
   const stub = useInboxStore((s) => !!unsentStub(s, props.conversationId));

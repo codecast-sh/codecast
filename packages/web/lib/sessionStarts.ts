@@ -1,4 +1,4 @@
-// Workspace starts: Modern's Experimental switch (settings, Appearance).
+// Workspace starts, drawn under Modern (components/starts).
 // Each workspace the person belongs to has one start: the folder, machine,
 // agent, model and effort a new session there opens with. A start the person
 // saved (client_state.ui.workspace_starts, the composer's pin) is used as it
@@ -18,12 +18,9 @@ export type WorkspaceStart = {
   effort?: string;
 };
 
-/** The Experimental switch's own keys in client_state.ui (ClientUI). Both are
- *  stamped, so they follow the person; they act only where Modern is on. */
+/** The starts' own key in client_state.ui (ClientUI). It is stamped, so it
+ *  follows the person; it acts only where Modern is on. */
 export type StartsClientUI = {
-  /** Modern's Experimental switch (useIsModernExperimental): one-press starts
-   *  per workspace in the rail and the composer's start row. */
-  modern_experimental?: boolean;
   /** One saved start per workspace, by team id: written by the composer's
    *  pin, read wherever a workspace start opens. */
   workspace_starts?: Record<string, WorkspaceStart>;
