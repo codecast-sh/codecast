@@ -6,6 +6,7 @@ import { acquireFileSlot } from "./lockFile.js";
 import { listMachineSlots, machineSlotDir } from "./machineSlot.js";
 import { CHILD_GRACE_MS, renderSlots } from "./slotCommand.js";
 import { isolateCodecastDirEachTest } from "./test-helpers/codecastDir.js";
+import { loadScaledMs } from "./test-helpers/machineLoad.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 
 isolateCodecastDirEachTest("cast-slot-cmd-");
@@ -31,7 +32,7 @@ test("a wait that runs out exits 75 and never runs the command", async () => {
     held();
     delete process.env.CAST_LOCAL_CI_MAX;
   }
-}, 90_000);
+}, loadScaledMs(90_000));
 
 test("the place is held while the command runs and given back when cast takes a signal", async () => {
   const p = slotRun("--name", "local_ci", "--", "sleep", "30");
@@ -43,27 +44,29 @@ test("the place is held while the command runs and given back when cast takes a 
   // The command heard the signal too, and cast exits as it did (128 + SIGTERM).
   expect(code).toBe(143);
   expect(holders()).toEqual([]);
-}, 90_000);
+}, loadScaledMs(90_000));
 
 // The lock's own handler gave the place back on the signal, so a second holder could start while the command was still
 // winding down.
 test("on a signal the place is held until the command has ended", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "slot-wind-"));
   const ready = path.join(dir, "ready");
+  const heard = path.join(dir, "heard");
+  const release = path.join(dir, "release");
   const ended = path.join(dir, "ended");
-  const p = slotRun("--name", "local_ci", "--", "sh", "-c", `trap 'sleep 1; echo 1 > ${ended}; exit 0' TERM; echo 1 > ${ready}; while :; do sleep 0.1; done`);
+  const p = slotRun("--name", "local_ci", "--", "sh", "-c", `trap 'echo 1 > ${heard}; while [ ! -e ${release} ]; do sleep 0.05; done; echo 1 > ${ended}; exit 0' TERM; echo 1 > ${ready}; while :; do sleep 0.1; done`);
   await pollUntil(() => fs.existsSync(ready), "the command to start", { ms: 40_000 });
   p.kill("SIGTERM");
-  // The command takes a second to wind down, and holds its place through it.
-  await Bun.sleep(400);
-  expect(fs.existsSync(ended)).toBe(false);
+  // The command winds down until the test lets it end, and holds its place through it.
+  await pollUntil(() => fs.existsSync(heard), "the command to hear the signal", { ms: 40_000 });
   expect(listMachineSlots().find((s) => s.name === "local_ci")!.running).toHaveLength(1);
+  fs.writeFileSync(release, "");
   expect(await p.exited).toBe(0);
   // cast ended only after the command did.
   expect(fs.existsSync(ended)).toBe(true);
   expect(listMachineSlots().find((s) => s.name === "local_ci")!.running).toEqual([]);
   fs.rmSync(dir, { recursive: true, force: true });
-}, 90_000);
+}, loadScaledMs(90_000));
 
 test("a command that ignores the signal is killed after the grace, and the place freed", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "slot-grace-"));
@@ -76,7 +79,7 @@ test("a command that ignores the signal is killed after the grace, and the place
   expect(Date.now() - at).toBeGreaterThanOrEqual(CHILD_GRACE_MS - 500);
   expect(listMachineSlots().find((s) => s.name === "local_ci")!.running).toEqual([]);
   fs.rmSync(dir, { recursive: true, force: true });
-}, 90_000);
+}, loadScaledMs(90_000));
 
 test("ls shows each slot's load against its cap, its holders and its waiters", () => {
   const text = renderSlots([{ name: "local_ci", cap: 2, running: [{ pid: 4, at: 0, what: "Local CI of ct-7" }], waiting: [{ pid: 5, at: 60_000, what: "bun scripts/ci/local.ts" }] }], 3 * 60_000);

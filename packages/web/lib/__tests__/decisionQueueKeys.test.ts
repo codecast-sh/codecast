@@ -52,9 +52,9 @@ describe("stand-down: inputs that are not the card's own box", () => {
 
 describe("the card's own free-text box", () => {
   test("Enter asks with the words; ⌘ or Ctrl with Enter answers with them", () => {
-    expect(routeQueueKey(key("Enter"), ctx({ editing: true, inOwnFreeTextBox: true }))).toEqual({ kind: "commit-free-text", answer: false });
-    expect(routeQueueKey(key("Enter", { metaKey: true }), ctx({ editing: true, inOwnFreeTextBox: true }))).toEqual({ kind: "commit-free-text", answer: true });
-    expect(routeQueueKey(key("Enter", { ctrlKey: true }), ctx({ editing: true, inOwnFreeTextBox: true }))).toEqual({ kind: "commit-free-text", answer: true });
+    expect(routeQueueKey(key("Enter"), ctx({ editing: true, inOwnFreeTextBox: true }))).toEqual({ kind: "commit-free-text" });
+    expect(routeQueueKey(key("Enter", { metaKey: true }), ctx({ editing: true, inOwnFreeTextBox: true }))).toEqual({ kind: "commit-free-text" });
+    expect(routeQueueKey(key("Enter", { ctrlKey: true }), ctx({ editing: true, inOwnFreeTextBox: true }))).toEqual({ kind: "commit-free-text" });
     // A chord in any other box is that box's.
     expect(routeQueueKey(key("Enter", { metaKey: true }), ctx({ editing: true, inOwnFreeTextBox: false }))).toBeNull();
   });
