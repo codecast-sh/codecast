@@ -90,6 +90,44 @@ describe("resolveDeviceSelector — cast spawn --device", () => {
     );
   });
 
+  // The CLI prints a device as the first eight characters of its id (cast
+  // devices ls, the pickDevice candidates), and migrate --to and trigger
+  // --device take that; spawn --device has to take what the CLI printed.
+  test("a unique device id prefix of eight or more characters resolves", () => {
+    const rows = [
+      { device_id: "a1b2c3d4-0000-4000-8000-000000000001", label: "Linux - build-1" },
+      { device_id: "e5f6a7b8-0000-4000-8000-000000000002", label: "Linux - build-2" },
+    ];
+    expect(resolveDeviceSelector(rows, "a1b2c3d4")).toBe("a1b2c3d4-0000-4000-8000-000000000001");
+    expect(resolveDeviceSelector(rows, "E5F6A7B8-0000")).toBe("e5f6a7b8-0000-4000-8000-000000000002");
+    // A team box resolves by id, so it resolves by its printed id too.
+    const boxes = [{ device_id: "c9d0e1f2-0000-4000-8000-000000000003", label: "Linux - box" }];
+    expect(resolveDeviceSelector(rows, "c9d0e1f2", boxes)).toBe("c9d0e1f2-0000-4000-8000-000000000003");
+  });
+
+  test("a prefix shorter than the printed id stays unknown, so a typo never picks a machine", () => {
+    const rows = [{ device_id: "a1b2c3d4-0000-4000-8000-000000000001", label: "Linux - build-1" }];
+    expect(() => resolveDeviceSelector(rows, "a1b2c3")).toThrow('Unknown device "a1b2c3"');
+  });
+
+  test("an id prefix two devices share is ambiguous and names the ids", () => {
+    const rows = [
+      { device_id: "a1b2c3d4-0000-4000-8000-000000000001", label: "Linux - build-1" },
+      { device_id: "a1b2c3d4-0000-4000-8000-000000000002", label: "Linux - build-2" },
+    ];
+    expect(() => resolveDeviceSelector(rows, "a1b2c3d4")).toThrow(
+      '"a1b2c3d4" names 2 of your devices — use the device id: a1b2c3d4-0000-4000-8000-000000000001, a1b2c3d4-0000-4000-8000-000000000002',
+    );
+  });
+
+  test("a label or a name wins over another machine's id prefix", () => {
+    const rows = [
+      { device_id: "a1b2c3d4-0000-4000-8000-000000000001", label: "Linux - build-1" },
+      { device_id: "e5f6a7b8-0000-4000-8000-000000000002", label: "a1b2c3d4" },
+    ];
+    expect(resolveDeviceSelector(rows, "a1b2c3d4")).toBe("e5f6a7b8-0000-4000-8000-000000000002");
+  });
+
   test("no registered devices still gives an actionable message", () => {
     expect(() => resolveDeviceSelector([], "nose")).toThrow("(none registered)");
   });

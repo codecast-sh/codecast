@@ -54,7 +54,10 @@ async function spawnsFromReservedDevice(ctx: { db: any }, userId: Id<"users">, d
  * host whose stored label is "Linux - ip-172-31-40-243"), matched
  * case-insensitively. device_id wins outright, then the stored label, then
  * the chosen name — a display name that happens to equal another machine's
- * label must not shadow it.
+ * label must not shadow it. Last comes a device_id prefix of at least the
+ * eight characters the CLI prints for a device (cast devices ls), which
+ * `cast migrate --to` and `cast trigger add --device` already take; anything
+ * shorter stays unknown, so a typo cannot land on a machine.
  *
  * Display names are matched against the user's OWN devices only: a teammate's
  * agent box (is_remote + linux) also displays as "Cloud Linux", and a user
@@ -74,6 +77,9 @@ type DeviceSelectorRow = {
   display_name?: string | null;
   cloud_host?: { name?: string | null } | null;
 };
+
+/** How much of a device id the CLI prints (`device_id.slice(0, 8)`). */
+const PRINTED_DEVICE_ID_CHARS = 8;
 
 export function resolveDeviceSelector(
   devices: DeviceSelectorRow[],
@@ -104,6 +110,13 @@ export function resolveDeviceSelector(
     throw new Error(`"${wanted}" names ${byDisplayName.length} of your devices — use the device id: ${byDisplayName.map((d) => d.device_id).join(", ")}`);
   }
   if (byDisplayName.length === 1) return byDisplayName[0].device_id;
+  if (wanted.length >= PRINTED_DEVICE_ID_CHARS) {
+    const byIdPrefix = all.filter((d) => d.device_id.toLowerCase().startsWith(wantedName));
+    if (byIdPrefix.length > 1) {
+      throw new Error(`"${wanted}" names ${byIdPrefix.length} of your devices — use the device id: ${byIdPrefix.map((d) => d.device_id).join(", ")}`);
+    }
+    if (byIdPrefix.length === 1) return byIdPrefix[0].device_id;
+  }
   const known = all.map((d) => d.label || d.device_id).join(", ") || "(none registered)";
   throw new Error(`Unknown device "${wanted}". Your devices: ${known}`);
 }
