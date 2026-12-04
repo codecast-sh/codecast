@@ -1,17 +1,26 @@
 // Find in note (Cmd+F while the vault tab is visible): highlights every match
-// inside the rendered note and steps through them. Deliberately DOM-based
-// rather than content-based — the reading view is HTML by the time you want to
-// search it, and highlighting the live nodes keeps callouts, tables, and embeds
-// searchable exactly as they appear.
+// inside the rendered note and steps through them. It searches the rendered
+// text rather than the markdown source, so callouts, tables and embeds are
+// searchable exactly as they appear. Matches are Ranges painted through the
+// CSS Highlight API (lib/textFind): React owns the note's text nodes, and a
+// find that split them into <mark> wrappers left React holding nodes no longer
+// in the page, so the note's next re-render threw "removeChild: The node to be
+// removed is not a child of this node" and took the pane down.
 
 import { memo, useCallback, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { KeyCap } from "../KeyboardShortcutsHelp";
-import { clearMarks, markMatches } from "../../lib/domMarks";
+import { findTextRanges, setHighlight } from "../../lib/textFind";
+import { scrollIntoContainer } from "../../lib/scrollWithin";
 
 const HIGHLIGHT = "vault-find-hit";
 const CURRENT = "vault-find-current";
+
+function clearHighlights() {
+  setHighlight(HIGHLIGHT, []);
+  setHighlight(CURRENT, []);
+}
 
 export const VaultFindBar = memo(function VaultFindBar({
   scopeSelector = "[data-vault-note-scroll]",
@@ -24,31 +33,46 @@ export const VaultFindBar = memo(function VaultFindBar({
   const [count, setCount] = useState(0);
   const [current, setCurrent] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const marksRef = useRef<HTMLElement[]>([]);
+  const rangesRef = useRef<Range[]>([]);
+  const currentRef = useRef(0);
 
-  const focusMatch = useCallback((index: number) => {
-    const marks = marksRef.current;
-    if (!marks.length) return;
-    const wrapped = ((index % marks.length) + marks.length) % marks.length;
-    marks.forEach((m) => m.classList.remove(CURRENT));
-    const el = marks[wrapped];
-    el.classList.add(CURRENT);
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
+  const focusMatch = useCallback((index: number, scroll = true) => {
+    const ranges = rangesRef.current;
+    const wrapped = ranges.length ? ((index % ranges.length) + ranges.length) % ranges.length : 0;
+    currentRef.current = wrapped;
     setCurrent(wrapped);
+    setHighlight(CURRENT, ranges[wrapped] ? [ranges[wrapped]] : []);
+    const el = ranges[wrapped]?.startContainer.parentElement;
+    if (scroll && el) scrollIntoContainer(el, { block: "center", smooth: true });
   }, []);
 
-  // Re-run the search whenever the query changes; clear on unmount so the note
-  // never keeps stale <mark> wrappers.
+  // Search on every query change, and again whenever the note under the find
+  // changes (a live edit, a toggled task): the Ranges point at the old text
+  // nodes, so they are rebuilt and the current match holds its place.
   useWatchEffect(() => {
-    const root = document.querySelector(scopeSelector) as HTMLElement | null;
-    if (!root) return;
-    clearMarks(root, HIGHLIGHT);
-    const marks = markMatches(root, [query.trim()], { className: HIGHLIGHT });
-    marksRef.current = marks;
-    setCount(marks.length);
-    if (marks.length) focusMatch(0);
-    else setCurrent(0);
-    return () => clearMarks(root, HIGHLIGHT);
+    const root = document.querySelector(scopeSelector);
+    const q = query.trim();
+    if (!root || !q) {
+      rangesRef.current = [];
+      clearHighlights();
+      setCount(0);
+      setCurrent(0);
+      return;
+    }
+    const search = (fresh: boolean) => {
+      const ranges = findTextRanges(root, q);
+      rangesRef.current = ranges;
+      setCount(ranges.length);
+      setHighlight(HIGHLIGHT, ranges);
+      focusMatch(fresh ? 0 : Math.min(currentRef.current, Math.max(0, ranges.length - 1)), fresh);
+    };
+    search(true);
+    const observer = new MutationObserver(() => search(false));
+    observer.observe(root, { childList: true, subtree: true, characterData: true });
+    return () => {
+      observer.disconnect();
+      clearHighlights();
+    };
   }, [query, scopeSelector, focusMatch]);
 
   useWatchEffect(() => {

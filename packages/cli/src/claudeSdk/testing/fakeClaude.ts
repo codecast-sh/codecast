@@ -46,7 +46,7 @@ const flag = (f: string) => {
   return args.find((a) => a.startsWith(`${f}=`))?.slice(f.length + 1);
 };
 const sessionId = flag("--session-id") ?? flag("--resume");
-note(`spawn ${index} ${name} session=${sessionId} args=${args.join(" ")}`);
+note(`spawn ${index} ${name} session=${sessionId} cwd=${process.cwd()} args=${args.join(" ")}`);
 
 const { lines } = loadRecording(name);
 const script = lines.filter((l) => l.from !== "spawn");

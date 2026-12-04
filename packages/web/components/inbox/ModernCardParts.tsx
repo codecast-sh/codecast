@@ -36,8 +36,10 @@ const PRESS = "cursor-pointer transition-colors hover:bg-sol-text/[0.11] hover:t
 const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 
 /** The project the session runs in: the project it works in when it has one
- *  (session-projects.md SP1), else its label, else its repository. A press
- *  filters the list to it, with the chip row's own gestures. */
+ *  (session-projects.md SP1), else its repository. A labelled session shows
+ *  its label as a path under that project (a faded prefix, then the label in
+ *  its own colour). Each name filters the list to it, with the chip row's own
+ *  gestures. */
 export function ModernProjectChip({ project, label, directory, workProject, onFilterProject, onFilterLabel, device, className = "" }: {
   project: string;
   label: string | null;
@@ -53,19 +55,39 @@ export function ModernProjectChip({ project, label, directory, workProject, onFi
   const workspaceColor = useWorkspaceColor();
   const [pid, color, title] = workProject ? workProject.split(WORK_PROJECT_SEP) : [];
   const known = project !== "unknown";
-  const name = title || label || (known ? project : "");
+  // What the session runs in, before any label: its project, else its repository.
+  const base = title || (known ? project : "");
+  const name = label || base;
   if (!name && !device) return null;
-  const dot = title
+  const baseDot = title
     ? <Mark id="entity.project" tinted><span aria-hidden className={`w-1.5 h-1.5 rotate-45 rounded-[1px] shrink-0 ${projectDotClass({ color: color || undefined, title })}`} /></Mark>
-    // A label keeps its label colour; a repository wears its workspace
-    // colour, the one the card's lead tile is drawn in (WorkspaceTile).
-    : name ? <Mark id={label ? "inbox.label" : "inbox.repo"} tinted><span aria-hidden className={`w-1.5 h-1.5 rounded-full shrink-0 ${label ? getLabelColor(name).dot : workspaceColorOf(name, workspaceColor).dot}`} /></Mark> : null;
+    // A repository wears its workspace colour, the one the card's lead tile
+    // is drawn in (WorkspaceTile).
+    : base ? <Mark id="inbox.repo" tinted><span aria-hidden className={`w-1.5 h-1.5 rounded-full shrink-0 ${workspaceColorOf(base, workspaceColor).dot}`} /></Mark> : null;
+  const labelDot = label ? <Mark id="inbox.label" tinted><span aria-hidden className={`w-1.5 h-1.5 rounded-full shrink-0 ${getLabelColor(label).dot}`} /></Mark> : null;
   const where = [title && `In ${title}`, label && `Label ${label}`, known && `${project} · ${directory || "no directory"}`, device?.title].filter(Boolean).join("\n");
-  const onPress = title
+  const onBase = title
     ? (e: React.MouseEvent) => clickProjectChip(workProjectChipKey(pid), null, e.altKey, e.shiftKey)
-    : label ? onFilterLabel : onFilterProject;
+    : onFilterProject;
+  const nested = !!label && !!base && label.toLowerCase() !== base.toLowerCase();
+  const glyph = device && <DeviceIcon d={device.d} className="w-3 h-3" />;
+  if (nested) {
+    // Two names under one path, each its own target. The faded prefix gives
+    // its width up first; the label then truncates.
+    const part = (cls: string, children: React.ReactNode, onPress?: (e: React.MouseEvent) => void) => onPress ? (
+      <button type="button" className={`${cls} cursor-pointer rounded-sm hover:text-sol-text`} onClick={(e) => { stop(e); onPress(e); }}>{children}</button>
+    ) : <span className={cls}>{children}</span>;
+    return (
+      <span data-mc-chip="project" className={`${CHIP} ${className}`} title={where}>
+        {glyph}
+        {part("flex items-center gap-1 min-w-0 shrink-[100] opacity-60 hover:opacity-100 transition-opacity", <>{baseDot}<span className="truncate">{base}</span><span aria-hidden className="shrink-0">/</span></>, onBase)}
+        {part("flex items-center gap-1 min-w-0", <>{labelDot}<span className="truncate">{label}</span></>, onFilterLabel)}
+      </span>
+    );
+  }
+  const onPress = label ? onFilterLabel : onBase;
   // With no project to name, the chip names the machine its glyph stands for.
-  const body = <>{device && <DeviceIcon d={device.d} className="w-3 h-3" />}{dot}<span className="truncate" title={where}>{name || device?.name}</span></>;
+  const body = <>{glyph}{label ? labelDot : baseDot}<span className="truncate" title={where}>{name || device?.name}</span></>;
   return onPress && name ? (
     <button type="button" data-mc-chip="project" className={`${CHIP} ${PRESS} ${className}`} onClick={(e) => { stop(e); onPress(e); }}>
       {body}
