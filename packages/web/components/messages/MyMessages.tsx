@@ -23,6 +23,7 @@ import { KeyCap } from "../KeyCap";
 import { SkeletonRows } from "../ui/skeleton";
 import { EmptyState } from "../ui/empty-state";
 import { segmentsOf } from "../../lib/messageSegments";
+import { recordFeedTrail } from "../../lib/feedTrail";
 
 // ── what a message looks like as text ──────────────────────────────────────
 
@@ -341,8 +342,12 @@ export function MyMessages() {
     setSelectedId(r._id);
     memory.selectedId = r._id;
     if (newTab) window.open(hrefOf(r), "_blank", "noopener");
-    else router.push(hrefOf(r));
-  }, [router]);
+    else {
+      // The conversation steps through this list as shown (lib/feedTrail).
+      recordFeedTrail(`${window.location.pathname}${window.location.search}`, rows.map((x) => ({ id: String(x.conversation_id), title: x.session_title })), String(r.conversation_id));
+      router.push(hrefOf(r));
+    }
+  }, [router, rows]);
 
   const filterSession = useCallback((r: MySendRow) => {
     setSession({ id: String(r.conversation_id), title: r.session_title });

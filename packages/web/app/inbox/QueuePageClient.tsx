@@ -45,6 +45,7 @@ import { standingRoleIdOf } from "../../lib/sessionIdentity";
 import { settleSessionViewAsk, useSessionViewAsk } from "../../lib/sessionViewVisit";
 import { requestSessionRestart } from "../../lib/sessionCommands";
 import { SeatHeadState, RolePageControl, type SeatStall } from "../../components/org/scope/SeatHead";
+import { FeedStepper } from "../../components/FeedStepper";
 import { windowOrgTree } from "../../store/orgSlice";
 import { lazyNamed } from "../../lib/lazyNamed";
 
@@ -357,8 +358,8 @@ export function SessionPage(props: InboxConversationProps) {
   const setPlain = useCallback((next: boolean) => setVisit((v) => ({ ...v, sessionId, plain: next })), [sessionId]);
   const onSessionView = useCallback(() => setPlain(true), [setPlain]);
   const plainHeaderEnd = useMemo(
-    () => (roleId && roleKnown ? <><RolePageControl onRolePage={() => setPlain(false)} />{headerEnd}</> : headerEnd),
-    [roleId, roleKnown, setPlain, headerEnd],
+    () => <><FeedStepper conversationId={sessionId} />{roleId && roleKnown ? <RolePageControl onRolePage={() => setPlain(false)} /> : null}{headerEnd}</>,
+    [roleId, roleKnown, setPlain, headerEnd, sessionId],
   );
 
   if (roleId && !plain && awaitingTree) return <ConversationPlaceholder id={sessionId} />;

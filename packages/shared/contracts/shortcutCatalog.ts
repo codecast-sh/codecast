@@ -78,6 +78,8 @@ export type ShortcutAction =
   | 'conv.review'
   | 'conv.effortUp'
   | 'conv.effortDown'
+  | 'feed.next'
+  | 'feed.prev'
   | 'msg.next'
   | 'msg.prev'
   | 'msg.fork'
@@ -455,6 +457,9 @@ export const SHORTCUTS: ShortcutDef[] = [
   { key: 'alt+,', action: 'conv.effortDown', skipInputCheck: true, worksInModal: true, description: 'Lower effort' },
 
   { key: 'escape', action: 'msg.clearSelection', when: 'conversation', skipInputCheck: true, description: 'Clear selection' },
+  // A conversation the Feed opened steps through the Feed's order (FeedStepper).
+  { key: 'shift+j', action: 'feed.next', when: 'conversation', description: 'Next conversation in the Feed' },
+  { key: 'shift+k', action: 'feed.prev', when: 'conversation', description: 'Previous conversation in the Feed' },
   { key: 'alt+j', action: 'msg.next', when: 'conversation', description: 'Next user message' },
   { key: 'alt+k', action: 'msg.prev', when: 'conversation', description: 'Previous user message' },
   { key: 'alt+f', action: 'msg.fork', when: 'conversation', description: 'Fork from message' },

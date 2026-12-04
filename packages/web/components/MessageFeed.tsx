@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useMessageFeed } from "../hooks/useMessageFeed";
 import { useWatchEffect } from "../hooks/useWatchEffect";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { CornerDownRight } from "lucide-react";
 import { LoadingSkeleton } from "./LoadingSkeleton";
@@ -12,6 +12,7 @@ import { EstablishedRefsProvider } from "../hooks/entityMentionScope";
 import { parseAgentAuthoredMessage } from "./sessionMessage";
 import { classifyFeedMessage } from "../lib/conversationProcessor";
 import { MyMessages } from "./messages/MyMessages";
+import { recordFeedTrail } from "../lib/feedTrail";
 
 type FeedMessage = {
   _id: string;
@@ -77,11 +78,13 @@ function AgentMessageCard({
   label,
   from,
   body,
+  onOpen,
 }: {
   message: FeedMessage;
   label: string;
   from: string;
   body: string;
+  onOpen: (conversationId: string) => void;
 }) {
   const router = useRouter();
 
@@ -91,10 +94,13 @@ function AgentMessageCard({
       tabIndex={0}
       onClick={(e) => {
         if ((e.target as HTMLElement).closest("a,button")) return;
+        onOpen(message.conversation_id);
         router.push(`/conversation/${message.conversation_id}`);
       }}
       onKeyDown={(e) => {
-        if (e.key === "Enter") router.push(`/conversation/${message.conversation_id}`);
+        if (e.key !== "Enter") return;
+        onOpen(message.conversation_id);
+        router.push(`/conversation/${message.conversation_id}`);
       }}
       className="group relative cursor-pointer rounded-lg border border-l-[3px] border-l-sol-cyan/60 border-sol-border/20 bg-sol-cyan/[0.04] px-4 py-3 transition-all duration-150 hover:border-l-sol-cyan hover:bg-sol-cyan/[0.07]"
     >
@@ -131,10 +137,11 @@ function AgentMessageCard({
 // A real human prompt. `text` is already cleaned of system wrappers by
 // classifyFeedMessage, so the card never shows raw <task-notification>/<command>
 // noise. The "you" label gets the author's name appended for teammates' messages.
-function MessageCard({ message, text }: { message: FeedMessage; text: string }) {
+function MessageCard({ message, text, onOpen }: { message: FeedMessage; text: string; onOpen: (conversationId: string) => void }) {
   return (
     <Link
       href={`/conversation/${message.conversation_id}`}
+      onClick={() => onOpen(message.conversation_id)}
       className="block group"
     >
       <div className="relative rounded-lg border border-l-[3px] border-l-sol-blue/50 border-sol-border/20 bg-sol-bg px-4 py-3 transition-all duration-150 hover:border-l-sol-blue hover:bg-sol-bg-alt/40">
@@ -296,6 +303,15 @@ function TeamMessageFeed() {
     return grouped;
   }, [visibleItems]);
 
+  // Opening a row hands the conversation the Feed's order as drawn, so it can
+  // step to the next item without coming back here (lib/feedTrail).
+  const pathname = usePathname();
+  const search = useSearchParams().toString();
+  const openRow = useCallback((conversationId: string) => {
+    const order = groups.flatMap((g) => g.items.map((it) => ({ id: it.msg.conversation_id, title: it.msg.conversation_title })));
+    recordFeedTrail(search ? `${pathname}?${search}` : pathname, order, conversationId);
+  }, [groups, pathname, search]);
+
   if (result === undefined && loadedMessages.length === 0) {
     return <LoadingSkeleton />;
   }
@@ -360,9 +376,10 @@ function TeamMessageFeed() {
                   label={item.label}
                   from={item.from}
                   body={item.body}
+                  onOpen={openRow}
                 />
               ) : (
-                <MessageCard key={item.msg._id} message={item.msg} text={item.text} />
+                <MessageCard key={item.msg._id} message={item.msg} text={item.text} onOpen={openRow} />
               ),
             )}
           </div>
