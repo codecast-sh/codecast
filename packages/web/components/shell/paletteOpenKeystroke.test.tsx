@@ -54,7 +54,10 @@ function typeKey(ch: string) {
   const down = new dom.window.KeyboardEvent("keydown", { key: ch, bubbles: true, cancelable: true });
   const allowed = target.dispatchEvent(down);
   if (allowed && (target instanceof dom.window.HTMLTextAreaElement || target instanceof dom.window.HTMLInputElement)) {
-    (target as HTMLTextAreaElement).value += ch;
+    // The prototype's setter, as a browser's own insertion does, so React's
+    // value tracker sees a change and fires onChange.
+    const proto = Object.getPrototypeOf(target);
+    Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(target, (target as HTMLInputElement).value + ch);
     target.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
   }
 }
@@ -79,6 +82,8 @@ test("a key typed while the palette's code is still loading stays out of the com
   // The person starts their palette query.
   await act(async () => { typeKey("s"); });
   expect(composer.value).toBe("");
+  // ...and is kept for the palette, which opens with it as its query.
+  expect(useInboxStore.getState().palette.initialQuery).toBe("s");
 
   await act(async () => { releasePalette(); await paletteLoaded; });
   await act(async () => { root.unmount(); });

@@ -92,13 +92,32 @@ export function PaletteHost() {
     <>
       {open && (
         <ErrorBoundary name="CommandPalette" level="inline">
-          <Suspense fallback={null}><CommandPalette /></Suspense>
+          <Suspense fallback={<PaletteKeyCatcher />}><CommandPalette /></Suspense>
         </ErrorBoundary>
       )}
       <ErrorBoundary name="AppAddressBar" level="inline">
         <AppAddressBarHost />
       </ErrorBoundary>
     </>
+  );
+}
+
+// Holds focus while the palette's code downloads (a ⌘K right after boot, before
+// the warm-up above has fetched it). Without it the composer keeps focus and
+// the start of the palette query lands in the message draft. What is typed here
+// becomes the palette's initial query, which it reads when it mounts.
+function PaletteKeyCatcher() {
+  return (
+    <input
+      autoFocus
+      aria-label="Action or jump to..."
+      style={{ position: "fixed", top: 0, left: 0, width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
+      onChange={(e) => {
+        const initialQuery = e.currentTarget.value;
+        useInboxStore.setState((s) => ({ palette: { ...s.palette, initialQuery } }));
+      }}
+      onKeyDown={(e) => { if (e.key === "Escape") useInboxStore.getState().closePalette(); }}
+    />
   );
 }
 
