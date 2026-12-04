@@ -25,15 +25,18 @@ export function copyAddress(url: string): void {
   void copyToClipboard(url).then(() => toast.success("Address copied"));
 }
 
-export function browserPaneMenuItems(url: string, opts?: { paneLabel?: string }) {
+export function browserPaneMenuItems(url: string, opts?: { paneLabel?: string; session?: string }) {
+  // The agent session that printed the address: the pane reaches a loopback
+  // address on the machine serving that session only when it knows which one.
+  const source = opts?.session ? { kind: "url" as const, url, session: opts.session } : { kind: "url" as const, url };
   return (
     <>
-      <CtxItem icon={Columns2} onSelect={() => openBrowserPane({ kind: "url", url })}>
+      <CtxItem icon={Columns2} onSelect={() => openBrowserPane(source)}>
         {opts?.paneLabel ?? "Open in a pane"}
       </CtxItem>
       <CtxItem
         icon={PanelTop}
-        onSelect={() => openBrowserPane({ kind: "url", url }, { beside: false })}
+        onSelect={() => openBrowserPane(source, { beside: false })}
       >
         Open in a pane, full width
       </CtxItem>

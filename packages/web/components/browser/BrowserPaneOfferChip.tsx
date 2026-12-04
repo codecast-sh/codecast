@@ -19,6 +19,7 @@ import type { BrowserPaneOffer } from "@codecast/shared/contracts/browserPaneOff
 import { useInboxStore } from "../../store/inboxStore";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { useConversationSessionUuid } from "../../hooks/useConversationSessionUuid";
 import { openBrowserPane, stageHasRoom } from "../../lib/stage";
 import { isLoopbackUrl } from "../../lib/browserPane";
 import { paneOfferDecision, paneOfferHint, paneOfferLabel } from "../../lib/browserPaneOffer";
@@ -32,22 +33,13 @@ function usePaneOffer(conversationId: string): BrowserPaneOffer | null {
   });
 }
 
-/** The agent session's uuid, carried on the pane's route so the desktop's
- *  native view knows which session may drive it (lib/browserPane.ts). */
-function usePaneOfferSession(conversationId: string): string | undefined {
-  return useInboxStore((s) => {
-    const row: any = s.conversations[conversationId] ?? s.sessions[conversationId];
-    return typeof row?.session_id === "string" && row.session_id ? row.session_id : undefined;
-  });
-}
-
 /**
  * The header chip. Renders nothing at all for the great majority of sessions,
  * which is why it subscribes to one field rather than the row.
  */
 export function BrowserPaneOfferChip({ conversationId }: { conversationId: string }) {
   const offer = usePaneOffer(conversationId);
-  const session = usePaneOfferSession(conversationId);
+  const session = useConversationSessionUuid(conversationId);
   const attended = useInboxStore((s) => s.currentSessionId === conversationId);
   const autoOpenPref = useInboxStore((s) => s.clientState.ui?.auto_open_browser_panes === true);
   const dismiss = useInboxStore((s) => s.dismissBrowserPaneOffer);
