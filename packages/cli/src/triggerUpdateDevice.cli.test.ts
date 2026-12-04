@@ -1,0 +1,75 @@
+import { expect, test } from 'bun:test';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+const root = join(import.meta.dir, '../../..');
+
+const DEVICES = [
+  { device_id: 'a1b2c3d4-0000-4000-8000-000000000001', label: 'macOS - laptop', hostname: 'laptop', online: true },
+  { device_id: 'e5f6a7b8-0000-4000-8000-000000000002', label: 'Linux - build-server', hostname: 'build-server', online: true },
+];
+// Longer than a short id, so the CLI takes it as the trigger's own id with no lookup.
+const TASK_ID = 'k57abcdefghijklmnopqrstuvwx';
+
+// Runs `cast trigger update` against a stub backend: the device list answers
+// the Convex query, and the update route records what it was sent.
+async function triggerUpdate(args: string[]) {
+  const updates: any[] = [];
+  const server = Bun.serve({
+    port: 0,
+    fetch: async (req) => {
+      const url = new URL(req.url);
+      if (url.pathname === '/api/query') return Response.json({ status: 'success', value: DEVICES, logLines: [] });
+      if (url.pathname === '/cli/tasks/update') {
+        updates.push(await req.json());
+        return Response.json({ success: true, changed: ['created_device_id'] });
+      }
+      return Response.json({ error: `unexpected ${url.pathname}` }, { status: 404 });
+    },
+  });
+  const home = mkdtempSync(join(tmpdir(), 'trigger-update-cli-'));
+  mkdirSync(join(home, '.codecast'));
+  writeFileSync(
+    join(home, '.codecast', 'config.json'),
+    JSON.stringify({ auth_token: 'test-token', convex_url: `http://127.0.0.1:${server.port}` }),
+  );
+  try {
+    const child = Bun.spawn(
+      [process.execPath, '--no-env-file', join(root, 'packages/cli/src/main.ts'), 'trigger', 'update', TASK_ID, ...args],
+      { env: { PATH: process.env.PATH!, HOME: home, NODE_ENV: 'test', CODECAST_NO_AUTOSTART: '1' }, stdout: 'pipe', stderr: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' },
+    );
+    const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    return { code, out: out.replace(/\x1b\[[0-9;]*m/g, ''), err, updates };
+  } finally {
+    server.stop(true);
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+test('trigger update --device sends the id of the machine the name resolves to', async () => {
+  const byName = await triggerUpdate(['--device', 'build-server']);
+  expect(byName.err).toBe('');
+  expect(byName.code).toBe(0);
+  expect(byName.updates).toHaveLength(1);
+  expect(byName.updates[0]).toMatchObject({ task_id: TASK_ID, created_device_id: 'e5f6a7b8-0000-4000-8000-000000000002' });
+  expect(byName.out).toContain('created_device_id');
+
+  const byPrefix = await triggerUpdate(['--device', 'a1b2c3d4']);
+  expect(byPrefix.code).toBe(0);
+  expect(byPrefix.updates[0].created_device_id).toBe('a1b2c3d4-0000-4000-8000-000000000001');
+});
+
+test('trigger update --device with a name no machine has changes nothing', async () => {
+  const r = await triggerUpdate(['--device', 'no-such-machine']);
+  expect(r.code).toBe(1);
+  expect(r.err).toContain('no device matches --device "no-such-machine"');
+  expect(r.updates).toHaveLength(0);
+});
+
+test('an edit without --device sends no device', async () => {
+  const r = await triggerUpdate(['--title', 'Renamed']);
+  expect(r.code).toBe(0);
+  expect(r.updates[0].title).toBe('Renamed');
+  expect('created_device_id' in r.updates[0]).toBe(false);
+});

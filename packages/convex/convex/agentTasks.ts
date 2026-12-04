@@ -2540,6 +2540,9 @@ type TaskUpdateArgs = {
   // The parent link (`cast trigger update --parent`): attribution only.
   created_by_conversation_id?: Id<"conversations">;
   wake_creator?: boolean;
+  // The machine the trigger runs on (`cast trigger update --device`). Editable
+  // so a trigger follows its work to another machine with its id and history.
+  created_device_id?: string;
 };
 
 // The editable surface — exactly the fields agent_task_revisions.before
@@ -2566,6 +2569,7 @@ const EDITABLE_FIELDS = [
   "target_conversation_id",
   "created_by_conversation_id",
   "wake_creator",
+  "created_device_id",
 ] as const;
 
 function snapshotEditable(task: Doc<"agent_tasks">) {
@@ -2591,6 +2595,7 @@ function snapshotEditable(task: Doc<"agent_tasks">) {
     target_conversation_id: task.target_conversation_id,
     created_by_conversation_id: task.created_by_conversation_id,
     wake_creator: task.wake_creator,
+    created_device_id: task.created_device_id,
   };
 }
 
@@ -2623,6 +2628,7 @@ const RUNNING_SAFE_FIELDS: ReadonlySet<string> = new Set(["interval_ms", "preche
 const RUN_FIELD_WORDS: Partial<Record<(typeof EDITABLE_FIELDS)[number], string>> = {
   precheck: "precheck", precheck_mode: "precheck", originating_conversation_id: "the session it runs in", target_conversation_id: "the thread it posts to",
   prompt: "prompt", agent_type: "agent", model: "model", agent_definition: "agent definition", project_path: "checkout", mode: "permissions",
+  created_device_id: "machine",
 };
 
 async function assertMayRewrite(ctx: TaskCtx, task: Doc<"agent_tasks">, changed: string[], userId: Id<"users">): Promise<void> {
@@ -2714,6 +2720,21 @@ export async function applyTaskUpdate(
     patch.target_conversation_id = args.target_conversation_id ?? undefined;
   }
   if (args.wake_creator !== undefined) patch.wake_creator = args.wake_creator || undefined;
+
+  // The machine. A trigger runs only on the device it is bound to
+  // (TaskScheduler.canServeTask), under its owner's account, so the new one
+  // must be the owner's own. Not a RUNNING_SAFE field: a firing in flight
+  // holds its lease on the machine that claimed it.
+  if (args.created_device_id !== undefined && args.created_device_id !== task.created_device_id) {
+    // A role's trigger lives on its seat and follows whoever runs it.
+    if (task.role_id) throw new Error("This trigger belongs to a role and runs where the role's session runs; it cannot move to another machine");
+    const device = await ctx.db
+      .query("devices")
+      .withIndex("by_user_device", (q: any) => q.eq("user_id", task.user_id).eq("device_id", args.created_device_id))
+      .first();
+    if (!device) throw new Error(`"${args.created_device_id}" is not one of the trigger owner's machines`);
+    patch.created_device_id = args.created_device_id;
+  }
 
   if (args.schedule_type !== undefined) {
     patch.schedule_type = args.schedule_type;
@@ -2808,6 +2829,8 @@ const TASK_UPDATE_ARG_VALIDATORS = {
   originating_conversation_id: v.optional(v.union(v.id("conversations"), v.null())),
   target_conversation_id: v.optional(v.union(v.id("conversations"), v.null())),
   wake_creator: v.optional(v.boolean()),
+  // A device id of the trigger owner's; the CLI resolves --device to it.
+  created_device_id: v.optional(v.string()),
 };
 
 export const webUpdate = mutation({
