@@ -217,7 +217,8 @@ describe("placeSections rest sections", () => {
       p: mk("p", { is_pinned: true, inbox_pinned_at: 1, agent_status: "done" }),
       q: mk("q", { is_pinned: true, inbox_pinned_at: 2, agent_status: "dormant" }),
     });
-    expect(ids(pinned)).toEqual(["p", "q"]);
+    // Newest pin first (placeInboxRows).
+    expect(ids(pinned)).toEqual(["q", "p"]);
     expect(done).toEqual([]);
     expect(dormant).toEqual([]);
   });
