@@ -2642,6 +2642,18 @@ function SessionListPanelImpl({
   }, [flatList, manualOrder, oldestFirst]);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const scrolledToRef = useRef<string | null>(null);
+  // A click on the list's empty space (below the last row, a gap between
+  // rows) moves keyboard focus out of the composer into the list, so the
+  // press visibly lands somewhere (ct-105790). A click on a row, header or
+  // control keeps its own behaviour.
+  const focusListOnEmptyClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    const container = e.currentTarget;
+    const target = e.target as Element;
+    const control = target.closest("button, a, input, textarea, select, [tabindex], [role='button'], [data-session-id]");
+    if (control && control !== container) return;
+    if (container.contains(document.activeElement)) return;
+    container.focus({ preventScroll: true });
+  }, []);
 
   // -- A just-started session leaving NEW --
   // Its hold expiring re-files it (placeInboxRows) in place, with no glide: a
@@ -3355,7 +3367,7 @@ function SessionListPanelImpl({
       <div className="relative flex-1 min-h-0">
       {/* Rows keep the sticky section heading's height clear when scrolled
           to. */}
-      <div ref={scrollContainerRef} className="h-full overflow-y-auto scrollbar-auto [&_[data-session-id]]:scroll-mt-8 [&_[data-sv-subagent-row]]:scroll-mt-8">
+      <div ref={scrollContainerRef} tabIndex={-1} onClick={focusListOnEmptyClick} className="h-full overflow-y-auto scrollbar-auto outline-none [&_[data-session-id]]:scroll-mt-8 [&_[data-sv-subagent-row]]:scroll-mt-8">
         {favoritesView ? (
           favoriteGroups && favoriteGroups.count > 0 ? (
             <>
