@@ -1113,8 +1113,11 @@ export function navigateMainWindow(path: string): boolean {
  */
 export const AGENT_DOCK_RELEASED = false;
 
-export const DESKTOP_SHORTCUTS: { key: string; label: string; description: string }[] = [
+/** `shellMustKnow`: offered only by a shell whose defaults name the key, so
+ *  an older desktop build never shows a recorder that binds nothing. */
+export const DESKTOP_SHORTCUTS: { key: string; label: string; description: string; shellMustKnow?: boolean }[] = [
   { key: "newSession", label: "New Session", description: "Open the new-session compose popup from any app" },
+  { key: "screenshotSession", label: "New Session from Screenshot", description: "Frame a region of the screen, then the compose popup opens with it attached", shellMustKnow: true },
   { key: "toggleWindow", label: "Toggle Main Window", description: "Show or hide the main Codecast window" },
   { key: "togglePalette", label: "Quick Command Palette", description: "Open the floating command palette from anywhere" },
   { key: "toggleEnv", label: "Switch Local / Prod", description: "Switch between local dev and production" },

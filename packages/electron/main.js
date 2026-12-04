@@ -64,6 +64,7 @@ for (const dir of ["downloads", "temp"]) {
 
 const { pickWindow, chooseLeader, BannerGate, notificationRoute } = require("./notificationRouter");
 const { createPaletteFace } = require("./paletteFace");
+const { createComposeShot } = require("./composeShot");
 const { createRendererLog } = require("./rendererLog");
 // The desktop's apps (Chat, Work): which routes live in a window of their own.
 // An ES module the web bundle imports too, so both sides read one table.
@@ -166,7 +167,7 @@ const SHELL_ORIGINS = shellOrigins({ localDev: LOCAL_DEV_ALLOWED, baseUrl: BASE_
 // that site on purpose (CODECAST_URL=https://local.codecast.sh).
 const LOCAL_CERT_TRUSTED = LOCAL_DEV_ALLOWED || originOf(process.env.CODECAST_URL) === LOCAL_URL;
 
-const { DEFAULT_SHORTCUTS, mergeShortcuts, diffOverrides } = require("./shortcutSettings");
+const { DEFAULT_SHORTCUTS, mergeShortcuts, diffOverrides, shortcutAvailable, defaultsFor } = require("./shortcutSettings");
 
 let mainWindow = null;
 let paletteWindow = null;
@@ -2958,9 +2959,9 @@ shellIpc.handle("app:agentDock.compose", (e) => {
 // Frame a region of the screen: the system's own picker (`screencapture -i`),
 // so there is no capture code of ours to hold Screen Recording rights badly.
 // Resolves a PNG data URL, or null when the person pressed Esc.
-shellIpc.handle("app:agentDock.capture", async (e) => {
-  if (!senderIsAgentDock(e) || process.platform !== "darwin") return null;
-  const file = path.join(app.getPath("temp"), `codecast-dock-${crypto.randomUUID()}.png`);
+async function captureRegion() {
+  if (process.platform !== "darwin") return null;
+  const file = path.join(app.getPath("temp"), `codecast-shot-${crypto.randomUUID()}.png`);
   try {
     await execFileP("/usr/sbin/screencapture", ["-i", "-x", file]);
     if (!fs.existsSync(file)) return null;
@@ -2968,6 +2969,36 @@ shellIpc.handle("app:agentDock.capture", async (e) => {
   } finally {
     fs.rm(file, { force: true }, () => {});
   }
+}
+
+shellIpc.handle("app:agentDock.capture", async (e) => {
+  if (!senderIsAgentDock(e)) return null;
+  return captureRegion();
+});
+
+// A session from a screenshot (the screenshotSession shortcut and the tray):
+// see composeShot.js.
+
+/** The name of the app in front, or null. No permission needed. */
+async function frontAppName() {
+  if (process.platform !== "darwin") return null;
+  const front = await execFileP("/usr/bin/lsappinfo", ["front"]);
+  const asn = front.ok ? front.stdout.trim() : "";
+  if (!asn) return null;
+  const info = await execFileP("/usr/bin/lsappinfo", ["info", "-only", "name", asn]);
+  const name = info.ok ? /"LSDisplayName"="([^"]*)"/.exec(info.stdout)?.[1] : null;
+  return name || null;
+}
+
+const composeShot = createComposeShot({
+  capture: () => captureRegion(),
+  frontApp: () => frontAppName(),
+  show: () => showCompose(),
+});
+
+shellIpc.handle("app:compose.takeShot", (e) => {
+  if (!paletteWindow || paletteWindow.isDestroyed() || e.sender !== paletteWindow.webContents) return null;
+  return composeShot.take();
 });
 
 function summonAgentDock() {
@@ -3124,6 +3155,7 @@ function setTrayMenu() {
     { type: "separator" },
     { label: "New Session", click: () => openFullSessionInMain() },
     { label: "New Quick Session", click: () => showCompose() },
+    ...(process.platform === "darwin" ? [{ label: "New Session from Screenshot", click: () => void composeShot.start() }] : []),
     { label: "Command Palette", click: () => togglePalette() },
     { type: "separator" },
     { label: "Dashboard", click: () => navigateMain("/dashboard") },
@@ -3753,7 +3785,8 @@ shellIpc.handle("get-shortcuts", () => loadSettings());
 // bindings failed to register (owned by another app / malformed).
 shellIpc.handle("get-shortcut-config", () => ({
   shortcuts: loadSettings(),
-  defaults: DEFAULT_SHORTCUTS,
+  // Only what this platform's shell can run: Settings offers a row per key here.
+  defaults: defaultsFor(process.platform),
   issues: shortcutIssues,
 }));
 shellIpc.handle("set-shortcut", (_e, key, accelerator) => {
@@ -3881,6 +3914,7 @@ const SHORTCUT_HANDLERS = {
   },
   togglePalette: () => togglePalette(),
   newSession: () => showCompose(),
+  screenshotSession: () => void composeShot.start(),
   toggleEnv: () => toggleEnvironment(),
   toggleAgentDock: () => summonAgentDock(),
 };
@@ -3903,6 +3937,8 @@ function registerShortcuts() {
     if (key === "toggleAgentDock" && !loadAgentDock().enabled) continue;
     // Switch Environment exists only where the local site may load (LOCAL_DEV_ALLOWED).
     if (key === "toggleEnv" && !LOCAL_DEV_ALLOWED) continue;
+    // A feature this platform's shell does not have (shortcutSettings.js).
+    if (!shortcutAvailable(key, process.platform)) continue;
     let ok = false;
     // register() returns false when another app already holds the accelerator
     // and throws on a malformed one — both must land in issues, not crash.

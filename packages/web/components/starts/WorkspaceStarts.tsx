@@ -156,8 +156,10 @@ function StartRow({ conversationId, className }: { conversationId: string; class
   // The prompt names one workspace: the stub moves to its folder, and back
   // once the prompt names none, until the person chooses for themselves. The
   // fact that they chose is on the stub (_start_picked), so it holds through
-  // a redraw and a reopened composer.
-  const guessId = useInboxStore((s) => guessStart(s.drafts[stubId]?.draft_message, options));
+  // a redraw and a reopened composer. The prompt's own words first; with
+  // none, the app the screenshot was framed over (the desktop shell's
+  // screenshot shortcut).
+  const guessId = useInboxStore((s) => guessStart(s.drafts[stubId]?.draft_message, options) ?? guessStart(stubStart(s.sessions[stubId])._start_hint, options));
   useWatchEffect(() => {
     const st = useInboxStore.getState();
     const cur = unsentStub(st, conversationId);
@@ -240,7 +242,7 @@ function StartRow({ conversationId, className }: { conversationId: string; class
               <TeamCrest icon={o.team?.icon} color={o.team?.icon_color} size="sm" className="h-4 w-4 rounded" />
               <span className="min-w-0 truncate">{o.name}</span>
               {selected && guessed === o.teamId && (
-                <span data-start-guessed="" title="Matched from your prompt" aria-label="Matched from your prompt" className="inline-flex">
+                <span data-start-guessed="" title="Matched from your prompt or screenshot" aria-label="Matched from your prompt or screenshot" className="inline-flex">
                   <Sparkles aria-hidden className="size-3 text-sol-yellow" />
                 </span>
               )}

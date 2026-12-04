@@ -6,6 +6,9 @@ const DEFAULT_SHORTCUTS = {
   toggleWindow: "CommandOrControl+Alt+Space",
   togglePalette: "Control+Alt+Space",
   newSession: "Control+Shift+N",
+  // Unbound until the person binds it: a global chord is taken from every
+  // other app, and this one is new.
+  screenshotSession: "",
   toggleEnv: "CommandOrControl+Alt+L",
   toggleAgentDock: "Control+Alt+A",
 };
@@ -44,4 +47,19 @@ function diffOverrides(shortcuts) {
   return overrides;
 }
 
-module.exports = { DEFAULT_SHORTCUTS, mergeShortcuts, diffOverrides };
+// Shortcuts whose feature exists on one platform only. screenshotSession: the
+// region picker is the system's own (screencapture), macOS only.
+const PLATFORM_ONLY = { screenshotSession: "darwin" };
+
+/** True where this platform's shell can run the shortcut's feature. */
+function shortcutAvailable(key, platform) {
+  return !PLATFORM_ONLY[key] || PLATFORM_ONLY[key] === platform;
+}
+
+/** The defaults this platform's shell offers: what Settings may show, reset
+ *  to and bind. A key left out is one the shell would never register. */
+function defaultsFor(platform) {
+  return Object.fromEntries(Object.entries(DEFAULT_SHORTCUTS).filter(([key]) => shortcutAvailable(key, platform)));
+}
+
+module.exports = { DEFAULT_SHORTCUTS, mergeShortcuts, diffOverrides, shortcutAvailable, defaultsFor };

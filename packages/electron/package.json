@@ -40,6 +40,7 @@
       "appWindows.mjs",
       "callWindowPolicy.js",
       "paletteFace.js",
+      "composeShot.js",
       "meetingDetector.js",
       "agentDock.js",
       "notificationRouter.js",
