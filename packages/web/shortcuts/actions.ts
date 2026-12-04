@@ -14,7 +14,7 @@ import { useOpenSession } from "../hooks/useOpenSession";
 import { goBackInTrail } from "../hooks/useNavTrail";
 import { isModernStyle } from "../lib/visualStyle";
 import { usePathname, useRouter } from "next/navigation";
-import { useInboxStore, selectCommentRailOpen, selectNavCollapsed, type InboxWalk } from "../store/inboxStore";
+import { useInboxStore, selectCommentRailOpen, selectNavCollapsed, type InboxViewMode, type InboxWalk } from "../store/inboxStore";
 import { walkPick } from "../store/priorityOrder";
 import { useInboxSelection } from "../lib/inboxSelection";
 import { isInboxRoute, isInboxSessionView } from "../lib/inboxRouting";
@@ -339,6 +339,19 @@ export function useGlobalShortcutActions() {
   useShortcutAction('inbox.toggleFlatView', useCallback(() => {
     useInboxStore.getState().cycleInboxViewMode();
   }, []));
+
+  // No chord: the palette's direct routes to an arrangement, for a person who
+  // searches "sort" instead of cycling. Favorites draws its own grouping and
+  // ignores the view, so the command leaves it first: the list it changes is
+  // the one on screen afterwards.
+  const arrangeInbox = useCallback((mode: InboxViewMode) => {
+    const store = useInboxStore.getState();
+    if (store.showFavorites) store.setShowFavorites(false);
+    store.setInboxViewMode(mode);
+  }, []);
+  useShortcutAction('inbox.sortRecent', useCallback(() => arrangeInbox("recent"), [arrangeInbox]));
+  useShortcutAction('inbox.sortCreated', useCallback(() => arrangeInbox("time"), [arrangeInbox]));
+  useShortcutAction('inbox.groupStatus', useCallback(() => arrangeInbox("grouped"), [arrangeInbox]));
 
   // No chord: the bar hides from its own menu, and the palette is the way
   // back — a hidden bar is not something to toggle by reflex.

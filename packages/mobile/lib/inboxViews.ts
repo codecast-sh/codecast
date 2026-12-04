@@ -11,8 +11,8 @@ export function inboxViewOptions({ hasPriorities, hasLabels, hasPlans }: { hasPr
   return [
     ...(hasPriorities ? [{ key: 'priorities' as const, label: 'By priority' }] : []),
     { key: 'grouped', label: 'By status' },
-    { key: 'recent', label: 'By updated' },
-    { key: 'time', label: 'By created' },
+    { key: 'recent', label: 'By recent activity' },
+    { key: 'time', label: 'By date created' },
     ...(hasLabels ? [{ key: 'bucket' as const, label: 'By label' }] : []),
     ...(hasPlans ? [{ key: 'plan' as const, label: 'By plan' }] : []),
   ];
