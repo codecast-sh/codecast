@@ -63,7 +63,9 @@ function GenericAnswerControls({
   // not here: this component unmounts whenever its card folds or its page
   // changes, and a choice must never fold away with it.
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decision._id);
-  const otherOpen = !!draft.otherOpen;
+  // A gate on a run takes only its options (its Revise and Drop carry a note), so it has no box for words.
+  const takesWords = kind === "single" && !decision.workflow_run_id;
+  const otherOpen = !!draft.otherOpen && takesWords;
   const [otherText, setOtherText] = useDecisionDraftText(decision._id, "otherText");
   const setOtherOpen = useCallback((open: boolean) => patchDraft({ otherOpen: open }), [patchDraft]);
   const otherRef = useRef<HTMLTextAreaElement>(null);
@@ -130,7 +132,7 @@ function GenericAnswerControls({
         return;
       }
       if (e.key === "Enter" && kind !== "single") { e.preventDefault(); e.stopImmediatePropagation(); submit(); return; }
-      if ((e.key === "t" || e.key === "T") && kind === "single") {
+      if ((e.key === "t" || e.key === "T") && takesWords) {
         e.preventDefault(); e.stopImmediatePropagation();
         setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0);
         return;
@@ -140,7 +142,7 @@ function GenericAnswerControls({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [keys, keyScope, kind, decision.options.length, answerSingle, answerText, submit, onDismiss, togglePick, setOtherOpen, passOpen, canPass]);
+  }, [keys, keyScope, kind, takesWords, decision.options.length, answerSingle, answerText, submit, onDismiss, togglePick, setOtherOpen, passOpen, canPass]);
 
   const compact = size !== "full";
   const submitBtn = (
@@ -184,7 +186,7 @@ function GenericAnswerControls({
             held={held}
             gated={gate.gated}
           />
-          <TypeAnswerButton onOpen={openOther} keys={keys} />
+          {takesWords && <TypeAnswerButton onOpen={openOther} keys={keys} />}
         </div>
       );
     }
@@ -261,7 +263,7 @@ function GenericAnswerControls({
     <div>
       {body}
       {error && <div className="mt-2 text-[12px] text-sol-red">{error}</div>}
-      {otherOpen && kind === "single" && (
+      {otherOpen && (
         <div className="mt-3">
           <textarea
             ref={otherRef}
