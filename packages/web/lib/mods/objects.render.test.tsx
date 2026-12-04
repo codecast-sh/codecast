@@ -22,7 +22,13 @@ const { modHost } = await import("./host");
 
 (globalThis as any).__inboxStore = useInboxStore;
 
-const PEOPLE = { name: "people", objects: [{ prefix: "contact", title: "Contact", icon: "contact", external: true, fields: { role: { type: "text", label: "Role" } } }] };
+const PEOPLE = {
+  name: "people",
+  objects: [
+    { prefix: "contact", title: "Contact", icon: "contact", external: true, fields: { role: { type: "text", label: "Role" } } },
+    { prefix: "node", title: "Prompt node", icon: "file-text", external: true, ids: "slug" },
+  ],
+};
 
 function seed(objects: Record<string, any>) {
   useInboxStore.setState({
@@ -110,6 +116,39 @@ describe("external object references in prose", () => {
       const html = await render("Top of the list: contact-3f9a21bc.");
       expect(asked).toEqual([{ kind: "resolve", id: "contact", props: { id: "3f9a21bc" } }]);
       expect(html).toContain("David Nolan, The Proper Group");
+    } finally {
+      (modHost as any).runtimes.delete("m2");
+    }
+  });
+});
+
+describe("external kinds named by slugs", () => {
+  test("a slug kind's ids are refs; other kinds still take only their own shape; a numbered look-alike is no stored object", async () => {
+    seed({});
+    expect(isObjectRef("node-who-is-in-scope")).toBe(true);
+    expect(isObjectRef("node-fees")).toBe(true);
+    expect(isObjectRef("contact-who-is-in-scope")).toBe(false);
+    expect(isObjectRef("contact-1234")).toBe(false);
+    expect(isObjectRef(`node-${"a".repeat(81)}`)).toBe(false);
+    const html = await render("See node-who-is-in-scope, then bug-14-style notes and contact-3f9a21bc.");
+    expect(html).toContain('href="/o/bug-14"');
+    expect(html).toContain('href="/o/contact-3f9a21bc"');
+  });
+
+  test("a slug the mod finds no row for stays prose; one it finds draws titled", async () => {
+    seed({});
+    const runtime = {
+      id: "m2", status: "ready", hooks: [], row: { name: "people", is_mine: true, manifest: PEOPLE },
+      render: async (_key: string, surface: any) => ({ value: surface.props.id === "who-is-in-scope" ? { title: "Who is in scope" } : null }),
+      onInvalidate: () => () => {}, onStatus: () => () => {}, release: () => {}, invalidate: () => {},
+    };
+    (modHost as any).runtimes.set("m2", runtime);
+    try {
+      const html = await render("A node-based layout next to node-who-is-in-scope.");
+      expect(html).toContain('href="/o/node-who-is-in-scope"');
+      expect(html).toContain("Who is in scope");
+      expect(html).toContain("A node-based layout");
+      expect(html).not.toContain('href="/o/node-based"');
     } finally {
       (modHost as any).runtimes.delete("m2");
     }
