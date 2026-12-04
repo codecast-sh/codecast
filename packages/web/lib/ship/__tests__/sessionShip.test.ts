@@ -143,3 +143,25 @@ describe("a card's ship word opens the Deploys page", () => {
     expect(sessionShips([landed], [], { [SHA]: waiting }).get("c")).toMatchObject({ words: "Not live yet · production", sha: SHA });
   });
 });
+
+// ct-105488: the "Decision card UX cleanup" session merged #454 (326fc08), its run stopped at Deploy because mobile is
+// sent only from another machine, and web dp-4628 took that very commit live. The card said "Stopped · Deploy failed"
+// beside a summary saying the fix was live and a Done filing. With the deploy row out of the inbox's window, the run's
+// own merged commit is never read through its reach, so nothing replaces the failure.
+describe("a run that merged and then stopped at Deploy reads where its commit went", () => {
+  const SHA454 = "326fc0862069ef267399359a6e4c9dec360a1e54";
+  const stopped = run("r454", "c454", {
+    status: "failed", current_node_id: "deploy__failed", current_node_label: "Deploy failed",
+    fail_reason: "Stopped: This run could not send mobile: mobile is sent only from Jason Benn's machine (jb-m5-max), not from this machine. 326fc08 is on main and goes out with mobile's next deploy.",
+    merge: { sha: SHA454 },
+    node_statuses: [{ node_id: "merge", status: "completed" }, { node_id: "deploy", status: "completed" }, { node_id: "deploy__wait", status: "failed" }, { node_id: "deploy__failed", status: "failed" }],
+    created_at: 10, updated_at: 20,
+  });
+  test("the feeder asks for its merged commit's reach", () => {
+    expect(landedShas([stopped])).toContain(SHA454);
+  });
+  test("a live reach for that commit replaces the stop: the card no longer says the deploy failed", () => {
+    const reach = { [SHA454]: { state: "live", targets: [target("web", "live", { deploy: { short_id: "dp-4628" } })] } } as any;
+    expect(sessionShips([stopped], [], reach).get("c454")).toMatchObject({ words: "Live · web", tone: "ok", deploy: "dp-4628" });
+  });
+});
