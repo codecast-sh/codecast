@@ -154,6 +154,8 @@ const QUIET_ACTIONS = new Set(["saveQuoteDrafts", "removeQuoteDrafts"]);
 // chat.markRead's refusal of a marker that was deleted or sits in another
 // room, from servers deployed before markRead stopped refusing it.
 const STALE_READ_MARKER = "That message is not in this channel";
+// notifications.markAsRead's refusal of an id that was deleted.
+const GONE_NOTIFICATION = "Notification not found";
 // chat.openDm's refusal in a team whose chat is off (requireTeamFeature).
 const CHAT_OFF = featureOffMessage(TEAM_FEATURE_CATALOG, "chat");
 
@@ -205,6 +207,12 @@ export function applyDispatchFailure(action: string, error: unknown, args?: unkn
       console.warn(`[sync] ${action} refused: stale marker`, error);
       return;
     }
+  }
+  // A notification removed meanwhile (the idle digest is deleted and re-made
+  // while the panel is open) has nothing left to mark read.
+  if (action === "markNotificationRead" && humanizeConvexError(error, "") === GONE_NOTIFICATION) {
+    console.warn(`[sync] ${action} refused: notification gone`, error);
+    return;
   }
   // A DM open in a team whose chat is off asked for a room the server will
   // never make. The surface that asked should not have drawn (an off feature
