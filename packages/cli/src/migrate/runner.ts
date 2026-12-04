@@ -51,6 +51,8 @@ export interface RunnerBatch {
   cancelled_at: number | null;
   wait_for_idle_ms: number;
   interrupt_on_timeout?: boolean;
+  /** Back from a cloud host: the conversation comes home, the host checkout's files stay. */
+  leave_files?: boolean;
   concurrency: number;
   rows: RunnerRow[];
 }
@@ -138,7 +140,7 @@ export interface RunnerIo {
   /** A dry run of the move on this machine (rehearse.ts), while the session still runs here. */
   rehearse(facts: Extract<BeginResult, { ok: true }>, bring: string[]): Promise<MoveRehearsal>;
   transferToCloud(facts: Extract<BeginResult, { ok: true }>, opts: { skipTree: boolean; pushedHead?: string; bring: string[] }): Promise<TransferResult & { localCwd: string; pushedHead?: string }>;
-  transferToLocal(facts: Extract<BeginResult, { ok: true }>): Promise<TransferResult>;
+  transferToLocal(facts: Extract<BeginResult, { ok: true }>, opts?: { leaveFiles?: boolean }): Promise<TransferResult>;
   /** The reorientation notice for the moved agent, from what the transfer proved and what the rehearsal found. */
   notice(facts: Extract<BeginResult, { ok: true }>, transfer: TransferResult, stoppedOnSource?: Array<{ name: string; via?: string }>, rehearsal?: MoveRehearsal): string | null;
 }
@@ -383,7 +385,7 @@ export async function migrateRow(
         throw err;
       }
     } else {
-      transfer = await whileReporting(io, id, "pulling worktree + transcript from the cloud host", () => io.transferToLocal(facts));
+      transfer = await whileReporting(io, id, "pulling worktree + transcript from the cloud host", () => io.transferToLocal(facts, { leaveFiles: !!batch.leave_files }));
     }
     if (small) {
       transfer = { ...transfer, verification: `${transfer.verification}. This host is too small for the repo's real work: ${small}. Expect its whole-program typecheck (cast check) and dev server (cast dev) to run out of memory here; run them through a worker on a bigger machine (cast spawn --subagent) or ask for the host to be resized (cast hosts resize)` };
