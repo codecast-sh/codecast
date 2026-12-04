@@ -208,6 +208,12 @@ describe("every state in the vocabulary", () => {
     // A room only its owner may enter is private with no lock.
     expect(roomIsPrivate({ callRooms: { "dm:me": { locked: false, private: true } } }, "dm:me")).toBe(true);
   });
+
+  test("a locked huddle says locked; a private one says only private", () => {
+    const occupancy = { "channel:c1": [seat(ME), seat(ANN)] };
+    expect(deriveFaceRow(input({ call: call("channel:c1"), occupancy, roomLocked: true }), null).card).toMatchObject({ private: false, locked: true });
+    expect(deriveFaceRow(input({ call: call("channel:c1"), occupancy, roomLocked: true, roomPrivate: true }), null).card).toMatchObject({ private: true, locked: false });
+  });
 });
 
 // ── links ───────────────────────────────────────────────────────────────────
@@ -508,6 +514,16 @@ describe("the card", () => {
       row,
     );
     expect(heard.card).toMatchObject({ hearing: { state: "hears", text: "Ann hears you" } });
+    // Active at her machine but not in the room: not listening, never "away".
+    const present = deriveFaceRow(
+      input({
+        roster: [member(ME, "Me"), member(ANN, "Ann", { presence_state: "active" })],
+        walkie: walkie(burstRoom(DM_ANN), { sending: sendingTo(DM_ANN) }),
+        call: call(DM_ANN),
+      }),
+      null,
+    );
+    expect(present.card).toMatchObject({ hearing: { state: "unheard" } });
   });
 
   test("a ring at me outranks everything; my own ring out shows only when nothing else does", () => {
