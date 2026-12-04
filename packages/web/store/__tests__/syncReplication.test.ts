@@ -124,6 +124,35 @@ describe("replicated facts and locks", () => {
     expect((useInboxStore.getState().sessions as any)[id].inbox_dismissed_at).toBe(9);
   });
 
+  // A follower window sent a DM line: its send moved the read mark to its own
+  // clock, and the server stamped the read with its clock instead. The host
+  // mirrored that write under a lock no echo matched, and the lock then held
+  // the mark under the reply that came next, through every push and every
+  // click on the room: a badge that would not clear (2026-12-03).
+  it("a sibling's chat read mark lands without a lock, so later server marks and reads take over", () => {
+    const id = "j97mewrvchhe4bf6d1pxeyps8x8chkxc";
+    const channelId = "hx7pxdhcb6qp6tpygjwk7vtmy98ch7p5";
+    const read = { _id: id, channel_id: channelId, user_id: "me", last_read_at: 100, notify_level: "mentions", updated_at: 100 };
+    useInboxStore.getState().syncTable("chatReads", [read]);
+    applyUpdatesToStore([{ key: "chatReads", fields: { [id]: { last_read_at: 279 } }, ts: 280 }], { optimistic: true });
+    expect((useInboxStore.getState().chatReads as any)[id].last_read_at).toBe(279);
+    expect((useInboxStore.getState().pending as any)[`chatReads:${id}:last_read_at`]).toBeUndefined();
+
+    useInboxStore.getState().syncTable("chatReads", [{ ...read, last_read_at: 576 }]);
+    useInboxStore.getState().syncTable("chatReads", [{ ...read, last_read_at: 952 }]);
+    expect((useInboxStore.getState().chatReads as any)[id].last_read_at).toBe(952);
+  });
+
+  it("a stray lock on a field no action locks is released by the next replicated write to it", () => {
+    const id = "j97strayreadrow00000000000000000";
+    const read = { _id: id, channel_id: "hx7strayroom000000000000000000000", user_id: "me", last_read_at: 100, notify_level: "mentions", updated_at: 100 };
+    useInboxStore.getState().syncTable("chatReads", [read]);
+    useInboxStore.setState((s: any) => ({ pending: { ...s.pending, [`chatReads:${id}:last_read_at`]: { type: "field", value: 50, ts: 50 } } }));
+    useInboxStore.getState().applyReplicatedFields("chatReads", { [id]: { last_read_at: 200 } }, 200);
+    expect((useInboxStore.getState().pending as any)[`chatReads:${id}:last_read_at`]).toBeUndefined();
+    expect((useInboxStore.getState().chatReads as any)[id].last_read_at).toBe(200);
+  });
+
   // A follower pins; its mut waits in the channel while the host unpins. The
   // late mut must not put the pin back under a lock the server, which took
   // the unpin, never echoes (legacy multi-window sim seeds 83 and 86).
