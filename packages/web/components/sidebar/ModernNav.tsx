@@ -16,6 +16,7 @@ import { Fragment, type ComponentProps, type ReactNode } from "react";
 import { NavSection, RailHeading, type SectionRowSpec } from "./navPrimitives";
 import type { NavSectionList } from "./SidebarNav";
 import { RailIcon } from "./RailIcon";
+import { RailWorkspaceStarts } from "../starts/WorkspaceStarts";
 import { NewMark, RailButtonRow } from "./modernRailParts";
 import { RAIL_GROUPS, keptOnShortRail, navRow, navRowShown, navRowsIn, type NavGates, type NavId, type NavRow } from "../../lib/navRegistry";
 
@@ -132,6 +133,7 @@ export function ModernNavView({
       )}
       <div data-rail-new-session="" className={`${isNarrow ? "mx-1 flex justify-center" : "mx-2"} mb-3`}>
         <NewSessionButton variant={isNarrow ? "icon" : "row"} />
+        {!isNarrow && <RailWorkspaceStarts />}
       </div>
       {RAIL_GROUPS.map(({ group: name, heading }) => group(name, heading))}
       <div className="mt-3">

@@ -150,6 +150,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setStableContextPrefs: DRAFT,
   setStubTeam: DRAFT,
   setStubVisibility: DRAFT,
+  stampStubStart: DRAFT,
   setSessionNewProject: DRAFT,
 
   // Creates
