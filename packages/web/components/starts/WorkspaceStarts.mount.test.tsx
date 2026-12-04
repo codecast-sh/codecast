@@ -28,10 +28,11 @@ const { useInboxStore } = await import("../../store/inboxStore");
 // subscription.
 let reads: boolean[] = [];
 let feeds = 0;
+const realFeed = { ...(await import("../../hooks/useRecentProjectsFeed")) };
 mock.module("../../hooks/useRecentProjectsFeed", () => ({
+  ...realFeed,
   useRecentProjectsFeed: () => { feeds++; return undefined; },
   useRecentProjectsOnce: (enabled: boolean) => { reads.push(enabled); },
-  _resetRecentProjectsOnceForTests: () => {},
 }));
 const { ComposeStartRow, RailWorkspaceStarts } = await import("./WorkspaceStarts");
 

@@ -3,6 +3,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "../store/inboxStore";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useConvexSync } from "./useConvexSync";
+import { bootstrapFloorKey, loadFloorOnce, principalOf } from "./useBootstrapCollection";
 import { useServerAuthenticated } from "./useServerAuthSettled";
 import { useWatchEffect } from "./useWatchEffect";
 
@@ -18,31 +19,38 @@ export function useRecentProjectsFeed() {
   return fresh;
 }
 
-// One read a window, kept past a remount of whatever asked.
-let readThisWindow = false;
+const ONCE_ARGS = { limit: 50 };
 
 /** The same list read once, for a surface that is always on screen (the
  *  rail's workspace starts). The feed above is a subscription to a scan of
  *  the viewer's 500 most recent conversations, which every conversation write
  *  of theirs re-runs: right while a folder is being chosen, too much for as
- *  long as a window is open. So the rail asks once a window, while the server
- *  knows the caller, and from then on draws what the store holds; a surface
- *  where a folder is chosen keeps that current while it is open. An empty or
- *  failed answer leaves the cached list as it is. */
+ *  long as a window is open. So the rail asks once, while the server knows
+ *  the caller, and from then on draws what the store holds; a surface where a
+ *  folder is chosen keeps that current while it is open.
+ *
+ *  "Once" is the bootstrap floors' own once (loadFloorOnce): per signed-in
+ *  account and floor epoch, so the next account in the same window is read
+ *  for itself, and an answer still in flight when the account or epoch moves
+ *  is dropped instead of landing in the next account's store. An empty or
+ *  failed answer leaves the cached list as it is, and a failed read may be
+ *  asked again. */
 export function useRecentProjectsOnce(enabled: boolean) {
   const convex = useConvex();
   const authed = useServerAuthenticated();
+  const principal = useInboxStore(principalOf);
+  const epoch = useInboxStore((s) => s.syncLogFloorEpoch);
   useWatchEffect(() => {
-    if (!enabled || !authed || readThisWindow) return;
-    readThisWindow = true;
-    convex.query(api.users.getRecentProjectPaths, { limit: 50 }).then(
+    if (!enabled || !authed || !principal) return;
+    const live = () => {
+      const s = useInboxStore.getState();
+      return s.syncLogFloorEpoch === epoch && principalOf(s) === principal;
+    };
+    loadFloorOnce(
+      bootstrapFloorKey(principal, epoch, "recentProjects", ONCE_ARGS),
+      () => convex.query(api.users.getRecentProjectPaths, ONCE_ARGS),
       (rows) => { if (rows.length > 0) useInboxStore.getState().setRecentProjects(rows); },
-      () => { readThisWindow = false; },
-    );
-  }, [enabled, authed, convex]);
-}
-
-/** Tests only: forget that this window has read. */
-export function _resetRecentProjectsOnceForTests() {
-  readThisWindow = false;
+      live,
+    ).catch(() => {});
+  }, [enabled, authed, principal, epoch, convex]);
 }
