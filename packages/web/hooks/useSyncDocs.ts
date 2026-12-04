@@ -266,30 +266,35 @@ export function useSyncMentionDocs() {
 // recency is all the LRU retention needs.
 const CACHED_AT_GRAIN_MS = 6 * 60 * 60 * 1000;
 
+/** Store one doc's detail (taskMining.webGetDocDetail shape), or drop the
+ *  cached body when the server answers null. */
+export function ingestDocDetail(id: string, d: any): void {
+  const store = useInboxStore.getState();
+  if (d) {
+    // The detail row spreads the whole doc, embedding included — dead weight
+    // for a cache that now persists (the registry hydrateRow sheds it at
+    // boot; shedding here keeps it out of memory and disk in the first place).
+    const { embedding: _m, ...row } = d;
+    const prev = store.docDetails[id]?._cachedAt ?? 0;
+    row._cachedAt = Date.now() - prev < CACHED_AT_GRAIN_MS ? prev : Date.now();
+    store.syncRecord("docDetails", id, row as unknown as DocDetail);
+  } else if (d === null && store.docDetails[id]) {
+    // Deleted or access revoked — a persisted body must not outlive the
+    // server's answer, or the page renders stale content forever.
+    store.dropDocDetail(id);
+  }
+}
+
 export function useSyncDocDetail(id?: string) {
   const data = useQueryNoThrow(
     api.taskMining.webGetDocDetail,
     // A placeholder doc (a new artifact the server hasn't made yet) has no detail to ask for.
     id && !isStubDoc(id) ? { id: id as any } : "skip"
   ).data;
-  const syncRecord = useInboxStore((s) => s.syncRecord);
 
   useConvexSync(data, useCallback((d: any) => {
-    if (!id) return;
-    if (d) {
-      // The detail row spreads the whole doc, embedding included — dead weight
-      // for a cache that now persists (the registry hydrateRow sheds it at
-      // boot; shedding here keeps it out of memory and disk in the first place).
-      const { embedding: _m, ...row } = d;
-      const prev = useInboxStore.getState().docDetails[id]?._cachedAt ?? 0;
-      row._cachedAt = Date.now() - prev < CACHED_AT_GRAIN_MS ? prev : Date.now();
-      syncRecord("docDetails", id, row as unknown as DocDetail);
-    } else if (d === null && useInboxStore.getState().docDetails[id]) {
-      // Deleted or access revoked — a persisted body must not outlive the
-      // server's answer, or the page renders stale content forever.
-      useInboxStore.getState().dropDocDetail(id);
-    }
-  }, [id, syncRecord]));
+    if (id) ingestDocDetail(id, d);
+  }, [id]));
 
   return data as DocDetail | null | undefined;
 }

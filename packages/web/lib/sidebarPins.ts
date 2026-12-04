@@ -65,3 +65,33 @@ export function togglePin(kind: SidebarPinKind, id: string, label: string): void
     : [...pins, { kind, id, label }];
   store.updateClientUI({ sidebar_pins: next });
 }
+
+/** Move one pin to just before or after another (drag to reorder in the
+ *  Pinned rail). Works on the full stored list, so pins a window filters out
+ *  (another app's, chat's while chat is off) keep their places. */
+export function movePin(
+  from: Pick<SidebarPin, "kind" | "id">,
+  to: Pick<SidebarPin, "kind" | "id">,
+  after: boolean,
+): void {
+  const store = useInboxStore.getState();
+  const next = reorderPins(readPins(store), from, to, after);
+  if (next) store.updateClientUI({ sidebar_pins: next });
+}
+
+/** The reordered list, or null when the move changes nothing. */
+export function reorderPins(
+  pins: SidebarPin[],
+  from: Pick<SidebarPin, "kind" | "id">,
+  to: Pick<SidebarPin, "kind" | "id">,
+  after: boolean,
+): SidebarPin[] | null {
+  const same = (a: Pick<SidebarPin, "kind" | "id">, b: Pick<SidebarPin, "kind" | "id">) => a.kind === b.kind && a.id === b.id;
+  const moving = pins.find((p) => same(p, from));
+  if (!moving || same(from, to)) return null;
+  const rest = pins.filter((p) => !same(p, from));
+  const at = rest.findIndex((p) => same(p, to));
+  if (at < 0) return null;
+  const next = [...rest.slice(0, at + (after ? 1 : 0)), moving, ...rest.slice(at + (after ? 1 : 0))];
+  return next.every((p, i) => p === pins[i]) ? null : next;
+}
