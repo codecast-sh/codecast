@@ -37,6 +37,9 @@ export type EntityCardsOptions = {
 function cardEligible(payload: string, types?: readonly EntityType[]): boolean {
   if (/^date:/i.test(payload) || payload.startsWith("embed:") || payload.startsWith(CONTEXTUAL_PR_REF_PREFIX)) return false;
   if (!types) return true;
+  // A message alone on its line (`jx72x09:3091`, a pasted message link) is
+  // the message itself, wherever it is cited: an agent quoting a session shows it.
+  if (payload.startsWith("msg:")) return true;
   const type = payload.startsWith("doc:") ? "doc" : entityTypeFromId(payload);
   return !!type && types.includes(type);
 }
