@@ -22,11 +22,17 @@ const restoreGlobals = replaceGlobals({
 const { createRoot } = await import("react-dom/client");
 const { ThemeContext } = await import("../ThemeProvider");
 const { useInboxStore } = await import("../../store/inboxStore");
-// The rail feeds the recent folders its starts are drawn from; the query
-// itself needs a Convex client, so the test counts the mounts instead. The
-// module's only export.
+// The rail reads the recent folders its starts are drawn from once; the read
+// itself needs a Convex client (hooks/__tests__/useRecentProjectsOnce covers
+// it), so this file records what the rail asks for and fails on a
+// subscription.
+let reads: boolean[] = [];
 let feeds = 0;
-mock.module("../../hooks/useRecentProjectsFeed", () => ({ useRecentProjectsFeed: () => { feeds++; return undefined; } }));
+mock.module("../../hooks/useRecentProjectsFeed", () => ({
+  useRecentProjectsFeed: () => { feeds++; return undefined; },
+  useRecentProjectsOnce: (enabled: boolean) => { reads.push(enabled); },
+  _resetRecentProjectsOnceForTests: () => {},
+}));
 const { ComposeStartRow, RailWorkspaceStarts } = await import("./WorkspaceStarts");
 
 const LB = "/u/a/GitHub/littlebird";
@@ -86,12 +92,27 @@ describe("the rail's workspace starts", () => {
     expect(opened).toEqual([{ projectPath: LB, gitRoot: LB, launch: {} }]);
   });
 
-  test("feeds the recent folders, also before any are known", async () => {
-    feeds = 0;
+  test("reads the recent folders once, also before any are known, and never subscribes to them", async () => {
+    reads = []; feeds = 0;
     useInboxStore.setState({ recentProjects: [] });
     await mount(<RailWorkspaceStarts />);
     expect(host.querySelector("[data-start]")).toBeNull();
-    expect(feeds).toBeGreaterThan(0);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every(Boolean)).toBe(true);
+    await act(() => root!.unmount());
+    seed({});
+    await mount(<RailWorkspaceStarts />);
+    expect(host.querySelectorAll("[data-rail-starts] [data-start]")).toHaveLength(2);
+    expect(feeds).toBe(0);
+  });
+
+  test("a person with no team reads nothing", async () => {
+    reads = []; feeds = 0;
+    useInboxStore.setState({ teams: [] });
+    await mount(<RailWorkspaceStarts />);
+    expect(host.querySelector("[data-start]")).toBeNull();
+    expect(reads.some(Boolean)).toBe(false);
+    expect(feeds).toBe(0);
   });
 
   test("a saved start opens with its machine, agent, model and effort", async () => {
