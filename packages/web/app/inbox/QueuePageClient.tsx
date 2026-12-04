@@ -19,6 +19,7 @@ import { ConversationPlaceholder } from "../../components/ConversationPlaceholde
 import { ConversationDiffLayout, type ConversationDiffLayoutProps } from "../../components/ConversationDiffLayout";
 import type { ConversationData } from "../../components/conversation/types";
 import { useConversationMessages } from "../../hooks/useConversationMessages";
+import { useBackTarget } from "../../hooks/useNavTrail";
 import { useInboxStore, useTrackedStore, isConvexId, sortSessions, sessionsWakeSig, ensureHydrated, resolveInboxHome, viewerCommandsSession } from "../../store/inboxStore";
 import { freshHomeLaunchPending } from "../../store/viewNav";
 import { FleetBoard, InboxHomeToggle } from "../../components/FleetBoard";
@@ -800,7 +801,15 @@ export function QueuePageClient() {
     if (showMySessions) setShowMySessions(false);
   }, [navigateToSession, showMySessions, setShowMySessions]);
 
+  // The conversation header's back returns to where the person opened the
+  // conversation from (the Feed, a task, a project), the way Modern's back
+  // control does: along the tab's trail, else up to the inbox's home.
+  const backTarget = useBackTarget();
   const handleBack = useCallback(() => {
+    if (backTarget) backTarget.go();
+    else setShowMySessions(true);
+  }, [backTarget, setShowMySessions]);
+  const goHome = useCallback(() => {
     setShowMySessions(true);
   }, [setShowMySessions]);
 
@@ -872,7 +881,7 @@ export function QueuePageClient() {
         <ConversationUnavailable
           failed={missingRowFailed}
           actionLabel="Back to inbox"
-          onAction={() => { setUnavailableId(null); handleBack(); }}
+          onAction={() => { setUnavailableId(null); goHome(); }}
         />
       ) : showFirstRun ? (
         firstRun

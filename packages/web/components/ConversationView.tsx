@@ -4515,15 +4515,15 @@ const ConversationViewInner = (
         squeezeRowRef={squeezeRowRef}
         className={`${embedded ? "sticky top-0 z-20 bg-sol-bg-alt" : ""} ${!embedded ? deskClass : ""} ${isImageLightboxActive ? "invisible" : ""} ${hideHeader ? "hidden" : ""}`}
         lead={<>
-            {/* The inbox's way back from a conversation to its home (the
-                board or the feed of your sessions). Modern shows it only at
+            {/* The inbox's way back from a conversation to the place it was
+                opened from (the Feed, a task), else the inbox's home. Modern shows it only at
                 phone width, where the session list is off screen: wider, the
                 list sits beside the conversation and the top bar carries Back,
                 and a named step before the title read as the session's parent
                 (components/nav/BackControl). */}
             {onBack && modernStyle && <BackControl compact className="md:hidden" />}
             {onBack && !modernStyle && (
-              <button type="button" onClick={onBack} aria-label="Back to all sessions" title="All sessions" data-cc-conv-back className="-ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-sol-text-dim hover:bg-sol-bg-highlight hover:text-sol-text">
+              <button type="button" onClick={onBack} aria-label="Back" title="Back" data-cc-conv-back className="-ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-sol-text-dim hover:bg-sol-bg-highlight hover:text-sol-text">
                 <ChevronLeft className="h-4 w-4" aria-hidden />
               </button>
             )}
