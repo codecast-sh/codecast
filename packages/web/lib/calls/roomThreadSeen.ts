@@ -48,7 +48,8 @@ function write(roomKey: string, patch: Seen): void {
   emit();
 }
 
-if (typeof window !== "undefined") {
+// The phone has a window with no events and no storage: memory only there.
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (e) => {
     if (!e.key?.startsWith(PREFIX)) return;
     memory.delete(e.key.slice(PREFIX.length));
