@@ -3,14 +3,14 @@
 // routing itself is routeQueueKey's (lib/decisionQueue).
 import type { RefObject } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
-import { routeQueueKey, type FreeTextMode } from "../lib/decisionQueue";
+import { routeQueueKey } from "../lib/decisionQueue";
 import { hasOpenModal } from "../shortcuts";
 import { keyScopeHasFocus, keysOwnedElsewhere } from "../shortcuts/keyOwnership";
 
 export type DecisionCardKeys = {
   options: { index: number }[];
   answer: (index: number) => void;
-  answerFreeText: (text: string, mode: FreeTextMode) => void;
+  answerFreeText: (text: string) => void;
   otherText: string;
   openSession: () => void;
   onSkip?: () => void;
@@ -23,6 +23,8 @@ export type DecisionCardKeys = {
   isPermissionCard: boolean;
   isInfraDialog: boolean;
   richControls: boolean;
+  /** A gate on a run takes only its options: no box for words. */
+  gateOnly: boolean;
   shrink: () => void;
   grow: () => void;
   hosted: boolean;
@@ -36,7 +38,7 @@ export type DecisionCardKeys = {
 };
 
 export function useDecisionCardKeys(k: DecisionCardKeys): void {
-  const { options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, onExit, full, stepper, blocking, isPermissionCard, isInfraDialog, richControls, shrink, grow, hosted, passOpen, canPass, threadAsks, setOtherOpen, setPassOpen, otherRef, rootRef } = k;
+  const { options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, onExit, full, stepper, blocking, isPermissionCard, isInfraDialog, richControls, gateOnly, shrink, grow, hosted, passOpen, canPass, threadAsks, setOtherOpen, setPassOpen, otherRef, rootRef } = k;
   useWatchEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // The pass menu owns the keys while it is open: its search and Escape.
@@ -73,7 +75,7 @@ export function useDecisionCardKeys(k: DecisionCardKeys): void {
       e.preventDefault();
       e.stopPropagation();
       switch (action.kind) {
-        case "commit-free-text": answerFreeText(otherText, action.answer ? "answer" : "ask"); break;
+        case "commit-free-text": answerFreeText(otherText); break;
         case "close-free-text": setOtherOpen(false); break;
         case "answer": { const opt = options[action.option]; if (opt) answer(opt.index); break; }
         case "open-session": if (stepper) openSession(); break;
@@ -81,7 +83,7 @@ export function useDecisionCardKeys(k: DecisionCardKeys): void {
         case "prev": onPrev?.(); break;
         case "dismiss": if (!hosted) dismiss(); break;
         case "pass": if (canPass) setPassOpen(true); break;
-        case "open-free-text": if (!isPermissionCard && !isInfraDialog && !richControls) { setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0); } break;
+        case "open-free-text": if (!isPermissionCard && !isInfraDialog && !richControls && !gateOnly) { setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0); } break;
         case "peek": shrink(); break;
         case "full": grow(); break;
         case "restore-question": grow(); break;
@@ -94,5 +96,5 @@ export function useDecisionCardKeys(k: DecisionCardKeys): void {
     // list navigation and would eat them first.
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, onExit, full, stepper, isPermissionCard, isInfraDialog, richControls, shrink, grow, hosted, passOpen, canPass, threadAsks, blocking]);
+  }, [options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, onExit, full, stepper, isPermissionCard, isInfraDialog, richControls, gateOnly, shrink, grow, hosted, passOpen, canPass, threadAsks, blocking]);
 }

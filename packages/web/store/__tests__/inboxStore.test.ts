@@ -950,7 +950,7 @@ describe("placeSections (the placement chokepoint)", () => {
     expect(needsInput.map((s) => s._id)).not.toContain("conv-pinned-poll");
   });
 
-  it("orders pinned by pin time (oldest first) and ignores activity status", () => {
+  it("orders pinned by pin time (newest first) and ignores activity status", () => {
     // Each pinned session has a different live status. If the pinned group
     // inherited the activity-based sort, these would order by working/idle/
     // awaiting_input and reshuffle on every status flicker. They must instead
@@ -994,9 +994,9 @@ describe("placeSections (the placement chokepoint)", () => {
 
     const { pinned } = placeSections(sessions, new Set());
     expect(pinned.map((s) => s._id)).toEqual([
-      "conv-pin-oldest",
-      "conv-pin-middle",
       "conv-pin-newest",
+      "conv-pin-middle",
+      "conv-pin-oldest",
     ]);
 
     // Flip the live status of every pinned session. Pin time is unchanged, so
@@ -1008,9 +1008,9 @@ describe("placeSections (the placement chokepoint)", () => {
     };
     const after = placeSections(churned, new Set());
     expect(after.pinned.map((s) => s._id)).toEqual([
-      "conv-pin-oldest",
-      "conv-pin-middle",
       "conv-pin-newest",
+      "conv-pin-middle",
+      "conv-pin-oldest",
     ]);
   });
 
