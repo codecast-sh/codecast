@@ -4,7 +4,11 @@ import { gateDoc } from "@codecast/shared/contracts/changeCard";
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, Check, MessageSquare, MessagesSquare } from "lucide-react";
-import { useInboxStore, type SessionDecisionItem, type DecisionDetailItem } from "../../store/inboxStore";
+import { railRowPlacement, useInboxStore, type SessionDecisionItem, type DecisionDetailItem } from "../../store/inboxStore";
+import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { sessionStatusOf, SESSION_STATUS, type SessionStatus } from "../../lib/sessionStatus";
+import { sessionCardTitle } from "../../lib/sessionCard";
+import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import { useSyncTaskEvidence, useTaskEvidenceByShortId } from "../../hooks/useSyncTaskEvidence";
 import { useDecisionThread } from "../../hooks/useDecisionThread";
 import { useJumpToDecisionAsk } from "../../hooks/useJumpToDecisionAsk";
@@ -270,13 +274,13 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
         </section>}
 
         {/* Settled: where to go from here, the thread that asked or the next decision waiting. */}
-        {!pending && !nav && <DecisionNext decisionId={decision._id} step={step} openSession={priorityCard ? undefined : jumpToAsk} />}
+        {!pending && !nav && <DecisionNext decisionId={decision._id} step={step} askerId={decision.conversation_id} openSession={priorityCard ? undefined : jumpToAsk} />}
       </div>
     </div>
   );
 }
 
-function DecisionNext({ decisionId, step, openSession }: { decisionId: string; step: DecisionStep; openSession?: () => Promise<boolean> }) {
+function DecisionNext({ decisionId, step, askerId, openSession }: { decisionId: string; step: DecisionStep; askerId?: string; openSession?: () => Promise<boolean> }) {
   // The list's next, else the first decision still waiting in the queue.
   const queue = useDecisionQueue();
   const queued = queue.find((q) => q.decisionId && q.decisionId !== decisionId);
@@ -284,12 +288,42 @@ function DecisionNext({ decisionId, step, openSession }: { decisionId: string; s
   return (
     // Pinned to the bottom of the page's scroll, so the next step shows where the answer was given.
     <div className="decision-next-bar mt-4 flex items-center gap-2.5 flex-wrap" data-decision-next>
-      {openSession && <Button type="button" variant="outline" size="sm" onClick={() => void openSession()} data-decision-next-session>
-        <MessagesSquare />Open the session
-      </Button>}
+      {openSession && <WokenAgent conversationId={askerId} open={openSession} />}
       <Button type="button" variant="blue" size="sm" className="ml-auto" disabled={!next} onClick={() => step.go(next)} data-decision-next-decision>
         {next ? <>Next decision<ArrowRight /></> : "No decisions waiting"}
       </Button>
     </div>
+  );
+}
+
+// The agent the answer reached: the session that asked, which the answer
+// wakes. Named with its live state, so the person follows what their answer
+// started from here instead of hunting for it; one press opens it. Reads the
+// store's row as two primitives (title, state), so a heartbeat re-renders
+// nothing; a session the viewer's store does not hold keeps the plain button.
+function WokenAgent({ conversationId, open }: { conversationId?: string; open: () => Promise<boolean> }) {
+  const now = useCoarseNow(5_000);
+  const title = useInboxStore((st) => {
+    const row = conversationId ? st.sessions[conversationId] : undefined;
+    return row ? sessionCardTitle(row) : null;
+  });
+  const status = useInboxStore((st): SessionStatus | null => {
+    const row = conversationId ? st.sessions[conversationId] : undefined;
+    return row ? sessionStatusOf({ row, placement: railRowPlacement(row, now), now }) : null;
+  });
+  if (!title || !status) {
+    return (
+      <Button type="button" variant="outline" size="sm" onClick={() => void open()} data-decision-next-session>
+        <MessagesSquare />Open the session
+      </Button>
+    );
+  }
+  const meta = SESSION_STATUS[status];
+  return (
+    <Button type="button" variant="outline" size="sm" className="min-w-0 max-w-full" onClick={() => void open()} title={meta.meaning} data-decision-next-session>
+      <SessionStatusMark status={status} />
+      <span className="truncate">{title}</span>
+      <span className={`shrink-0 ${meta.text}`}>{meta.word}</span>
+    </Button>
   );
 }
