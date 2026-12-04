@@ -705,19 +705,10 @@ export function ForkMapBox({
   );
 }
 
-// The branch map's handle: the composer drawn as the top card of a stack,
-// one layer peeking out behind its top edge.
-// It sits in a 9px band ComposerShell reserves above the box, so it never
-// touches the thread state or pull request strip above. Hover or focus
-// lifts the front layer a little and a tooltip names the family (the gap is
-// too narrow to hold words); a press opens the map upward into the composer,
-// and the layer folds down into the box while it is open (the map's own close
-// and Esc take it back). Positioned against ComposerShell's zero-height anchor
-// at the field's top edge; z-[25] keeps it over the thread state panel
-// (relative z-20).
-export function BranchMapLayers({ heading, open, onToggle }: { heading: string; open: boolean; onToggle: () => void }) {
-  const radius = { borderRadius: "10px 10px 0 0" };
-  const ease = "duration-200 ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none";
+// The branch map's handle in the composer's status row: a branch icon and how
+// many sessions are in the family. A press opens the map upward into the
+// composer; it stays highlighted while the map is open.
+export function BranchMapButton({ heading, count, open, onToggle }: { heading: string; count: number; open: boolean; onToggle: () => void }) {
   return (
     <ShortcutTooltip label={heading} action="conv.toggleTree" side="top">
       <button
@@ -727,18 +718,12 @@ export function BranchMapLayers({ heading, open, onToggle }: { heading: string; 
         aria-label={`Branch map: ${heading}`}
         onMouseDown={(e) => e.preventDefault()}
         onClick={onToggle}
-        tabIndex={open ? -1 : undefined}
-        className={`group absolute inset-x-3 bottom-0 z-[25] h-[10px] outline-none ${open ? "pointer-events-none" : ""}`}
+        className={`inline-flex items-center gap-1 h-5 px-1.5 rounded-md text-meta tabular-nums transition-colors ${
+          open ? "bg-sol-cyan/15 text-sol-cyan" : "text-sol-text-dim hover:text-sol-text hover:bg-sol-text/[0.06]"
+        }`}
       >
-        <span
-          aria-hidden
-          style={radius}
-          className={`absolute inset-x-0 bottom-0 border border-b-0 transition-[height,background-color,border-color] ${ease} ${
-            open
-              ? "h-0 border-transparent"
-              : `h-[6px] border-[color-mix(in_srgb,var(--sol-text)_16%,var(--sol-border))] bg-[color-mix(in_srgb,var(--sol-text)_5%,var(--sol-bg))] group-hover:h-[9px] group-hover:border-sol-cyan/55 group-hover:bg-[color-mix(in_srgb,var(--sol-cyan)_14%,var(--sol-bg))] group-focus-visible:h-[9px] group-focus-visible:border-sol-cyan/70 group-focus-visible:bg-[color-mix(in_srgb,var(--sol-cyan)_14%,var(--sol-bg))]`
-          }`}
-        />
+        <Split className="w-3 h-3" />
+        {count > 1 && count}
       </button>
     </ShortcutTooltip>
   );
