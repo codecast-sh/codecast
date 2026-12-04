@@ -12,7 +12,7 @@ import { Pin, Sparkles } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { agentDisplayName, deviceDisplayName } from "@codecast/shared/contracts";
 import { useInboxStore } from "../../store/inboxStore";
-import { useIsModernStyle } from "../../hooks/useVisualStyle";
+import { useIsModernExperimental, useIsModernStyle } from "../../hooks/useVisualStyle";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useRecentProjectsOnce } from "../../hooks/useRecentProjectsFeed";
 import { repoName } from "../../lib/machinePicker";
@@ -99,11 +99,13 @@ function RailStarts() {
   );
 }
 
-/** The composer's start row. Drawn only over a stub that has not been sent:
+/** The composer's start row, behind Modern's Experimental switch: the
+ *  composer's own pickers already choose the folder and machine, so the row
+ *  is a second way to the same choice. Drawn only over a stub that has not been sent:
  *  a created session changes folder through the project picker's own
  *  reconfigure. */
 export function ComposeStartRow(props: { conversationId: string; className?: string }) {
-  const on = useIsModernStyle();
+  const on = useIsModernExperimental();
   // Nothing here may touch a session once its first send has gone out
   // (unsentStub): the row leaves with the send.
   const stub = useInboxStore((s) => !!unsentStub(s, props.conversationId));

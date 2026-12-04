@@ -1,5 +1,5 @@
-// Workspace starts (Modern): the rail's one-press
-// starts, and the composer row's switch, pin and prompt guess.
+// Workspace starts: the rail's one-press starts (Modern), and the composer
+// row's switch, pin and prompt guess (Modern's Experimental switch).
 // Run: cd packages/web && bun test --isolate components/starts/WorkspaceStarts.mount.test.tsx
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, Profiler, type ReactNode } from "react";
@@ -62,7 +62,7 @@ function seed(ui: Record<string, unknown>) {
   });
 }
 
-beforeEach(() => seed({}));
+beforeEach(() => seed({ modern_experimental: true }));
 afterEach(async () => {
   if (root) await act(() => root!.unmount());
   root = null;
@@ -149,10 +149,16 @@ describe("the rail's workspace starts", () => {
     expect([...host.querySelectorAll("[data-rail-starts] [data-start]")].map((b) => b.getAttribute("data-start"))).toEqual(["tLB"]);
   });
 
-  test("drawn under Modern with no switch to turn on, and nowhere else", async () => {
+  test("the rail draws under Modern; the composer row only with the Experimental switch; neither elsewhere", async () => {
     await mount(<><RailWorkspaceStarts /><ComposeStartRow conversationId={STUB} /></>);
     expect(host.querySelectorAll("[data-rail-starts] [data-start]")).toHaveLength(2);
     expect(chips()).toHaveLength(2);
+    await act(() => root!.unmount());
+    seed({});
+    await mount(<><RailWorkspaceStarts /><ComposeStartRow conversationId={STUB} /></>);
+    expect(host.querySelectorAll("[data-rail-starts] [data-start]")).toHaveLength(2);
+    expect(chips()).toHaveLength(0);
+    seed({ modern_experimental: true });
     for (const style of ["classic", "minimal"] as const) {
       await act(() => root!.unmount());
       await mount(<><RailWorkspaceStarts /><ComposeStartRow conversationId={STUB} /></>, style);
@@ -242,7 +248,7 @@ describe("the composer's start row", () => {
   });
 
   test("a guess moves the folder only: the machine, agent, model and effort the person set stay", async () => {
-    seed({ workspace_starts: { tLB: { project: LB, device: "laptop", agent: "codex", model: "gpt-5", effort: "low" } } });
+    seed({ modern_experimental: true, workspace_starts: { tLB: { project: LB, device: "laptop", agent: "codex", model: "gpt-5", effort: "low" } } });
     useInboxStore.setState({ sessions: { [STUB]: { _id: STUB, project_path: CC, target_device_id: "cloud", picked_device_id: "cloud", agent_type: "claude_code", model: "claude-fable-5-2", effort: "high" } } as any });
     await mount(<ComposeStartRow conversationId={STUB} />);
     await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "littlebird: the sync drops rows" } } as any }));

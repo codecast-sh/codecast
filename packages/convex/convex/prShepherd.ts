@@ -690,7 +690,25 @@ const MERGE_STATE_BATCH_CONCURRENCY = 4;
 export type SweepBase = { branch: string; sha: string };
 const sweepBaseValidator = v.object({ branch: v.string(), sha: v.string() });
 
-/** Schedule merge state refreshes for many pull requests at once. */
+/**
+ * Base-push sweeps run on a shared clock. Every push inside one window
+ * schedules its sweep for the window's end, and there all but the sweep for
+ * the branch's head stand down, so a branch is swept at most once a window
+ * however often it is pushed. A fixed delay only merged pushes that landed
+ * within it: littlebird's main, pushed every minute or two, still ran ~72
+ * full sweeps an hour (2026-12-02: 6,900 of 8,900 merge state reads, two
+ * GitHub calls each), which kept its installation out of its 5,000 an hour
+ * rate limit and failed PR file syncs with it.
+ */
+export const BASE_SWEEP_WINDOW_MS = 10 * 60 * 1000;
+
+/** The first window end at least `minDelayMs` from `now`. Pure. Scheduled with runAt, so every push in a window
+ *  names the same instant; a runAfter of the difference drifts by however late the scheduler reads its clock. */
+export function baseSweepAt(now: number, minDelayMs: number): number {
+  return Math.ceil((now + minDelayMs) / BASE_SWEEP_WINDOW_MS) * BASE_SWEEP_WINDOW_MS;
+}
+
+/** Schedule merge state refreshes for many pull requests at once. A base-push sweep runs at its window's end. */
 export async function scheduleMergeStateRefreshes(
   ctx: { scheduler: any },
   prIds: Id<"pull_requests">[],
@@ -698,11 +716,13 @@ export async function scheduleMergeStateRefreshes(
   base?: SweepBase,
 ): Promise<void> {
   for (let i = 0; i < prIds.length; i += MERGE_STATE_BATCH_SIZE) {
-    await ctx.scheduler.runAfter(delayMs, internal.prShepherd.refreshMergeStates, {
+    const args = {
       pr_ids: prIds.slice(i, i + MERGE_STATE_BATCH_SIZE),
       attempt: 0,
       ...(base ? { base } : {}),
-    });
+    };
+    if (base) await ctx.scheduler.runAt(baseSweepAt(Date.now(), delayMs), internal.prShepherd.refreshMergeStates, args);
+    else await ctx.scheduler.runAfter(delayMs, internal.prShepherd.refreshMergeStates, args);
   }
 }
 

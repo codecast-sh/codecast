@@ -67,7 +67,7 @@ test("a send from a composer that stays up leaves the guessed folder alone, duri
     teams: [{ _id: "tLB", name: "Littlebird" }, { _id: "tCC", name: "Codecast" }] as any,
     recentProjects: [{ path: CC, team_id: "tCC" }, { path: LB, team_id: "tLB" }] as any,
     machineRoster: [{ device_id: "studio", label: "Mac Studio", platform: "darwin", is_remote: false, online: true, last_seen: Date.now(), local_project_roots: [LB, CC] }] as any,
-    clientState: { ...st0.clientState, ui: { ...st0.clientState.ui, modern_style: true } } as any,
+    clientState: { ...st0.clientState, ui: { ...st0.clientState.ui, modern_style: true, modern_experimental: true } } as any,
     sessions: {}, conversations: {}, drafts: {}, pendingMessages: {}, pendingSessionCreates: {}, composes: [],
   } as any);
   const calls: Array<{ action: string; args: any[] }> = [];

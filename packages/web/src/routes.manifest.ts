@@ -102,29 +102,7 @@ const Changelog = lazy(() => import("@/app/(marketing)/changelog/page"));
 const Pricing = lazy(() => import("@/app/(marketing)/pricing/page"));
 const Download = lazy(() => import("@/app/(marketing)/download/page"));
 const BlogIndex = lazy(() => import("@/app/(marketing)/blog/page"));
-const BlogGitBlame = lazy(() => import("@/app/(marketing)/blog/git-blame-for-ai-agents/page"));
-const BlogAgentInbox = lazy(() => import("@/app/(marketing)/blog/an-inbox-for-your-agents/page"));
-const BlogTeamMemory = lazy(() => import("@/app/(marketing)/blog/your-agents-forget-your-team-does-not/page"));
-const BlogTriggers = lazy(() => import("@/app/(marketing)/blog/this-post-wrote-itself/page"));
-const BlogPublish = lazy(() => import("@/app/(marketing)/blog/a-url-for-everything-your-agent-makes/page"));
-const BlogAgentsTalk = lazy(() => import("@/app/(marketing)/blog/agents-that-talk-to-each-other/page"));
-const BlogPullRequests = lazy(() => import("@/app/(marketing)/blog/the-pull-request-that-knows-its-sessions/page"));
-const BlogTeamSees = lazy(() => import("@/app/(marketing)/blog/what-your-team-sees/page"));
-const BlogWorktrees = lazy(() => import("@/app/(marketing)/blog/one-repository-twenty-checkouts/page"));
-const BlogTurns = lazy(() => import("@/app/(marketing)/blog/the-tree-at-the-end-of-every-turn/page"));
-const BlogUndo = lazy(() => import("@/app/(marketing)/blog/undo-with-a-history/page"));
-const BlogClaudeSessions = lazy(() => import("@/app/(marketing)/blog/claude-code-sessions/page"));
-const BlogAgentsTogether = lazy(() => import("@/app/(marketing)/blog/claude-code-cursor-codex/page"));
-const BlogFromYourPhone = lazy(() => import("@/app/(marketing)/blog/claude-code-from-your-phone/page"));
-const BlogOwnChrome = lazy(() => import("@/app/(marketing)/blog/agents-in-your-own-chrome/page"));
-const BlogSoftwareFactory = lazy(() => import("@/app/(marketing)/blog/the-software-factory/page"));
-const BlogBoardOnEveryCall = lazy(() => import("@/app/(marketing)/blog/a-board-on-every-call/page"));
-const BlogHistoryOnDayOne = lazy(() => import("@/app/(marketing)/blog/claude-code-history-on-day-one/page"));
-const BlogChartReply = lazy(() => import("@/app/(marketing)/blog/the-chart-in-the-reply/page"));
-const BlogQuestions = lazy(() => import("@/app/(marketing)/blog/the-questions-your-agents-save-for-you/page"));
-const BlogTaskPage = lazy(() => import("@/app/(marketing)/blog/the-task-your-agent-reports-to/page"));
-const BlogCloud = lazy(() => import("@/app/(marketing)/blog/codecast-in-the-cloud/page"));
-const BlogJumps = lazy(() => import("@/app/(marketing)/blog/fewer-bigger-jumps/page"));
+const BlogPost = lazy(() => import("@/app/(marketing)/blog/PostPage"));
 const BlogFieldManual = lazy(() => import("@/app/(marketing)/blog/field-manual/page"));
 const BlogFieldManualChapter = lazy(() => import("@/app/(marketing)/blog/field-manual/ChapterPage"));
 const CompareIndex = lazy(() => import("@/app/(marketing)/compare/page"));
@@ -268,6 +246,7 @@ const RepoSearch = lazy(() => import("@/app/repo/[owner]/[name]/search/page"));
 
 // Code review
 const CommitView = lazy(() => import("@/app/commit/[owner]/[repo]/[sha]/page"));
+const CommitCi = lazy(() => import("@/app/ci/[owner]/[repo]/[sha]/page"));
 const PrView = lazy(() => import("@/app/pr/[owner]/[repo]/[number]/page"));
 
 // Palette
@@ -327,31 +306,9 @@ export const ROUTES: RouteEntry[] = [
   { path: "pricing", component: cast(Pricing), layout: "marketing", guestOk: true, guestKind: "public" },
   { path: "download", component: cast(Download), layout: "marketing", guestOk: true, guestKind: "public" },
   { path: "blog", component: cast(BlogIndex), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/git-blame-for-ai-agents", component: cast(BlogGitBlame), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/an-inbox-for-your-agents", component: cast(BlogAgentInbox), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/your-agents-forget-your-team-does-not", component: cast(BlogTeamMemory), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/this-post-wrote-itself", component: cast(BlogTriggers), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/a-url-for-everything-your-agent-makes", component: cast(BlogPublish), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/agents-that-talk-to-each-other", component: cast(BlogAgentsTalk), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/the-pull-request-that-knows-its-sessions", component: cast(BlogPullRequests), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/what-your-team-sees", component: cast(BlogTeamSees), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/one-repository-twenty-checkouts", component: cast(BlogWorktrees), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/the-tree-at-the-end-of-every-turn", component: cast(BlogTurns), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/undo-with-a-history", component: cast(BlogUndo), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/claude-code-sessions", component: cast(BlogClaudeSessions), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/claude-code-cursor-codex", component: cast(BlogAgentsTogether), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/agents-in-your-own-chrome", component: cast(BlogOwnChrome), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/the-software-factory", component: cast(BlogSoftwareFactory), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/a-board-on-every-call", component: cast(BlogBoardOnEveryCall), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/claude-code-history-on-day-one", component: cast(BlogHistoryOnDayOne), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/claude-code-from-your-phone", component: cast(BlogFromYourPhone), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/the-chart-in-the-reply", component: cast(BlogChartReply), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/the-questions-your-agents-save-for-you", component: cast(BlogQuestions), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/the-task-your-agent-reports-to", component: cast(BlogTaskPage), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/codecast-in-the-cloud", component: cast(BlogCloud), layout: "marketing", guestOk: true, guestKind: "public" },
-  { path: "blog/fewer-bigger-jumps", component: cast(BlogJumps), layout: "marketing", guestOk: true, guestKind: "public" },
   { path: "blog/field-manual", component: cast(BlogFieldManual), layout: "marketing", guestOk: true, guestKind: "public" },
   { path: "blog/field-manual/:chapter", component: cast(BlogFieldManualChapter), layout: "marketing", guestOk: true, guestKind: "public" },
+  { path: "blog/:slug", component: cast(BlogPost), layout: "marketing", guestOk: true, guestKind: "public" },
   { path: "compare", component: cast(CompareIndex), layout: "marketing", guestOk: true, guestKind: "public" },
   { path: "compare/:slug", component: cast(Compare), layout: "marketing", guestOk: true, guestKind: "public" },
 
@@ -547,6 +504,8 @@ export const ROUTES: RouteEntry[] = [
 
   // -- Code review --
   { path: "commit/:owner/:repo/:sha", component: cast(CommitView), layout: "codeReview", tab: "/commit/:owner/:repo/:sha", fullWidth: true },
+  // One commit's CI: our runner's verdict beside GitHub's.
+  { path: "ci/:owner/:repo/:sha", component: cast(CommitCi), layout: "codeReview", tab: "/ci/:owner/:repo/:sha" },
   { path: "pr/:owner/:repo/:number", component: cast(PrView), layout: "codeReview", tab: "/pr/:owner/:repo/:number", fullWidth: true },
   { path: "pr/:owner/:repo/:number/:view", component: cast(PrView), layout: "codeReview", tab: "/pr/:owner/:repo/:number/:view", fullWidth: true },
 

@@ -1,7 +1,9 @@
 // Wrap every occurrence of a needle in the text nodes under a root with a
-// <mark>, and undo it. DOM-based on purpose: the callers search HTML that is
-// already rendered (a vault note, a syntax-highlighted code block), where the
-// live nodes are the only faithful view of what the reader sees.
+// <mark>. Only for detached trees (markMatchesInHtml over a syntax-highlighted
+// code block's HTML string): never run it on nodes React rendered, because
+// React keeps references to the text nodes it splits and the next re-render
+// throws in removeChild. A find over live React text paints Ranges instead
+// (lib/textFind).
 //
 // Case-insensitive and literal (not regex) — a find that silently reads `.`
 // as "any character" is a trap.
@@ -53,19 +55,6 @@ export function markMatches(root: Node, needles: string[], opts: MarkOptions): H
     text.parentNode?.replaceChild(frag, text);
   }
   return marks;
-}
-
-/** Undo markMatches: unwrap the marks and re-join the split text nodes so a
- *  later search sees whole words again. */
-export function clearMarks(root: ParentNode, className: string) {
-  const doc = (root as Node).ownerDocument ?? (root as Document);
-  const marks = [...root.querySelectorAll(`.${cssEscape(className)}`)];
-  for (const mark of marks) {
-    const parent = mark.parentNode;
-    if (!parent) continue;
-    parent.replaceChild(doc.createTextNode(mark.textContent ?? ""), mark);
-    parent.normalize();
-  }
 }
 
 /** Mark matches inside an HTML string (a syntax-highlighted code block) and

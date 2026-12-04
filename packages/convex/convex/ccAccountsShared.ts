@@ -5,7 +5,7 @@ import { isWorkflowRunLog } from "./lib/runLog";
 import { runsInParentProcess, type RunsInParentFacts } from "@codecast/shared/contracts/runsInParent";
 import { hasModelRoom, type ModelPin } from "./lib/modelRoom";
 export { isWorkflowRunLog };
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import {
   isReservedDevice,
@@ -89,7 +89,7 @@ export const ccUsageValidator = v.object({
 
 // Validator for the daemon-reported account inventory (names/emails/tiers
 // only — never tokens). Stored per device row; consumed by the web switcher.
-export const ccAccountsValidator = v.object({
+const ccAccountsFields = {
   active_email: v.optional(v.string()),
   active_uuid: v.optional(v.string()),
   // When the active account last changed on that machine. A usage snapshot
@@ -112,38 +112,73 @@ export const ccAccountsValidator = v.object({
   // running session keeps the credential it started with, so the parked ones
   // are restarted onto it (cli/ccAccounts.ts "Fleet store").
   fleet_store: v.optional(v.boolean()),
-  profiles: v.array(
-    v.object({
-      name: v.string(),
-      email: v.optional(v.string()),
-      tier: v.optional(v.string()),
-      subscription: v.optional(v.string()),
-      usage: v.optional(ccUsageValidator),
-      // The profile's per-session launch credential (its own Claude Code
-      // credential store, see cli/ccAccounts.ts "Per-profile credential
-      // stores"): when it was provisioned and how long its grant lasts.
-      // Metadata only — never a token. Absent when the profile cannot carry
-      // a session (no store yet, or a login the endpoint refused).
-      token: v.optional(v.object({ stored_at: v.number(), expires_at: v.number() })),
-      // A `claude setup-token` minted for this profile on request (Settings,
-      // "mint a token"): a fixed one-year credential that outranks the store
-      // at launch. Metadata only — never the token.
-      setup_token: v.optional(v.object({ stored_at: v.number(), expires_at: v.number() })),
-      // The daemon's token refresh was refused for this saved login
-      // (invalid_grant): dead until the account signs in again. Never a
-      // switch target (fallbackProfiles); the UI says "login expired".
-      login_expired_at: v.optional(v.number()),
-      // Kept on this machine for one job (`cast accounts reserve <name> --for
-      // reviews`): auto-switch never moves the machine's sessions onto it
-      // (fallbackProfiles), so the job keeps the account's windows.
-      reserved_for: v.optional(v.string()),
-      // A copy of a teammate's account from the team's pool (account_shares):
-      // the share it came from. Its usage is the holder's meter, never this
-      // machine's, so the profile carries none.
-      pool_share_id: v.optional(v.string()),
-    }),
-  ),
+} as const;
+
+const ccProfileFields = {
+  name: v.string(),
+  email: v.optional(v.string()),
+  tier: v.optional(v.string()),
+  subscription: v.optional(v.string()),
+  usage: v.optional(ccUsageValidator),
+  // The profile's per-session launch credential (its own Claude Code
+  // credential store, see cli/ccAccounts.ts "Per-profile credential
+  // stores"): when it was provisioned and how long its grant lasts.
+  // Metadata only — never a token. Absent when the profile cannot carry
+  // a session (no store yet, or a login the endpoint refused).
+  token: v.optional(v.object({ stored_at: v.number(), expires_at: v.number() })),
+  // A `claude setup-token` minted for this profile on request (Settings,
+  // "mint a token"): a fixed one-year credential that outranks the store
+  // at launch. Metadata only — never the token.
+  setup_token: v.optional(v.object({ stored_at: v.number(), expires_at: v.number() })),
+  // The daemon's token refresh was refused for this saved login
+  // (invalid_grant): dead until the account signs in again. Never a
+  // switch target (fallbackProfiles); the UI says "login expired".
+  login_expired_at: v.optional(v.number()),
+  // Kept on this machine for one job (`cast accounts reserve <name> --for
+  // reviews`): auto-switch never moves the machine's sessions onto it
+  // (fallbackProfiles), so the job keeps the account's windows.
+  reserved_for: v.optional(v.string()),
+  // A copy of a teammate's account from the team's pool (account_shares):
+  // the share it came from. Its usage is the holder's meter, never this
+  // machine's, so the profile carries none.
+  pool_share_id: v.optional(v.string()),
+} as const;
+
+export const ccAccountsValidator = v.object({
+  ...ccAccountsFields,
+  profiles: v.array(v.object(ccProfileFields)),
 });
+
+export type CcAccounts = Infer<typeof ccAccountsValidator>;
+
+// What a daemon may SEND. Claude Code writes `"subscriptionType": null` and
+// `"rateLimitTier": null` in the credential of some accounts, and daemons copy
+// those into the profile index and the heartbeat as null. A strict v.string()
+// refused the whole heartbeat for such a device (every beat, so the machine
+// read offline). Accept null on the way in and store it as absent through
+// normalizeCcAccounts, so readers keep seeing string | undefined.
+const nullableString = v.optional(v.union(v.string(), v.null()));
+export const ccAccountsArgValidator = v.object({
+  ...ccAccountsFields,
+  profiles: v.array(v.object({ ...ccProfileFields, email: nullableString, tier: nullableString, subscription: nullableString })),
+});
+
+export type CcAccountsArg = Infer<typeof ccAccountsArgValidator>;
+
+export function normalizeCcAccounts(input: CcAccountsArg): CcAccounts;
+export function normalizeCcAccounts(input: CcAccountsArg | undefined): CcAccounts | undefined;
+export function normalizeCcAccounts(input: CcAccountsArg | undefined): CcAccounts | undefined {
+  if (!input) return input;
+  return {
+    ...input,
+    profiles: input.profiles.map(({ email, tier, subscription, ...rest }) => ({
+      ...rest,
+      ...(email != null ? { email } : {}),
+      ...(tier != null ? { tier } : {}),
+      ...(subscription != null ? { subscription } : {}),
+    })),
+  };
+}
 
 // The setup-token mint round trip (Settings "mint a token" → daemon runs
 // `claude setup-token`, opens the sign-in in the browser, proves the token
