@@ -29,6 +29,9 @@ describe("mods contract guards", () => {
     const manifest = { name: "people", objects: [{ prefix: "contact", title: "Contact", external: true }] };
     expect(validateManifest(manifest).ok).toBe(true);
     expect(validateManifest({ name: "people", objects: [{ prefix: "contact", title: "Contact", external: "yes" }] }).ok).toBe(false);
+    expect(validateManifest({ name: "prompts", objects: [{ prefix: "node", title: "Prompt node", external: true, ids: "slug" }] }).ok).toBe(true);
+    expect(validateManifest({ name: "prompts", objects: [{ prefix: "node", title: "Prompt node", ids: "slug" }] }).ok).toBe(false);
+    expect(validateManifest({ name: "prompts", objects: [{ prefix: "node", title: "Prompt node", external: true, ids: "words" }] }).ok).toBe(false);
     expect(inspectModSource({ "ui.tsx": `on("ui.render", { object: "contact" }, async () => null)` }, manifest as any).unserved.join()).toContain('external object "contact"');
     expect(inspectModSource({ "ui.tsx": `on("object.resolve", { object: "contact" }, async () => null)` }, manifest as any).unserved).toEqual([]);
   });

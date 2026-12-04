@@ -2800,6 +2800,7 @@ export class SyncService {
     conversation_id: string;
     message_count: number;
     updated_at: number;
+    refused?: "deleted" | "moved";
   }>> {
     if (!this.apiToken || sessionIds.length === 0) {
       return [];
@@ -2818,6 +2819,7 @@ export class SyncService {
         conversation_id: string;
         message_count: number;
         updated_at: number;
+        refused?: "deleted" | "moved";
       }>;
     });
   }

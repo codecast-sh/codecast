@@ -16,7 +16,7 @@ import { paginationOptsValidator } from "convex/server";
 import type { PaginationOptions, PaginationResult, RegisteredQuery } from "convex/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { enqueueStartSession, getDeviceLocalRoots, getOnlineLocalRoots, ownDevice } from "./devices";
+import { enqueueStartSession, getAllDeviceRoots, getDeviceLocalRoots, ownDevice } from "./devices";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { reissueStrandedCloudSpawns } from "./cloudPlacement";
 import { reissueWaitingMigrations, settleLateResume } from "./sessionMigrations";
@@ -36,16 +36,17 @@ import { PRIVATE_LOCK, resolveTeamForPath, resolveCreationPrivacy, getProfileVis
 import { DAEMON_COMMAND_TTL_MS, WORK_STARTING_DAEMON_COMMANDS, isReservedDevice, isUnattendedConversation, isTestArtifactPath, repositoryKeyOfRemote, workspaceFeatureEnabled } from "@codecast/shared/contracts";
 import { activeTeamMembershipFor, canAccessTask, canAccessDoc, workspaceGrantsAccess } from "./lib/access";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
-import { canReleaseCommandClaim, commandVisibleToClaimer, decideCommandClaim } from "./lib/daemonCommandClaim";
+import { canReleaseCommandClaim, commandVisibleToClaimer, decideCommandClaim, usesDeviceClaim } from "./lib/daemonCommandClaim";
+import { claimBroadcastCommand, heldByOtherDaemons } from "./lib/daemonCommandDeviceClaims";
 import { fetchUserSendDays, isProgramLaunched } from "./lib/userSend";
 import { bucketActivityDays, loadUserActivity } from "./lib/profileActivity";
 import { canSeeMemberSpend, fetchUserUsageDays } from "./lib/usageDaily";
 import { bucketPunchcardRows } from "./lib/activityPunchcard";
-import { ccAccountsValidator } from "./ccAccountsShared";
+import { ccAccountsArgValidator, normalizeCcAccounts } from "./ccAccountsShared";
 import { cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator } from "./deviceSettingsShared";
 import {
   conversationProjectRoot, foldCheckoutsByRepository, getConversationProjectPath, getPathPrefixUpperBound,
-  getRepoKeyFromRemote, getRepoNameFromPath, knownCheckoutRoots, matchesPathPrefix, pathWithinLocalRoots,
+  getRepoKeyFromRemote, getRepoNameFromPath, knownProjectRoots, matchesPathPrefix, pathWithinLocalRoots,
 } from "./projectPaths";
 import { bucketTs } from "./presenceState";
 import { backlogFieldsPatch } from "./heartbeatBacklog";
@@ -480,13 +481,13 @@ export const daemonHeartbeat = mutation({
     // The device's PUBLIC git key — see schema devices.git_pubkey.
     git_pubkey: v.optional(v.string()),
     // CC account inventory (names/emails/tiers, never tokens) for the switcher.
-    cc_accounts: v.optional(ccAccountsValidator),
+    cc_accounts: v.optional(ccAccountsArgValidator),
     // DEPRECATED: old daemons still send the machine-wide Codex snapshot;
     // accepted (and stored as-is) until the fleet is on codex_accounts.
     codex_usage: v.optional(v.any()),
     // Codex account inventory (names/emails/plans + usage, never tokens) —
     // same shape as cc_accounts.
-    codex_accounts: v.optional(ccAccountsValidator),
+    codex_accounts: v.optional(ccAccountsArgValidator),
     // Managed-provider-key metadata (pl-207): device ECDH public key (not secret)
     // + which providers have a key here (ids only, never the keys).
     provider_key_pubkey: v.optional(v.string()),
@@ -516,7 +517,9 @@ export const daemonHeartbeat = mutation({
     // This machine's place on a running tailnet; null when it is on none.
     tailnet: v.optional(v.union(v.null(), tailnetValidator)),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, rawArgs) => {
+    // Account inventories may carry null where Claude Code wrote null; store absent.
+    const args = { ...rawArgs, cc_accounts: normalizeCcAccounts(rawArgs.cc_accounts), codex_accounts: normalizeCcAccounts(rawArgs.codex_accounts) };
     // updateLastUsed=true here is the ONLY token-doc refresh: heartbeat is a
     // single call per 30s, so its throttled last_used_at write can't create the
     // cross-session OCC contention that the per-message write path did.
@@ -614,7 +617,7 @@ export const daemonHeartbeat = mutation({
     if (args.local_project_roots !== undefined && ownsMachineFields) {
       // NOTE: a per-user field written by daemons; the owner rule above keeps
       // multi-machine users from flip-flopping it on each heartbeat. Read paths
-      // use the per-device union (getOnlineLocalRoots) instead; this write is
+      // use the per-device rows (getAllDeviceRoots) instead; this write is
       // retained only for rollback safety and can be dropped once nothing depends
       // on it. Write only when the set actually changed — an unconditional
       // rewrite is a needless invalidation of every user-doc reader.
@@ -633,7 +636,7 @@ export const daemonHeartbeat = mutation({
     }
 
     // Per-device row upsert (multi-machine): the stable, non-clobbered source the
-    // read paths consume via getOnlineLocalRoots (union across online devices).
+    // read paths consume via getAllDeviceRoots (union across the machines).
     let deviceRow: any = null;
     // The team this machine is enrolled in through its MDM profile; its policy
     // rides back on this beat (team_policy).
@@ -903,6 +906,10 @@ export const claimDaemonCommand = mutation({
 
     const claimer = { bootId: args.boot_id, deviceId: args.device_id };
     const now = Date.now();
+
+    if (usesDeviceClaim(command, claimer)) {
+      return await claimBroadcastCommand(ctx, command, { bootId: args.boot_id, deviceId: args.device_id! }, now, !!args.release);
+    }
 
     if (args.release) {
       if (!canReleaseCommandClaim(command, claimer)) {
@@ -3479,26 +3486,27 @@ export async function performGetRecentProjectPaths(
     const windowStart = Date.now() - 30 * 24 * 60 * 60 * 1000;
     const conversations = await scanRecentConversations(ctx, userId, 500, windowStart);
 
-    // Hide paths none of the user's machines can see locally. Read the union of
-    // online devices' roots (NOT the per-user field, which every daemon clobbers
-    // on each heartbeat — that made the list flip-flop between machines). Empty
-    // union (no device online/reporting) → don't filter: showing too much beats
-    // showing nothing.
+    // Hide paths none of the person's machines holds. Unscoped, that is the
+    // union of every machine's roots, sleeping ones and cloud hosts included:
+    // the new-session picker lists one set of projects for the person and
+    // routes each pick to a machine that holds it. (Not the per-user field,
+    // which every daemon clobbers on each heartbeat.) No machine reporting
+    // roots → don't filter: showing too much beats showing nothing.
     //
-    // Scoped to one device, its roots are the whole truth: an empty root list
-    // means that machine reports no checkouts, so filter to nothing rather than
-    // falling back to unfiltered (which would offer dirs it can't open).
+    // Scoped to one device (older clients), its roots are the whole truth: an
+    // empty root list means that machine reports no checkouts, so filter to
+    // nothing rather than falling back to unfiltered.
     const deviceRoots = args.device_id
       ? await getDeviceLocalRoots(ctx, userId, args.device_id)
       : null;
     if (args.device_id && !deviceRoots) return [];
-    const onlineRoots = deviceRoots ?? (await getOnlineLocalRoots(ctx, userId));
-    const localRoots = deviceRoots || onlineRoots.length > 0 ? onlineRoots : null;
+    const machineRoots = deviceRoots ?? (await getAllDeviceRoots(ctx, userId));
+    const localRoots = deviceRoots || machineRoots.length > 0 ? machineRoots : null;
 
     const pathCounts = new Map<string, { count: number; lastActive: number; repository?: string }>();
-    const checkouts = knownCheckoutRoots(conversations);
+    const knownRoots = knownProjectRoots(conversations, machineRoots);
     for (const conv of conversations) {
-      const path = conversationProjectRoot(conv, checkouts);
+      const path = conversationProjectRoot(conv, knownRoots);
       if (!path) continue;
       if (localRoots && !pathWithinLocalRoots(path, localRoots)) continue;
       // Bucket to the minute as the value enters the tally, so both the ranking
@@ -3554,9 +3562,9 @@ export async function performGetRecentProjectPaths(
       }))
       .sort((a, b) => Number(b.count > 0) - Number(a.count > 0) || b.score - a.score)
       .slice(0, limit);
-    const recents: { path: string; count: number; lastActive: number; suggested?: true; repository?: string; team_id?: Id<"teams"> | null; team_name?: string | null }[] = [];
-    for (const { path, count, lastActive, repository } of ranked) {
-      recents.push({ path, count, lastActive, repository, ...(await shareOf(path, repository)) });
+    const recents: { path: string; count: number; lastActive: number; suggested?: true; repository?: string; checkouts?: string[]; team_id?: Id<"teams"> | null; team_name?: string | null }[] = [];
+    for (const { path, count, lastActive, repository, checkouts } of ranked) {
+      recents.push({ path, count, lastActive, repository, ...(checkouts ? { checkouts } : {}), ...(await shareOf(path, repository)) });
     }
 
     // A freshly-picked machine may have almost no history here, so pad with its
@@ -3614,8 +3622,16 @@ export const getMyPendingCommands = query({
       .first();
     const reserved = !!self && isReservedDevice(self);
 
+    // A broadcast's hold by another daemon on this machine sits in this
+    // device's claim row, not on the command (claimBroadcastCommand).
+    const deviceHeld =
+      args.boot_id !== undefined && args.device_id !== undefined
+        ? await heldByOtherDaemons(ctx, commands, { bootId: args.boot_id, deviceId: args.device_id }, now, COMMAND_TTL_MS)
+        : new Set<string>();
+
     return commands
       .filter((c) => now - c._creationTime < COMMAND_TTL_MS)
+      .filter((c) => !deviceHeld.has(c._id))
       .filter(
         (c) =>
           // Rollout-safe: a daemon that doesn't identify itself sees everything.
