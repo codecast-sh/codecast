@@ -9,6 +9,7 @@ import { Layers, ShieldCheck, User } from "lucide-react";
 import type { SessionDecisionItem, DecisionDetailItem } from "../../store/inboxStore";
 import { formatTimeAgo } from "../../lib/messageNavigator";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
+import { OpenLargerOnClick } from "../BlockFrame";
 import { PublishedPageEmbed } from "../PublishedPageEmbed";
 import { AskingSession, CategoryNote, HolderLine } from "./DecisionParties";
 import { DecisionProposalOrigin } from "../org/ProposalAuthorPill";
@@ -94,7 +95,7 @@ export function DecisionBody({ decision, detail, report = true }: { decision: Se
   const doc = gateDoc(detail.doc?.content ?? "") || undefined;
   if (!hasDecisionBody(decision, detail)) return null;
   return (
-    <>
+    <OpenLargerOnClick.Provider value>
       {decision.context_md && (
         <div className="decision-body text-sol-text" data-decision-context><MarkdownRenderer content={decision.context_md} /></div>
       )}
@@ -102,7 +103,7 @@ export function DecisionBody({ decision, detail, report = true }: { decision: Se
         <div className={`decision-body text-sol-text ${decision.context_md ? "mt-4 border-t border-sol-border/70 pt-4" : ""}`} data-decision-doc><MarkdownRenderer content={doc} /></div>
       )}
       {report && <DecisionReport decision={decision} className="mt-4" />}
-    </>
+    </OpenLargerOnClick.Provider>
   );
 }
 

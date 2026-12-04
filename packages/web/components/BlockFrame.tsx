@@ -4,7 +4,7 @@
 // fixed height with a control to show all of it, and a fullscreen view. The
 // block draws only its content; the frame is what makes it read as codecast.
 
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { Check, ChevronDown, ChevronUp, Code2, Copy, Eye, Maximize2, X } from "lucide-react";
@@ -15,6 +15,28 @@ import { useWatchEffect } from "../hooks/useWatchEffect";
 // pixel cap (not vh) keeps measured row heights stable in the virtualized
 // message list.
 const COLLAPSE_PX = 620;
+
+// Where a block is read to be judged (a decision's visual variants), a plain
+// click on a part of it that does nothing on its own opens it fullscreen, so
+// the variants can be compared larger. In a conversation a block stays inert.
+export const OpenLargerOnClick = createContext(false);
+
+// What keeps its own click inside a block: links, form controls, the canvas's
+// own widgets (tabs are buttons, sortable headers) and press targets.
+const OWN_CLICK = "a[href], button, input, select, textarea, label, summary, details, video, audio, [role], [tabindex], [contenteditable], [data-press], [data-change], table.cast-table thead th";
+
+/** Whether a click inside `frame` landed on nothing that answers it itself. */
+function isInertClick(e: ReactMouseEvent, frame: Element): boolean {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return false;
+  // A drag that selected text is reading, not a press.
+  const sel = window.getSelection?.();
+  if (sel && !sel.isCollapsed && sel.toString()) return false;
+  for (const node of e.nativeEvent.composedPath()) {
+    if (node === frame) return true;
+    if (node instanceof Element && node.matches(OWN_CLICK)) return false;
+  }
+  return false;
+}
 
 const headerBtn = "p-1 rounded text-sol-text-dim/70 hover:text-sol-text-secondary hover:bg-sol-bg-highlight/50 transition-colors";
 
@@ -54,6 +76,7 @@ export function BlockFrame({
   const [expanded, setExpanded] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
   const clipRef = useRef<HTMLDivElement>(null);
+  const openOnClick = useContext(OpenLargerOnClick);
 
   // Watch the content's natural height (it can grow after mount: charts
   // hydrate late, tabs re-show panels, a mod redraws) to decide whether the
@@ -125,7 +148,12 @@ export function BlockFrame({
         <div className="px-1">{source}</div>
       ) : (
         <>
-          <div ref={clipRef} className="relative overflow-hidden" style={capped ? { maxHeight: COLLAPSE_PX } : undefined}>
+          <div
+            ref={clipRef}
+            className={`relative overflow-hidden${openOnClick ? " cursor-zoom-in" : ""}`}
+            style={capped ? { maxHeight: COLLAPSE_PX } : undefined}
+            onClick={openOnClick ? (e) => { if (isInertClick(e, e.currentTarget)) setFullscreen(true); } : undefined}
+          >
             {children}
             {collapsed && (
               <div
