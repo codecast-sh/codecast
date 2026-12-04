@@ -18,6 +18,7 @@ import { callAnchorHref, callFrameHref, parseCallMomentParam } from "../contract
 import { CALL_TIME_SOURCE, formatCallTime, parseCallTime } from "../contracts/callRecordings";
 import { parseReplayRef, replayRefId, type ReplayRef } from "../contracts/replayPlayer";
 import { parseReplayT, replayTParam } from "../replay/events";
+export { entityRefsInText } from "./refsInText";
 
 export type EntityType = "task" | "plan" | "session" | "doc" | "project" | "initiative" | "proposal" | "trigger" | "decision" | "pr" | "commit" | "call" | "source" | "replay" | "issue" | "metric" | "role" | "person" | "deploy" | "secret" | "flow" | "priority";
 
@@ -1265,11 +1266,50 @@ function appLocationOf(href: string | undefined | null): { path: string; hash: s
 // is its own reference kind rather than an EntityType. A reference is carried
 // through markdown as `msg:<token>` or `msg:<message id>` — the two never
 // collide, a share token is a UUID and a message id a 32-char Convex id.
+//
+// Prose names a message the way `cast read` prints it: the session's short id
+// and the message's line, `jx72x09:3091`, or a stretch of lines,
+// `jx72x09:3091-3095`. That travels as `msg:jx72x09:3091` and resolves to the
+// message on the server (the line is its position among the session's
+// non-empty messages, the numbering `cast read` uses). `cast search` prints a
+// hit as `jx7d8av#<message id>`, which is the message itself.
 // ---------------------------------------------------------------------------
 
 export const MESSAGE_REF_PREFIX = "msg:";
 
-export type MessageRef = { kind: "share"; token: string } | { kind: "message"; id: string };
+export type MessageRef =
+  | { kind: "share"; token: string }
+  | { kind: "message"; id: string }
+  | { kind: "line"; session: string; from: number; to: number };
+
+/** A message by its session and line, as prose writes it: `jx72x09:3091`, `jx72x09:3091-3095`. */
+export const SESSION_LINE_REF_SOURCE = "jx[a-z0-9]{5,12}:\\d+(?:-\\d+)?";
+
+/** A message by its session and id, as `cast search` prints it: `jx7d8av#<message id>`. */
+export const SESSION_MESSAGE_REF_SOURCE = "jx[a-z0-9]{5,}#[a-z0-9]{32}";
+
+/** Scans prose for a session's message named by line or by id. */
+export function sessionMessageRefRegex(): RegExp {
+  return new RegExp(`${BARE_ID_BEFORE}(?:${SESSION_LINE_REF_SOURCE}|${SESSION_MESSAGE_REF_SOURCE})${BARE_ID_AFTER}`, "gi");
+}
+
+/** A session's message as prose names it, or null. Lines start at 1. */
+export function parseSessionMessageRef(text: string | undefined | null): MessageRef | null {
+  const s = (text || "").trim().toLowerCase();
+  const byId = /^jx[a-z0-9]{5,}#([a-z0-9]{32})$/.exec(s);
+  if (byId) return isConvexId(byId[1]) ? { kind: "message", id: byId[1] } : null;
+  const m = /^(jx[a-z0-9]{5,12}):(\d+)(?:-(\d+))?$/.exec(s);
+  if (!m) return null;
+  const a = Number(m[2]);
+  const b = m[3] ? Number(m[3]) : a;
+  if (!(a >= 1 && b >= 1)) return null;
+  return { kind: "line", session: m[1], from: Math.min(a, b), to: Math.max(a, b) };
+}
+
+/** The prose form of a line reference: `jx72x09:3091` or `jx72x09:3091-3095`. */
+export function sessionLineRefId(ref: { session: string; from: number; to: number }): string {
+  return `${ref.session}:${ref.from}${ref.to !== ref.from ? `-${ref.to}` : ""}`;
+}
 
 /** If `href` addresses a conversation message (either form above), its reference. */
 export function parseMessageRefUrl(href: string | undefined | null): MessageRef | null {
@@ -1285,7 +1325,7 @@ export function parseMessageRefUrl(href: string | undefined | null): MessageRef 
 
 /** The markdown payload for a message reference (`msg:<token or id>`). */
 export function messageRefPayload(ref: MessageRef): string {
-  return `${MESSAGE_REF_PREFIX}${ref.kind === "share" ? ref.token : ref.id}`;
+  return `${MESSAGE_REF_PREFIX}${ref.kind === "share" ? ref.token : ref.kind === "line" ? sessionLineRefId(ref) : ref.id}`;
 }
 
 /** The inverse of messageRefPayload; null for any other payload. */
@@ -1293,6 +1333,8 @@ export function parseMessageRefPayload(payload: string | undefined | null): Mess
   if (!payload || !payload.startsWith(MESSAGE_REF_PREFIX)) return null;
   const value = payload.slice(MESSAGE_REF_PREFIX.length).trim();
   if (isConvexId(value)) return { kind: "message", id: value };
+  const line = parseSessionMessageRef(value);
+  if (line) return line;
   return /^[A-Za-z0-9_-]{6,80}$/.test(value) ? { kind: "share", token: value } : null;
 }
 
