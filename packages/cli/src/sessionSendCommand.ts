@@ -3,7 +3,7 @@ import { c } from "./colors.js";
 import { stdinText } from "./sendBody.js";
 import { sendArrivalPhrase, type SendArrival } from "@codecast/shared/contracts";
 
-type SendOptions = { from?: string; raw?: boolean; wake?: boolean; done?: boolean; fyi?: boolean; status?: boolean };
+type SendOptions = { from?: string; raw?: boolean; wake?: boolean; done?: boolean; fyi?: boolean; status?: boolean; json?: boolean };
 type SendIo = {
   currentSession(): string | null;
   post(path: string, body: Record<string, unknown>): Promise<any>;
@@ -47,6 +47,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
       "  cast send jx7c6zk --done \"auth half merged in 1a2b3c; nothing left for you\"\n" +
       "  cast send jx7c6zk --fyi \"main is red from 9f8e7d, not your change\"\n" +
       "  cast send jx7c6zk --status               # your last sends there: typed in, delivered\n" +
+      "  cast send jx7c6zk --status --json        # the same rows for a script\n" +
       "  cast send jx7c6zk --raw \"/model opus\"   # slash command, no wrapper\n" +
       "  cast send jx7c6zk - <<'EOF'\n" +
       "  Multi-line briefing with headings and code blocks,\n" +
@@ -60,6 +61,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
     .option("--done", "Close the exchange: the recipient must not reply")
     .option("--fyi", "For information: the recipient need not reply")
     .option("--status", "Show your recent sends to this session: when each was typed in and delivered")
+    .option("--json", "With --status: the rows as JSON (created_at, status, typed_in_at, delivered_at, reason, intent, preview)")
     .option("--raw", "Deliver the text exactly as typed, without the session-message wrapper, for the agent's own slash commands (/model opus, /effort high). Own sessions only.")
     .action(async (sessionId: string, text: string | undefined, options: SendOptions) => {
       if (options.status) {
@@ -68,9 +70,12 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
         if (extra) throw new Error(`--status shows past sends; it does not take --${extra}`);
         const from = (options.from ?? io.currentSession())?.trim();
         if (!from) throw new Error("Sender session not detected. Pass --from <your session id>.");
-        printSendStatus(await io.post("/cli/messages/status", { to: sessionId, from }), io.print, Date.now());
+        const result = await io.post("/cli/messages/status", { to: sessionId, from });
+        if (options.json) io.print(JSON.stringify({ to_short_id: result.to_short_id, sends: result.sends ?? [] }, null, 2));
+        else printSendStatus(result, io.print, Date.now());
         return;
       }
+      if (options.json) throw new Error("--json goes with --status: it prints past sends and sends nothing");
       if (options.done && options.fyi) throw new Error("Pick one of --done and --fyi");
       const intent = options.done ? "done" : options.fyi ? "inform" : undefined;
       if (intent && options.raw) throw new Error("--done and --fyi mark a message from a session; drop --raw");

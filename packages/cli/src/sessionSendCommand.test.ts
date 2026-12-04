@@ -231,6 +231,30 @@ describe("--status", () => {
     }
   });
 
+  test("--json prints the rows as the server sent them, uncoloured", async () => {
+    const sends = [
+      { created_at: 1_000, status: "delivered", typed_in_at: 2_000, delivered_at: 3_000, intent: "request", preview: "can you take auth?" },
+      { created_at: 4_000, status: "undeliverable", reason: "terminal waiting for a human answer", intent: "inform", preview: "fyi" },
+    ];
+    const cli = command({ CODEX_THREAD_ID: "t" }, { sends });
+    await cli.run("--status", "--json");
+    expect(cli.requests).toEqual([{ path: "/cli/messages/status", body: { to: "jx7c6zk", from: "t" } }]);
+    expect(cli.output).toHaveLength(1);
+    expect(JSON.parse(cli.output[0])).toEqual({ to_short_id: "jx7c6zk", sends });
+  });
+
+  test("--json with no sends is an empty list, not a sentence", async () => {
+    const cli = command({ CODEX_THREAD_ID: "t" }, { sends: [] });
+    await cli.run("--status", "--json");
+    expect(JSON.parse(cli.output.join("\n"))).toEqual({ to_short_id: "jx7c6zk", sends: [] });
+  });
+
+  test("--json without --status is refused before anything is sent", async () => {
+    const cli = command({ CODEX_THREAD_ID: "t" });
+    await expect(cli.run("--json", "hello")).rejects.toThrow("--json goes with --status");
+    expect(cli.requests).toHaveLength(0);
+  });
+
   test("one line per send: state, times, intent, preview", () => {
     const now = 1_000_000_000;
     const out: string[] = [];
