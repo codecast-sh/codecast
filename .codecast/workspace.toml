@@ -7,7 +7,7 @@
 # Schema: https://codecast.sh/docs/workspace
 
 [setup]
-# Gitignored secrets/config a worktree needs to actually run web + convex + cli.
+# Gitignored secrets/config a worktree needs to actually run web, convex, cli and mobile.
 # (git worktrees do not inherit these — they live outside version control.)
 copy = [
   ".env",
@@ -15,6 +15,7 @@ copy = [
   "packages/convex/.env.local",
   "packages/web/.env.local",
   "packages/cli/.env.local",
+  "packages/mobile/.env",
 ]
 # A fresh worktree has its own (empty) node_modules — bun doesn't share them
 # across worktrees, so install once on creation. If this fails, the daemon
