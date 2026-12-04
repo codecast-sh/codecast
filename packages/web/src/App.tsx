@@ -28,29 +28,7 @@ const Changelog = lazy(() => import("@/app/(marketing)/changelog/page"));
 const Pricing = lazy(() => import("@/app/(marketing)/pricing/page"));
 const Download = lazy(() => import("@/app/(marketing)/download/page"));
 const BlogIndex = lazy(() => import("@/app/(marketing)/blog/page"));
-const BlogGitBlame = lazy(() => import("@/app/(marketing)/blog/git-blame-for-ai-agents/page"));
-const BlogAgentInbox = lazy(() => import("@/app/(marketing)/blog/an-inbox-for-your-agents/page"));
-const BlogTeamMemory = lazy(() => import("@/app/(marketing)/blog/your-agents-forget-your-team-does-not/page"));
-const BlogTriggers = lazy(() => import("@/app/(marketing)/blog/this-post-wrote-itself/page"));
-const BlogPublish = lazy(() => import("@/app/(marketing)/blog/a-url-for-everything-your-agent-makes/page"));
-const BlogAgentsTalk = lazy(() => import("@/app/(marketing)/blog/agents-that-talk-to-each-other/page"));
-const BlogPullRequests = lazy(() => import("@/app/(marketing)/blog/the-pull-request-that-knows-its-sessions/page"));
-const BlogTeamSees = lazy(() => import("@/app/(marketing)/blog/what-your-team-sees/page"));
-const BlogWorktrees = lazy(() => import("@/app/(marketing)/blog/one-repository-twenty-checkouts/page"));
-const BlogTurns = lazy(() => import("@/app/(marketing)/blog/the-tree-at-the-end-of-every-turn/page"));
-const BlogUndo = lazy(() => import("@/app/(marketing)/blog/undo-with-a-history/page"));
-const BlogClaudeSessions = lazy(() => import("@/app/(marketing)/blog/claude-code-sessions/page"));
-const BlogAgentsTogether = lazy(() => import("@/app/(marketing)/blog/claude-code-cursor-codex/page"));
-const BlogFromYourPhone = lazy(() => import("@/app/(marketing)/blog/claude-code-from-your-phone/page"));
-const BlogOwnChrome = lazy(() => import("@/app/(marketing)/blog/agents-in-your-own-chrome/page"));
-const BlogSoftwareFactory = lazy(() => import("@/app/(marketing)/blog/the-software-factory/page"));
-const BlogBoardOnEveryCall = lazy(() => import("@/app/(marketing)/blog/a-board-on-every-call/page"));
-const BlogHistoryOnDayOne = lazy(() => import("@/app/(marketing)/blog/claude-code-history-on-day-one/page"));
-const BlogChartReply = lazy(() => import("@/app/(marketing)/blog/the-chart-in-the-reply/page"));
-const BlogQuestions = lazy(() => import("@/app/(marketing)/blog/the-questions-your-agents-save-for-you/page"));
-const BlogTaskPage = lazy(() => import("@/app/(marketing)/blog/the-task-your-agent-reports-to/page"));
-const BlogCloud = lazy(() => import("@/app/(marketing)/blog/codecast-in-the-cloud/page"));
-const BlogJumps = lazy(() => import("@/app/(marketing)/blog/fewer-bigger-jumps/page"));
+const BlogPost = lazy(() => import("@/app/(marketing)/blog/PostPage"));
 const BlogFieldManual = lazy(() => import("@/app/(marketing)/blog/field-manual/page"));
 const BlogFieldManualChapter = lazy(() => import("@/app/(marketing)/blog/field-manual/ChapterPage"));
 const CompareIndex = lazy(() => import("@/app/(marketing)/compare/page"));
@@ -121,6 +99,7 @@ const ShareRun = lazy(() => import("@/app/share/run/[token]/page"));
 const PublicProfile = lazy(() => import("@/app/u/[username]/page"));
 
 const CommitView = lazy(() => import("@/app/commit/[owner]/[repo]/[sha]/page"));
+const CommitCi = lazy(() => import("@/app/ci/[owner]/[repo]/[sha]/page"));
 const RepoIndex = lazy(() => import("@/app/repo/page"));
 const RepoHome = lazy(() => import("@/app/repo/[owner]/[name]/page"));
 const RepoTree = lazy(() => import("@/app/repo/[owner]/[name]/tree/[ref]/page"));
@@ -251,31 +230,9 @@ export function App() {
               <Route path="pricing" element={<E name="Pricing"><Pricing /></E>} />
               <Route path="download" element={<E name="Download"><Download /></E>} />
               <Route path="blog" element={<E name="BlogIndex"><BlogIndex /></E>} />
-              <Route path="blog/git-blame-for-ai-agents" element={<E name="BlogGitBlame"><BlogGitBlame /></E>} />
-              <Route path="blog/an-inbox-for-your-agents" element={<E name="BlogAgentInbox"><BlogAgentInbox /></E>} />
-              <Route path="blog/your-agents-forget-your-team-does-not" element={<E name="BlogTeamMemory"><BlogTeamMemory /></E>} />
-              <Route path="blog/this-post-wrote-itself" element={<E name="BlogTriggers"><BlogTriggers /></E>} />
-              <Route path="blog/a-url-for-everything-your-agent-makes" element={<E name="BlogPublish"><BlogPublish /></E>} />
-              <Route path="blog/agents-that-talk-to-each-other" element={<E name="BlogAgentsTalk"><BlogAgentsTalk /></E>} />
-              <Route path="blog/the-pull-request-that-knows-its-sessions" element={<E name="BlogPullRequests"><BlogPullRequests /></E>} />
-              <Route path="blog/what-your-team-sees" element={<E name="BlogTeamSees"><BlogTeamSees /></E>} />
-              <Route path="blog/one-repository-twenty-checkouts" element={<E name="BlogWorktrees"><BlogWorktrees /></E>} />
-              <Route path="blog/the-tree-at-the-end-of-every-turn" element={<E name="BlogTurns"><BlogTurns /></E>} />
-              <Route path="blog/undo-with-a-history" element={<E name="BlogUndo"><BlogUndo /></E>} />
-              <Route path="blog/claude-code-sessions" element={<E name="BlogClaudeSessions"><BlogClaudeSessions /></E>} />
-              <Route path="blog/claude-code-cursor-codex" element={<E name="BlogAgentsTogether"><BlogAgentsTogether /></E>} />
-              <Route path="blog/agents-in-your-own-chrome" element={<E name="BlogOwnChrome"><BlogOwnChrome /></E>} />
-              <Route path="blog/the-software-factory" element={<E name="BlogSoftwareFactory"><BlogSoftwareFactory /></E>} />
-              <Route path="blog/a-board-on-every-call" element={<E name="BlogBoardOnEveryCall"><BlogBoardOnEveryCall /></E>} />
-              <Route path="blog/claude-code-history-on-day-one" element={<E name="BlogHistoryOnDayOne"><BlogHistoryOnDayOne /></E>} />
-              <Route path="blog/claude-code-from-your-phone" element={<E name="BlogFromYourPhone"><BlogFromYourPhone /></E>} />
-              <Route path="blog/the-chart-in-the-reply" element={<E name="BlogChartReply"><BlogChartReply /></E>} />
-              <Route path="blog/the-questions-your-agents-save-for-you" element={<E name="BlogQuestions"><BlogQuestions /></E>} />
-              <Route path="blog/the-task-your-agent-reports-to" element={<E name="BlogTaskPage"><BlogTaskPage /></E>} />
-              <Route path="blog/codecast-in-the-cloud" element={<E name="BlogCloud"><BlogCloud /></E>} />
-              <Route path="blog/fewer-bigger-jumps" element={<E name="BlogJumps"><BlogJumps /></E>} />
               <Route path="blog/field-manual" element={<E name="BlogFieldManual"><BlogFieldManual /></E>} />
               <Route path="blog/field-manual/:chapter" element={<E name="BlogFieldManualChapter"><BlogFieldManualChapter /></E>} />
+              <Route path="blog/:slug" element={<E name="BlogPost"><BlogPost /></E>} />
               <Route path="compare" element={<E name="CompareIndex"><CompareIndex /></E>} />
               <Route path="compare/:slug" element={<E name="Compare"><Compare /></E>} />
             </Route>
@@ -474,6 +431,7 @@ export function App() {
 
             {/* Code review */}
             <Route path="commit/:owner/:repo/:sha" element={<E name="CommitView"><CommitView /></E>} />
+            <Route path="ci/:owner/:repo/:sha" element={<E name="CommitCi"><CommitCi /></E>} />
             <Route path="pr/:owner/:repo/:number" element={<E name="PrView"><PrView /></E>} />
             <Route path="pr/:owner/:repo/:number/:view" element={<E name="PrView"><PrView /></E>} />
 

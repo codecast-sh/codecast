@@ -16,6 +16,9 @@ export type CallRoomFlags = {
   /** Only its owner may enter (calls.getLiveRooms `owner_only`): private
    *  whatever its lock says, and no door opens it. */
   owner_only?: boolean;
+  /** A private channel's room (calls.getLiveRooms `members_only`): its
+   *  members only, private whatever its lock says, and no door opens it. */
+  members_only?: boolean;
   /** The huddle turned transcription off (calls.setRoomTranscribeOff) — what
    *  keeps every seated client's auto-scribe from starting it again. */
   transcribe_off: boolean;
