@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle" | "panel-release";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -752,6 +752,47 @@ async function setupPalette(mode: "open" | "type" | "idle"): Promise<Bench> {
     : { run: () => measure(open), reset: async () => { await close(); await churn(); } };
 }
 
+// Releasing the divider between the sidebar and the page, on the dashboard
+// shell around a conversation of 200 cached messages over 2,000 sessions: a
+// press on the nav separator, the library reporting the dragged layout, then
+// the pointer let go. The panel already shows the width the person dragged
+// to, so the release has nothing new to draw (ct-105617: ~1.9 s frozen on
+// release of a long conversation). jsdom lays nothing out, so every rect the
+// library reads is empty: a press at the separator's x hits it, and a move of
+// 70px is 5% of the group (two panels at the harness's 700px each). Each run
+// drags 5% further right, from 25%.
+async function setupPanelRelease(): Promise<Bench> {
+  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  const { DashboardLayout } = await import("../components/DashboardLayout");
+  await seedStore(2000);
+  const a = convId(1);
+  useInboxStore.getState().setMessages(a, messages(a, 200), { hasMoreAbove: true, initialized: true });
+  mount();
+  await render(<DashboardLayout><InboxConversation sessionId={a} isIdle autoFocusInput={false} /></DashboardLayout>);
+  await until(() => host.textContent!.includes(`Last line of answer 199 in ${a.slice(-6)}`), `conversation ${a} in the shell to paint`);
+  await settle();
+  const sep = host.querySelector('[role="separator"][aria-controls="sidebar"]');
+  if (!sep) throw new Error("perf harness: no sidebar separator on the shell");
+  const pointer = (type: string, x: number, buttons: number) => new w.PointerEvent(type, { bubbles: true, cancelable: true, button: 0, buttons, pointerType: "mouse", pointerId: 1, clientX: x, clientY: 0 });
+  let x = 0;
+  return {
+    // The drag itself (press, move) is set up untimed; the run is the release.
+    run: async () => {
+      await act(async () => {
+        sep.dispatchEvent(pointer("pointerdown", x, 1));
+        x += 70;
+        sep.dispatchEvent(pointer("pointermove", x, 1));
+      });
+      await settle();
+      return measure(async () => {
+        await act(async () => { sep.dispatchEvent(pointer("pointerup", x, 0)); });
+        await settle();
+      });
+    },
+    reset: async () => { await settle(); },
+  };
+}
+
 // What the /priorities workloads (perf/prioritiesHarness) build their world with.
 const lent: Lent = {
   w, act, useInboxStore, ME, convId, sessionRows, measure, settle, until, inboxPanel,
@@ -775,6 +816,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "inbox-owners-push": setupInboxOwnersPush,
   "inbox-priorities-pref": () => setupInboxPrioritiesPref(lent),
   diff: setupDiff,
+  "panel-release": setupPanelRelease,
 };
 
 /** Builds the workload's world, once per process. */

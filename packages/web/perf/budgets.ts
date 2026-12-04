@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", "panel-release", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -453,6 +453,28 @@ await test("priorities-focus", "j twice re-renders only the two priorities the f
       // (2 + 3). No other row, and not the helping-on strip.
       rendered: { PrioritiesView: 2, PriorityBlock: 3, MilestoneRow: 5, DayStrip: 0, HelpingOnStrip: 0 },
       mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+    });
+  }
+});
+
+// ct-105617: letting go of the divider between the sidebar and the page. The
+// panel already shows the dragged width, so the release saves that width once
+// and draws nothing: not the shell, not the session list beside it, not the
+// page (on a tabbed page a shell render reaches TabContent and the
+// conversation too). The library's own release work is Panel x2, Separator x2.
+await test("panel-release", "releasing the sidebar divider saves the width once and re-renders nothing around it", async () => {
+  await setup("panel-release");
+  const { useInboxStore } = await import("../store/inboxStore");
+  for (const r of await twice()) {
+    const shown = Number(document.querySelector('[role="separator"][aria-controls="sidebar"]')?.getAttribute("aria-valuenow"));
+    expect({
+      ...pick(r, ["layoutReads"]),
+      saved: useInboxStore.getState().workspace.nav.size === shown,
+      rendered: renders(r, ["DashboardLayoutInner", "TabContent", "SessionListPanel", "CardBars", "Sidebar", "InboxConversation", "ConversationView"]),
+    }).toEqual({
+      layoutReads: 0,
+      saved: true,
+      rendered: { DashboardLayoutInner: 0, TabContent: 0, SessionListPanel: 0, CardBars: 0, Sidebar: 0, InboxConversation: 0, ConversationView: 0 },
     });
   }
 });
