@@ -101,6 +101,15 @@ export type Size = "full" | "line";
 let settledFromSheet: { conversationId: string; at: number } | null = null;
 const CONTINUE_MS = 5_000;
 
+// The last decision answered in the one-at-a-time view, and when. The queue
+// advances on the answer, so the next decision's card takes the pane at once
+// and a key the reader meant for the answered one reaches it instead: "o"
+// then left /decisions for a conversation they never picked (ct-105778,
+// replay rp-35553, 1.8 s after the answer). For a moment after an answer,
+// the open key does nothing on a card that replaced another conversation's.
+let answeredInStepper: { conversationId: string; at: number } | null = null;
+const OPEN_KEY_HOLD_MS = 3_000;
+
 // A jump to a message in this thread (targetNonce is when it was asked for)
 // is a request to read the thread, so the sheet stays out of its way. An old
 // target says nothing about an ask that arrives later.
@@ -250,6 +259,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const stepperDone = stepper?.onDone;
   const onDone = useCallback(() => {
     if (size === "full") settledFromSheet = { conversationId: item.conversationId, at: Date.now() };
+    if (stepperDone) answeredInStepper = { conversationId: item.conversationId, at: Date.now() };
     stepperDone?.();
   }, [size, item.conversationId, stepperDone]);
   const held = useHeldOption(decisionRow);
@@ -293,6 +303,11 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   // Off the inbox (the /questions stepper) "open" must leave for the inbox;
   // exiting the queue afterwards would push /questions back over it.
   const openSession = useCallback(() => openSessionRoute(item.conversationId), [openSessionRoute, item.conversationId]);
+  const openSessionByKey = useCallback(() => {
+    const last = answeredInStepper;
+    if (last && last.conversationId !== item.conversationId && Date.now() - last.at < OPEN_KEY_HOLD_MS) return;
+    openSession();
+  }, [openSession, item.conversationId]);
 
   // A fold by scrolling is undone by scrolling: wheel up at the top of the
   // sheet hands the pane to the thread, so wheel down at the bottom of the
@@ -376,7 +391,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   }, [threadAsks, threadIndex, onPick, size]);
   const onSkip = stepper?.onSkip ?? (threadAsks ? () => stepThread(1) : undefined);
   const onPrev = stepper ? stepper.onPrev : threadAsks ? () => stepThread(-1) : undefined;
-  useDecisionCardKeys({ options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, onExit, full, stepper, isPermissionCard, isInfraDialog, richControls, shrink, grow, hosted, passOpen, canPass, threadAsks, setOtherOpen, setPassOpen, otherRef, rootRef, blocking: item.blocking });
+  useDecisionCardKeys({ options, answer, answerFreeText, otherText, openSession: openSessionByKey, onSkip, onPrev, dismiss, onExit, full, stepper, isPermissionCard, isInfraDialog, richControls, shrink, grow, hosted, passOpen, canPass, threadAsks, setOtherOpen, setPassOpen, otherRef, rootRef, blocking: item.blocking });
 
   const answerRich = useCallback((input: Parameters<typeof answerDecision>[1]) => {
     if (!item.decisionId) return;
