@@ -16184,7 +16184,7 @@ trigger
   .description("Arm a trigger: --in runs it once after a delay, --at once at a time, --every on an interval, --on when an event happens; with none of them it runs once, now")
   .argument("<prompt>", stdinText("Instruction for the agent when the trigger fires"))
   .option("--in <duration>", "Run after delay (e.g., 30m, 2h, 4h40m, 1d); with --every, the first run, which sets the time of day")
-  .option("--at <time>", "Run at a time: 06:00, 6pm, \"06:00 UTC\", \"09:00 America/New_York\" (the next time the clock reads it) or 2026-10-17T06:00:00Z; with --every, the first run")
+  .option("--at <time>", "Run at a time: 06:00, 6pm, \"06:00 UTC\", \"09:00 America/New_York\" (the next time the clock reads it) or 2026-10-17T06:00:00Z; with --every, the first run. A time with no zone is read in this machine's time zone")
   .option("--every <duration>", "Run on interval (e.g., 4h, 1d)")
   .option("--on <event>", `Run on event (${EVENT_NAMES})`)
   .option("--repo <owner/name>", "Only fire for this repository (pull request events default to the checkout's origin; pass \"\" for every repository)")
@@ -16468,7 +16468,7 @@ Examples:
       } else if (options.in) {
         console.log(`${c.green}+${c.reset} Trigger ${c.cyan}${shortId}${c.reset} in ${options.in}: ${c.bold}${title}${c.reset}`);
       } else if (options.at) {
-        console.log(`${c.green}+${c.reset} Trigger ${c.cyan}${shortId}${c.reset} at ${new Date(run_at!).toLocaleString()}: ${c.bold}${title}${c.reset}`);
+        console.log(`${c.green}+${c.reset} Trigger ${c.cyan}${shortId}${c.reset} at ${new Date(run_at!).toLocaleString(undefined, { timeZoneName: "short" })}: ${c.bold}${title}${c.reset}`);
       } else {
         console.log(`${c.green}+${c.reset} Trigger ${c.cyan}${shortId}${c.reset} queued now: ${c.bold}${title}${c.reset}`);
       }
@@ -16734,7 +16734,7 @@ trigger
   .option("--prompt <prompt>", stdinText("New prompt"))
   .option("--title <title>", stdinText("New title"))
   .option("--in <duration>", "Reschedule as a one-shot after delay (e.g., 30m, 2h, 4h40m, 1d); with --every, the first run")
-  .option("--at <time>", "Reschedule as a one-shot at a time (06:00, \"06:00 UTC\", 2026-10-17T06:00:00Z); with --every, the first run")
+  .option("--at <time>", "Reschedule as a one-shot at a time (06:00, \"06:00 UTC\", 2026-10-17T06:00:00Z); with --every, the first run. A time with no zone is read in this machine's time zone")
   .option("--every <duration>", "Reschedule on an interval (e.g., 4h, 1d)")
   .option("--on <event>", `Reschedule on an event (${EVENT_NAMES})`)
   .option("--repo <owner/name>", "Only fire for this repository (with --on; pull request events default to the checkout's origin)")
