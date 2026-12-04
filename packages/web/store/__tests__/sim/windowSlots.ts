@@ -83,6 +83,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/inboxStore.ts:KEEP_VISIBLE_OVERLAYS": CONSTANT,
   "store/inboxStore.ts:IN_FLIGHT_OVERLAYS": CONSTANT,
   "store/inboxStore.ts:EMPTY_TEAM_INBOX_IDS": CONSTANT,
+  "store/inboxStore.ts:STALE_RUN_SECTIONS": CONSTANT,
   "store/inboxStore.ts:SESSIONS_STRIP_FIELD_SET": CONSTANT,
   "store/inboxStore.ts:INBOX_FACT_FIELD_SET": CONSTANT,
   "store/inboxStore.ts:SYNC_ACTIVITY_FIELDS": CONSTANT,

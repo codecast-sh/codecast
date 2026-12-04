@@ -28,6 +28,8 @@ import { sessionsWakeSig, teamInboxIdsOf, resolveInboxViewMode, resolveInboxOlde
 import { loadMoreKilledSessions } from "../hooks/killedShelf";
 import { makeCollectionSig, shellUiSig } from "../store/wakeSig";
 import { INBOX_CLOCK_MS, useCoarseNow } from "../hooks/useCoarseNow";
+import { STALE_RUN_SECTIONS } from "../store/inboxStore";
+import { staleRunHolds, staleRunsOf, type StaleRun } from "../store/staleRuns";
 import { LivePulseDot } from "./SessionActivityLine";
 import { useTriggerKillNotice } from "../hooks/useTriggerKillNotice";
 import { useKillWithReview } from "../hooks/useKillWithReview";
@@ -1696,6 +1698,25 @@ function SessionBeacon({
 // often with identical props, and every un-memoized pass here rebuilt ~100
 // cards' worth of elements.
 
+// A folded run of stale same-project sessions (store/staleRuns): one row with
+// the project and its count; a press opens the run in place. An opened run
+// wears the same row above its first member, and a press folds it again.
+function StaleRunRow({ run, onToggle }: { run: StaleRun; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      data-stale-run={run.key}
+      aria-expanded={run.open}
+      className={`w-full flex items-center gap-1.5 px-3 py-1.5 text-left text-xs text-sol-text-muted hover:text-sol-text hover:bg-sol-bg-alt transition-colors${run.open ? "" : " border-b border-sol-border/30"}`}
+    >
+      {run.open ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
+      <span className="truncate font-medium">{run.name}</span>
+      <span className="text-sol-text-dim tabular-nums">· {run.ids.length}</span>
+    </button>
+  );
+}
+
 function SessionListPanelImpl({
   onSessionSelect,
   activeSessionId,
@@ -1737,6 +1758,7 @@ function SessionListPanelImpl({
     // Explicit decisions (cast decide) split their sessions out of Needs You
     // into their own Questions section.
     s => decisionsSectionSig(s.sessionDecisions),
+    s => s.pendingPermissions, // an open permission ask holds its row out of a stale-run fold
     // Local answered/dismissed marks — drop a question from the section in the
     // same commit the user acted in (lib/decisionQueue). Ref changes on stamp.
     s => s.questionResolutions,
@@ -2934,6 +2956,7 @@ function SessionListPanelImpl({
     );
   };
 
+  const staleHolds = staleRunHolds({ focusedId: activeSessionId ?? null, pendingPermissions: s.pendingPermissions, sessionDecisions: s.sessionDecisions, sessionReads: s.sessionReads });
   const renderSection = (
     label: string,
     items: InboxSession[],
@@ -2983,6 +3006,12 @@ function SessionListPanelImpl({
     if (items.length === 0 && !opts?.lead && !(isDropTarget && sessionDragActive)) return null;
     const key = opts?.key ?? label.toLowerCase().replace(/\s+/g, "_");
     const collapsed = !!folds[key];
+    // A run of stale same-project rows draws as one row (store/staleRuns), the
+    // same fold keyboard nav steps past; an opened run draws its members.
+    const runs = !collapsed && STALE_RUN_SECTIONS.has(key) ? staleRunsOf(items, { sectionKey: key, now: coarseNow, folds, holds: staleHolds }) : [];
+    const runAt = new Map(runs.map((r) => [r.ids[0], r]));
+    const runHidden = new Set(runs.filter((r) => !r.open).flatMap((r) => r.ids.slice(1)));
+    const rows = runHidden.size ? items.filter((i) => !runHidden.has(i._id)) : items;
     const hostsActive = (i: InboxSession) => i._id === activeSessionId
       || (globalSubByParent.get(i._id) || []).some((sub) => sub._id === activeSessionId);
     // A collapsed section still draws the open session's card (or the card
@@ -3048,23 +3077,23 @@ function SessionListPanelImpl({
           // top-priority sections fill first); the active row is force-kept below
           // even when the budget is spent.
           const globalRemaining = Math.max(0, GLOBAL_CARD_BUDGET + globalCardExtra - globalRenderedCards);
-          const limit = Math.max(Math.min(sectionCap, globalRemaining), opts?.floor ? Math.min(items.length, SECTION_CARD_FLOOR) : 0);
-          let visibleItems = collapsed ? peek : sectionWindow(items, limit, Math.max(limit, globalRemaining), flatUnderParent);
+          const limit = Math.max(Math.min(sectionCap, globalRemaining), opts?.floor ? Math.min(rows.length, SECTION_CARD_FLOOR) : 0);
+          let visibleItems = collapsed ? peek : sectionWindow(rows, limit, Math.max(limit, globalRemaining), flatUnderParent);
           // Never let the active row (or the parent hosting the active subagent)
           // fall past the cap — it must stay mounted for auto-scroll and so the
           // session being viewed never vanishes from the list.
           // A flat view lists the open subagent as a row of its own right
           // after its parent, so both are kept, in list order.
-          if (visibleItems.length < items.length && activeSessionId) {
+          if (visibleItems.length < rows.length && activeSessionId) {
             const shown = new Set(visibleItems);
-            const needed = items.filter((i) => !shown.has(i) && hostsActive(i));
+            const needed = rows.filter((i) => !shown.has(i) && hostsActive(i));
             if (needed.length) visibleItems = [...visibleItems, ...needed];
           }
           // Hidden cards, counted the way the cap counts them (a row drawn
           // under its card rides that card's slot); rows alone when only a
           // card's nested rows ran past the budget, so Show more stays.
           const kept = new Set(visibleItems);
-          const hidden = items.filter((i) => !kept.has(i));
+          const hidden = rows.filter((i) => !kept.has(i));
           const hiddenCount = collapsed ? 0 : hidden.filter((i) => !flatUnderParent?.has(i._id)).length || hidden.length;
           globalRenderedCards += visibleItems.length;
           // The flat views hoist a role's session under its role's card as a
@@ -3073,6 +3102,8 @@ function SessionListPanelImpl({
           const flatNestParentOf = flat ? inboxNestParentOf(items, nestWorkers) : null;
           return (<>
           {visibleItems.map((session) => {
+            const run = runAt.get(session._id);
+            if (run && !run.open) return <StaleRunRow key={run.key} run={run} onToggle={() => s.toggleCollapsedSection(run.key)} />;
             // In flat view, subagents already appear as their own top-level
             // rows (they're in sortedSessions), so suppress the nested rendering
             // to avoid showing them twice.
@@ -3138,6 +3169,7 @@ function SessionListPanelImpl({
                   <div className={`absolute left-0 right-0 h-0.5 bg-sol-cyan z-10 pointer-events-none ${reorderOver!.pos === "before" ? "top-0" : "bottom-0"}`} />
                 )}
                 {adoptDrag.over?.id === session._id && <AdoptHint over={adoptDrag.over} />}
+                {run && <StaleRunRow run={run} onToggle={() => s.toggleCollapsedSection(run.key)} />}
                 <SessionCard
                   session={session}
                   isSelected={selectedSet.has(session._id)}

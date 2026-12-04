@@ -356,6 +356,7 @@ export { resolveAssigneeInfo, resolveSessionAuthor, computePlanProgress, mergeLi
 import { deriveDocDisplayTitle, isForeignSession } from "../lib/liveEntities";
 import { feedCoverMetaKey } from "../lib/feedCatchup";
 import { coarseNowOf, INBOX_CLOCK_MS, tickCoarseClocks } from "../hooks/useCoarseNow";
+import { staleRunHolds, staleRunsOf, withoutFoldedRuns } from "./staleRuns";
 import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from "../lib/settingsSections";
 import { activeWorkspaceKey } from "../lib/workspaceScope";
 import type { AgentChainSpec, AgentDefinitionSpec } from "@codecast/shared/contracts";
@@ -5172,6 +5173,10 @@ export function chipFilterSection(
 // A collapsed section still draws the open session's card under its header
 // (the rail's peek, GlobalSessionPanel's renderSection), so the walk keeps
 // that row of the section, or the card hosting it, and nothing else.
+// The status sections whose stale same-project runs fold (store/staleRuns):
+// every section but the person's own shelves and asks.
+export const STALE_RUN_SECTIONS = new Set(["needs_input", "hosted_stopped", "done", "working", "shipping", "dormant"]);
+
 function peekRows<T extends { _id: string }>(rows: readonly T[], peekId: string | null | undefined, subsByParent: Map<string, InboxSession[]>): T[] {
   if (!peekId) return [];
   return rows.filter((s) => s._id === peekId || (subsByParent.get(s._id) ?? []).some((sub) => sub._id === peekId));
@@ -5205,6 +5210,8 @@ export function visualOrderSessions(
     // (lib/hostedNotice hostedStopOf).
     messagesOf?: (id: string) => readonly any[] | undefined;
     dormantSplit?: DormantSplitNav | null; // The rail's split of Dormant: those rows walk where they draw.
+    // Fold runs of stale same-project rows as the panel draws them (store/staleRuns).
+    staleRuns?: { now: number; folds: Record<string, boolean>; holds: (s: InboxSession) => boolean };
   } = {},
 ): InboxSession[] {
   const collapsed = opts.collapsedSections;
@@ -5234,7 +5241,9 @@ export function visualOrderSessions(
   const result: InboxSession[] = [];
   for (const [all, key] of sections) {
     const rows = collapsed?.[key] ? peekRows(all, opts.peekId, placed.subsByParent) : all;
-    result.push(...(placeOf && key !== "pinned" ? sortByPriority(rows, placeOf) : rows));
+    const ordered = placeOf && key !== "pinned" ? sortByPriority(rows, placeOf) : rows;
+    const fold = opts.staleRuns && STALE_RUN_SECTIONS.has(key) ? opts.staleRuns : null;
+    result.push(...(fold ? withoutFoldedRuns(ordered, staleRunsOf(ordered, { sectionKey: key, ...fold })) : ordered));
   }
   if (!opts.walk) return result;
   const walked = result.filter(walkFilterOf(placed, opts.walk));
@@ -6347,6 +6356,9 @@ function visualOrderOf(state: {
   // Local answered/dismissed marks — same map the panel renders with, so nav
   // walks exactly the QUESTIONS section on screen.
   questionResolutions?: QuestionResolutions;
+  // Open permission asks and manual unread marks: rows a stale-run fold never takes (store/staleRuns).
+  pendingPermissions?: Record<string, { conversation_id?: string; status?: string } | undefined>;
+  sessionReads?: Record<string, SessionReadItem>;
   clientState: { ui?: { inbox_view_mode?: InboxViewMode; inbox_flat_view?: boolean; inbox_sort_oldest_first?: boolean; inbox_manual_order?: Record<string, number>; show_subagents?: boolean; subagent_rows?: SubagentRowsMode; subagent_filter?: SubagentFilter; inbox_scope?: "mine" | "team"; inbox_show_old?: boolean; modern_style?: boolean; modern_focused?: boolean } };
 }, opts: {
   // Only one slice of the rows (InboxWalk), in the same on-screen order; see
@@ -6410,6 +6422,9 @@ function visualOrderOf(state: {
     priorityPlaceOf: mode === "priorities" ? priorityPlaceReader(state) : undefined,
     messagesOf: (id) => state.messages?.[id],
     dormantSplit: mode === "grouped" || mode === "priorities" ? state.dormantSplitNav : null, // the lenses regroup Dormant whole
+    staleRuns: mode === "grouped" || mode === "priorities"
+      ? { now: coarseNowOf(INBOX_CLOCK_MS), folds: collapsed, holds: staleRunHolds({ focusedId, pendingPermissions: state.pendingPermissions, sessionDecisions: state.sessionDecisions, sessionReads: state.sessionReads }) }
+      : undefined,
   });
   if (mode === "bucket") {
     const { labelGroups, projectGroups } = groupSessionsForLabelView(base, state.buckets, bucketByConv);
