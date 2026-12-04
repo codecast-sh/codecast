@@ -77,9 +77,13 @@ const ROWS = [
   { id: "goals", label: "Goals", path: "/goals", icon: "Flag", group: "work", focus: "more", title: "Goals: what the company is trying to move" },
   { id: "priorities", label: "Priorities", path: "/priorities", icon: "Target", group: "work", feature: "priorities", focus: "more", title: "Priorities: what you are driving at, and how far along" },
   { id: "org", label: "Org", path: "/org", icon: "Network", group: "work", feature: "org", focus: "more", badge: "org", title: "Org: who carries the work, people and agent roles" },
+  { id: "pages", label: "Pages", path: "/pages", icon: "Globe", group: "work", focus: "more", match: ["/pages", "/artifacts"] },
+  { id: "vault", label: "Vault", path: "/vault", icon: "KeyRound", group: "work", focus: "more" },
+  { id: "notes", label: "Notes", path: "/files", icon: "NotebookText", group: "work", focus: "more", classicLabel: "Files" },
   // Automation: the standing things that set agents running.
   { id: "triggers", label: "Triggers", path: "/triggers", icon: "Zap", group: "automation", focus: "more", match: ["/triggers", "/schedules"] },
   { id: "workflows", label: "Workflows", path: "/workflows", icon: "Workflow", group: "automation", focus: "more", match: ["/workflows", "/routines"] },
+  { id: "windows", label: "Windows", path: "/windows", icon: "AppWindow", group: "automation", focus: "more" },
   { id: "flows", label: "Flows", path: "/flows", icon: "Waypoints", group: "automation", feature: "line", focus: "more", match: ["/flows", "/line"], title: "Flows: every change through steps your team can see" },
   // Code & Ops: the product being built and run.
   { id: "code", label: "Code", path: "/repo", icon: "FolderGit2", group: "code", focus: "more", match: ["/repo", "/commit", "/pr"], formerLabels: ["Repositories"] },
@@ -87,10 +91,6 @@ const ROWS = [
   { id: "changes", label: "Changes", path: "/changes", icon: "Newspaper", group: "code", feature: "changes", focus: "more", title: "Changes: what the team shipped and why, day by day" },
   { id: "ops", label: "Ops", path: "/ops", icon: "Radar", group: "code", focus: "more", badge: "ops", title: "Ops: what is wrong in the running product right now" },
   // More: a drill level of its own.
-  { id: "pages", label: "Pages", path: "/pages", icon: "Globe", group: "more", focus: "more", match: ["/pages", "/artifacts"] },
-  { id: "vault", label: "Vault", path: "/vault", icon: "KeyRound", group: "more", focus: "more" },
-  { id: "notes", label: "Notes", path: "/files", icon: "NotebookText", group: "more", focus: "more", classicLabel: "Files" },
-  { id: "windows", label: "Windows", path: "/windows", icon: "AppWindow", group: "more", focus: "more" },
   { id: "map", label: "Session map", path: "/map", icon: "Map", group: "more", focus: "more", classicLabel: "Session Map" },
   { id: "crosstalk", label: "Crosstalk", path: "/crosstalk", icon: "Radio", group: "more", focus: "more" },
   { id: "prompts", label: "Prompts", path: "/prompts", icon: "MessageSquareText", group: "more", focus: "more" },
