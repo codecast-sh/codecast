@@ -34,6 +34,12 @@ export function useVaultTestEnv() {
   });
 }
 
+/** Fold every secret's reads into its use counters now, the work tallyUse does USE_TALLY_DELAY_MS after a read. */
+export async function tallyUses(t: any) {
+  const ids = await t.run(async (ctx: any) => (await ctx.db.query("secrets").collect()).map((r: any) => r._id));
+  for (const id of ids) await t.mutation(api.secrets.tallyUse, { id, through: Date.now() });
+}
+
 export async function seed() {
   const t = convexTest(schema, allModules);
   backends.push(t);

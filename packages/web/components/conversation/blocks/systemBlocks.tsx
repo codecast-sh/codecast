@@ -836,7 +836,7 @@ export function SessionMessageBlock({ from, name, body, timestamp, variant = "se
             <span data-cc-row-object className={`px-1.5 py-0.5 rounded border text-meta font-mono shrink-0 ${badgeColor}`}>{from}</span>
           )
         ) : from && from !== "unknown" ? (
-          <EntityIdPill shortId={from} />
+          <EntityIdPill shortId={from} label={name} />
         ) : name ? (
           <span data-cc-row-text className="text-xs font-medium text-sol-cyan/90">{name}</span>
         ) : (

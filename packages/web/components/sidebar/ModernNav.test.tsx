@@ -91,7 +91,7 @@ test("the renamed rows wear their Modern names", () => {
   // Workflows is the page at /workflows; /routines stays in the palette.
   expect(html).toMatch(/href="\/workflows"[^>]*>(?:<[^>]+>)*Workflows</);
   expect(html).not.toContain('href="/routines"');
-  expect(more()).toMatch(/href="\/files"[^>]*>(?:<[^>]+>)*Notes</);
+  expect(html).toMatch(/href="\/files"[^>]*>(?:<[^>]+>)*Notes</);
 });
 
 test("the pages that moved to More are not rows of the rail itself", () => {
@@ -127,8 +127,9 @@ test("each page lights its own row, and a page behind More lights More", () => {
   expect(lit("/line")).toEqual(["Flows"]);
   expect(lit("/commit/o/r/abc")).toEqual(["Code"]);
   expect(lit("/ops/issues")).toEqual(["Ops"]);
-  expect(lit("/vault")).toEqual(["More"]);
-  expect(lit("/files")).toEqual(["More"]);
+  expect(lit("/vault")).toEqual(["Vault"]);
+  expect(lit("/files")).toEqual(["Notes"]);
+  expect(lit("/memory")).toEqual(["More"]);
 });
 
 test("a pathname maps to its registry row", () => {

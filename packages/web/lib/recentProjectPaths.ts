@@ -1,4 +1,4 @@
-import { worktreeOfPath } from "@codecast/shared/contracts";
+import { checkoutRootOfPath, deepestRootHolding } from "@codecast/shared/contracts";
 
 export type RecentProjectPath = {
   path: string;
@@ -12,6 +12,8 @@ export type RecentProjectPath = {
 export type RecentProject = RecentProjectPath & {
   /** repositoryKeyOfRemote of the folder's checkout; absent for a plain folder. */
   repository?: string;
+  /** The repository's checkouts on the person's other machine layouts; `path` is the most used. */
+  checkouts?: string[];
   /** The team a session started here is shared with, by the folder's rule or its repository's; null for only me. */
   team_id?: string | null;
   team_name?: string | null;
@@ -38,21 +40,27 @@ export function recentProjectSessionKey(session: ProjectSession): string {
 export function recentProjectPathsFromSessionKeys(
   keys: string[],
   currentUserId: string | null | undefined,
+  machineRoots: Iterable<string> = [],
 ): RecentProjectPath[] {
   return recentProjectPathsFromSessions(keys.map((key) => {
     const [user_id, project_path, updatedMinute] = JSON.parse(key) as [string, string, number];
     return { user_id, project_path, updated_at: updatedMinute * 60_000 };
-  }), currentUserId);
+  }), currentUserId, machineRoots);
 }
 
-/** The checkout a path belongs to: a managed worktree folds to its repository root. */
-export function projectRootOf(raw: string): string {
-  const path = raw.replace(/\/+$/, "");
-  return worktreeOfPath(path)?.root || path;
+/**
+ * The project a session's folder counts toward: worktrees fold into their
+ * repository (checkoutRootOfPath), and a folder inside one of the machines'
+ * project folders (a repo subdir, a plain subfolder like
+ * ~/src/video-runs/gen-04) folds into the deepest one holding it.
+ */
+export function projectRootOf(raw: string, machineRoots: Iterable<string> = []): string {
+  const path = checkoutRootOfPath(raw);
+  return deepestRootHolding(path, machineRoots) ?? path;
 }
 
-function usableRecentPath(raw: string): string | null {
-  const path = projectRootOf(raw);
+function usableRecentPath(raw: string, machineRoots: Iterable<string>): string | null {
+  const path = projectRootOf(raw, machineRoots);
   if (!path || /^\/(tmp|var|private\/tmp|private\/var)(\/|$)/.test(path)) return null;
   const parts = path.split("/").filter(Boolean);
   if (parts.length === 0 || (parts[0] === "root" && parts.length === 1)) return null;
@@ -69,13 +77,14 @@ function usableRecentPath(raw: string): string | null {
 export function recentProjectPathsFromSessions(
   sessions: ProjectSession[],
   currentUserId: string | null | undefined,
+  machineRoots: Iterable<string> = [],
 ): RecentProjectPath[] {
   if (!currentUserId) return [];
   const byPath = new Map<string, RecentProjectPath>();
   for (const session of sessions) {
     if (session.user_id !== currentUserId) continue;
     const rawPath = session.project_path || session.git_root;
-    const path = rawPath ? usableRecentPath(rawPath) : null;
+    const path = rawPath ? usableRecentPath(rawPath, machineRoots) : null;
     if (!path) continue;
     const updated = session.updated_at ?? 0;
     const existing = byPath.get(path);
@@ -124,4 +133,29 @@ export function browseProjectOrder<T extends { path: string; suggested?: boolean
   projects: T[],
 ): T[] {
   return [...projects.filter((p) => !p.suggested), ...projects.filter((p) => p.suggested)];
+}
+
+/**
+ * Pads the person's ranked projects with every project folder their machines
+ * report that no project names yet (marked `suggested`, count 0), so a folder
+ * never opened through codecast stays one click away in the full picker. One
+ * entry per folder name across all machines, like the list itself, in name
+ * order so the padding holds still between renders.
+ */
+export function padWithMachineRoots<T extends RecentProjectPath>(
+  projects: T[],
+  machines: ReadonlyArray<{ local_project_roots?: string[] }>,
+): Array<T | RecentProjectPath> {
+  const name = (p: string) => (p.replace(/\/+$/, "").split("/").pop() ?? p).toLowerCase();
+  const named = new Set(projects.map((p) => name(p.path)));
+  const extra = new Map<string, string>();
+  for (const m of machines) {
+    for (const root of m.local_project_roots ?? []) {
+      const key = name(root);
+      if (!named.has(key) && !extra.has(key) && usableRecentPath(root, [])) extra.set(key, root);
+    }
+  }
+  if (extra.size === 0) return projects;
+  const pad = [...extra].sort(([a], [b]) => a.localeCompare(b)).map(([, path]) => ({ path, count: 0, lastActive: 0, suggested: true }));
+  return [...projects, ...pad];
 }
