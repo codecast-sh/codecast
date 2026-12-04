@@ -265,8 +265,9 @@ export async function runBunCheck(root: string, project: string, tsconfig: strin
   };
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
+  // "close", not "exit": the output can still be in the pipes when the process has exited.
   const ended = await new Promise<{ code: number | null; signal: NodeJS.Signals | null } | { error: Error }>((resolve) => {
-    child.on("exit", (code, signal) => resolve({ code, signal }));
+    child.on("close", (code, signal) => resolve({ code, signal }));
     child.on("error", (error) => resolve({ error }));
   });
   sample();
