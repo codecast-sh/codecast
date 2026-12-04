@@ -373,48 +373,28 @@ test("the rows opened past the first few stay open from one ask to the next", as
   await act(() => root.unmount());
 });
 
-// A run's gate takes only its options: typed words reach the run as a
-// question back, so answering with them closed the card and the words were
-// seen nowhere. On a gate they go to the asking session in the card's thread:
-// the card stays, the words stay on it, and no answer is recorded.
-test("on a run gate, words typed in the own-words box go to the thread and the card stays", async () => {
+// A run's gate takes only its options (Revise and Drop carry a note): typed
+// words reach the run as a reply it cannot route, so a gate has no box for
+// them, and nothing on it asks the session.
+test("on a run gate, there is no own-words box and nothing asks the session", async () => {
   const { useInboxStore } = await import("../../../store/inboxStore");
   useInboxStore.getState().syncTable("sessionDecisions", [{
     _id: "d5", short_id: "sd-5", conversation_id: "c1", status: "pending", blocking: true, created_at: Date.now() - 60_000,
     question: "Ship it?", options: [{ label: "Ship" }, { label: "Wait" }], workflow_run_id: "run1",
   } as any]);
-  const calls: string[] = [];
-  const real = useInboxStore.getState();
-  useInboxStore.setState({
-    commentOnDecision: (async (_id: string, text: string) => { calls.push(`comment:${text}`); }) as any,
-    askDecisionSession: (async () => { calls.push("ask"); }) as any,
-    answerDecision: (async () => { calls.push("answer"); }) as any,
-  });
   const gate = { ...item(true), key: "decide:d5", decisionId: "d5", question: "Ship it?" };
-  const done: string[] = [];
-  const stepper: any = { position: 1, total: 1, onDone: () => done.push("done"), onSkip: () => {}, onPrev: () => {} };
+  const stepper: any = { position: 1, total: 1, onDone: () => {}, onSkip: () => {}, onPrev: () => {} };
   const { pane, unmount } = await mount(<SessionDecisionCard item={gate} stepper={stepper} />);
+  expect(pane.querySelector("[data-decision-ask]")).toBeNull();
+  expect([...pane.querySelectorAll("button")].some((b) => b.textContent?.includes("Or answer in your own words"))).toBe(false);
+  await act(() => { document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "t", bubbles: true })); });
   expect(pane.querySelector("textarea")).toBeNull();
-  const discuss = pane.querySelector<HTMLButtonElement>("[data-decision-ask]")!;
-  expect(discuss.textContent).toContain("Discuss with");
-  await act(() => { discuss.click(); });
-  const box = pane.querySelector("textarea")!;
-  expect(box.getAttribute("placeholder")).toContain("session that asked");
-  const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")!.set!;
-  await act(() => { setValue.call(box, "why not follow the main address only?"); box.dispatchEvent(new dom.window.Event("input", { bubbles: true })); });
-  await act(async () => { box.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await new Promise((r) => setTimeout(r, 0)); });
-  expect(calls).toEqual(["comment:why not follow the main address only?", "ask"]);
-  expect(done).toEqual([]);
   expect(pane.querySelector("[data-session-decision]")).not.toBeNull();
-  useInboxStore.setState({ commentOnDecision: real.commentOnDecision, askDecisionSession: real.askDecisionSession, answerDecision: real.answerDecision });
-  useInboxStore.getState().clearDraft("decision:d5");
   unmount();
 });
 
-// Off a run, typed words are as often a question about the options as an
-// answer. Return asks the session in the card's thread and the card stays;
-// ⌘Return settles the question with the words, as Return once did.
-test("on an ordinary decision, Return asks and keeps the card; ⌘Return answers with the words", async () => {
+// Off a run, Return sends the typed words as the answer and the card moves on.
+test("on an ordinary decision, Return answers with the typed words", async () => {
   const { useInboxStore } = await import("../../../store/inboxStore");
   useInboxStore.getState().syncTable("sessionDecisions", [{
     _id: "d6", short_id: "sd-6", conversation_id: "c1", status: "pending", blocking: true, created_at: Date.now() - 60_000,
@@ -440,20 +420,16 @@ test("on an ordinary decision, Return asks and keeps the card; ⌘Return answers
     await act(() => { setValue.call(box, text); box.dispatchEvent(new dom.window.Event("input", { bubbles: true })); });
     await act(async () => { box.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...mods })); await new Promise((r) => setTimeout(r, 0)); });
   };
-  await typeAndPress("tradeoffs between 1 and 3?");
-  expect(calls).toEqual(["comment:tradeoffs between 1 and 3?", "ask"]);
-  expect(done).toEqual([]);
-  await typeAndPress("go with Swift, revisit after the spike", { metaKey: true });
-  expect(calls.at(-1)).toBe("answer:go with Swift, revisit after the spike");
+  await typeAndPress("go with Swift, revisit after the spike");
+  expect(calls).toEqual(["answer:go with Swift, revisit after the spike"]);
   expect(done).toEqual(["done"]);
   useInboxStore.setState({ commentOnDecision: real.commentOnDecision, askDecisionSession: real.askDecisionSession, answerDecision: real.answerDecision });
   useInboxStore.getState().clearDraft("decision:d6");
   unmount();
 });
 
-// The docked card asks the same way: Return asks and the card stays, with the
-// box saying so; ⌘Return answers with the words.
-test("on the docked card, Return asks and the card stays; ⌘Return answers with the words", async () => {
+// The docked card answers the same way: Return sends the words as the answer.
+test("on the docked card, Return answers with the typed words", async () => {
   const { useInboxStore } = await import("../../../store/inboxStore");
   const calls: string[] = [];
   const real = useInboxStore.getState();
@@ -468,18 +444,11 @@ test("on the docked card, Return asks and the card stays; ⌘Return answers with
   // Its own conversation: the test before answered c1's card from the sheet, which opens c1's next ask as the sheet.
   await act(() => root.render(<MemoryRouter>{modern(<Thread conversationId="c7" asks={[{ ...ask(7), conversationId: "c7" }]} />)}</MemoryRouter>));
   const box = () => pane.querySelector<HTMLInputElement>("input[data-decision-words]")!;
-  expect(box().getAttribute("data-decision-words")).toBe("ask-or-answer");
-  expect(box().placeholder).toBe("Ask the session, or answer in your own words");
+  expect(box().placeholder).toBe("Answer in your own words");
   const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!;
-  const type = (text: string) => act(() => { setValue.call(box(), text); box().dispatchEvent(new dom.window.Event("input", { bubbles: true })); });
-  await type("what does option 2 cost?");
-  expect(pane.querySelector("[data-decision-words-keys]")?.textContent).toContain("answer with this");
+  await act(() => { setValue.call(box(), "go with 1"); box().dispatchEvent(new dom.window.Event("input", { bubbles: true })); });
   await act(async () => { box().form!.requestSubmit(); await new Promise((r) => setTimeout(r, 0)); });
-  expect(calls).toEqual(["comment:what does option 2 cost?", "ask"]);
-  expect(pane.querySelector("[data-cc-ask-question]")?.textContent).toBe("Question 7?");
-  await type("go with 1");
-  await act(async () => { box().dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })); await new Promise((r) => setTimeout(r, 0)); });
-  expect(calls.at(-1)).toBe("answer:go with 1");
+  expect(calls).toEqual(["answer:go with 1"]);
   useInboxStore.setState({ commentOnDecision: real.commentOnDecision, askDecisionSession: real.askDecisionSession, answerDecision: real.answerDecision });
   useInboxStore.getState().clearDraft("decision:d7");
   await act(() => root.unmount());
