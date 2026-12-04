@@ -1,4 +1,4 @@
-// Workspace starts (Modern): the rail's one-press
+// Workspace starts (Modern's Experimental switch): the rail's one-press
 // starts, and the composer row's switch, pin and prompt guess.
 // Run: cd packages/web && bun test --isolate components/starts/WorkspaceStarts.mount.test.tsx
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
@@ -62,7 +62,7 @@ function seed(ui: Record<string, unknown>) {
   });
 }
 
-beforeEach(() => seed({}));
+beforeEach(() => seed({ modern_experimental: true }));
 afterEach(async () => {
   if (root) await act(() => root!.unmount());
   root = null;
@@ -101,9 +101,18 @@ describe("the rail's workspace starts", () => {
     expect(reads.length).toBeGreaterThan(0);
     expect(reads.every(Boolean)).toBe(true);
     await act(() => root!.unmount());
-    seed({});
+    seed({ modern_experimental: true });
     await mount(<RailWorkspaceStarts />);
     expect(host.querySelectorAll("[data-rail-starts] [data-start]")).toHaveLength(2);
+    expect(feeds).toBe(0);
+  });
+
+  test("with the switch off the rail reads nothing", async () => {
+    reads = []; feeds = 0;
+    seed({});
+    useInboxStore.setState({ recentProjects: [] });
+    await mount(<RailWorkspaceStarts />);
+    expect(reads).toEqual([]);
     expect(feeds).toBe(0);
   });
 
@@ -117,7 +126,7 @@ describe("the rail's workspace starts", () => {
   });
 
   test("a saved start opens with its machine, agent, model and effort", async () => {
-    seed({ workspace_starts: { tCC: { project: CC, device: "studio", agent: "codex", model: "gpt-5", effort: "high" } } });
+    seed({ modern_experimental: true, workspace_starts: { tCC: { project: CC, device: "studio", agent: "codex", model: "gpt-5", effort: "high" } } });
     const opened: unknown[] = [];
     useInboxStore.setState({ openCompose: ((_q: unknown, ctx: unknown) => { opened.push(ctx); }) as typeof real.openCompose });
     await mount(<RailWorkspaceStarts />);
@@ -125,20 +134,21 @@ describe("the rail's workspace starts", () => {
     expect(opened).toEqual([{ projectPath: CC, gitRoot: CC, agentType: "codex", launch: { deviceId: "studio", model: "gpt-5", effort: "high" } }]);
   });
 
-  test("a machine's heartbeat redraws nothing, in Modern or outside it; a change to its folders does", async () => {
+  test("a machine's heartbeat redraws nothing, switch on or off; a change to its folders does", async () => {
     let commits = 0;
     const beat = (patch: Record<string, unknown>) => act(() => useInboxStore.setState({
       machineRoster: [{ device_id: "studio", label: "Mac Studio", local_project_roots: [LB, CC], ...patch }] as any,
     }));
     const counted = <Profiler id="rail" onRender={() => { commits++; }}><RailWorkspaceStarts /></Profiler>;
-    await mount(counted, "classic");
+    seed({});
+    await mount(counted);
     commits = 0;
     for (let i = 0; i < 5; i++) await beat({ last_seen: i, online: i % 2 === 0 });
     await beat({ local_project_roots: [LB] });
     expect(commits).toBe(0);
     await act(() => root!.unmount());
 
-    seed({});
+    seed({ modern_experimental: true });
     await mount(counted);
     commits = 0;
     for (let i = 0; i < 5; i++) await beat({ last_seen: i, online: i % 2 === 0 });
@@ -149,12 +159,17 @@ describe("the rail's workspace starts", () => {
     expect([...host.querySelectorAll("[data-rail-starts] [data-start]")].map((b) => b.getAttribute("data-start"))).toEqual(["tLB"]);
   });
 
-  test("drawn under Modern with no switch to turn on, and nowhere else", async () => {
+  test("drawn under Modern with the switch on; nothing without the switch, or outside Modern", async () => {
     await mount(<><RailWorkspaceStarts /><ComposeStartRow conversationId={STUB} /></>);
     expect(host.querySelectorAll("[data-rail-starts] [data-start]")).toHaveLength(2);
     expect(chips()).toHaveLength(2);
+    await act(() => root!.unmount());
+    seed({});
+    await mount(<><RailWorkspaceStarts /><ComposeStartRow conversationId={STUB} /></>);
+    expect(host.querySelector("[data-start]")).toBeNull();
     for (const style of ["classic", "minimal"] as const) {
       await act(() => root!.unmount());
+      seed({ modern_experimental: true });
       await mount(<><RailWorkspaceStarts /><ComposeStartRow conversationId={STUB} /></>, style);
       expect(host.querySelector("[data-start]")).toBeNull();
     }
@@ -242,7 +257,7 @@ describe("the composer's start row", () => {
   });
 
   test("a guess moves the folder only: the machine, agent, model and effort the person set stay", async () => {
-    seed({ workspace_starts: { tLB: { project: LB, device: "laptop", agent: "codex", model: "gpt-5", effort: "low" } } });
+    seed({ modern_experimental: true, workspace_starts: { tLB: { project: LB, device: "laptop", agent: "codex", model: "gpt-5", effort: "low" } } });
     useInboxStore.setState({ sessions: { [STUB]: { _id: STUB, project_path: CC, target_device_id: "cloud", picked_device_id: "cloud", agent_type: "claude_code", model: "claude-fable-5-2", effort: "high" } } as any });
     await mount(<ComposeStartRow conversationId={STUB} />);
     await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "littlebird: the sync drops rows" } } as any }));
