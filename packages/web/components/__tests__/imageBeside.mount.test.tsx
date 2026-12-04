@@ -66,3 +66,27 @@ test("a screenshot opened from a conversation can be kept open beside the conver
   const beside = controls.find((el) => /beside/i.test(`${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""}`));
   expect(beside, "the open image offers no way to keep it beside the conversation, so it covers the composer").toBeDefined();
 });
+
+test("on a window too narrow for a second pane, the open image offers no beside control", async () => {
+  Object.defineProperty(dom.window, "innerWidth", { value: 600, configurable: true });
+
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const src = "data:image/png;base64,iVBORw0KGgo=";
+  await act(() => root!.render(
+    <ImageGalleryProvider conversationId="conv2" onJumpToMessage={() => {}}>
+      <GalleryMessageScope messageId="msg1">
+        <CollapsibleImage src={src} alt="First pass of the calls page" trusted />
+      </GalleryMessageScope>
+    </ImageGalleryProvider>,
+  ));
+
+  const frame = container.querySelector("img")!.parentElement!.parentElement as HTMLElement;
+  await act(() => { frame.click(); });
+
+  const viewer = document.body.querySelector('[role="dialog"]');
+  expect(viewer).not.toBeNull();
+  const controls = Array.from(viewer!.querySelectorAll("button, a, [role=button]"));
+  expect(controls.some((el) => /beside/i.test(`${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""}`))).toBe(false);
+});

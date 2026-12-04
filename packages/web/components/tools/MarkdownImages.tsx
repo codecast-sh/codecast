@@ -6,6 +6,9 @@ import { isVideoSrc } from "@codecast/shared/contracts/castPlayer";
 import { isRemoteImageSrc } from "../../lib/trustedImageOrigins";
 import { loadCastPlayer } from "../../lib/loadCastPlayer";
 import { MarkdownImageSize, type ImageSize } from "../../lib/markdownImageSize";
+import { Columns2 } from "lucide-react";
+import { canOpenBeside } from "../../lib/stage";
+import { openImageBeside } from "../../lib/imageBeside";
 
 const MD_IMAGE_COLLAPSED_HEIGHT = 160;
 // Width over height at which an unhinted image leaves the narrow default and
@@ -101,10 +104,11 @@ export function CollapsibleImage({
   // The frame hugs the image up to the cap, so a short image gets no dead
   // space under it and the fade appears only over a cut-off bottom.
   const cap = size === "wide" || size === "whole" ? undefined : MD_IMAGE_COLLAPSED_HEIGHT;
+  const openHere = () => (gallery ? gallery.open(src) : setSoloOpen(true));
   return (
     <span
-      className={`my-2 block cursor-pointer ${size === "small" ? "max-w-60" : portrait ? "w-fit max-w-full" : fullWidth ? "max-w-full" : "max-w-md"}`}
-      onClick={() => (gallery ? gallery.open(src) : setSoloOpen(true))}
+      className={`group my-2 block cursor-pointer ${size === "small" ? "max-w-60" : portrait ? "w-fit max-w-full" : fullWidth ? "max-w-full" : "max-w-md"}`}
+      onClick={openHere}
     >
       {soloOpen && <ImageLightbox src={src} onClose={() => setSoloOpen(false)} />}
       {/* Soft borders need explicit color-mix values: Tailwind's /opacity
@@ -136,6 +140,19 @@ export function CollapsibleImage({
             className="absolute inset-x-0 bottom-0 h-16 pointer-events-none block"
             style={{ background: 'linear-gradient(to bottom, transparent, var(--image-fade-bg, var(--sol-bg, #0a0a0a)))' }}
           />
+        )}
+        {/* Beside the conversation the composer stays in reach while the
+            person writes about the picture; where that fails, it opens here. */}
+        {loaded && canOpenBeside() && (
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); if (!openImageBeside(src)) openHere(); }}
+            className="absolute right-1.5 top-1.5 z-10 inline-flex h-7 w-7 items-center justify-center rounded bg-[color-mix(in_srgb,var(--sol-bg)_80%,transparent)] text-sol-text-muted opacity-0 transition-opacity hover:text-sol-text focus-visible:opacity-100 group-hover:opacity-100"
+            title="Open beside the conversation"
+            aria-label="Open beside the conversation"
+          >
+            <Columns2 className="h-3.5 w-3.5" />
+          </button>
         )}
       </span>
       {caption && (

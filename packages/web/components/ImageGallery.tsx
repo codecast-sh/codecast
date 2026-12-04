@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useCallback, useRef, useMemo } from "react";
-import { Link2, LocateFixed, MessageSquarePlus, PanelRight, X } from "lucide-react";
+import { Columns2, Link2, LocateFixed, MessageSquarePlus, PanelRight, X } from "lucide-react";
 import { toast } from "sonner";
 import { useEventListener } from "../hooks/useEventListener";
 import { createPortal } from "react-dom";
@@ -22,6 +22,7 @@ import { pageThumbUrl } from "../lib/publishedPageUrls";
 import { PageFavicon, PublishedPageEmbed } from "./PublishedPageEmbed";
 import { dockSessionPage } from "../hooks/useSessionCanvas";
 import { canOpenBeside } from "../lib/stage";
+import { openImageBeside } from "../lib/imageBeside";
 import { hasStoredAuthToken } from "../lib/localAuth";
 
 export type { GalleryImage, GalleryItem } from "../lib/galleryItems";
@@ -273,6 +274,10 @@ export function ImageGalleryProvider({ conversationId, onJumpToMessage, quotable
 
   const dockedPin = useInboxStore((s) => (conversationId ? s.clientState.ui?.session_canvas?.[conversationId]?.pin ?? null : null));
   const canDock = !!currentPage && !!conversationId && hasStoredAuthToken() && canOpenBeside();
+  // A picture opens beside the conversation in a pane, so the composer stays
+  // in reach while the person writes about it. Where that fails, it says why
+  // and the lightbox keeps showing the picture.
+  const besideSrc = current && canOpenBeside() ? current.href ?? current.src : null;
 
   const copyLink = useCallback((href: string) => {
     copyToClipboard(href).then(() => toast.success("Image link copied")).catch(() => toast.error("Failed to copy link"));
@@ -315,6 +320,16 @@ export function ImageGalleryProvider({ conversationId, onJumpToMessage, quotable
                 aria-pressed={dockedPin === currentPage}
               >
                 <PanelRight className="w-4 h-4" strokeWidth={2} />
+              </button>
+            )}
+            {besideSrc && (
+              <button
+                onClick={() => { if (openImageBeside(besideSrc)) close(); }}
+                className={ACTION_CLASS}
+                title="Open beside the conversation"
+                aria-label="Open beside the conversation"
+              >
+                <Columns2 className="w-4 h-4" strokeWidth={2} />
               </button>
             )}
             {current?.href && (
