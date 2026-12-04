@@ -13,6 +13,7 @@ export * from "./mcpLogin";
 export * from "./rewindFiles";
 export * from "./sshAttach";
 export * from "./agentClients";
+export * from "./joinedModelStamp";
 export * from "./agentPins";
 export * from "./executionBinding";
 export * from "./modelOptions";

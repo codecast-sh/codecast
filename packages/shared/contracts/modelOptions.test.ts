@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { modelOptionKey, findModelOption, modelFitsAgent, featuredModelsFor } from "./agentClients";
+import { splitJoinedModelEffort, formatCatalogModelLabel } from "./joinedModelStamp";
 import { isDynamicModelKey, dynamicModelOption, featuredModelOptions, agyBaseModelIds, agyModelTakesEffort } from "./modelOptions";
 
 // modelOptionKey is the inverse of the launch flag: the conversation row stores
@@ -174,5 +175,31 @@ describe("antigravity's device model list", () => {
     expect(agyModelTakesEffort(undefined)).toBe(true);
     expect(agyModelTakesEffort("claude-sonnet-4-6")).toBe(false);
     expect(agyModelTakesEffort("gpt-oss-120b-medium")).toBe(false);
+  });
+  it("splits joined model+effort stamps and formats catalog labels without touching other agents", () => {
+    expect(splitJoinedModelEffort("antigravity", "gemini-4-neon-xhigh")).toEqual({
+      model: "gemini-4-neon",
+      effort: "xhigh",
+      label: "Gemini 4 Neon",
+    });
+    expect(splitJoinedModelEffort("antigravity", "gemini-4-carbon-medium")).toEqual({
+      model: "gemini-4-carbon",
+      effort: "medium",
+      label: "Gemini 4 Carbon",
+    });
+    expect(splitJoinedModelEffort("antigravity", "claude-opus-5-5-high")).toEqual({
+      model: "claude-opus-5-5",
+      effort: "high",
+      label: "Claude Opus 5.5",
+    });
+    expect(splitJoinedModelEffort("antigravity", "gpt-oss-120b-medium")).toBeNull();
+    expect(splitJoinedModelEffort("claude_code", "claude-opus-4-8")).toBeNull();
+    expect(splitJoinedModelEffort("opencode", "openrouter/anthropic/claude-sonnet-5")).toBeNull();
+
+    expect(formatCatalogModelLabel("gemini-4-carbon-medium", "antigravity")).toBe("Gemini 4 Carbon");
+    expect(formatCatalogModelLabel("gemini-4-carbon", "antigravity")).toBe("Gemini 4 Carbon");
+    expect(formatCatalogModelLabel("gemini-4-neon-xhigh")).toBe("Gemini 4 Neon");
+    expect(formatCatalogModelLabel("claude-opus-4-8", "claude_code")).toBeNull();
+    expect(formatCatalogModelLabel("unknown-mystery-id", "antigravity")).toBeNull();
   });
 });

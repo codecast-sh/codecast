@@ -1,7 +1,7 @@
 
 
 import { SYSTEM_MESSAGE_PREFIXES } from "./sessionFilters";
-import { classifyApiErrorBanner, isAgentContextMessage, isCompactionSummaryMessage, isAgentSwitchNotice, isMachineSwitchNotice, parseSlashCommand, stripMentionContext } from "@codecast/shared/contracts";
+import { classifyApiErrorBanner, formatCatalogModelLabel, isAgentContextMessage, isCompactionSummaryMessage, isAgentSwitchNotice, isMachineSwitchNotice, parseSlashCommand, stripMentionContext } from "@codecast/shared/contracts";
 import { stripTeammateFraming, parseSpawnedTaskPrompt, parseChatWakePrompt, chatWakePlace, isSkillExpansion, extractSkillInfo } from "../components/sessionMessage";
 export { isSkillExpansion, extractSkillInfo };
 
@@ -329,9 +329,12 @@ export function classifyFeedMessage(content: string | null | undefined): FeedDis
 }
 
 /** Compact display name for a model id: "claude-opus-4-8" → "opus-4-8",
- * "claude-sonnet-4-5-20250929" → "sonnet-4-5-'250929". Non-claude ids pass through. */
-export function formatModel(model?: string): string {
+ * "claude-sonnet-4-5-20250929" → "sonnet-4-5-'250929", joined catalog stamps
+ * ("gemini-4-carbon-medium" → "Gemini 4 Carbon"). Other ids pass through. */
+export function formatModel(model?: string, agentType?: string): string {
   if (!model) return "";
+  const catalogLabel = formatCatalogModelLabel(model, agentType);
+  if (catalogLabel) return catalogLabel;
   if (model.startsWith("claude-")) {
     const bare = model.slice("claude-".length);
     // Optimistic stamp of a harvested-menu switch ("menu:<row label>") — show

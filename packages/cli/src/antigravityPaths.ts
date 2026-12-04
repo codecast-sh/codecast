@@ -23,6 +23,44 @@ export function antigravitySessionIdFromPath(filePath: string): string | null {
 
 export const ANTIGRAVITY_CONVERSATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Files a live `agy` process holds open while running `sessionId` (measured
+ *  via lsof on agy 1.5.23: presence/<uuid>.lock and conversations/<uuid>.db).
+ *  Used to find a fresh (non-resumed) agy process whose argv carries no id. */
+export function antigravityOpenFileCandidates(sessionId: string, home: string): string[] {
+  if (!home || !ANTIGRAVITY_CONVERSATION_ID_RE.test(sessionId)) return [];
+  const dataDir = `${home.replace(/[\\/]+$/, "")}/.gemini/antigravity-cli`;
+  return [
+    `${dataDir}/presence/${sessionId}.lock`,
+    `${dataDir}/conversations/${sessionId}.db`,
+  ];
+}
+
+/** The conversation uuid named by any per-session file `agy` holds open under
+ *  ~/.gemini/antigravity-cli/ (presence/<uuid>.lock, conversations/<uuid>.db*,
+ *  or brain/<uuid>/...), or null. */
+export function antigravitySessionIdFromOpenFile(filePath: string): string | null {
+  const fromTranscript = antigravitySessionIdFromPath(filePath);
+  if (fromTranscript) return fromTranscript;
+  const parts = filePath.split(/[\\/]/);
+  const rootIdx = parts.lastIndexOf("antigravity-cli");
+  if (rootIdx < 1 || parts[rootIdx - 1] !== ".gemini") return null;
+  const bucket = parts[rootIdx + 1];
+  const entry = parts[rootIdx + 2];
+  if (!bucket || !entry) return null;
+  if (bucket === "presence") {
+    const m = /^([^/\\]+)\.lock$/.exec(entry);
+    return m && ANTIGRAVITY_CONVERSATION_ID_RE.test(m[1]!) ? m[1]! : null;
+  }
+  if (bucket === "conversations") {
+    const m = /^([^/\\]+)\.db(?:-wal|-shm)?$/.exec(entry);
+    return m && ANTIGRAVITY_CONVERSATION_ID_RE.test(m[1]!) ? m[1]! : null;
+  }
+  if (bucket === "brain") {
+    return ANTIGRAVITY_CONVERSATION_ID_RE.test(entry) ? entry : null;
+  }
+  return null;
+}
+
 /** agy's per-user data directory, from a transcript path: the parent of brain/. */
 export function antigravityDataDirFromTranscript(filePath: string): string | null {
   const parts = filePath.split(/[\\/]/);

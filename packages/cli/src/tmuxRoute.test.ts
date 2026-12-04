@@ -102,6 +102,9 @@ describe("routeTmuxArgs", () => {
 describe("ownServerSession", () => {
   test("an agent session's new-session gets its own server when enabled", () => {
     expect(ownServerSession(["new-session", "-d", "-s", "cc-claude-abc", "-c", "/tmp"], env)).toBe("cc-claude-abc");
+    expect(ownServerSession(["new-session", "-d", "-s", "ag-resume-551e303b", "-c", "/tmp"], env)).toBe("ag-resume-551e303b");
+    expect(ownServerSession(["new-session", "-d", "-s", "gk-resume-abc", "-c", "/tmp"], env)).toBe("gk-resume-abc");
+    expect(ownServerSession(["new-session", "-d", "-s", "ms-resume-abc", "-c", "/tmp"], env)).toBe("ms-resume-abc");
     expect(ownServerSession(["-N", "new-session", "-d", "-s", "wf-123"], env)).toBe("wf-123");
   });
   test("terminals, utility panes and a disabled switch keep the shared server", () => {

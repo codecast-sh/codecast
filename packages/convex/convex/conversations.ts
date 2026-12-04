@@ -81,7 +81,7 @@ import { cancelTasksBoundToConversation, reactivateTasksCanceledOnKill, stampRun
 import { advanceForkCopy, type ForkCopyCtx } from "./forkCopy";
 import { hasRecentPendingDaemonCommand, extractDaemonCommandConversationId, enqueueResumeSession, enqueueHibernateSession, requireSessionCommandTarget, findSessionCommandByRequest, recentConversationCommands, validateSessionCommandRequestId, stopAndSendForUser, insertEscapeCommand } from "./daemonCommandUtils";
 import { normalizePaneUrl } from "@codecast/shared/contracts/browserPaneOffer";
-import { AGENT_MODEL_CONFIG, AGENT_CLIENTS, modelAgentKey, fromConvexAgentType, localAgentTypeOf, toConvexAgentType, normalizeThreadState, parseThreadStateStatus, clearedThreadStateFields, THREAD_STATE_RESULT_MAX_CHARS, formatAgentSwitchNotice, findModelOption, canSessionBecomeAgent, agentForksFromAnyMessage, agentForksNatively, isHostedAgentType, computeConversationTaskStats, isTodoStatTool } from "@codecast/shared/contracts";
+import { AGENT_MODEL_CONFIG, AGENT_CLIENTS, modelAgentKey, fromConvexAgentType, localAgentTypeOf, toConvexAgentType, normalizeThreadState, parseThreadStateStatus, clearedThreadStateFields, THREAD_STATE_RESULT_MAX_CHARS, formatAgentSwitchNotice, findModelOption, splitJoinedModelEffort, canSessionBecomeAgent, agentForksFromAnyMessage, agentForksNatively, isHostedAgentType, computeConversationTaskStats, isTodoStatTool } from "@codecast/shared/contracts";
 import { shouldShowInInbox, isNoiseTitle, isOrphanOrSubagent, isAdoptedChild, isRunLog, isSessionIdle, deriveSessionActivity, lastRoleIsUserOf, classifyWorkState, normalizeWorkStateFilter, trustedAgentStatus, subagentIsProducing, openToolCallAt, userRestOf, userRestStampOf, isSettleVerdictCurrent, ACTIVE_AGENT_STATUSES, SUBAGENT_PRODUCING_GRACE_MS, SUBAGENT_TOOL_CALL_CAP_MS, HEARTBEAT_ALIVE_MS, STATUS_TRUST_TTL_MS, AGENT_IDLE_GRACE_MS, type WorkState } from "./inboxFilters";
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
@@ -12952,7 +12952,7 @@ export const reconfigureSession = mutation({
     }
     const reconfAgent = args.agent_type || conv.agent_type || "claude_code";
     const launchCfg = AGENT_MODEL_CONFIG[modelAgentKey(reconfAgent)];
-    const launchModelOpt = args.model ? launchCfg?.models.find((m) => m.key === args.model) : undefined;
+    const launchModelOpt = args.model ? findModelOption(reconfAgent, args.model) : undefined;
     if (args.model !== undefined) {
       if (!launchModelOpt) throw new Error(`Unknown model: ${args.model}`);
       patch.model = launchModelOpt.cliAlias
@@ -13081,9 +13081,13 @@ export const reconfigureSession = mutation({
  *  launch should fall back to the user's default. */
 export function launchModelKeyOf(agentType: string | null | undefined, model: string | null | undefined): string | undefined {
   if (!model) return undefined;
-  const agentKey = modelAgentKey(agentType || "claude_code");
-  const key = agentKey === "claude" && model.startsWith("claude-") ? model.slice("claude-".length) : model;
-  return AGENT_MODEL_CONFIG[agentKey]?.models.some((o) => o.key === key && o.cliAlias) ? key : undefined;
+  const agent = agentType || "claude_code";
+  const agentKey = modelAgentKey(agent);
+  const joined = splitJoinedModelEffort(agent, model);
+  const raw = joined ? joined.model : model;
+  const key = agentKey === "claude" && raw.startsWith("claude-") ? raw.slice("claude-".length) : raw;
+  const opt = findModelOption(agent, key);
+  return opt?.cliAlias ? opt.key : undefined;
 }
 
 const switchAgentType = v.union(
@@ -13221,11 +13225,12 @@ export const switchSessionAgent = mutation({
         });
       }
       if (!updated.session_id) throw new Error("No session to switch");
+      const joined = splitJoinedModelEffort(nextAgent, updated.model);
       await enqueueKillAndResume(ctx, conv.user_id, updated, {
         forceReconstitute: agentChanged || nextAgent === "codex",
         switchAgent: agentChanged || nextAgent === "codex",
-        model: args.model ?? updated.model,
-        effort: args.effort ?? updated.effort,
+        model: args.model ?? (joined ? joined.model : updated.model),
+        effort: args.effort ?? updated.effort ?? joined?.effort,
       });
       return { ...sessionCommandResult(updated), switched: true, reconstituted: true };
     }
