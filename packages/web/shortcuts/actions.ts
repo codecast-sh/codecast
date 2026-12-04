@@ -340,6 +340,18 @@ export function useGlobalShortcutActions() {
     useInboxStore.getState().cycleInboxViewMode();
   }, []));
 
+  // No chord: the palette's direct routes to an arrangement, for a person who
+  // searches "sort" instead of cycling.
+  useShortcutAction('inbox.sortRecent', useCallback(() => {
+    useInboxStore.getState().setInboxViewMode("recent");
+  }, []));
+  useShortcutAction('inbox.sortCreated', useCallback(() => {
+    useInboxStore.getState().setInboxViewMode("time");
+  }, []));
+  useShortcutAction('inbox.groupStatus', useCallback(() => {
+    useInboxStore.getState().setInboxViewMode("grouped");
+  }, []));
+
   // No chord: the bar hides from its own menu, and the palette is the way
   // back — a hidden bar is not something to toggle by reflex.
   useShortcutAction('inbox.toggleTriageBar', useCallback(() => {
