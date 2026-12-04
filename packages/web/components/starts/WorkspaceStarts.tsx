@@ -1,7 +1,7 @@
 "use client";
 
-// Workspace starts, part of Modern (lib/sessionStarts). Two places draw
-// them. The rail: one button per workspace under New session,
+// Workspace starts, Modern's Experimental switch (lib/sessionStarts). Two
+// places draw them. The rail: one button per workspace under New session,
 // which opens the composer already set to that workspace's folder, machine,
 // agent, model and effort. The composer: a row that switches workspace in
 // place, follows the workspace the prompt names until the person picks one
@@ -12,7 +12,7 @@ import { Pin, Sparkles } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { agentDisplayName, deviceDisplayName } from "@codecast/shared/contracts";
 import { useInboxStore } from "../../store/inboxStore";
-import { useIsModernStyle } from "../../hooks/useVisualStyle";
+import { useIsModernExperimental } from "../../hooks/useVisualStyle";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useRecentProjectsOnce } from "../../hooks/useRecentProjectsFeed";
 import { repoName } from "../../lib/machinePicker";
@@ -62,10 +62,11 @@ function useStartSummary(): (start: WorkspaceStart) => string {
   }, [roster]);
 }
 
-/** The rail's starts: one press opens the composer on that workspace.
- *  Outside Modern it subscribes to nothing. */
+/** The rail's starts: one press opens the composer on that workspace. The
+ *  rail is always mounted, so with the switch off it subscribes to nothing
+ *  but the switch, and reads nothing. */
 export function RailWorkspaceStarts() {
-  return useIsModernStyle() ? <RailStarts /> : null;
+  return useIsModernExperimental() ? <RailStarts /> : null;
 }
 
 function RailStarts() {
@@ -103,7 +104,7 @@ function RailStarts() {
  *  a created session changes folder through the project picker's own
  *  reconfigure. */
 export function ComposeStartRow(props: { conversationId: string; className?: string }) {
-  const on = useIsModernStyle();
+  const on = useIsModernExperimental();
   // Nothing here may touch a session once its first send has gone out
   // (unsentStub): the row leaves with the send.
   const stub = useInboxStore((s) => !!unsentStub(s, props.conversationId));
