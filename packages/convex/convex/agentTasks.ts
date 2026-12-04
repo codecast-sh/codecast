@@ -871,10 +871,31 @@ export const listTasks = query({
     // `cast trigger ls --project`: the project's triggers the caller may
     // manage, whoever armed them, instead of the caller's own.
     project_id: v.optional(v.id("projects")),
+    // A narrow read for a caller that knows what it manages (an org template
+    // instance): the triggers armed from one session, plus these ids or short
+    // ids, instead of every trigger the caller ever made.
+    originating_conversation_id: v.optional(v.string()),
+    refs: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
+
+    if (args.originating_conversation_id !== undefined || args.refs) {
+      const found = new Map<string, Doc<"agent_tasks">>();
+      const conversationId = args.originating_conversation_id ? ctx.db.normalizeId("conversations", args.originating_conversation_id) : null;
+      if (conversationId) {
+        for (const t of await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q) => q.eq("originating_conversation_id", conversationId)).collect()) found.set(String(t._id), t);
+      }
+      for (const ref of args.refs ?? []) {
+        const id = ctx.db.normalizeId("agent_tasks", ref);
+        const t = id ? await ctx.db.get(id) : await ctx.db.query("agent_tasks").withIndex("by_short_id", (q) => q.eq("short_id", ref)).first();
+        if (t) found.set(String(t._id), t);
+      }
+      const visible: Doc<"agent_tasks">[] = [];
+      for (const t of found.values()) if ((!args.status || t.status === args.status) && (String(t.user_id) === String(auth.userId) || await canViewTask(ctx, auth.userId, t))) visible.push(t);
+      return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible));
+    }
 
     if (args.project_id) {
       const project = await ctx.db.get(args.project_id);
