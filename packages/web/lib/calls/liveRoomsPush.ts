@@ -13,6 +13,7 @@ export function applyLiveRoomsPush(d: unknown): void {
     locked: !!r.locked,
     private: !!r.private,
     owner_only: !!r.owner_only,
+    members_only: !!r.members_only,
     transcribe_off: !!r.transcribe_off,
     transcribe_off_at: r.transcribe_off_at ?? null,
     words_public: !!r.words_public,
@@ -20,5 +21,5 @@ export function applyLiveRoomsPush(d: unknown): void {
     // whether a press could work (hooks/useRoomRecording, "one home").
     ...roomRecordingFields(r),
   })));
-  store.syncTable("liveRooms", d.map(({ locked: _l, private: _p, owner_only: _o, transcribe_off: _t, transcribe_off_at: _a, words_public: _w, recording: _r, recording_run: _run, recording_configured: _c, ...room }: any) => room));
+  store.syncTable("liveRooms", d.map(({ locked: _l, private: _p, owner_only: _o, members_only: _m, transcribe_off: _t, transcribe_off_at: _a, words_public: _w, recording: _r, recording_run: _run, recording_configured: _c, ...room }: any) => room));
 }
