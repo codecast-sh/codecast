@@ -53,6 +53,14 @@ export function landedSha(run: Run): string | null {
   return run.status === "completed" && !deployedBy(run) ? mergedSha(run) : null;
 }
 
+/** The commit a run left on main before it stopped (a Deploy that could not send one target): its reach says where it went, which the stop cannot. */
+export function stoppedSha(run: Run): string | null {
+  return run.status === "failed" || run.status === "cancelled" ? mergedSha(run) : null;
+}
+
+/** The commit whose reach a session's card reads: landed and left for a deploy, or merged by a run that then stopped. */
+const reachSha = (run: Run) => landedSha(run) ?? stoppedSha(run);
+
 const REACH_WORDS: Record<ReachState, { words: string; tone: ShipTone }> = {
   live: { words: "Live", tone: "ok" },
   going_out: { words: "Deploying", tone: "working" },
@@ -135,10 +143,10 @@ function newestChangeRuns(runs: ReadonlyArray<Run>): Map<string, Run> {
   return newest;
 }
 
-/** The commits the sessions' newest runs landed and left for a deploy, whose reach their cards read: the newest few, sorted. */
+/** The commits the sessions' newest runs put on main (left for a deploy, or merged before the run stopped), whose reach their cards read: the newest few, sorted. */
 export function landedShas(runs: ReadonlyArray<Run>): string[] {
-  const landed = [...newestChangeRuns(runs).values()].filter((r) => landedSha(r)).sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
-  return [...new Set(landed.map((r) => landedSha(r)!))].slice(0, LANDED_REACH_MAX).sort();
+  const landed = [...newestChangeRuns(runs).values()].filter((r) => reachSha(r)).sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
+  return [...new Set(landed.map((r) => reachSha(r)!))].slice(0, LANDED_REACH_MAX).sort();
 }
 
 /**
@@ -173,6 +181,15 @@ export function sessionShips(runs: ReadonlyArray<Run>, deploys: ReadonlyArray<Te
       onlyReach.add(id);
       const known = reach[sha];
       out.set(id, known?.targets?.length ? reachShip(known, r._id, sha, runTeam(r)) : s!);
+      continue;
+    }
+    // A run that merged and then stopped: where its own commit went outranks the stop once the reach answers (ct-105488);
+    // until then the stop stands, and a team deploy row may still overtake it below.
+    const stopped = stoppedSha(r);
+    const stoppedReach = stopped ? reach[stopped] : null;
+    if (stopped && stoppedReach?.targets?.length) {
+      onlyReach.add(id);
+      out.set(id, reachShip(stoppedReach, r._id, stopped, runTeam(r)));
       continue;
     }
     if (r.status === "completed" && !deployedBy(r)) after.set(id, r.updated_at ?? r.created_at ?? 0);
