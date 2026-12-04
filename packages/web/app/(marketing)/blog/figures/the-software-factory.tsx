@@ -10,6 +10,20 @@ import { FigureStyles, Stage, t } from "../figureKit";
  * (sense, attach, ground, admit, prove, build, verify, eval, review, card,
  * decide, ship, watch, learn); LoopFigure is the shipped `change` flow
  * (packages/cli/src/workflow/templates/change.cast).
+ *
+ * The post's screenshots are genuine captures of the Codecast web app (a local
+ * build of this repo, signed in to the founder's account) in Chrome on
+ * 2026-11-15, all from the Codecast team's own workspace. The Flows views
+ * (Loop, sources, the Codecast fix flow) were drawn at 1500px wide so their
+ * text reads in the column; the components and data are as the app renders
+ * them. The decision is sd-3295, the card of run th70m5ab on problem
+ * ct-73216, open and unanswered when shot. Its story (three error groups, two
+ * causes, prove 2 of 3 failing on base, review round 1 changes on 3 of 5
+ * criteria, round 2 approved) is from the task's own comments and the run
+ * record. The Ship popover is the header of the session that wrote this post,
+ * closed without shipping. Mechanics were checked against docs/architecture
+ * (the-line-end-to-end.md, the-line-model.md, flows.md) and
+ * packages/cli/src/workflow/templates. Nothing was composited or retouched.
  */
 
 export { FigureStyles };

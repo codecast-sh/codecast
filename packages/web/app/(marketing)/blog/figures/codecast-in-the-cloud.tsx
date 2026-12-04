@@ -9,6 +9,11 @@ import { FigureStyles, PanelHead, Stage, t } from "../figureKit";
  * (../figureKit.tsx): each plays once when it scrolls into view. The laptop is
  * always paper and the host is always night, so a reader can tell at a glance
  * which machine a thing lives on.
+ *
+ * The post's screenshots are single elements of the real app (Settings →
+ * Devices, Settings → Migration, the conversation header's machine menu),
+ * captured with scripts/app-element-shot.ts from the codecast team's own
+ * workspace on 2026-10-09. Nothing else from that workspace is in frame.
  */
 
 export { FigureStyles };
@@ -439,5 +444,17 @@ export function CloudsTable() {
         </tbody>
       </table>
     </div>
+  );
+}
+
+const MOVE_NOTICE = `[codecast] This session just moved to a different machine. It now runs on
+Linux - ip-172-31-40-243 in /home/ubuntu/work/codecast (previously
+macOS - MacBook-Pro-182). Processes, ports, and any files outside the working
+tree from the previous machine are not here.`;
+
+/** The note an agent reads after its session moves machines. */
+export function MoveNotice() {
+  return (
+    <pre className="p-4 font-mono text-[12px] leading-relaxed whitespace-pre-wrap" style={{ color: SOL.base01 }}>{MOVE_NOTICE}</pre>
   );
 }
