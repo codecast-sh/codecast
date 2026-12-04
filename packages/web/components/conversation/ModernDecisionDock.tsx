@@ -189,6 +189,9 @@ export function ModernDecisionDock({ question, excerpt, kicker, aside, options, 
               className="h-control-md min-w-0 flex-1 text-ui"
             />
             <Button type="submit" size="md" variant="outline" disabled={!text.trim()}>{textKeys === "send" ? "Send" : "Ask"}</Button>
+            {textKeys === "ask-or-answer" && (
+              <Button type="button" size="md" disabled={!text.trim()} onClick={() => { if (text.trim()) onAnswerText(text.trim(), "answer"); }}>Answer</Button>
+            )}
           </form>
           {textKeys === "ask-or-answer" && text.trim() && (
             <div className="mt-1 flex items-center gap-1.5 text-meta text-sol-text-dim" data-decision-words-keys>
