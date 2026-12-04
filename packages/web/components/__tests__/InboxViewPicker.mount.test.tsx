@@ -65,24 +65,41 @@ function mount(initial: InboxViewMode = "grouped") {
   return { root, changes, sorts, trigger, options, sortOptions, open, render: () => act(async () => root.render(<Fixture />)) };
 }
 
-test("the trigger names the current grouping and lists every grouping it is given, in order", async () => {
+const text = (el: Element, part: "kind" | "value") => el.querySelector(`[data-picker-${part}]`)!.textContent;
+
+test("the field says it groups, names the grouping, and lists sorts before groupings", async () => {
   const m = mount();
   await m.render();
-  expect(m.trigger().textContent).toBe("Status");
+  expect(text(m.trigger(), "kind")).toBe("Group");
+  expect(text(m.trigger(), "value")).toBe("Status");
   expect(m.options().length).toBe(0);
   await m.open();
-  expect(m.options().map((o) => o.dataset.viewOption)).toEqual(["grouped", "recent", "time", "bucket", "project", "trigger"]);
+  expect(m.options().map((o) => o.dataset.viewOption)).toEqual(["recent", "time", "grouped", "bucket", "project", "trigger"]);
+  expect([...document.querySelectorAll("[role=menu] [data-view-option]")].slice(0, 2).map((o) => o.textContent)).toEqual(["Recent activity", "Date created"]);
   m.root.unmount();
 });
 
-test("picking a grouping switches to it and renames the trigger", async () => {
+test("picking a grouping switches to it and renames the field", async () => {
   const m = mount();
   await m.render();
   await m.open();
-  await act(async () => m.options()[4].click());
+  await act(async () => m.options().find((o) => o.dataset.viewOption === "project")!.click());
   expect(m.changes).toEqual(["project"]);
-  expect(m.trigger().textContent).toBe("Project");
+  expect(text(m.trigger(), "value")).toBe("Project");
   expect(m.trigger().getAttribute("aria-label")).toBe("Grouped by project");
+  m.root.unmount();
+});
+
+test("picking recent activity turns the field into a sort, newest first", async () => {
+  const m = mount();
+  await m.render();
+  await m.open();
+  await act(async () => m.options().find((o) => o.dataset.viewOption === "recent")!.click());
+  expect(m.changes).toEqual(["recent"]);
+  expect(text(m.trigger(), "kind")).toBe("Sort");
+  expect(text(m.trigger(), "value")).toBe("Recent");
+  expect(m.trigger().dataset.arranged).toBe("sort");
+  expect(m.trigger().getAttribute("aria-label")).toBe("Sorted by recent activity, newest first");
   m.root.unmount();
 });
 
@@ -95,7 +112,7 @@ test("a grouped view offers no sort direction", async () => {
   m.root.unmount();
 });
 
-test("the flat views flip to oldest first, and the trigger says so", async () => {
+test("a sort flips to oldest first, and the field says so", async () => {
   const m = mount("recent");
   await m.render();
   await m.open();
@@ -103,6 +120,6 @@ test("the flat views flip to oldest first, and the trigger says so", async () =>
   expect(m.sortOptions()[0].querySelector("svg.text-sol-cyan")).not.toBeNull();
   await act(async () => m.sortOptions()[1].click());
   expect(m.sorts).toEqual([true]);
-  expect(m.trigger().getAttribute("aria-label")).toBe("Grouped by updated, oldest first");
+  expect(m.trigger().getAttribute("aria-label")).toBe("Sorted by recent activity, oldest first");
   m.root.unmount();
 });

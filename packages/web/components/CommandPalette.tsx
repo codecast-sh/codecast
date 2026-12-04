@@ -207,6 +207,8 @@ import {
   History,
   Flag,
   FileCode,
+  CalendarPlus,
+  List,
 } from "lucide-react";
 import { HeadOfPeopleFace } from "./anchor/AnchorIdentity";
 import { objectHref } from "../lib/entityLinks";
@@ -316,7 +318,10 @@ const GLOBAL_COMMANDS: ReadonlyArray<{
   { action: "pane.close", label: "Close pane", icon: StageCloseGlyph, keywords: "split pane close stage", hidden: () => !stageIsSplit() },
   { action: "pane.expand", label: "Pane takes the whole stage", icon: StageExpandGlyph, keywords: "split pane expand maximize full stage", hidden: () => !stageIsSplit() },
   { action: "pane.next", label: "Focus next pane", icon: StageNextGlyph, keywords: "split pane focus cycle", hidden: () => !stageIsSplit() },
-  { action: "inbox.toggleFlatView", label: "Cycle inbox view", icon: Rows3, keywords: "grouped time label flat layout" },
+  { action: "inbox.sortRecent", label: "Sort sessions by recent activity", icon: History, keywords: "sort order recency recent latest updated newest last active inbox list view" },
+  { action: "inbox.sortCreated", label: "Sort sessions by date created", icon: CalendarPlus, keywords: "sort order created started newest oldest chronological time inbox list view" },
+  { action: "inbox.groupStatus", label: "Group sessions by status", icon: List, keywords: "group sort order status needs you working done sections inbox list view" },
+  { action: "inbox.toggleFlatView", label: "Cycle inbox view", icon: Rows3, keywords: "sort group order grouped time label flat layout" },
   { action: "inbox.toggleTriageBar", label: () => (isTriageBarCompact(useInboxStore.getState().clientState.ui) ? "Show triage bar" : "Hide triage bar"), icon: PanelBottom, keywords: "triage bar defer stash kill verbs footer show hide" },
   { action: "ui.undo", label: "Undo", icon: Undo2, keywords: "restore revert last action" },
   { action: "ui.redo", label: "Redo", icon: Redo2, keywords: "repeat undone action" },
