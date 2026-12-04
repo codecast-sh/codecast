@@ -82,11 +82,15 @@ describe("vendorRefusalFromDb", () => {
 // regulated team's content, and must send everyone else's as before.
 describe("chokepoints", () => {
   const realFetch = globalThis.fetch;
-  const env = { ...process.env };
+  // Put back exactly the keys a test set: replacing process.env with a copy
+  // made the next test's keys land in the copy, and ANTHROPIC_API_KEY stayed
+  // set for every later file in the process (role icon draws then fired).
+  const testEnv: Record<string, string> = { ANTHROPIC_API_KEY: "test", OPENAI_API_KEY: "test", FACE_WORKER_SECRET: "s", LIVEKIT_URL: "wss://lk.test", LIVEKIT_API_KEY: "k", LIVEKIT_API_SECRET: "x" };
+  const saved: Record<string, string | undefined> = {};
   let sent: string[] = [];
   beforeEach(() => {
     sent = [];
-    Object.assign(process.env, { ANTHROPIC_API_KEY: "test", OPENAI_API_KEY: "test", FACE_WORKER_SECRET: "s", LIVEKIT_URL: "wss://lk.test", LIVEKIT_API_KEY: "k", LIVEKIT_API_SECRET: "x" });
+    for (const [k, v] of Object.entries(testEnv)) { saved[k] = process.env[k]; process.env[k] = v; }
     globalThis.fetch = (async (url: any) => {
       sent.push(String(url));
       const body = String(url).includes("embeddings")
@@ -97,7 +101,7 @@ describe("chokepoints", () => {
   });
   afterEach(() => {
     globalThis.fetch = realFetch;
-    process.env = env;
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   });
 
   test("anthropic: callModelMetered, postMessages and createBatch", async () => {
