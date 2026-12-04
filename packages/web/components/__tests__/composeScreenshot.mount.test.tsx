@@ -153,6 +153,8 @@ test("a picture that cannot be read is said, not dropped in silence", async () =
   await act(() => root.render(<Probe shot={{ image: "data:image/png;base64,***", app: null }} onRef={(r) => { ref = r; }} />));
   await act(() => { ref.current = (files) => { got.push(files); }; });
   expect(got).toEqual([]);
-  expect(errors).toEqual(["Couldn't attach the screenshot"]);
+  // Only this toast is counted: the first test's real upload has no server to
+  // reach, and its own failure toast can land while this test runs.
+  expect(errors.filter((m) => m === "Couldn't attach the screenshot")).toHaveLength(1);
   await act(() => root.unmount());
 });
