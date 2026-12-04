@@ -2841,8 +2841,18 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                     ) : (
                       <span className="flex items-center gap-1.5 text-sol-orange">
                         <span className="w-2 h-2 rounded-full bg-sol-orange" />
-                        Disconnected
+                        {runnerSilence ? `Waiting for ${runnerSilence}` : "Disconnected"}
                       </span>
+                    )}
+                    {(pendingMessageId || existingPending) && canResume && !isResuming && !isRestarting && (
+                      <button
+                        type="button"
+                        onClick={() => handleForceResume()}
+                        className="text-meta text-sol-text-dim/60 hover:text-sol-cyan underline underline-offset-2 transition-colors"
+                        title="Resume the session and deliver this message"
+                      >
+                        Retry
+                      </button>
                     )}
                     {(pendingMessageId || existingPending) && (
                       <button
