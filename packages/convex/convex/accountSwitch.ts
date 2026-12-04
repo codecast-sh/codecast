@@ -22,7 +22,8 @@ import {
   actedBlockedConversations,
   skippedBlockedWorkers,
   blockedIncidentNotice,
-  ccAccountsValidator,
+  ccAccountsArgValidator,
+  normalizeCcAccounts,
   decideAutoSwitch,
   fallbackProfiles,
   isWindowRolled,
@@ -1054,7 +1055,7 @@ export const publishDeviceAccounts = mutation({
   args: {
     api_token: v.optional(v.string()),
     device_id: v.string(),
-    cc_accounts: ccAccountsValidator,
+    cc_accounts: ccAccountsArgValidator,
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -1064,7 +1065,7 @@ export const publishDeviceAccounts = mutation({
       .withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.device_id))
       .first();
     if (!device) return { published: false };
-    await ctx.db.patch(device._id, { cc_accounts: args.cc_accounts });
+    await ctx.db.patch(device._id, { cc_accounts: normalizeCcAccounts(args.cc_accounts) });
     return { published: true };
   },
 });

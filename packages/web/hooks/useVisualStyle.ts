@@ -20,3 +20,11 @@ export function useIsModernFocused(): boolean {
   const minimal = useInboxStore((s) => s.clientState.ui?.modern_focused === true);
   return modern && minimal;
 }
+
+/** True while the person has Modern on with its Experimental switch
+ *  (settings, Appearance): the composer's workspace start row. */
+export function useIsModernExperimental(): boolean {
+  const modern = useIsModernStyle();
+  const on = useInboxStore((s) => s.clientState.ui?.modern_experimental === true);
+  return modern && on;
+}

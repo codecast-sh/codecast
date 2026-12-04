@@ -21,6 +21,9 @@ export type WorkspaceStart = {
 /** The starts' own key in client_state.ui (ClientUI). It is stamped, so it
  *  follows the person; it acts only where Modern is on. */
 export type StartsClientUI = {
+  /** Modern's Experimental switch (useIsModernExperimental): the composer's
+   *  start row. */
+  modern_experimental?: boolean;
   /** One saved start per workspace, by team id: written by the composer's
    *  pin, read wherever a workspace start opens. */
   workspace_starts?: Record<string, WorkspaceStart>;
