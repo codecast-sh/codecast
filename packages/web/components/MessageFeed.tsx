@@ -37,6 +37,10 @@ type FeedMessage = {
 // ask for more. The raw feed can be mostly machine noise, so the loader keeps
 // pulling server batches until this many survive the filter (or history runs out).
 const MIN_VISIBLE = 30;
+// Cards drawn per screen. store.messageFeed keeps every page and live push the
+// feed ever saw, so drawing all of it froze each open for seconds on a busy
+// account (ct-105721); the feed draws this many and grows on "Load older".
+const SCREEN = 100;
 // How many to add per "Load older" click / auto-fill step (server page size).
 
 function getRelativeTime(timestamp: number): string {
@@ -205,6 +209,7 @@ function TeamMessageFeed() {
   // briefs that start subagents and spawned sessions. The feed is about what
   // people typed. "All" re-adds the agent cards.
   const [mode, setMode] = useState<"humans" | "mine" | "all">("humans");
+  const [shown, setShown] = useState(SCREEN);
   // Store-fed (hooks/useMessageFeed): the feed paints from cached rows on
   // the first frame; the live newest page and one-shot older pages overlay
   // the store, and the continuation cursor survives a reload.
@@ -259,6 +264,14 @@ function TeamMessageFeed() {
     if (mode === "mine") return displayItems.filter((it) => it.kind === "text" && it.msg.is_own);
     return displayItems.filter((it) => it.kind === "text");
   }, [displayItems, mode]);
+  const drawnItems = useMemo(() => visibleItems.slice(0, shown), [visibleItems, shown]);
+  const canShowMore = visibleItems.length > shown || !!result?.nextCursor;
+  // Older cards come from the cache first; the server is asked only when the
+  // cache can no longer fill the next screen.
+  const showMore = () => {
+    if (visibleItems.length < shown + SCREEN && result?.nextCursor) loadMore();
+    setShown((n) => n + SCREEN);
+  };
 
   // Auto-fill: a server page can be almost all machine noise, leaving too few
   // real messages on screen. Keep pulling until MIN_VISIBLE survive the filter
@@ -280,7 +293,7 @@ function TeamMessageFeed() {
     ];
     const groupMap = new Map<string, FeedItem[]>();
     for (const { label } of boundaries) groupMap.set(label, []);
-    for (const item of visibleItems) {
+    for (const item of drawnItems) {
       for (const { label, threshold } of boundaries) {
         if (item.msg.timestamp >= threshold) {
           groupMap.get(label)!.push(item);
@@ -294,7 +307,7 @@ function TeamMessageFeed() {
       if (items.length > 0) grouped.push({ label, items });
     }
     return grouped;
-  }, [visibleItems]);
+  }, [drawnItems]);
 
   if (result === undefined && loadedMessages.length === 0) {
     return <LoadingSkeleton />;
@@ -327,7 +340,7 @@ function TeamMessageFeed() {
           ] as const).map((opt) => (
             <button
               key={opt.key}
-              onClick={() => setMode(opt.key)}
+              onClick={() => { setMode(opt.key); setShown(SCREEN); }}
               title={opt.title}
               className={`px-3 py-1 text-sm rounded-md transition-colors ${
                 mode === opt.key
@@ -369,8 +382,8 @@ function TeamMessageFeed() {
         </div>
       ))}
 
-      {result?.nextCursor && (
-        <LoadMoreBar onLoadMore={loadMore} isLoadingMore={isLoadingMore} />
+      {canShowMore && (
+        <LoadMoreBar onLoadMore={showMore} isLoadingMore={isLoadingMore} />
       )}
     </div>
   );
