@@ -1,10 +1,12 @@
-import { CheckCircle2, MessagesSquare, SquarePen } from "lucide-react";
+import { CheckCircle2, Inbox, MessagesSquare, SquarePen } from "lucide-react";
 import { ALL_EMPTY_COPY, THREAD_KIND_META, type ChipKey } from "../../lib/threadCards";
 
 // The empty state per chip. Each says, in one line, how a thread of that kind
 // reaches the page — over a small drawn stack of ghost cards in the page's
 // own grammar (kind tile, cyan unread rule), so the empty view teaches what
-// will appear. The DMs chip offers the way in. The question chip's empty is
+// will appear. The DMs chip offers the way in; an empty All view with the
+// Sessions switch off offers to turn it on, since the viewer's own sessions are
+// the one source that needs nobody else (a solo workspace has no other). The question chip's empty is
 // good news — nothing waits on you — so it wears the check, not its alert
 // tone.
 
@@ -13,6 +15,7 @@ export function ThreadsEmpty({
   sessionsOn,
   caughtUp,
   onNewMessage,
+  onShowSessions,
 }: {
   chip: ChipKey;
   /** The Sessions toggle is on (only meaningful under All). */
@@ -21,6 +24,8 @@ export function ThreadsEmpty({
    *  not an empty page. */
   caughtUp?: boolean;
   onNewMessage?: () => void;
+  /** Turns the Sessions switch on. */
+  onShowSessions?: () => void;
 }) {
   const goodNews = chip === "question" || !!caughtUp;
   const Icon = goodNews ? CheckCircle2 : chip === "all" ? MessagesSquare : THREAD_KIND_META[chip].icon;
@@ -58,6 +63,12 @@ export function ThreadsEmpty({
       </div>
       <div className="ch-empty-title">{title}</div>
       <div className="ch-empty-sub">{copy}</div>
+      {chip === "all" && !sessionsOn && !caughtUp && onShowSessions && (
+        <button type="button" className="ch-empty-action" onClick={onShowSessions}>
+          <Inbox className="w-3 h-3" />
+          Show my sessions
+        </button>
+      )}
       {chip === "dm" && onNewMessage && (
         <button type="button" className="ch-empty-action" onClick={onNewMessage}>
           <SquarePen className="w-3 h-3" />

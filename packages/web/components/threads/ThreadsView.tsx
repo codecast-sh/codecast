@@ -299,6 +299,7 @@ export function ThreadsView({ present, reading }: { present: boolean; reading: b
               sessionsOn={includeSessions}
               caughtUp={allCards.some((c) => (chip === "all" ? c.chip !== "session" : c.chip === chip))}
               onNewMessage={chatOn ? openNewMessage : undefined}
+              onShowSessions={toggleSessions}
             />
           ) : (
             <div className="th-scroll" ref={scrollRef}>
