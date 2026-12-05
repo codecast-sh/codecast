@@ -102,6 +102,16 @@ describe("session-register hook", () => {
     expect(claim(id).pid).not.toBe(99999999);
   });
 
+  test("keeps the session's own entrypoint out of the commands it runs", () => {
+    const envFile = path.join(home, "session-env.sh");
+    fs.writeFileSync(envFile, "");
+    run({ session_id: "ep-1", hook_event_name: "SessionStart", source: "startup" }, { CLAUDE_ENV_FILE: envFile, CLAUDE_CODE_ENTRYPOINT: "sdk-ts" });
+    const seen = execFileSync("bash", ["-c", `. "${envFile}"; echo "[\${CLAUDE_CODE_ENTRYPOINT:-}]"`], {
+      env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: "sdk-ts" },
+    }).toString().trim();
+    expect(seen).toBe("[]");
+  });
+
   describe("headless run parent declaration", () => {
     const configDir = () => path.join(home, ".codecast");
     const headless = (id: string, env: Record<string, string>) =>

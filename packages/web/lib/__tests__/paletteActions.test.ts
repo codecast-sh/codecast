@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { PALETTE_ORG, PALETTE_TAIL_MORE, PALETTE_TAIL_SEARCH, paletteActions, palettePageValue, paletteActionForKey, paletteDigitIndex, paletteItemScore, paletteObjectPath, paletteValue, type PaletteTargetType } from "../paletteActions";
+import { PALETTE_ORG, PALETTE_TAIL_MORE, PALETTE_TAIL_SEARCH, paletteActions, palettePageValue, paletteActionForKey, paletteDigitIndex, paletteItemScore, paletteNamedValue, paletteObjectPath, paletteValue, type PaletteTargetType } from "../paletteActions";
 import { resolvePaletteTarget } from "../paletteTarget";
 import { palettePages } from "../navPages";
 import { paletteSearchValue } from "../paletteRowValues";
@@ -9,7 +9,7 @@ const keys = (type: PaletteTargetType, row: any = session, user = "me") => palet
 
 describe("command menu action coverage", () => {
   test("session operations include agent switching, forks, rename and lifecycle actions", () => {
-    expect(keys("session")).toEqual(expect.arrayContaining(["agent_switch", "agent_fork", "rename", "model", "session_pin", "session_favorite", "session_stash", "session_stash_hide", "session_defer", "session_dormant", "session_kill", "copy", "copylink", "forward", "newtab"]));
+    expect(keys("session")).toEqual(expect.arrayContaining(["agent_switch", "agent_fork", "rename", "model", "session_pin", "session_favorite", "session_stash", "session_dim", "session_defer", "session_dormant", "session_kill", "copy", "copylink", "forward", "newtab"]));
   });
   test("a hosted assistant conversation offers no agent moves and no machine move", () => {
     const hosted = keys("session", { ...session, agent_type: "codecast" });
@@ -50,7 +50,7 @@ describe("command menu action coverage", () => {
   test("killed sessions offer restore, never kill or the filing verbs", () => {
     const actions = keys("session", { ...session, inbox_killed_at: 123 });
     expect(actions).toContain("session_restore");
-    for (const verb of ["session_kill", "session_stash", "session_stash_hide", "session_defer", "session_dormant", "session_done", "session_needs_input", "snooze"]) {
+    for (const verb of ["session_kill", "session_stash", "session_dim", "session_defer", "session_dormant", "session_done", "session_needs_input", "snooze"]) {
       expect(actions).not.toContain(verb);
     }
   });
@@ -119,7 +119,7 @@ describe("command menu keyboard reuse", () => {
   test("lifecycle commands use the registered backspace family", () => {
     expect(paletteActionForKey(event(), actions)?.key).toBe("session_stash");
     expect(paletteActionForKey(event({ shiftKey: true }), actions)?.key).toBe("session_close");
-    expect(paletteActionForKey(event({ altKey: true }), actions)?.key).toBe("session_stash_hide");
+    expect(paletteActionForKey(event({ altKey: true }), actions)?.key).toBe("session_dim");
     expect(paletteActionForKey(event({ ctrlKey: false, shiftKey: true }), actions)?.key).toBe("session_defer");
     expect(paletteActionForKey(event({ ctrlKey: false, altKey: true, shiftKey: true }), actions)?.key).toBe("session_dormant");
   });
@@ -228,6 +228,26 @@ describe("palette item ranking", () => {
     const old = paletteItemScore(paletteSearchValue({ conversationId: "c2", title: "Zen mode UI polish", matches: [] }), q);
     expect(fresh).toBe(old);
     expect(paletteItemScore("__recent__ the zen mode toggle|||r1", q)).toBe(paletteItemScore("__recent__ Zen mode header|||r2", q));
+  });
+
+  test("an object named exactly by the query ranks above every session, # and @ aside", () => {
+    const channel = `${paletteNamedValue("__chat__", "core")}|||ch1`;
+    const session = "__recent__ One-way call audio bug|||c1";
+    const titled = "__recent__ core|||c2";
+    for (const q of ["core", "#core", "Core"]) {
+      expect(paletteItemScore(channel, q)).toBeGreaterThan(paletteItemScore(session, q));
+      expect(paletteItemScore(channel, q)).toBeGreaterThan(paletteItemScore(titled, q));
+    }
+    // A doc named exactly beats a project or goal whose name only starts with the query.
+    const doc = `${paletteNamedValue("__entity__", "Pricing", "note")}|||d1`;
+    const project = `${paletteNamedValue(PALETTE_ORG, "Pricing page rework")}|||p1`;
+    expect(paletteItemScore(doc, "pricing")).toBeGreaterThan(paletteItemScore(project, "pricing"));
+    // A role answers to its handle in full.
+    const role = `${paletteNamedValue(PALETTE_ORG, ["Engineering lead", "@eng"], "rl-3")}|||r1`;
+    expect(paletteItemScore(role, "@eng")).toBeGreaterThan(paletteItemScore(`${paletteNamedValue(PALETTE_ORG, "Engineering")}|||p2`, "@eng"));
+    // The keywords after the name are not the name, and a named command still leads.
+    expect(paletteItemScore(doc, "pricing note")).toBeLessThan(paletteItemScore(channel, "core"));
+    expect(paletteItemScore(paletteValue("Core settings", "prefs"), "core")).toBeGreaterThan(paletteItemScore(channel, "core"));
   });
 
   test("a row that creates from the typed query loses to a real match", () => {
