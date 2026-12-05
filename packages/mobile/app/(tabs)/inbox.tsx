@@ -759,7 +759,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
           ListFooterComponent={ListFooter}
         />
       )}
-      {panel && <AreaBar />}
+      {panel && <AreaBar onOpenSession={openSession} />}
 
     </SafeAreaView>
     </InboxRowEnvProvider>

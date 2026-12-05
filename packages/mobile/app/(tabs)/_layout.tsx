@@ -1,5 +1,7 @@
 import React, { useMemo } from 'react';
-import { Tabs, usePathname } from 'expo-router';
+import { Tabs, router, usePathname } from 'expo-router';
+import { usePinnedTab } from '@/hooks/usePinnedTab';
+import { pinnedTabLabel } from '@/lib/tabPin';
 import { SlideOutDrawer } from '@/components/inbox/SlideOutDrawer';
 import { TabBarIcon, useTabSignals } from '@/components/nav/TabBarIcon';
 import { AppMenu } from '@/components/nav/AppMenu';
@@ -10,6 +12,7 @@ import * as Haptics from 'expo-haptics';
 import { TAB_BAR_HEIGHT, useAppearanceKey, useTheme } from '@/constants/Theme';
 import { TYPE_SCALE } from '@codecast/shared/render/typeScale';
 import { Mono, useMonoFace } from '@/constants/fonts';
+import { Text } from '@/components/Themed';
 import { useTextSize } from '@/hooks/useTextSize';
 import { sizeStyle } from '@/lib/textSize';
 import {
@@ -37,17 +40,26 @@ export default function TabLayout() {
   // tab's root.
   const onTab = TAB_PATHS.has(usePathname());
   const menuOpen = useAppMenuOpen();
+  const pinned = usePinnedTab();
 
   // The tabs are memoized on what they read: the pathname changes on every
   // tab press, and rebuilding the navigator then re-rendered every tab.
   const tabs = useMemo(() => {
-    const labelStyle = sizeStyle({
+    // Themed Text sizes the label for the phone's text size, so the base
+    // style is the unsized one.
+    const labelBase = {
       ...MOBILE_TAB_LABEL_STYLE,
-      // Modern holds words to the type scale's 12pt floor; React
-      // Navigation draws the label, so the Text resolver never sees it.
+      // Modern holds words to the type scale's 12pt floor.
       ...(appearance.startsWith('modern') ? { fontSize: TYPE_SCALE.meta.size } : null),
       fontFamily: labelFace,
-    }, textSize);
+    };
+    // Every label is drawn here so a full bar (a pinned conversation makes
+    // seven) shrinks its words to fit instead of clipping them.
+    const fitLabel = (text?: string, tint?: string) => ({ color, children }: { color: string; children: string }) => (
+      <Text style={[labelBase, { color: tint ?? color }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
+        {text ?? children}
+      </Text>
+    );
     return (
     <Tabs
       screenOptions={{
@@ -59,7 +71,7 @@ export default function TabLayout() {
           borderTopColor: Theme.borderLight,
           height: TAB_BAR_HEIGHT,
         },
-        tabBarLabelStyle: labelStyle,
+        tabBarLabel: fitLabel(),
         headerStyle: {
           ...MOBILE_HEADER_STYLE,
           backgroundColor: Theme.bgAlt,
@@ -82,6 +94,7 @@ export default function TabLayout() {
         name="inbox"
         options={{
           title: MOBILE_TAB.inbox.title,
+          tabBarAccessibilityLabel: MOBILE_TAB.inbox.title,
           headerShown: false,
           tabBarIcon: ({ color }) => <TabBarIcon name={MOBILE_TAB.inbox.icon} color={color} />,
         }}
@@ -90,6 +103,7 @@ export default function TabLayout() {
         name="chat"
         options={{
           title: MOBILE_TAB.chat.title,
+          tabBarAccessibilityLabel: MOBILE_TAB.chat.title,
           headerShown: false,
           tabBarIcon: ({ color }) => (
             <TabBarIcon
@@ -102,12 +116,32 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
+        name="pinned"
+        options={{
+          // Shown only while a conversation is pinned (lib/tabPin.ts).
+          href: pinned ? undefined : null,
+          title: pinned?.title ?? 'Pinned',
+          tabBarLabel: fitLabel(pinnedTabLabel(pinned?.title)),
+          tabBarAccessibilityLabel: pinned?.title ? `Pinned: ${pinned.title}` : 'Pinned conversation',
+          headerShown: false,
+          tabBarIcon: ({ color }) => <TabBarIcon name="thumb-tack" color={color} />,
+        }}
+        listeners={{
+          tabPress: (e) => {
+            e.preventDefault();
+            if (!pinned) return;
+            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            router.push(`/session/${pinned.id}` as never);
+          },
+        }}
+      />
+      <Tabs.Screen
         name="new"
         options={{
           title: 'New',
           headerShown: false,
           // An action, never a place: the app's action color on every tab.
-          tabBarLabelStyle: [labelStyle, { color: Theme.blue }],
+          tabBarLabel: fitLabel(undefined, Theme.blue),
           tabBarAccessibilityLabel: 'New session',
           tabBarIcon: () => <TabBarIcon name="pencil-square-o" color={Theme.blue} />,
         }}
@@ -117,6 +151,7 @@ export default function TabLayout() {
         name="tasks"
         options={{
           title: MOBILE_TAB.tasks.title,
+          tabBarAccessibilityLabel: MOBILE_TAB.tasks.title,
           headerShown: false,
           tabBarIcon: ({ color }) => <TabBarIcon name={MOBILE_TAB.tasks.icon} color={color} />,
         }}
@@ -131,7 +166,8 @@ export default function TabLayout() {
         name="notifications"
         options={{
           title: MOBILE_TAB.notifications.title,
-          tabBarLabel: MOBILE_TAB.notifications.label,
+          tabBarAccessibilityLabel: MOBILE_TAB.notifications.title,
+          tabBarLabel: fitLabel(MOBILE_TAB.notifications.label),
           tabBarIcon: ({ color }) => (
             <TabBarIcon name={MOBILE_TAB.notifications.icon} color={color} badge={unreadCount ?? 0} />
           ),
@@ -141,12 +177,13 @@ export default function TabLayout() {
         name="settings"
         options={{
           title: MOBILE_TAB.settings.title,
+          tabBarAccessibilityLabel: MOBILE_TAB.settings.title,
           tabBarIcon: ({ color }) => <TabBarIcon name={MOBILE_TAB.settings.icon} color={color} />,
         }}
       />
     </Tabs>
     );
-  }, [Theme, appearance, labelFace, titleFace, textSize, unreadCount, chatMentions, anyLive]);
+  }, [Theme, appearance, labelFace, titleFace, textSize, unreadCount, chatMentions, anyLive, pinned]);
 
   return (
     <SlideOutDrawer enabled={onTab} open={menuOpen} setOpen={setAppMenuOpen} drawer={menuPanel}>

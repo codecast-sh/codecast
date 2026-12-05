@@ -2002,6 +2002,8 @@ export type ClientUI = HuddleClientUI & import("../lib/sessionStarts").StartsCli
   mobile_modern_style?: boolean | null;
   /** The phone's text size for conversations and composers (packages/mobile/lib/textSize.ts). Absent: medium. */
   mobile_text_size?: "small" | "medium" | "large";
+  /** The conversation pinned to the phone's bottom bar (packages/mobile/lib/tabPin.ts). Absent or null: no pin. */
+  mobile_tab_session?: string | null;
   sidebar_collapsed?: boolean;
   // The sidebar sections the chevrons pin open (true) or closed (false), by
   // section key. A section the user never touched is absent and follows the
