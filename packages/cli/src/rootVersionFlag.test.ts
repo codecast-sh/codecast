@@ -25,6 +25,15 @@ describe("root --version", () => {
     expect(JSON.parse(proc.stdout)).toMatchObject({ dry_run: true, surface: "desktop", version: "1.2.3" });
   });
 
+  test("a group's own option after its subcommand still parses", () => {
+    // `--project` belongs to `cast line trial`; placed after `run` it must not
+    // be refused as unknown. The run itself fails later, signed out.
+    const env: Record<string, string | undefined> = { ...process.env, HOME: home, NO_COLOR: "1" };
+    for (const key of Object.keys(env)) if (key.startsWith("CODECAST_")) delete env[key];
+    const proc = spawnSync(process.execPath, [cliEntry, "line", "trial", "run", "--project", "x", "ct-1"], { env, encoding: "utf8", timeout: 60_000 });
+    expect(`${proc.stdout}${proc.stderr}`).not.toContain("unknown option");
+  });
+
   test("cast --version and -V still print the CLI version", () => {
     for (const flag of ["--version", "-V"]) {
       const proc = cast(flag);
