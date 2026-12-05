@@ -53,5 +53,19 @@ export const INTEGRATIONS_PART: AcmePart = {
         repositories: ["acme-api", "web", "infra"].map((name, i) => ({ id: 801_000 + i, full_name: `acme/${name}` })),
       },
     ],
+    // Settings › Phone: no phone paired yet, codecast's line live, the
+    // personal agent private.
+    "channels/linqInbound:myPhone": () => ({
+      line: "+14155550000",
+      handle: null,
+      verified: false,
+      opted_out: false,
+      pairing_until: null,
+      text_decisions: true,
+      text_blocked: true,
+      text_deploy_failed: false,
+      agent_id: cid("acmeanchorconv"),
+      agent_block: null,
+    }),
   },
 };

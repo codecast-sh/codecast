@@ -55,7 +55,7 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { cssZoomOf } from "../lib/cssZoom";
 import { RevealAncestryCtx, RevealInBandCtx, useHostsReveal, useOpenReveal, useRevealAncestryWith } from "../lib/revealHost";
 import { MenuKeyCaps, ShortcutTooltip } from "./KeyboardShortcutsHelp";
-import { animatedHideSession, toggleSessionsLikeFirst } from "../store/undoActions";
+import { stashAfterSend, toggleSessionsLikeFirst } from "../store/undoActions";
 import { MenuTarget, noteRowVerbActed, rowVerbIds } from "../lib/hoverTarget";
 import { toast } from "sonner";
 import { toastWriteError } from "../lib/dispatchBinding";
@@ -1067,7 +1067,7 @@ const ConversationViewInner = (
   // can't triage, so they get no button.
   const sendAndStashConvId = conversation?._id;
   const sendAndStashFallback = useMemo(
-    () => (isOwner && !guest && sendAndStashConvId ? () => animatedHideSession(sendAndStashConvId, "stash") : undefined),
+    () => (isOwner && !guest && sendAndStashConvId ? () => stashAfterSend(sendAndStashConvId) : undefined),
     [isOwner, guest, sendAndStashConvId],
   );
 

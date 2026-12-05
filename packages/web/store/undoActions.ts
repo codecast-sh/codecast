@@ -62,8 +62,6 @@ export function animateSessionEnter(id: string, leaving?: Element | null) {
 }
 
 export type HideSessionMode = "stash" | "kill";
-/** `hidden` = "Stash and hide": the stash survives trigger wakes (stash mode only). */
-export type HideSessionOpts = { hidden?: boolean };
 
 type SessionExit = { card: Element | null; done: Promise<void>; cutShort: () => void };
 
@@ -157,15 +155,24 @@ export function killWithCloseAdvice(id: string): void {
 }
 
 /** Animate a session card sliding out, then stash or kill it. */
-export function animatedHideSession(id: string, mode: HideSessionMode, opts?: HideSessionOpts) {
-  void animatedHideSessions([id], mode, opts);
+export function animatedHideSession(id: string, mode: HideSessionMode) {
+  void animatedHideSessions([id], mode);
+}
+
+/** Send and stash. The send may be what creates the session (the new-session
+ *  page), so the stash waits for its real id: a stash on the placeholder is
+ *  lost when the real row replaces it. */
+export function stashAfterSend(id: string) {
+  void useInboxStore.getState().awaitConvexId(id)
+    .catch(() => id)
+    .then((real) => animatedHideSession(real, "stash"));
 }
 
 /** Stash or kill a selection as one gesture: every card collapses out, then
  *  all of them are hidden together as one undo. A seat asks to be retired
  *  instead of killed and is left out. Resolves to the ids it hid, and a
  *  Kill's close advice (the gesture's own, for its triggers line). */
-export async function animatedHideSessions(ids: string[], mode: HideSessionMode, opts?: HideSessionOpts): Promise<{ ids: string[]; advice: PendingCloseAdvice | null }> {
+export async function animatedHideSessions(ids: string[], mode: HideSessionMode): Promise<{ ids: string[]; advice: PendingCloseAdvice | null }> {
   const list = mode === "kill" ? ids.filter((id) => !askRetireInstead(id)) : ids;
   if (list.length === 0) return { ids: list, advice: null };
   const advice = mode === "kill" ? startCloseAdvice(list, "Killed", { receiptMs: UNDO_RECEIPT_MS, keep: keepAsked }) : null;
@@ -180,9 +187,8 @@ export async function animatedHideSessions(ids: string[], mode: HideSessionMode,
         });
       }
     } else {
-      const verb = opts?.hidden ? "Stashed and hid" : "Stashed";
-      undoAsOne(`${verb} ${counted(list.length, "session")}`, () => {
-        for (const id of list) store.stashSession(id, opts);
+      undoAsOne(`Stashed ${counted(list.length, "session")}`, () => {
+        for (const id of list) store.stashSession(id);
       });
     }
   }));

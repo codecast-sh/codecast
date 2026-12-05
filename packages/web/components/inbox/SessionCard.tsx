@@ -4,7 +4,7 @@ import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { toast } from "sonner";
-import { withSafetyBlock, isHostedAgentType } from "@codecast/shared/contracts";
+import { withSafetyBlock, isHostedAgentType, isDimmed } from "@codecast/shared/contracts";
 import { hostedStopOf } from "../../lib/hostedNotice";
 import { imageBytes } from "../../lib/imageByteCache";
 import { compressImage } from "../../lib/compressImage";
@@ -199,6 +199,9 @@ export const SessionCard = memo(function SessionCard({
     // rule (hostedRowTitle), so the rail and the header agree from the first
     // seconds on. A string, so only a changed name wakes the card.
     (s) => liveCardTitle(s, cardId, hosted, session),
+    // Dim (shared isDimmed), read off its own row: the list's wake signature
+    // leaves the stamp out, so a dim reaches the card here.
+    (s) => isDimmed(s.sessions[cardId] ?? session),
     // Where its work is on its way to production, as the chip's words.
     (s) => sessionShipSig(s as any, cardId),
     // Every pull request the session links, as their states in one string.
@@ -391,6 +394,7 @@ export const SessionCard = memo(function SessionCard({
         : null}
       workProject={workProjectSig(st as any, cardId)}
       liveTitle={draftTitle || liveTitle || undefined}
+      dimmed={isDimmed(st.sessions[cardId] ?? session)}
       roleAbove={roleAbove}
       placedStatus={rest.sectionStatus ? undefined : sidebarStatusOf(st, session, coarseNow)}
       activity={activity}
