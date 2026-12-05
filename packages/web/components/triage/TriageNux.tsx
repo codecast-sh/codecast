@@ -4,9 +4,8 @@ import { useCallback, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { Check, MoreHorizontal } from "lucide-react";
 import { cn } from "../../lib/utils";
-import { hasCollectionRows } from "../../lib/hasCollectionRows";
 import { useFirstRun } from "../../lib/firstRun";
-import { useTrackedStore } from "../../store/inboxStore";
+import { placeInboxRows, useTrackedStore, type PlacedInbox } from "../../store/inboxStore";
 import { getShortcutsForAction, matchShortcut, type ShortcutAction } from "../../shortcuts";
 import { MenuKeyCaps } from "../KeyboardShortcutsHelp";
 import { track } from "../../lib/analytics";
@@ -484,8 +483,21 @@ export function TriageNux() {
   );
 }
 
+// The board's bands: a row placed in one is something the tour's closing
+// "Start triaging" lands on. Closed rows (dismissed) and parked shelves
+// (stashed, snoozed) are not: an account holding only those has rows in the
+// store and nothing to triage (ct-106051).
+const BOARD_BANDS = ["questions", "pinned", "newSessions", "needsInput", "done", "dormant", "working"] as const satisfies readonly (keyof PlacedInbox)[];
+// Same thresholds as useTips.currentPhase: 8+ tips absorbed = phase 3.
+function isVeteran(tips: { seen?: readonly unknown[]; completed?: readonly unknown[] } | undefined): boolean {
+  return (tips?.seen?.length ?? 0) + (tips?.completed?.length ?? 0) >= 8;
+}
+function hasBoardRows(placed: PlacedInbox): boolean {
+  return BOARD_BANDS.some((band) => placed[band].length > 0);
+}
+
 // Mounted on the inbox page. Auto-opens the tour once per account, only when
-// there is something real behind it (the user has sessions), never over the
+// there is something real behind it (a session on the board), never over the
 // CLI setup hero, never over another dialog, and never when tips are off
 // (useTourAutoStart). Established users — anyone the tips system already
 // grades phase 3+ — never get the unprompted modal; for them the tour stays a
@@ -494,19 +506,19 @@ export function TriageNuxGate() {
   const pathname = usePathname();
   const s = useTrackedStore([
     (st) => st.tour?.id === TOUR_ID,
-    (st) => (st.clientState.tips?.seen?.length ?? 0) + (st.clientState.tips?.completed?.length ?? 0) >= 8,
-    (st) => hasCollectionRows(st.sessions),
+    (st) => isVeteran(st.clientState.tips),
     (st) => isInboxSessionView(pathname, st.currentConversation?.source),
+    // A veteran never gets the modal, so only a newcomer pays for a placement
+    // (placeInboxRows memoizes it per view, so a heartbeat costs no re-place).
+    (st) => !isVeteran(st.clientState.tips) && hasBoardRows(placeInboxRows(st)),
   ]);
   const onInboxView = isInboxSessionView(pathname, s.currentConversation?.source);
   const open = s.tour?.id === TOUR_ID;
-  const hasSessions = hasCollectionRows(s.sessions);
-  // Same thresholds as useTips.currentPhase: 8+ tips absorbed = phase 3.
-  const tips = s.clientState.tips;
-  const veteran = (tips?.seen?.length ?? 0) + (tips?.completed?.length ?? 0) >= 8;
+  const veteran = isVeteran(s.clientState.tips);
+  const onBoard = !veteran && hasBoardRows(placeInboxRows(s));
   // Nor over the first run: a composer's unsent stub is a row, not a session.
   const pastFirstRun = useFirstRun() === "no";
-  useTourAutoStart(TOUR_ID, onInboxView && hasSessions && !veteran && pastFirstRun);
+  useTourAutoStart(TOUR_ID, onInboxView && onBoard && !veteran && pastFirstRun);
 
   if (!open) return null;
   return <TriageNux />;
