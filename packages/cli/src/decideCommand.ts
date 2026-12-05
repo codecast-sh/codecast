@@ -850,7 +850,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
           const d: DecisionRow = result.decision;
           console.log(formatDecisionList([d]));
           if (d.context_md?.trim()) for (const line of d.context_md.trim().split("\n")) console.log(`  ${line}`);
-          if (result.decision.asked_in) console.log(fmt.muted(`  asked in session ${result.decision.asked_in}: only it can edit this card; any of your sessions can withdraw it: cast decide cancel ${d.short_id} --note "<why>"`));
+          if (result.decision.asked_in) console.log(fmt.muted(`  asked in session ${result.decision.asked_in}: only it can edit this card${result.decision.yours && d.status === "pending" ? `; any of your sessions can withdraw it: cast decide cancel ${d.short_id} --note "<why>"` : ""}`));
           if (result.task) console.log(fmt.muted(`  task: ${result.task.short_id} ${result.task.title} (${result.task.status})`));
           if (result.stack) console.log(fmt.muted(`  stack: ${result.stack.short_id} ${result.stack.title}`));
           if (result.holder_role) console.log(fmt.muted(`  holder: role ${result.holder_role.name} (@${result.holder_role.handle}) under a grant`));

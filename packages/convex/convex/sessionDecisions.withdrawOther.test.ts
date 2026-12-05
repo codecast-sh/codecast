@@ -31,6 +31,18 @@ describe("another session of the same person withdraws a card with a reason", ()
     expect(told[0].content).toContain(`${asked.short_id} ("Ship the fix?") was withdrawn by another session: The fix merged on GitHub on Dec 1.`);
   });
 
+  test("an asking session that was killed is not woken: the line waits for its next turn", async () => {
+    const { ctx, tables, asked } = await setup();
+    const asker = tables.conversations.find((c: any) => c._id === "conversations_ask");
+    asker.inbox_killed_at = Date.now() - 60_000;
+    asker.inbox_dismissed_at = asker.inbox_killed_at;
+    await cancel(ctx, asked.short_id, { session_id: "sess-ask2", reason: "Merged on GitHub." });
+    const told = tables.pending_messages.filter((m: any) => m.conversation_id === "conversations_ask");
+    expect(told).toHaveLength(1);
+    expect(told[0].status).not.toBe("pending");
+    expect(asker.inbox_dismissed_at).toBe(asker.inbox_killed_at);
+  });
+
   test("another person's session cannot withdraw it, reason or not", async () => {
     const { ctx, tables, asked } = await setup();
     tables.api_tokens.push({ _id: "api_tokens_2", user_id: BOSS, token_hash: await hashToken("boss-token") });

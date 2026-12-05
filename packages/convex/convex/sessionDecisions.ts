@@ -28,6 +28,7 @@ import { emitNotification } from "./notificationRouter";
 import { nextShortId } from "./counters";
 import { internal } from "./_generated/api";
 import { enqueuePendingMessage, reachableRole, tellRole, wakeHostedConversation } from "./pendingMessages";
+import { sayIntoSession } from "./lib/sessionTell";
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, projectLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
@@ -1627,12 +1628,15 @@ export const withdraw = mutation({
     // Another session takes it back: no card is asked in its place, and the asker hears why.
     const caller = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", args.session_id)).first();
     const result = await withdrawCore(ctx, row, now, caller?._id ?? row.conversation_id, reason);
+    // An asker that finished or died is the case this serves: it reads the line on its next turn rather than being woken (sayIntoSession).
     const asker = await ctx.db.get(row.conversation_id);
     if (asker) {
       const handle = row.short_id ?? String(row._id);
-      await enqueuePendingMessage(ctx, asker, auth.userId, {
+      await sayIntoSession(ctx, auth.userId, asker, {
         content: formatSessionMessage(caller?.short_id ?? args.session_id, `Your decision ${handle} ("${row.question}") was withdrawn by another session: ${reason}`, { intent: "inform" }),
         client_id: `decision-withdrawn:${row._id}`,
+        sender: caller ?? null,
+        human: false,
       });
     }
     return result;
@@ -2137,7 +2141,9 @@ export const showForCli = query({
     const conversation = await ctx.db.get(row.conversation_id);
     const asked_in = conversation?.short_id && (await canAccessConversation(ctx, auth.userId, conversation)) ? conversation.short_id : undefined;
     // The card's context (what it turns on, a CI-edit card's files) is the card itself: one card read in full here.
-    return { decision: { ...cliRowShape(row), context_md: row.context_md, asked_in }, ...(await decisionContext(ctx, row, auth.userId)) };
+    // Only the card's own person may withdraw it (ownedDecision), so the CLI offers that only to them.
+    const yours = String(row.user_id) === String(auth.userId);
+    return { decision: { ...cliRowShape(row), context_md: row.context_md, asked_in, yours }, ...(await decisionContext(ctx, row, auth.userId)) };
   },
 });
 
