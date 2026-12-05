@@ -28,6 +28,7 @@ type Kind = { handles: string; via?: string } | { ignores: string };
 const CLASSIFIED: Record<string, Kind> = {
   // Reads of one session's decisions.
   "sessionDecisions.ts:askCore": { handles: "a re-ask never reuses the card and other_open never lists it" },
+  "personalCli.ts:askApproval": { handles: "a priority card is never reused as a send approval" },
   "sessionDecisions.ts:listForSessionCore": { handles: "`cast decide ls` never lists it" },
   "sessionDecisions.ts:reroutePendingDecisionsForConversation": { handles: "rerouteRow skips it", via: "rerouteRow" },
   "sessionDecisions.ts:findByAnswer": { handles: "a card's row is never anyone's but its person's to find" },

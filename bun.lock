@@ -15,7 +15,7 @@
     },
     "packages/cli": {
       "name": "@codecast/cli",
-      "version": "1.1.355",
+      "version": "1.1.359",
       "bin": {
         "codecast": "./dist/main.js",
         "cast": "./dist/main.js",
@@ -28,6 +28,7 @@
         "@platform/auth": "file:../../platform/packages/auth",
         "@platform/cli-kit": "file:../../platform/packages/cli-kit",
         "@platform/evals": "file:../../platform/packages/evals",
+        "@platform/imsg": "file:../../platform/packages/imsg",
         "@platform/snippets": "file:../../platform/packages/snippets",
         "@types/ws": "^8.18.1",
         "chokidar": "^4.0.3",
@@ -80,7 +81,7 @@
     },
     "packages/electron": {
       "name": "@codecast/electron",
-      "version": "1.1.137",
+      "version": "1.1.139",
       "dependencies": {
         "@platform/desktop": "file:../../platform/packages/desktop",
       },
@@ -4689,6 +4690,8 @@
 
     "@codecast/cli/@platform/evals": ["@platform/evals@file:platform/packages/evals", { "dependencies": { "@platform/cli-kit": "file:../cli-kit", "commander": "^12.1.0" }, "devDependencies": { "@types/bun": "latest", "@types/node": "^22.0.0", "@types/react": "^19.0.0", "@types/react-dom": "~19.2.0", "happy-dom": "20.11.1", "lucide-react": "^0.556.0", "react": "19.1.0", "react-dom": "19.1.0", "typescript": "^5.7.2" }, "peerDependencies": { "lucide-react": ">=0.500.0", "react": ">=18.0.0", "react-dom": ">=18.0.0" }, "optionalPeers": ["lucide-react", "react", "react-dom"] }],
 
+    "@codecast/cli/@platform/imsg": ["@platform/imsg@file:platform/packages/imsg", { "devDependencies": { "@types/bun": "latest", "typescript": "^5.7.2" } }],
+
     "@codecast/cli/@platform/snippets": ["@platform/snippets@file:platform/packages/snippets", { "dependencies": { "@platform/cli-kit": "file:../cli-kit" }, "devDependencies": { "@types/bun": "latest", "@types/node": "^22.0.0", "typescript": "^5.7.2" } }],
 
     "@codecast/cli/convex": ["convex@1.31.2", "", { "dependencies": { "esbuild": "0.25.4", "prettier": "^3.0.0" }, "peerDependencies": { "@auth0/auth0-react": "^2.0.1", "@clerk/clerk-react": "^4.12.8 || ^5.0.0", "react": "^18.0.0 || ^19.0.0-0 || ^19.0.0" }, "optionalPeers": ["@auth0/auth0-react", "@clerk/clerk-react", "react"], "bin": { "convex": "bin/main.js" } }, "sha512-RFuJOwlL2bM5X63egvBI5ZZZH6wESREpAbHsLjODxzDeJuewTLKrEnbvHV/NWp1uJYpgEFJziuGHmZ0tnAmmJg=="],
@@ -5747,6 +5750,8 @@
 
     "@codecast/cli/@platform/evals/happy-dom": ["happy-dom@20.11.1", "", { "dependencies": { "@types/node": ">=20.0.0", "@types/whatwg-mimetype": "^3.0.2", "@types/ws": "^8.18.1", "buffer-image-size": "^0.6.4", "entities": "^7.0.1", "whatwg-mimetype": "^3.0.0", "ws": "^8.21.0" } }, "sha512-XSt8tMzbW9ymE7687xztkO1ckR7qJNQ3LywY9vlYGhGi3zXrGBHuUo2Cl1ztZaICW+1eAGdkLbj6iwVqDT33kg=="],
 
+    "@codecast/cli/@platform/imsg/@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
+
     "@codecast/cli/@platform/snippets/@platform/cli-kit": ["@platform/cli-kit@file:platform/packages/cli-kit", { "devDependencies": { "@types/bun": "latest", "@types/node": "^22.0.0", "typescript": "^5.7.2" } }],
 
     "@codecast/cli/@platform/snippets/@types/bun": ["@types/bun@1.4.4", "", { "dependencies": { "bun-types": "1.4.4" } }, "sha512-9wkRDXUXK124pEnAutE6n/l18j+i9GC5IAHK8TmX/2nlySETmky0OU6yL5U8pW1AoKh++AN9auDCr647BfurjQ=="],
@@ -6625,6 +6630,8 @@
 
     "@codecast/cli/@platform/evals/happy-dom/@types/node": ["@types/node@24.13.4", "", { "dependencies": { "undici-types": "~7.18.0" } }, "sha512-YJ7EqCstVTzIr0fMr7qul/977en+pQHrfmuKIo6Zr9i75Be21dr3MovcfvGtyvi2HAUrRerWps5sMO9I7WaxDw=="],
 
+    "@codecast/cli/@platform/imsg/@types/bun/bun-types": ["bun-types@1.4.5", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-ECHn+9dhL3wv0G6u0+7dQvrnaimXiRDxxerYBmhTaLyJEEuvTPWk2Fye3XIf5Y++JIIiHKfQw4Z7V5D8KuiXbg=="],
+
     "@codecast/cli/convex/esbuild/@esbuild/aix-ppc64": ["@esbuild/aix-ppc64@0.25.4", "", { "os": "aix", "cpu": "ppc64" }, "sha512-1VCICWypeQKhVbE9oW/sJaAmjLxhVqacdkvPLEjwlttjfwENRSClS8EjBz0KzRyFSCPDIkuXW34Je/vk7zdB7Q=="],
 
     "@codecast/cli/convex/esbuild/@esbuild/android-arm": ["@esbuild/android-arm@0.25.4", "", { "os": "android", "cpu": "arm" }, "sha512-QNdQEps7DfFwE3hXiU4BZeOV68HHzYwGd0Nthhd3uCkkEKK7/R6MTgM0P7H7FAs5pU/DIWsviMmEGxEoxIZ+ZQ=="],
@@ -7326,6 +7333,10 @@
     "@codecast/cli/@platform/auth/convex/esbuild/@esbuild/win32-x64": ["@esbuild/win32-x64@0.27.0", "", { "os": "win32", "cpu": "x64" }, "sha512-aIitBcjQeyOhMTImhLZmtxfdOcuNRpwlPNmlFKPcHQYPhEssw75Cl1TSXJXpMkzaua9FUetx/4OQKq7eJul5Cg=="],
 
     "@codecast/cli/@platform/evals/happy-dom/@types/node/undici-types": ["undici-types@7.18.2", "", {}, "sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w=="],
+
+    "@codecast/cli/@platform/imsg/@types/bun/bun-types/@types/node": ["@types/node@24.13.4", "", { "dependencies": { "undici-types": "~7.18.0" } }, "sha512-YJ7EqCstVTzIr0fMr7qul/977en+pQHrfmuKIo6Zr9i75Be21dr3MovcfvGtyvi2HAUrRerWps5sMO9I7WaxDw=="],
+
+    "@codecast/cli/@platform/imsg/@types/bun/bun-types/undici-types": ["undici-types@7.18.2", "", {}, "sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w=="],
 
     "@codecast/convex/@platform/analytics/happy-dom/@types/node/undici-types": ["undici-types@7.18.2", "", {}, "sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w=="],
 
