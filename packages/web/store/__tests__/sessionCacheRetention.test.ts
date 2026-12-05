@@ -97,6 +97,18 @@ describe("expireExcludeTombstones", () => {
     const cleaned = expireExcludeTombstones(pending, NOW);
     expect(Object.keys(cleaned).sort()).toEqual(["sessions:a", "sessions:b:title"]);
   });
+
+  // Older builds mirrored a sibling window's chat send as a lock on the read
+  // mark; it persisted and held a DM badge up across restarts.
+  it("drops a field lock on a collection that is not local-first", () => {
+    const pending = {
+      "chatReads:r1:last_read_at": { type: "field", value: 1, ts: NOW - DAY },
+      "chatMessages:m1": { type: "include", ts: NOW - DAY },
+      "sessions:b:title": { type: "field", value: "x", ts: NOW - DAY },
+    };
+    const cleaned = expireExcludeTombstones(pending, NOW);
+    expect(Object.keys(cleaned).sort()).toEqual(["chatMessages:m1", "sessions:b:title"]);
+  });
 });
 
 // What a change stream may add in-session. The map never prunes, so the rule

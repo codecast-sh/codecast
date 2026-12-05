@@ -7,7 +7,6 @@ import { overlayConversationId } from "../../store/workspace";
 import {
   animatedCloseSessions,
   animatedHideSession,
-  type HideSessionOpts,
   animatedSetSessionRest,
 } from "../../store/undoActions";
 import { checkMilestone } from "../../tips/useTips";
@@ -39,7 +38,7 @@ export function useTriageActions(isOnInboxPage: boolean) {
   // (dispatch.applyPatches), so neither caller asks for it.
   // `advance: false` acts on a row without moving the selection off the one
   // the user is viewing (a chord aimed at a hovered row, shortcuts/actions.ts).
-  const hide = useCallback((id: string, mode: "stash" | "close", source: TriageSource = "key", opts?: HideSessionOpts, advance = true) => {
+  const hide = useCallback((id: string, mode: "stash" | "close", source: TriageSource = "key", advance = true) => {
     const store = useInboxStore.getState();
     if (mode === "stash") checkMilestone("m-first-stash");
     if (advance && !isOnInboxPage) {
@@ -50,7 +49,7 @@ export function useTriageActions(isOnInboxPage: boolean) {
       if (next) store.selectPanelSession(next._id);
     }
     if (mode === "close") void animatedCloseSessions([id]);
-    else animatedHideSession(id, mode, opts);
+    else animatedHideSession(id, mode);
     closeOverlayIfCurrent(id);
     if (source === "key") noteTriageKeyUse();
   }, [isOnInboxPage, closeOverlayIfCurrent]);
@@ -78,12 +77,18 @@ export function useTriageActions(isOnInboxPage: boolean) {
     useInboxStore.getState().pinSession(id);
   }, []);
 
+  // Dim leaves the row where it is, so nothing advances.
+  const dim = useCallback((id: string, source: TriageSource = "key") => {
+    useInboxStore.getState().dimSession(id);
+    if (source === "key") noteTriageKeyUse();
+  }, []);
+
   const label = useCallback((id: string) => {
     const store = useInboxStore.getState();
     const session = store.sessions[id];
     if (session) store.openPalette({ targets: [session], targetType: "session", mode: "bucket" });
   }, []);
 
-  return useMemo(() => ({ hide, park, pin, label, closeOverlayIfCurrent }),
-    [hide, park, pin, label, closeOverlayIfCurrent]);
+  return useMemo(() => ({ hide, park, pin, dim, label, closeOverlayIfCurrent }),
+    [hide, park, pin, dim, label, closeOverlayIfCurrent]);
 }

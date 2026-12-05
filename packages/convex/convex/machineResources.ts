@@ -72,7 +72,23 @@ export function withCarriedProcesses(snapshot: MachineResourceSnapshot, previous
   };
 }
 
-export async function storeResourceSnapshot(ctx: MutationCtx, userId: Id<"users">, snapshot: MachineResourceSnapshot, now = Date.now()) {
+/**
+ * A process's start time is optional, so an impossible one (not finite,
+ * negative, or in the future) is dropped from that process, never a reason to
+ * refuse the machine's report. Linux procps can report an etime of about a
+ * million years for a process born during the scan, and every daemon released
+ * before the collector bounded etime by uptime sent startedAt=-3.8e16 on such a
+ * row: the server refused all reports from five Linux hosts for a week
+ * (2026-11-27 to 2026-12-04).
+ */
+export function withoutImpossibleStartTimes(snapshot: MachineResourceSnapshot, now: number): MachineResourceSnapshot {
+  const impossible = (at: number | undefined) => at !== undefined && !(Number.isFinite(at) && at >= 0 && at <= now + 300_000);
+  if (!snapshot.processes.some(p => impossible(p.startedAt))) return snapshot;
+  return { ...snapshot, processes: snapshot.processes.map(p => (impossible(p.startedAt) ? (({ startedAt: _dropped, ...rest }) => rest)(p) : p)) };
+}
+
+export async function storeResourceSnapshot(ctx: MutationCtx, userId: Id<"users">, reported: MachineResourceSnapshot, now = Date.now()) {
+  const snapshot = withoutImpossibleStartTimes(reported, now);
   validateResourceSnapshot(snapshot, now);
   const device = await ctx.db.query("devices").withIndex("by_user_device", q => q.eq("user_id", userId).eq("device_id", snapshot.deviceId)).unique();
   if (!device) throw new Error("Machine is not registered to this user");

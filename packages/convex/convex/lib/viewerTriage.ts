@@ -9,7 +9,7 @@ import type { Id } from "../_generated/dataModel";
 type Db = { db: any };
 
 /** The conversation fields that are one person's own on a team session. */
-export const VIEWER_TRIAGE_FIELDS = ["inbox_dismissed_at", "inbox_closed_at", "inbox_stashed_at", "inbox_stash_hidden", "inbox_snoozed_until", "inbox_pinned_at"] as const;
+export const VIEWER_TRIAGE_FIELDS = ["inbox_dismissed_at", "inbox_closed_at", "inbox_stashed_at", "inbox_stash_hidden", "inbox_dimmed_at", "inbox_snoozed_until", "inbox_pinned_at"] as const;
 export type ViewerTriage = Partial<Record<(typeof VIEWER_TRIAGE_FIELDS)[number], any>>;
 
 /** False when a full conversation doc says no team owns it (its
