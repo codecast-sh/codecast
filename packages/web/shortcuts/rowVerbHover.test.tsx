@@ -38,9 +38,10 @@ for (const k of keys) {
 const calls: string[] = [];
 const realTriage = { ...(await import("../components/triage/useTriageActions")) };
 const stubTriage = {
-  hide: (id: string, mode: string, _s?: string, _o?: unknown, advance = true) => { calls.push(`${mode}:${id}:${advance}`); },
+  hide: (id: string, mode: string, _s?: string, advance = true) => { calls.push(`${mode}:${id}:${advance}`); },
   park: (id: string, verb: string, _s?: string, advance = true) => { calls.push(`${verb}:${id}:${advance}`); },
   pin: (id: string) => { calls.push(`pin:${id}`); },
+  dim: (id: string) => { calls.push(`dim:${id}`); },
   label: (id: string) => { calls.push(`label:${id}`); },
   closeOverlayIfCurrent: () => false,
 };
@@ -152,11 +153,11 @@ test("the innermost row wins: hovering the lead's own area targets the lead", ()
 });
 
 test("every row verb follows the armed row", () => {
-  for (const a of ["session.stash", "session.stashHide", "session.deferAdvance", "session.dormantAdvance", "session.pin", "session.moveToBucket"]) {
+  for (const a of ["session.stash", "session.dim", "session.deferAdvance", "session.dormantAdvance", "session.pin", "session.moveToBucket"]) {
     moveOver("child-close");
     dispatch(a);
   }
-  expect(calls).toEqual(["stash:child:false", "stash:child:false", "defer:child:false", "dormant:child:false", "pin:child", "label:child"]);
+  expect(calls).toEqual(["stash:child:false", "dim:child", "defer:child:false", "dormant:child:false", "pin:child", "label:child"]);
 });
 
 // (a) The incident: a child closes, the next row slides under the still pointer

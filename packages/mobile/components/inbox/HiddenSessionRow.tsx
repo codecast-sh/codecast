@@ -1,6 +1,6 @@
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
-import { isClosedHidden } from '@codecast/shared/contracts';
+import { isClosedHidden, ranSinceStashWords } from '@codecast/shared/contracts';
 import { Text as RNText } from '@/components/Themed';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import {
@@ -36,13 +36,15 @@ export function HiddenSessionRow({ session, variant, onPress, onRestore, onKill,
             color={Theme.textMuted0}
             style={{ marginRight: 6 }}
           />
-          {!closed && session.inbox_stashed_at && session.inbox_stash_hidden ? (
-            // Stash and hide: wakes don't bring it back (web's EyeOff mark).
-            <FontAwesome name="eye-slash" size={10} color={Theme.textMuted0} style={{ marginRight: 6 }} />
-          ) : null}
           <RNText style={styles.dismissedTitle} numberOfLines={1}>
             {sessionTitle(session)}
           </RNText>
+          {/* A stash a wake ran since: it works out of sight; restore brings it back. */}
+          {!closed && ranSinceStashWords(session as any, Date.now()) ? (
+            <RNText style={{ fontSize: 11, color: Theme.textMuted0, marginLeft: 6 }} numberOfLines={1}>
+              {ranSinceStashWords(session as any, Date.now())}
+            </RNText>
+          ) : null}
         </RNView>
         <RNView style={styles.hiddenRowActions}>
           <TouchableOpacity onPress={onRestore} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} activeOpacity={0.6}>

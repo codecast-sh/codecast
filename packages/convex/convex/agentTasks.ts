@@ -20,6 +20,8 @@ import { canAccessConversation, canAccessProject, workspaceGrantsAccess } from "
 import { canAccessChannel } from "./chatAccess";
 import { projectChannelRefusal } from "@codecast/shared/contracts";
 import { mainSessionFor, mainSessionRefusal } from "./lib/projectMainSession";
+import { mailFilterAdmits } from "./lib/whiskEvents";
+import { triggerRunPrivateTo } from "./lib/personalTriggerRun";
 import { restoreToInbox } from "./inboxFilters";
 import { resurfaceViewerTriageOnPin } from "./lib/viewerTriage";
 import { configuredCloudWakeHosts, getCloudWakeHostForConversation } from "./cloudWake";
@@ -27,7 +29,7 @@ import { enqueuePendingMessage, reachableRole } from "./pendingMessages";
 import { roleReportsOf } from "./orgPeople";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { reportWaitsWords } from "@codecast/shared/contracts/personProfile";
-import { isHostedAgentType, triggerFiringSource, triggerFiringContinues, TRIGGER_PRECHECK_MESSAGE_CHARS, normalizeThreadState, runOwnerWakeOf, runParentOf, runResultThreadOf, triggerRunFrame, formatScheduledTask, isChatTriggerEvent, isPageTriggerEvent, type RoleCard, type RunOutcome, type WaitingSession } from "@codecast/shared/contracts";
+import { isHostedAgentType, triggerFiringSource, triggerFiringContinues, TRIGGER_PRECHECK_MESSAGE_CHARS, normalizeThreadState, runOwnerWakeOf, runParentOf, runResultThreadOf, triggerRunFrame, formatScheduledTask, isChatTriggerEvent, isPageTriggerEvent, imessageFilterAdmits, type RoleCard, type RunOutcome, type WaitingSession } from "@codecast/shared/contracts";
 import type { AreaChange } from "@codecast/shared/contracts/orgAreas";
 import { isOrgReviewFocusKey, type OrgReviewFocusKey } from "@codecast/shared/contracts/orgReview";
 import { findRoleEventTrigger, ROLE_NEEDS_INPUT_SPEC, roleEventSpecsFor, roleMachineAway, type RoleEventSpec } from "./lib/orgRoutine";
@@ -38,7 +40,8 @@ import { performSetThreadState } from "./conversations";
 import { createDataContext } from "./data";
 import { triggerSourceName } from "./ingest";
 import { canReadCall } from "./transcripts";
-import { armedTriggers, channelTriggers, pageTriggers } from "./lib/triggerMatch";
+import { armedTriggers, channelTriggers, ownerTriggers, pageTriggers } from "./lib/triggerMatch";
+import { triggerMatchArgs } from "./lib/triggerMatchArgs";
 import { watchedPageFilter, watcherMayRead } from "./pageState";
 import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
 import { nextCadenceRun } from "@platform/assistant/cadence";
@@ -864,6 +867,11 @@ export const adminBackfillCreatedBy = internalMutation({
   },
 });
 
+type TriggerStatus = Doc<"agent_tasks">["status"];
+const ARMED_TRIGGER_STATUSES: TriggerStatus[] = ["scheduled", "running", "paused"];
+const FINISHED_TRIGGER_STATUSES: TriggerStatus[] = ["completed", "failed", "cancelled"];
+export const FINISHED_LIST_CAP = 500;
+
 export const listTasks = query({
   args: {
     api_token: v.string(),
@@ -876,6 +884,10 @@ export const listTasks = query({
     // ids, instead of every trigger the caller ever made.
     originating_conversation_id: v.optional(v.string()),
     refs: v.optional(v.array(v.string())),
+    // `cast trigger ls --all`: add finished triggers (completed, failed,
+    // cancelled), the newest FINISHED_LIST_CAP of each. Without it the default
+    // list is the armed ones, which is all `cast trigger ls` shows.
+    include_finished: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
@@ -906,17 +918,19 @@ export const listTasks = query({
       return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible));
     }
 
-    const tasks = args.status
-      ? await ctx.db
-          .query("agent_tasks")
-          .withIndex("by_user_status", (q) =>
-            q.eq("user_id", auth.userId).eq("status", args.status as any)
-          )
-          .collect()
-      : await ctx.db
-          .query("agent_tasks")
-          .withIndex("by_user_status", (q) => q.eq("user_id", auth.userId))
-          .collect();
+    // Finished triggers pile up for good (4,830 completed on one account by
+    // 2026-12-04), and the whole history crossed Convex's 16 MiB return limit,
+    // which failed every `cast trigger ls`, `show` and `log` for that account.
+    // So the default read is the armed statuses, and a finished status reads
+    // only its newest rows.
+    const statuses = args.status
+      ? [args.status as TriggerStatus]
+      : args.include_finished ? [...ARMED_TRIGGER_STATUSES, ...FINISHED_TRIGGER_STATUSES] : ARMED_TRIGGER_STATUSES;
+    const perStatus = await Promise.all(statuses.map((status) => {
+      const q = ctx.db.query("agent_tasks").withIndex("by_user_status", (q) => q.eq("user_id", auth.userId).eq("status", status));
+      return FINISHED_TRIGGER_STATUSES.includes(status) ? q.order("desc").take(FINISHED_LIST_CAP) : q.collect();
+    }));
+    const tasks = perStatus.flat().sort((a, b) => a._creationTime - b._creationTime);
 
     return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, tasks));
   },
@@ -3068,61 +3082,18 @@ export const CHAT_COALESCE_MS = 20_000;
 export const PAGE_COALESCE_MS = 5_000;
 
 export const matchTaskTriggers = internalMutation({
-  args: {
-    event_type: v.string(),
-    action: v.optional(v.string()),
-    repository: v.optional(v.string()),
-    // Set by the derived PR events (pr_check_failed, pr_approved and the rest),
-    // which are always about one pull request. A trigger that names a pr_number
-    // fires only for that PR; one that does not still fires for every PR in the
-    // repository, which is what the raw GitHub event shorthands rely on.
-    pr_number: v.optional(v.number()),
-    // The team the event belongs to. An event filter is matched on strings a
-    // user chose, and "pr_approved" is a string every team writes, so without
-    // this one team's PR activity fires another team's triggers. When it is set
-    // only members of that team can be woken. It is omitted only when the
-    // webhook could not resolve a team, and then the old behaviour stands.
-    team_id: v.optional(v.id("teams")),
-    // The source name an ingestion event came from (external-data.md X4). A
-    // trigger that names a source fires only for it; one that does not fires
-    // for every source its owner can see, like a repository filter.
-    source: v.optional(v.string()),
-    // The access key of the event's rows. Ingestion events can belong to a
-    // personal workspace, which has no team to scope by, so when this is set
-    // only an owner the key admits can be woken.
-    workspace: v.optional(v.string()),
-    // The call a call event is about. A call is readable by its own rule
-    // (canReadCall: a recording is its creator's, a private huddle its
-    // people's), so only an owner that rule admits can be woken.
-    call_id: v.optional(v.id("transcripts")),
-    // The channel a chat event landed in: only a trigger watching it fires,
-    // and only for an owner who can still read it (canAccessChannel).
-    channel_id: v.optional(v.id("chat_channels")),
-    // The published page a page_state event is about, and the collection the
-    // write landed in: only a trigger watching that page (and, when it names
-    // collections, that one) fires, for an owner who may read it there.
-    page_id: v.optional(v.id("artifacts")),
-    collection: v.optional(v.string()),
-    // The session that wrote the line, when one did: it never wakes itself.
-    origin_conversation_id: v.optional(v.string()),
-    // What fired, appended to each matched trigger's pending_events so the
-    // run knows what woke it. Omitted by the git events, which carry their
-    // context in the session they wake.
-    event_ref: v.optional(v.object({
-      external_event_id: v.optional(v.id("external_events")),
-      group_short_id: v.optional(v.string()),
-      title: v.string(),
-      url: v.optional(v.string()),
-    })),
-  },
+  args: triggerMatchArgs,
   handler: async (ctx, args) => {
     // Only the triggers armed on this name: a firing used to read every
     // scheduled trigger of every user. A running one is read too when the
     // firing carries an event: its run never sees it, so it is held for the
     // run after (nextArmingAfterRun) rather than lost.
     // A chat line reads only the triggers watching its channel.
+    // A personal event reads only its owner's triggers.
     const armed = async (status: "scheduled" | "running"): Promise<Doc<"agent_tasks">[]> =>
-      args.channel_id
+      args.owner_id
+        ? ((await ownerTriggers(ctx, status, args.owner_id, args.event_type).collect()) as Doc<"agent_tasks">[])
+        : args.channel_id
         ? ((await channelTriggers(ctx, status, String(args.channel_id)).collect()) as Doc<"agent_tasks">[]).filter((t) => t.event_filter?.event_type === args.event_type)
         : args.page_id
           ? ((await pageTriggers(ctx, status, String(args.page_id)).collect()) as Doc<"agent_tasks">[]).filter((t) => t.event_filter?.event_type === args.event_type)
@@ -3141,6 +3112,7 @@ export const matchTaskTriggers = internalMutation({
     // triggers is the normal case.
     const ownerVerdicts = new Map<string, boolean>();
     const ownerMayBeWoken = async (userId: Id<"users">): Promise<boolean> => {
+      if (args.owner_id && userId !== args.owner_id) return false;
       if (!args.team_id && !args.workspace && !call && !channel && !page) return true;
       const key = String(userId);
       const known = ownerVerdicts.get(key);
@@ -3167,6 +3139,8 @@ export const matchTaskTriggers = internalMutation({
       if (channel && task.event_filter.channel_id !== String(channel._id)) continue;
       if (page && task.event_filter.page_id !== String(page._id)) continue;
       if (page && task.event_filter.collections?.length && !task.event_filter.collections.includes(args.collection ?? "")) continue;
+      if (args.mail && !mailFilterAdmits(task.event_filter, args.mail)) continue;
+      if (args.imessage && !imessageFilterAdmits(task.event_filter, args.imessage)) continue;
       if (args.origin_conversation_id && String(task.originating_conversation_id ?? "") === args.origin_conversation_id) continue;
       // Last, because they are the only checks that read the database.
       if (!(await ownerMayBeWoken(task.user_id))) continue;
@@ -3184,7 +3158,8 @@ export const matchTaskTriggers = internalMutation({
       const runAt = coalesceMs > 0 ? (windowOpen ? task.run_at! : now + coalesceMs) : now;
       const patch: Partial<Doc<"agent_tasks">> = running ? {} : { run_at: runAt };
       if (args.event_ref) {
-        const event: PendingEvent = { ...args.event_ref, event_type: args.event_type, at: now, ...(running ? { after_claim: true } : {}), ...(args.origin_conversation_id ? { origin_conversation_id: args.origin_conversation_id } : {}) };
+        const ref = args.owner_id && args.redacted_event_ref && !(await triggerRunPrivateTo(ctx, task, args.owner_id)) ? args.redacted_event_ref : args.event_ref;
+        const event: PendingEvent = { ...ref, event_type: args.event_type, at: now, ...(running ? { after_claim: true } : {}), ...(args.origin_conversation_id ? { origin_conversation_id: args.origin_conversation_id } : {}) };
         patch.pending_events = [...(task.pending_events ?? []), event].slice(-PENDING_EVENTS_CAP);
       }
       await ctx.db.patch(task._id, patch);

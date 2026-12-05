@@ -30,7 +30,22 @@ export function profileFailure(startNodeId: string, message: string) {
   };
 }
 
-export const quotedTitle = (context: Record<string, string>, fallback: string) => {
+/**
+ * A run this machine cannot resume at all (its checkout is gone, its graph no
+ * longer has the node it stood at) fails with why. Left live, the daemon's
+ * sweep launched a runner for it every few minutes that refused and exited,
+ * for weeks: two runs on 2026-12-05, one 36 days old. A failed run can still
+ * be resumed from a station of its graph once the cause is fixed.
+ */
+export function resumeRefused(nodeId: string | null | undefined, why: string) {
+  return {
+    current_node_id: nodeId || "start",
+    run_status: "failed" as const,
+    fail_reason: `cannot resume on this machine: ${why}`,
+  };
+}
+
+export const quotedTitle =(context: Record<string, string>, fallback: string) => {
   const title = context["task_title"] || fallback;
   return `“${title.length > 80 ? `${title.slice(0, 79)}…` : title}”`;
 };

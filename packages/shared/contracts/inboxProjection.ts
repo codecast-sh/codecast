@@ -885,12 +885,10 @@ export interface InboxVisibilityRow extends InboxRowIdentity, RunLogIdentity {
   inbox_pinned_at?: number | null;
 }
 
-// A stash that survives machine wakes ("stash and hide"). A plain stash is
-// cleared by any send into the session, a trigger wake included — the user
-// wants to see the row when something happens to it. A hidden stash keeps the
-// agent working out of sight; only an ask (blocked declaration, needs-attention
-// run, a stall) brings it back. The flag is honored only while the stash stamp
-// is set, so a stale `true` on an unstashed row means nothing.
+// A stash that survives machine wakes: only an ask (blocked declaration,
+// needs-attention run, a stall) or a person's own send brings it back. Every
+// stash today writes it; a stash without it predates that and any send clears
+// it. Honored only while the stash stamp is set.
 export function isStashHidden(
   row: { inbox_stashed_at?: number | null; inbox_stash_hidden?: boolean | null },
 ): boolean {
@@ -1356,6 +1354,7 @@ export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow,
   /** The Close marker (closedSession isClosedRow). */
   inbox_closed_at?: number | null;
   inbox_stash_hidden?: boolean | null;
+  inbox_dimmed_at?: number | null; // Dim (inboxDim isDimmed)
   /** Legacy dormant-only stamp; userRestOf still honors it. */
   inbox_dormant_at?: number | null;
   anchor_id?: unknown;
