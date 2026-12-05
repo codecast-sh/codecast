@@ -18,9 +18,9 @@ describe("connectionNotice", () => {
     expect(connectionNotice({ offline: false, online: false })).toBeNull();
   });
 
-  it("does not raise a card for a dropped socket while the OS is online", () => {
-    // Local-first: the cache is already serving. The header LED carries this.
-    expect(connectionNotice({ offline: true, online: true })).toBeNull();
+  it("raises Server unreachable for a dropped socket while the OS is online", () => {
+    // ct-106134: sent messages wait on the server; the header LED alone is wordless.
+    expect(connectionNotice({ offline: true, online: true })?.title).toBe("Server unreachable");
   });
 
   it("raises Offline when the OS has no network", () => {

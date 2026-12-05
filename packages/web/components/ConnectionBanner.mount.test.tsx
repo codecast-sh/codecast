@@ -1,7 +1,7 @@
 // Mounts ConnectionBanner + StatusNoticeStack against a fake Convex client.
-// A dropped socket while the OS is online must not raise the Reconnecting
-// card (the header LED carries that). An OS-offline after the grace period
-// raises Offline. An OS flag stuck at offline while the socket stays up is
+// A dropped socket while the OS is online raises Server unreachable after the
+// grace period (ct-106134), never during it. An OS-offline after the grace
+// period raises Offline. An OS flag stuck at offline while the socket stays up is
 // stale, and the card must clear once the socket has outlived the server
 // inactivity threshold.
 // Run: bun test components/ConnectionBanner.mount.test.tsx
@@ -68,15 +68,15 @@ describe("ConnectionBanner", () => {
     jest.useRealTimers();
   });
 
-  test("a dropped socket with OS online publishes no card; OS offline does", async () => {
+  test("a dropped socket with OS online says Server unreachable after the grace; OS offline says Offline", async () => {
     const t = await mountBanner({ online: true, wsConnected: false });
 
     expect(document.body.textContent).not.toContain("Server unreachable");
     expect(t.notices().size).toBe(0);
 
     await t.advance(t.DISCONNECT_GRACE_MS + 50);
-    expect(document.body.textContent).not.toContain("Server unreachable");
-    expect(t.notices().has("connection")).toBe(false);
+    expect(document.body.textContent).toContain("Server unreachable");
+    expect(t.notices().has("connection")).toBe(true);
 
     await t.setOnline(false);
     await t.advance(t.DISCONNECT_GRACE_MS + 50);

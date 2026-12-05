@@ -24,15 +24,22 @@ export type ConnectionNotice = { title: string; detail: string };
 export type ConnectionChipCopy = { label: string; detail: string };
 
 /**
- * Bottom-left card copy. A dropped Convex socket is not an outage the user
- * needs a card for: the app is already serving from the local cache, and the
- * header LED carries the reconnecting state. The card is only for a true OS
- * offline, after the grace period.
+ * Status notice card copy, after the grace period. A dropped socket on a live
+ * network gets one too: the cache keeps serving, but anything sent waits for
+ * the server, and the header LED alone is wordless and hidden below md
+ * (ct-106134). Its title is the header's label, so the two never drift.
  */
-export function connectionNotice({ offline, online }: AppOffline): ConnectionNotice | null {
-  if (!offline || online) return null;
+export function connectionNotice(state: AppOffline): ConnectionNotice | null {
+  const chip = connectionChipCopy(state);
+  if (!chip) return null;
+  if (state.online) {
+    return {
+      title: chip.label,
+      detail: "showing cached data; messages you send wait here and go out when the server is back.",
+    };
+  }
   return {
-    title: "Offline",
+    title: chip.label,
     detail: "showing locally cached data; changes will sync when the connection returns.",
   };
 }
@@ -59,7 +66,7 @@ export function connectionChipCopy({ offline, online }: AppOffline): ConnectionC
  * Is this client running from local cache right now? True when the OS
  * reports no network, or the Convex WebSocket has been down past the grace
  * period. An OS flag that stays offline while the socket outlives the server
- * inactivity threshold is stale and stops counting. Drives the ConnectionBanner (OS-offline card only) and the header
+ * inactivity threshold is stale and stops counting. Drives the ConnectionBanner card and the header
  * LED, and suppresses banners that would misattribute our own lost
  * connection to something else (e.g. the CLI daemon looking stale merely
  * because nothing can sync).

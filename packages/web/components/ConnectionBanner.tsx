@@ -3,9 +3,9 @@ import { connectionNotice, useAppOffline } from "../hooks/useAppOffline";
 import { useStatusNotice } from "../hooks/useStatusNotice";
 
 /**
- * Status notice for a true OS offline. A dropped Convex socket does not get
- * a card — the app is already serving from IndexedDB, and the header LED
- * carries that state. Informational, not a gate.
+ * Status notice while this app cannot sync: Offline when the device has no
+ * network, Server unreachable when it does but the socket stays down past the
+ * grace. Informational, not a gate.
  */
 export function ConnectionBanner() {
   const state = useAppOffline();

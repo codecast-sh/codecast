@@ -30,9 +30,12 @@ const SCOPE_LABELS: Record<string, string> = {
 const scopeLabel = (scope: string) => SCOPE_LABELS[scope] ?? scope;
 
 /**
- * Header status LED. Occupies a fixed slot in every state and never renders
- * text, so the header layout is identical whether it is idle, syncing or
- * stalled. Hovering it expands a panel with the detail: how many scopes are
+ * Header status LED. Occupies a fixed slot in every sync state and renders no
+ * text for them, so the header layout is identical whether it is idle,
+ * syncing or stalled. A lost connection is the exception: it is not a tick of
+ * sync but an outage, so the chip then shows on every width and names it in
+ * words beside the dot (ct-106134). Hovering it expands a panel with the
+ * detail: how many scopes are
  * caught up, the per-scope state, and the background backfill's row counts.
  *
  * The LED is always painted — a quiet green when caught up, not a dim gray
@@ -217,7 +220,7 @@ export function SyncStatusChip() {
     >
       <button
         type="button"
-        className="relative hidden md:flex h-6 w-5 flex-shrink-0 items-center justify-center rounded-full cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sol-cyan/60"
+        className={`relative ${connection ? "flex gap-1.5 px-1.5" : "hidden md:flex w-5"} h-6 flex-shrink-0 items-center justify-center rounded-full cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sol-cyan/60`}
         aria-label={`Sync status: ${connection?.label ?? daemonIssue?.label ?? (!mounted || !syncing ? "Up to date" : stalled ? "Sync is slow" : "Syncing")}`}
       >
         <StatusDot
@@ -226,6 +229,7 @@ export function SyncStatusChip() {
           pingDuration="1s"
           dotStyle={{ transition: "background-color 300ms" }}
         />
+        {connection && <span className="whitespace-nowrap text-xs text-sol-yellow">{connection.label}</span>}
       </button>
     </HoverCard>
   );
