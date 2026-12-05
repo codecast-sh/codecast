@@ -69,6 +69,8 @@ export type SessionCardViewProps = {
   /** The name the open conversation's header shows, when the container has
    *  one fresher than the row's own (SessionCard reads it for hosted rows). */
   liveTitle?: string;
+  /** Dimmed by the person (shared isDimmed): one quiet line until its next turn. */
+  dimmed?: boolean;
   isFavorite: boolean;
   /** Kept from the team (Mine) in a workspace with Team sessions on: the row
    *  wears a lock. Shared is the norm there, so only the exception is marked. */

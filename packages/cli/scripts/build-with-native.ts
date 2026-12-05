@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { computeDaemonBuildId, findRepoRoot } from "../src/daemonBuildIdCompute.js";
+import { IMSG_BUNDLE_IDENTIFIER, resolveImsgBinary } from "./imsg-binary.js";
 
 const args = process.argv.slice(2);
 const target = args.find((arg) => arg.startsWith("--target="))?.split("=")[1];
@@ -109,11 +110,30 @@ export const daemonBuildIdDefine = (id = computeDaemonBuildId(findRepoRoot()).id
 
 const signIdentity = () => (process.env.CODECAST_SKIP_SIGN === "1" ? undefined : process.env.CODECAST_SIGN_IDENTITY);
 
+/**
+ * The codesign argv for one target. `runtime` is the hardened runtime, which
+ * the browser icon helper and the computer helper bundle carry; a bun
+ * `--compile` binary signs without it, the way build-binaries.sh signs the
+ * CLI itself, because JSC needs to JIT. `entitlements` is a plist path.
+ */
+export function codesignArgs(opts: { identity?: string; identifier: string; runtime: boolean; entitlements?: string; target: string }): string[] {
+  return [
+    "--force",
+    "--sign",
+    opts.identity || "-",
+    "--identifier",
+    opts.identifier,
+    ...(opts.runtime ? ["--options", "runtime"] : []),
+    ...(opts.entitlements ? ["--entitlements", opts.entitlements] : []),
+    ...(opts.identity ? ["--timestamp"] : []),
+    opts.target,
+  ];
+}
+
 /** Sign the way the browser icon helper is signed, then prove the signature reads back. */
-function signAndVerify(target: string, identifier: string) {
-  const identity = signIdentity();
-  run("/usr/bin/codesign", ["--force", "--sign", identity || "-", "--identifier", identifier, "--options", "runtime", ...(identity ? ["--timestamp"] : []), target]);
-  run("/usr/bin/codesign", ["--verify", "--strict", target]);
+export function signAndVerify(target: string, identifier: string, entitlements?: string, sign: (argv: string[]) => void = (argv) => run("/usr/bin/codesign", argv)) {
+  sign(codesignArgs({ identity: signIdentity(), identifier, runtime: true, entitlements, target }));
+  sign(["--verify", "--strict", target]);
 }
 
 export const COMPUTER_HELPER_BUNDLE_ID = "sh.codecast.computer";
@@ -149,6 +169,55 @@ export async function packBrowserExtension(output = BROWSER_EXTENSION_PAYLOAD): 
   return fs.statSync(output).size;
 }
 
+/** The helper's Info.plist. LSUIElement keeps the socket mode out of the Dock;
+ *  the display name is what the TCC dialog and the System Settings row show the
+ *  human. Without NSAppleEventsUsageDescription macOS refuses the Messages
+ *  Automation prompt silently instead of raising it. */
+export function computerHelperInfoPlist(version: string): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>${COMPUTER_HELPER_BUNDLE_ID}</string>
+  <key>CFBundleName</key><string>${COMPUTER_HELPER_BUNDLE_NAME}</string>
+  <key>CFBundleDisplayName</key><string>${COMPUTER_HELPER_BUNDLE_NAME}</string>
+  <key>CFBundleExecutable</key><string>codecast-computer</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${version}</string>
+  <key>CFBundleVersion</key><string>${version}</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSAccessibilityUsageDescription</key><string>codecast computer reads and controls app windows for the cast computer command you ran.</string>
+  <key>NSAppleEventsUsageDescription</key><string>codecast sends your messages through Messages when you ask it to.</string>
+</dict>
+</plist>
+`;
+}
+
+/** Under the hardened runtime an Apple event to another app is refused unless
+ *  the responsible app carries this entitlement; imsg sends through osascript
+ *  as the helper's child, so the helper is that app. */
+export function computerHelperEntitlements(): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.automation.apple-events</key><true/>
+</dict>
+</plist>
+`;
+}
+
+/** Where the nested imsg sits inside the bundle. main.swift spawns this path and no other. */
+export const COMPUTER_HELPER_IMSG_PATH = "Contents/Helpers/imsg";
+
+/**
+ * Whether the helper must carry imsg. `required` is the release (a helper
+ * without imsg would silently ship no Messages); `optional` is a local build,
+ * which says loudly that it left imsg out; `skip` leaves it out on purpose.
+ */
+export type HelperImsgMode = "required" | "optional" | "skip";
+
 /**
  * Compile the computer helper, wrap it in the app bundle that owns its TCC
  * grant, and write a tar of that bundle to `output`. A directory cannot be
@@ -159,7 +228,7 @@ export async function packBrowserExtension(output = BROWSER_EXTENSION_PAYLOAD): 
  * Xcode both produce a working CLI that reports the feature unavailable. A
  * swift that is present and fails to compile is a hard error.
  */
-export function buildComputerHelper(options: { stage: string; output: string; universal?: boolean; version?: string }): number {
+export function buildComputerHelper(options: { stage: string; output: string; universal?: boolean; version?: string; imsg?: HelperImsgMode }): number {
   if (spawnSync("/usr/bin/env", ["swift", "--version"], { stdio: "ignore" }).status !== 0) {
     console.error("swift is not on PATH; building without the cast computer helper");
     fs.writeFileSync(options.output, "");
@@ -178,26 +247,31 @@ export function buildComputerHelper(options: { stage: string; output: string; un
   fs.mkdirSync(path.join(bundle, "Contents/MacOS"), { recursive: true });
   fs.copyFileSync(binary, path.join(bundle, "Contents/MacOS/codecast-computer"));
   fs.chmodSync(path.join(bundle, "Contents/MacOS/codecast-computer"), 0o755);
-  // LSUIElement keeps the socket mode out of the Dock; the display name is what
-  // the TCC dialog and the System Settings row show the human.
-  fs.writeFileSync(path.join(bundle, "Contents/Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleIdentifier</key><string>${COMPUTER_HELPER_BUNDLE_ID}</string>
-  <key>CFBundleName</key><string>${COMPUTER_HELPER_BUNDLE_NAME}</string>
-  <key>CFBundleDisplayName</key><string>${COMPUTER_HELPER_BUNDLE_NAME}</string>
-  <key>CFBundleExecutable</key><string>codecast-computer</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>${options.version ?? packageVersion()}</string>
-  <key>CFBundleVersion</key><string>${options.version ?? packageVersion()}</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
-  <key>LSUIElement</key><true/>
-  <key>NSAccessibilityUsageDescription</key><string>codecast computer reads and controls app windows for the cast computer command you ran.</string>
-</dict>
-</plist>
-`);
-  signAndVerify(bundle, COMPUTER_HELPER_BUNDLE_ID);
+  fs.writeFileSync(path.join(bundle, "Contents/Info.plist"), computerHelperInfoPlist(options.version ?? packageVersion()));
+
+  // Nested code is signed before the bundle that seals it. imsg signs without
+  // the hardened runtime, like the CLI's own bun binary (build-binaries.sh):
+  // JSC needs to JIT, and the runtime buys a child process nothing, since TCC
+  // charges its checks to the responsible helper either way.
+  const imsgMode = options.imsg ?? "optional";
+  if (imsgMode !== "skip") {
+    try {
+      const imsg = resolveImsgBinary({ stage: path.join(options.stage, "imsg"), universal: options.universal !== false });
+      const nested = path.join(bundle, COMPUTER_HELPER_IMSG_PATH);
+      fs.mkdirSync(path.dirname(nested), { recursive: true });
+      fs.copyFileSync(imsg.binary, nested);
+      fs.chmodSync(nested, 0o755);
+      run("/usr/bin/codesign", codesignArgs({ identity: signIdentity(), identifier: IMSG_BUNDLE_IDENTIFIER, runtime: false, target: nested }));
+      console.error(`cast computer helper: imsg ${imsg.from}, ${fs.statSync(nested).size} bytes`);
+    } catch (error) {
+      if (imsgMode === "required") throw error;
+      console.error(`\n!!! cast computer helper WITHOUT imsg: Messages will not work with this build.\n!!! ${(error as Error).message.replace(/\n/g, "\n!!! ")}\n`);
+    }
+  }
+
+  const entitlements = path.join(options.stage, "computer-helper.entitlements");
+  fs.writeFileSync(entitlements, computerHelperEntitlements());
+  signAndVerify(bundle, COMPUTER_HELPER_BUNDLE_ID, entitlements);
 
   run("/usr/bin/tar", ["-cf", options.output, "-C", path.dirname(bundle), path.basename(bundle)]);
   return fs.statSync(options.output).size;

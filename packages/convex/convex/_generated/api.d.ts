@@ -8,6 +8,13 @@
  * @module
  */
 
+import type * as channels_linq from "../channels/linq.js";
+import type * as channels_linqInbound from "../channels/linqInbound.js";
+import type * as channels_textRail from "../channels/textRail.js";
+import type * as channelsSchema from "../channelsSchema.js";
+import type * as lib_linqProtocol from "../lib/linqProtocol.js";
+import type * as lib_personalData from "../lib/personalData.js";
+import type * as lib_textRail from "../lib/textRail.js";
 import type * as accessLog from "../accessLog.js";
 import type * as accessLogSchema from "../accessLogSchema.js";
 import type * as accountDelete from "../accountDelete.js";
@@ -655,6 +662,7 @@ import type * as lib_watchSeries from "../lib/watchSeries.js";
 import type * as lib_webhookPayload from "../lib/webhookPayload.js";
 import type * as lib_wellFormed from "../lib/wellFormed.js";
 import type * as lib_whisk from "../lib/whisk.js";
+import type * as lib_whiskEvents from "../lib/whiskEvents.js";
 import type * as lib_workDomain from "../lib/workDomain.js";
 import type * as lib_workerSettleTrigger from "../lib/workerSettleTrigger.js";
 import type * as lib_workflowGraphValidators from "../lib/workflowGraphValidators.js";
@@ -994,6 +1002,7 @@ import type * as wallet from "../wallet.js";
 import type * as webDocsPagination from "../webDocsPagination.js";
 import type * as weeklyCards from "../weeklyCards.js";
 import type * as whisk from "../whisk.js";
+import type * as whiskEvents from "../whiskEvents.js";
 import type * as workQueue from "../workQueue.js";
 import type * as workTimeline from "../workTimeline.js";
 import type * as workerSettle from "../workerSettle.js";
@@ -1007,6 +1016,13 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  "channels/linq": typeof channels_linq;
+  "channels/linqInbound": typeof channels_linqInbound;
+  "channels/textRail": typeof channels_textRail;
+  channelsSchema: typeof channelsSchema;
+  "lib/linqProtocol": typeof lib_linqProtocol;
+  "lib/personalData": typeof lib_personalData;
+  "lib/textRail": typeof lib_textRail;
   accessLog: typeof accessLog;
   accessLogSchema: typeof accessLogSchema;
   accountDelete: typeof accountDelete;
@@ -1654,6 +1670,7 @@ declare const fullApi: ApiFromModules<{
   "lib/webhookPayload": typeof lib_webhookPayload;
   "lib/wellFormed": typeof lib_wellFormed;
   "lib/whisk": typeof lib_whisk;
+  "lib/whiskEvents": typeof lib_whiskEvents;
   "lib/workDomain": typeof lib_workDomain;
   "lib/workerSettleTrigger": typeof lib_workerSettleTrigger;
   "lib/workflowGraphValidators": typeof lib_workflowGraphValidators;
@@ -1993,6 +2010,7 @@ declare const fullApi: ApiFromModules<{
   webDocsPagination: typeof webDocsPagination;
   weeklyCards: typeof weeklyCards;
   whisk: typeof whisk;
+  whiskEvents: typeof whiskEvents;
   workQueue: typeof workQueue;
   workTimeline: typeof workTimeline;
   workerSettle: typeof workerSettle;

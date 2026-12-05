@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { Star, Rocket, Lock, Users } from "lucide-react";
-import { withSafetyBlock, isClosedSession, isStashHidden, isHostedAgentType, isClosedHidden, underOwnersModel } from "@codecast/shared/contracts";
+import { withSafetyBlock, isClosedSession, isDimmed, isHostedAgentType, isClosedHidden, underOwnersModel } from "@codecast/shared/contracts";
 import { shipHref } from "../../lib/ship/sessionShip";
 import { closedBackWords } from "@codecast/shared/contracts/closeKind";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
@@ -69,6 +69,7 @@ export function ModernSessionCardView({
   onToggleSelect,
   isUnread,
   liveTitle,
+  dimmed,
   isFavorite,
   mine,
   teamSession,
@@ -165,7 +166,6 @@ export function ModernSessionCardView({
     prompt: cleanUserMessage(session.last_user_message),
     draft: liveness.draft,
     hosted,
-    stashHidden: isStashed && isStashHidden(session),
     closedBack: isStashed && isClosedHidden(session) ? closedBackWords(session) : undefined,
     queuedPlace,
   });
@@ -316,6 +316,7 @@ export function ModernSessionCardView({
       data-mc={nested ? "nested" : "card"}
       data-mc-status={status}
       data-mc-unread={unread ? "true" : undefined}
+      data-mc-dimmed={dimmed && !isActive ? "true" : undefined}
       {...dragProps}
       onContextMenu={onCardContextMenu ? (e) => onCardContextMenu(e, session, isForeignSession) : undefined}
       className={`group relative overflow-hidden transition-[opacity,background-color] duration-150 ${isDraggingCard ? "opacity-35" : ""} ${isDragOver ? "outline outline-1 -outline-offset-1 outline-[color:var(--sol-cyan)]" : ""} ${isSetAside ? "mc-set-aside" : ""} ${isParentActive && !isActive ? "mc-parent-active" : ""} ${session.assigned_ping ? "mc-handoff" : ""}`}
