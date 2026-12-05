@@ -24,6 +24,7 @@ import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { recordExternalEvent } from "./externalEvents";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { commitUrl, normalizeRepository, shortSha } from "./lib/gitRefs";
+import { isRevokedGithubToken } from "./lib/githubRest";
 import { resolveMentions, resolveSessionMentions } from "./lib/mentionResolve";
 import { canSendProductMessage, enqueuePendingMessage } from "./pendingMessages";
 import { webBaseUrl } from "./lib/slackOAuth";
@@ -674,21 +675,33 @@ export const mirrorThreadResolution = internalAction({
     const person: any = args.user_id
       ? await ctx.runQuery(internal.reviews.reviewerFor, { user_id: args.user_id, pull_request_id: pr._id })
       : null;
-    const token: string | null = person?.github_token
-      ?? (await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: pr._id }));
-    if (!token) return { ok: false, reason: "no_token" };
-
-    const result: { thread_id: string | null; changed: boolean } = await ctx.runAction(
+    const resolve = (github_access_token: string): Promise<{ thread_id: string | null; changed: boolean }> => ctx.runAction(
       internal.githubApi.setReviewThreadResolved,
       {
         repository: pr.repository,
         pr_number: pr.number,
-        github_comment_id: comment.github_comment_id,
+        github_comment_id: comment.github_comment_id!,
         thread_id: comment.github_thread_id,
         resolved: args.resolved,
-        github_access_token: token,
+        github_access_token,
       },
     );
+    let result: { thread_id: string | null; changed: boolean } | null = null;
+    const personal: string | null = person?.github_token ?? null;
+    if (personal && args.user_id) {
+      try {
+        result = await resolve(personal);
+      } catch (error) {
+        if (!isRevokedGithubToken(error)) throw error;
+        // They revoked it: forget it, so no later mirror tries it again, and use the App's.
+        await ctx.runMutation(internal.githubApi.forgetRevokedGithubToken, { user_id: args.user_id, token: personal });
+      }
+    }
+    if (!result) {
+      const token: string | null = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: pr._id });
+      if (!token) return { ok: false, reason: "no_token" };
+      result = await resolve(token);
+    }
     if (!result.thread_id) return { ok: false, reason: "thread_not_found" };
     if (result.thread_id !== comment.github_thread_id) {
       await ctx.runMutation(internal.codeComments.recordThreadId, {

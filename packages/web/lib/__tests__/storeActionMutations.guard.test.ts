@@ -18,7 +18,8 @@ import { CLIENT_SYNC_REGISTRY, SYNCED_WRITER_MODULES } from "../../store/clientS
 
 const WEB = join(import.meta.dir, "..", "..");
 const CONVEX = join(WEB, "..", "convex", "convex");
-const DISPATCH = readFileSync(join(CONVEX, "dispatch.ts"), "utf8");
+// dispatch.ts and the handler groups it spreads in (dispatchSettings.ts).
+const DISPATCH = ["dispatch.ts", "dispatchSettings.ts"].map((f) => readFileSync(join(CONVEX, f), "utf8")).join("\n");
 
 // `api.mod.fn`, `api.dir.mod.fn`, `(api as any).mod.fn`, and an `_api` alias.
 const API_REF = /(?:^|[^\w$.])_?api(?:\s+as\s+any\))?\.((?:\w+\.)*\w+)/g;
@@ -58,7 +59,7 @@ function publicMutations(): Map<string, string> {
   const out = new Map<string, string>();
   for (const f of new Bun.Glob("**/*.ts").scanSync({ cwd: CONVEX })) {
     // dispatch.ts is the rail every store action rides, not a gesture's write.
-    if (/\.test\.ts$|(^|\/)_generated\/|^dispatch\.ts$/.test(f)) continue;
+    if (/\.test\.ts$|(^|\/)_generated\/|^dispatch(Settings)?\.ts$/.test(f)) continue;
     const mod = f.replace(/\.ts$/, "").split("/").join(".");
     const src = withoutComments(readFileSync(join(CONVEX, f), "utf8"));
     const starts = [...src.matchAll(/^export const (\w+) = mutation\(/gm)];

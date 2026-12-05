@@ -241,6 +241,24 @@ describe("projectsForAsk", () => {
     expect(changedFiles(root, "origin/main")).toEqual(["packages/cli/src/a.ts", "packages/web/café.ts"]);
   });
 
+  test("bare, with no config or root tsconfig: the workspace packages the changes reach", () => {
+    fs.rmSync(path.join(root, ".codecast"), { recursive: true });
+    write("package.json", JSON.stringify({ workspaces: ["packages/*"] }));
+    for (const p of ["cli", "convex", "web"]) {
+      const from = watchDir(root, p);
+      const to = watchDir(root, `packages-${p}`);
+      fs.mkdirSync(to, { recursive: true });
+      fs.copyFileSync(buildInfoPath(from), buildInfoPath(to));
+    }
+    git("add", "-A");
+    git("commit", "-qm", "workspaces");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    write("packages/cli/src/a.ts", "export const a = 1;\n");
+    expect(names()).toEqual(["packages-cli"]);
+    // Inside a package, its own program is the one asked about.
+    expect(projectsForAsk(root, [], { cwd: path.join(root, "packages/web") }).projects.map((p) => p.name)).toEqual(["packages-web"]);
+  });
+
   test("bare: a change to convex reaches every program that compiles it", () => {
     write("packages/convex/f.ts", "export const f = 1;\n");
     expect(names()).toEqual(["convex", "web"]);

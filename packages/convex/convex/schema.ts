@@ -71,6 +71,7 @@ import { priorityTables } from "./prioritiesSchema";
 import { folderMoveFields, folderTables } from "./foldersSchema";
 import { landedChangeTables } from "./landedChangesSchema";
 import { slackTables } from "./slackSchema";
+import { channelTables } from "./channelsSchema";
 import { callRoomTables } from "./callRoomSchema";
 import { passkeyTables } from "./passkeysSchema";
 import { accessLogTables } from "./accessLogSchema";
@@ -175,6 +176,7 @@ export default defineSchema({
   ...priorityTables,
   ...landedChangeTables,
   ...slackTables,
+  ...channelTables,
   ...passkeyTables,
   ...accessLogTables,
   ...teamReadKeyTables,
@@ -790,6 +792,7 @@ export default defineSchema({
     inbox_closed_at: v.optional(v.number()),
     inbox_stashed_at: v.optional(v.number()),
     inbox_stash_hidden: v.optional(v.boolean()),
+    inbox_dimmed_at: v.optional(v.number()),
     inbox_snoozed_until: v.optional(v.number()),
     inbox_pinned_at: v.optional(v.number()),
     updated_at: v.number(),
@@ -1151,13 +1154,17 @@ export default defineSchema({
     // dismiss clears it (the row moves to Dismissed).
     inbox_stashed_at: v.optional(v.number()),
     inbox_snoozed_until: v.optional(v.number()),
-    // "Stash and hide": the stash survives machine wakes. A trigger firing into
-    // a plain stash pulls the row back into the inbox ("something happened,
-    // show me"); into a hidden stash it keeps working out of sight. Asks still
-    // surface both (blocked declaration, --needs-attention, a stall). Honored
+    // The stash survives machine wakes: every Stash writes it, so a trigger
+    // firing into a stashed session keeps it working out of sight. Asks still
+    // surface it (blocked declaration, --needs-attention, a stall), and so does
+    // a person's own send. A stash without it (one made before Stash meant
+    // this, a call chat's) clears on any send. Honored
     // only while inbox_stashed_at is set — every stash write sets it (true or
     // cleared), so a clear of the stamp needs no companion clear here.
     inbox_stash_hidden: v.optional(v.boolean()),
+    // Dim: the row stays in its inbox section, quieted until its next turn
+    // opens or the agent pins (shared isDimmed derives it; a stale stamp is inert).
+    inbox_dimmed_at: v.optional(v.number()),
     inbox_killed_at: v.optional(v.number()),
     // A Close (web/phone): equal to the inbox_dismissed_at it stamped while the
     // row stays closed (shared isClosedSession). Never cleared: an un-hide clears
