@@ -23454,6 +23454,14 @@ if (runFastPath(process.argv)) {
     // catch below as one line instead of an unhandled rejection's source dump.
     .then(() => {
       failUnknownCommandBeforeHelp(process.argv);
+      // Root options count only before the command name. Commander otherwise
+      // reads them anywhere, so the root's `--version` swallowed `cast ship
+      // mark --version 1.2.3`: it printed the CLI version and exited 0, and
+      // every release script's deploy marker went unrecorded (ct-99939). Set
+      // here, after the group is registered: a command copies the setting from
+      // its parent when made, and a group that inherited it would refuse its
+      // own options placed after a subcommand (`cast line trial run --project`).
+      program.enablePositionalOptions();
       return program.parseAsync();
     })
     .catch((err) => {
