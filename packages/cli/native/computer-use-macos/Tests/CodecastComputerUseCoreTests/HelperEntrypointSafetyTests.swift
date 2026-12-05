@@ -11,6 +11,30 @@ final class HelperEntrypointSafetyTests: XCTestCase {
         XCTAssertFalse(source.contains("unlink("))
     }
 
+    /// The helper holds Full Disk Access once Messages is on, and everything it
+    /// spawns inherits that. So it spawns one thing: the nested imsg, by a path
+    /// built from its own bundle, never from its arguments or environment.
+    func testTheHelperExecsOnlyItsNestedImsg() throws {
+        let source = try helperSource()
+        XCTAssertEqual(source.components(separatedBy: ".executableURL =").count - 1, 2)
+        XCTAssertEqual(source.components(separatedBy: ".executableURL = nestedImsgURL()").count - 1, 2)
+        XCTAssertTrue(compact(try region(of: "private func nestedImsgURL()", until: "private func homeDirectory()"))
+            .contains("Bundle.main.bundleURL.appendingPathComponent(MessagesServicePolicy.nestedImsg)"))
+        XCTAssertFalse(source.contains("posix_spawn"))
+        XCTAssertFalse(source.contains("execv"))
+        XCTAssertFalse(source.contains("launchPath"))
+    }
+
+    /// The Automation prompt is raised by its button and nothing else.
+    func testTheAutomationPromptRunsOnlyFromItsButton() throws {
+        let source = try helperSource()
+        XCTAssertEqual(source.components(separatedBy: "\"--request\", \"automation\"").count - 1, 1)
+        XCTAssertTrue(try region(of: "@objc private func requestAutomation()", until: "private extension String")
+            .contains("\"--request\", \"automation\""))
+        XCTAssertFalse(try region(of: "private final class MessagesServiceRuntime", until: "private final class PermissionRuntime")
+            .contains("--request"))
+    }
+
     func testThePermissionPreflightCannotRequestOrCaptureTheScreen() throws {
         let source = try helperSource()
         let start = try XCTUnwrap(source.range(of: "private func screenCaptureTrustedSettled()"))

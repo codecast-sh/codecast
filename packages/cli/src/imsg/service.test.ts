@@ -1,0 +1,128 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { buildFixture } from "@platform/imsg/messages/fixture";
+import { disableMessages, enableMessages, ensureMessagesService, formatMessagesStatus, readServiceState } from "./service.js";
+import { readImsgSettings } from "./settings.js";
+import { isPidAlive } from "../workspace/chrome.js";
+import { setupWindowArgs, HELPER_TCC_SERVICES } from "../computer/permissions.js";
+
+const mac = process.platform === "darwin";
+
+describe("the Messages service", () => {
+  const saved = { ...process.env };
+  let root = "";
+  let app = "";
+  let settingsFile = "";
+
+  beforeAll(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "imsg-svc-"));
+    // Every path imsg would read on the real Mac points into the sandbox, so
+    // nothing here touches chat.db, the TCC database or Contacts.
+    const messages = path.join(root, "Messages");
+    fs.mkdirSync(messages);
+    buildFixture(messages);
+    process.env.CODECAST_DIR = path.join(root, "codecast");
+    process.env.IMSG_MESSAGES_DIR = messages;
+    process.env.IMSG_TCC_DB = path.join(root, "no-tcc.db");
+    process.env.IMSG_ADDRESSBOOK_DIR = path.join(root, "AddressBook");
+    // sun_path is 104 bytes; $TMPDIR on a Mac is long.
+    process.env.IMSG_SOCKET = path.join("/tmp", `imsg-svc-${process.pid}.sock`);
+    settingsFile = path.join(root, "codecast", "imsg.json");
+
+    // A helper bundle whose executable is the fake service and whose nested
+    // imsg exists, the two things ensureMessagesService looks at.
+    app = path.join(root, "codecast computer.app");
+    fs.mkdirSync(path.join(app, "Contents/MacOS"), { recursive: true });
+    fs.mkdirSync(path.join(app, "Contents/Helpers"), { recursive: true });
+    fs.writeFileSync(path.join(app, "Contents/Helpers/imsg"), "#!/bin/sh\n", { mode: 0o755 });
+    const exe = path.join(app, "Contents/MacOS/codecast-computer");
+    fs.writeFileSync(exe, `#!/bin/bash\nexec "${process.execPath}" "${path.join(import.meta.dir, "__fixtures__/fakeMessagesHelper.ts")}" "$@"\n`, { mode: 0o755 });
+  });
+
+  afterAll(async () => {
+    await disableMessages({ settingsFile, print: () => {}, stopWaitMs: 2_000 });
+    process.env = saved;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const helper = () => ({ appPath: app, executablePath: path.join(app, "Contents/MacOS/codecast-computer") });
+
+  test("does nothing while Messages is off on this Mac", async () => {
+    const result = await ensureMessagesService({ settingsFile, helper, route: "direct" });
+    expect(result).toMatchObject({ ok: false, off: true });
+    expect(readServiceState()).toBeNull();
+  });
+
+  test.skipIf(!mac)("enable writes the setting, starts the service, opens setup and reports the grants from the service", async () => {
+    const lines: string[] = [];
+    const opened: string[] = [];
+    const status = await enableMessages({ settingsFile, helper, route: "direct", version: "1.0.0", print: (l) => lines.push(l), openWindow: (p) => void opened.push(p) });
+
+    expect(readImsgSettings(settingsFile).enabled).toBe(true);
+    expect(status.service).toMatchObject({ ok: true, started: true, socketPath: process.env.IMSG_SOCKET });
+    // The fixture archive is readable, so the service reports the archive grant;
+    // Automation reads a TCC database that is not there.
+    expect(status.fullDiskAccess).toBe("granted");
+    expect(status.automation).toBe("unknown");
+    expect(status.servedBy).toBeUndefined();
+    expect(opened).toEqual([app]);
+    expect(lines.join("\n")).toContain("Full Disk Access (read your messages): granted");
+    expect(lines.join("\n")).toContain("Automation for Messages (send): unknown");
+
+    const state = readServiceState()!;
+    expect(isPidAlive(state.pid)).toBe(true);
+
+    // A second call finds the live one.
+    const again = await ensureMessagesService({ settingsFile, helper, route: "direct", version: "1.0.0" });
+    expect(again).toMatchObject({ ok: true, started: false, pid: state.pid });
+  }, 30_000);
+
+  test.skipIf(!mac)("a service from another release is replaced", async () => {
+    const before = readServiceState()!;
+    const result = await ensureMessagesService({ settingsFile, helper, route: "direct", version: "1.0.1", stopWaitMs: 3_000 });
+    expect(result).toMatchObject({ ok: true, started: true });
+    expect(isPidAlive(before.pid)).toBe(false);
+    expect(readServiceState()!.version).toBe("1.0.1");
+  }, 30_000);
+
+  test.skipIf(!mac)("disable turns it off and stops the service", async () => {
+    const pid = readServiceState()!.pid;
+    const lines: string[] = [];
+    const status = await disableMessages({ settingsFile, print: (l) => lines.push(l), stopWaitMs: 3_000 });
+    expect(status.enabled).toBe(false);
+    expect(readImsgSettings(settingsFile).enabled).toBe(false);
+    expect(isPidAlive(pid)).toBe(false);
+    expect(readServiceState()).toBeNull();
+    expect(lines[0]).toContain("Messages is off on this Mac");
+  }, 30_000);
+
+  test.skipIf(!mac)("a helper without imsg is refused, never started", async () => {
+    const bare = path.join(root, "bare.app");
+    fs.mkdirSync(path.join(bare, "Contents/MacOS"), { recursive: true });
+    fs.writeFileSync(path.join(root, "codecast", "imsg.json"), JSON.stringify({ enabled: true }));
+    const result = await ensureMessagesService({ settingsFile, helper: () => ({ appPath: bare, executablePath: path.join(bare, "Contents/MacOS/x") }), route: "direct" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toContain("no imsg");
+    fs.writeFileSync(path.join(root, "codecast", "imsg.json"), JSON.stringify({ enabled: false }));
+  });
+});
+
+describe("the helper's setup window and reset", () => {
+  test("shows the Messages rows only when Messages is on", () => {
+    expect(setupWindowArgs(undefined, false)).toEqual(["--permissions"]);
+    expect(setupWindowArgs(undefined, true)).toEqual(["--permissions", "--messages"]);
+    expect(setupWindowArgs("accessibility", true)).toEqual(["--permission", "accessibility"]);
+  });
+
+  test("reset clears the Messages grants too", () => {
+    expect([...HELPER_TCC_SERVICES]).toEqual(["Accessibility", "ScreenCapture", "SystemPolicyAllFiles", "AppleEvents"]);
+  });
+
+  test("names a socket another program answers", () => {
+    const lines = formatMessagesStatus({ enabled: true, service: { ok: true, socketPath: "/s", pid: 1, started: false }, fullDiskAccess: "granted", automation: "ask", servedBy: "sh.averil.app", setupOpened: false });
+    expect(lines.join("\n")).toContain("answered by sh.averil.app");
+    expect(lines.join("\n")).toContain("Automation for Messages (send): not asked yet");
+  });
+});

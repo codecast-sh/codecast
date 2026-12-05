@@ -37,6 +37,7 @@ import { codecastPath } from "../codecastDir.js";
 import { hostProvider, hostSleeps, isMacHost } from "../hosts/providers/registry.js";
 import { HOST_TAILNET_COMMAND, localTailnet, readHostTailnet, tailnetDialAddress, type TailnetRecord } from "../cloud/tailnet.js";
 import type { WakePhase } from "@codecast/shared/contracts";
+import { isCiReservation } from "@codecast/shared/contracts";
 import type { HostLogins } from "../remote/agentAuth.js";
 import type { HostFacts, HostInspection } from "../hosts/providers/types.js";
 
@@ -110,6 +111,15 @@ export interface CloudHost {
    *  computer --on laptop` (computer/remoteGrant.ts). Missing = off; only the
    *  person grants it, on the laptop (`cast computer remote grant`). */
   laptopComputer?: import("../computer/remoteGrant.js").ComputerHostGrant;
+  /** Sessions on this host may read and send the person's iMessage on this
+   *  laptop through `cast imsg` (imsg/remote.ts). Missing = off; only the
+   *  person grants it, on the laptop (`cast imsg remote grant`). */
+  laptopMessages?: import("../computer/remoteGrant.js").ComputerHostGrant;
+}
+
+/** A face other than the Chrome the person granted this host: reason to hold its link and keep its key. */
+export function hostHasLaptopGrant(cloud: Pick<CloudHost, "laptopComputer" | "laptopMessages">): boolean {
+  return !!cloud.laptopComputer || !!cloud.laptopMessages;
 }
 
 export interface HostGitAccessRecord {
@@ -173,6 +183,23 @@ export async function openCloudHosts(): Promise<CloudHost[]> {
     }
   }
   return hosts.filter((h) => !h.reservedFor);
+}
+
+/**
+ * The registered hosts a laptop's credentials travel to (the Claude login, provider keys, the agent-login bundle):
+ * all but CI machines (isCiReservation), whose reservation is read from their device rows by openCloudHosts.
+ */
+export function credentialPushHosts(hosts: CloudHost[]): CloudHost[] {
+  return hosts.filter((h) => !isCiReservation({ reserved_for: h.reservedFor }));
+}
+
+/**
+ * The reachable hosts a laptop's own credentials and home may travel to: every reachable host but a CI machine. The
+ * reservations are re-read from the device rows first, so a host reserved "ci:…" is left out from the next push on.
+ */
+export async function reachableCredentialHosts(also: RemoteHost[] = []): Promise<RemoteHost[]> {
+  await openCloudHosts().catch(() => {});
+  return reachableRemoteHosts(also, sshReachable, credentialPushHosts(readHosts()));
 }
 
 /** resolveCloudHost with no host named, from fresh reservations. */
@@ -475,9 +502,9 @@ export function stopHost(host: CloudHost): void {
  * stopped instance has released its IP, so the probe is both the liveness
  * check and the staleness filter.
  */
-export async function reachableRemoteHosts(also: RemoteHost[] = [], reach = sshReachable): Promise<RemoteHost[]> {
+export async function reachableRemoteHosts(also: RemoteHost[] = [], reach = sshReachable, registered: CloudHost[] = readHosts()): Promise<RemoteHost[]> {
   const [cloud, extra] = await Promise.all([
-    Promise.all(readHosts().filter((h) => h.address).map((h) => reachableRemoteHost(h, { toRemoteHost, sshReachable: reach }))),
+    Promise.all(registered.filter((h) => h.address).map((h) => reachableRemoteHost(h, { toRemoteHost, sshReachable: reach }))),
     Promise.all(also.map(async (h) => ((await reach(h)) ? h : null))),
   ]);
   return [...cloud, ...extra].filter((h): h is RemoteHost => h !== null);

@@ -108,12 +108,12 @@ test("leads with the session's words, answers pinned at the foot, the session be
   expect(context).toContain("The rep stops promising a reply");
   expect(context).toContain("They'll get back to you today.");
   expect(context).toContain("Replies");
-  // The session's own options, then a typed answer that goes to the session: pinned to the pane's foot, never inside the scroll.
+  // The session's own options, pinned to the pane's foot, never inside the scroll. A run's gate takes only its options, so no typed answer.
   expect(sweet.querySelector("[data-line-decision-answers]")).toBeNull();
   const answers = container.querySelector("[data-line-decision-dock] [data-line-decision-answers]")!;
   expect(answers.textContent).toContain("Ship it");
   expect(answers.textContent).toContain("Try a softer wording");
-  expect(answers.textContent!.toLowerCase()).toContain("own words");
+  expect(answers.textContent!.toLowerCase()).not.toContain("own words");
 
   // With nothing said yet the chat is one line naming the session; opening it shows the session for what it is, with its
   // state and a way to open it. What it said before asking waits behind one button: never the session's working notes.
