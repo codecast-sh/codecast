@@ -55,7 +55,7 @@ import { RateLimitError, checkRateLimit } from "./rateLimit";
 import { matchHandle, resolveChatMentions, teamRoster } from "./lib/mentionResolve";
 import { agentPosterKey, hourBucket, mentionWakeQuotas, reserveQuotas, takeAgentPostQuota, takeQuotas } from "./lib/chatQuota";
 import { chatAttachmentValidator } from "./lib/chatAttachment";
-import { displayName } from "./lib/displayNames";
+import { displayName, publicName } from "./lib/displayNames";
 import { purgeUserTeam, touchThread } from "./threadReads";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 // `userCanAccessAnchor` is the WAKE permission (any member of a team anchor's
@@ -530,6 +530,11 @@ function sessionOriginOf(row: Doc<"chat_messages">) {
 type ChatRailRow = {
   channel_id: Id<"chat_channels">;
   member_ids?: string[];
+  // Names for the members the team roster does not hold (another teammate's
+  // agent, someone who left the team), keyed by id. The client names every
+  // other member from the roster it already holds; without this it can only
+  // call these "Someone". A name, never an address.
+  member_names?: Record<string, string>;
   // The roles and sessions inside the room (chat_channel_agents), by id and
   // the short id copied at add time. Never joined to the role or conversation
   // rows: a session's row changes on every heartbeat, and the rail would
@@ -571,6 +576,30 @@ export function channelAgentRef(row: Doc<"chat_channel_agents">): ChannelAgentRe
   return row.role_id
     ? { kind: "role", role_id: row.role_id, short_id: row.short_id }
     : { kind: "session", conversation_id: row.conversation_id!, short_id: row.short_id };
+}
+
+// The names of a room's members who hold no membership of its team, for the
+// rail row. Only those members' user rows are read: a teammate is named from
+// the roster the client holds, and reading every member's row would put each
+// teammate's heartbeat-patched document in the rail's read set.
+async function offRosterNames(
+  ctx: ReadCtx,
+  teamId: Id<"teams">,
+  memberIds: Id<"users">[],
+  viewerId: Id<"users"> | null,
+): Promise<Record<string, string> | undefined> {
+  const names: Record<string, string> = {};
+  for (const id of memberIds) {
+    if (viewerId && id.toString() === viewerId.toString()) continue;
+    const membership = await ctx.db
+      .query("team_memberships")
+      .withIndex("by_user_team", (q: any) => q.eq("user_id", id).eq("team_id", teamId))
+      .first();
+    if (membership) continue;
+    const name = publicName(await ctx.db.get(id));
+    if (name) names[id.toString()] = name;
+  }
+  return Object.keys(names).length ? names : undefined;
 }
 
 // One channel's rail row for one reader: the newest line, the sort key, and
@@ -647,14 +676,15 @@ async function railFor(
       for (const m of unreadRows) if (!m.deleted_at && visible(m) && !isSilentAgentRow(m)) unread_dm_messages.push(m);
     }
 
+    const memberIds = isRestricted(channel) ? await channelMemberIds(ctx, channel._id) : undefined;
+    const memberNames = memberIds ? await offRosterNames(ctx, channel.team_id, memberIds, userId) : undefined;
     rail.push({
       channel_id: channel._id,
       // Restricted rooms carry their roster on the DERIVED row (never on the
       // channel document): the client names a DM from these ids against the
       // team roster it already holds.
-      member_ids: isRestricted(channel)
-        ? (await channelMemberIds(ctx, channel._id)).map((id) => id.toString())
-        : undefined,
+      member_ids: memberIds?.map((id) => id.toString()),
+      ...(memberNames ? { member_names: memberNames } : {}),
       agents: isCommunity(channel)
         ? undefined
         : (await channelAgentRows(ctx, channel._id)).map(channelAgentRef),

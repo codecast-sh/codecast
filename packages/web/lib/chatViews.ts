@@ -41,7 +41,7 @@ const UNKNOWN: ChatAuthor = { id: "", name: "Someone" };
  *  "Sam" alone for a 1:1, "Sam, Jason" for a group. A DM whose roster hasn't
  *  loaded yet is honestly a "Direct message", never a blank. */
 export function channelDisplayName(
-  view: { name: string; kind?: string; dmMemberIds?: string[] },
+  view: { name: string; kind?: string; dmMemberIds?: string[]; dmMemberNames?: Record<string, string> },
   members: ChatMember[] | undefined,
 ): string {
   if (view.kind !== "dm") return view.name;
@@ -52,7 +52,9 @@ export function channelDisplayName(
     // A session's own room with people carries the session's title as its
     // name; the session is the party the other side is talking to.
     if (isSessionPartyId(String(id))) return view.name || "Session";
-    const m = byId.get(String(id)) ?? knownAgentMember(String(id));
+    // Off the roster (another teammate's agent, someone who left): the name
+    // the server sent on the rail row.
+    const m = byId.get(String(id)) ?? knownAgentMember(String(id)) ?? offRosterMember(view, String(id));
     // First name only past a 1:1 — three full names don't fit a rail row.
     const full = memberName(m);
     return ids.length > 1 ? full.split(/\s+/)[0] : full;
@@ -134,12 +136,17 @@ export function railRowTip(
 }
 
 export function dmCounterpart(
-  view: { kind?: string; dmMemberIds?: string[] },
+  view: { kind?: string; dmMemberIds?: string[]; dmMemberNames?: Record<string, string> },
   members: ChatMember[] | undefined,
 ): ChatMember | undefined {
   if (view.kind !== "dm" || (view.dmMemberIds ?? []).length !== 1) return undefined;
   const id = String(view.dmMemberIds![0]);
-  return (members ?? []).find((m) => String(m._id) === id) ?? knownAgentMember(id);
+  return (members ?? []).find((m) => String(m._id) === id) ?? knownAgentMember(id) ?? offRosterMember(view, id);
+}
+
+function offRosterMember(view: { dmMemberNames?: Record<string, string> }, id: string): ChatMember | undefined {
+  const name = view.dmMemberNames?.[id];
+  return name ? { _id: id, name } : undefined;
 }
 
 // Agent identities the team ROSTER does not carry — a personal anchor's bot is

@@ -171,6 +171,9 @@ export type ChatChannelView = {
   kind?: "public" | "private" | "dm" | "agents" | "community";
   /** The OTHER parties of a DM (viewer excluded) — the naming source. */
   dmMemberIds?: string[];
+  /** Server-sent names for DM parties the team roster does not hold (another
+   *  teammate's agent, someone who left the team), keyed by id. */
+  dmMemberNames?: Record<string, string>;
   /** Roster of a restricted room, viewer included (the members panel). */
   memberIds?: string[];
   /** Roles and sessions inside the room (any kind but a DM). */

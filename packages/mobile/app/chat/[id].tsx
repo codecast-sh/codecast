@@ -367,7 +367,7 @@ export default function ChatChannelScreen() {
   );
   const counterpart = dmOthers.length === 1 ? memberById.get(dmOthers[0]) : undefined;
   const roomName = isDm
-    ? channelDisplayName({ name: channel?.name ?? '', kind: 'dm', dmMemberIds: dmOthers }, teamMembers)
+    ? channelDisplayName({ name: channel?.name ?? '', kind: 'dm', dmMemberIds: dmOthers, dmMemberNames: railRow?.dmMemberNames }, teamMembers)
     : channel?.name ?? 'channel';
   const presence = counterpart?.presence_state as string | undefined;
   const presenceColor =

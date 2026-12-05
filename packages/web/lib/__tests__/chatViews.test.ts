@@ -425,4 +425,17 @@ describe("channelDisplayName", () => {
     // A people DM still reads as its people.
     expect(channelDisplayName({ name: "", kind: "dm", dmMemberIds: [MAYA._id] }, [ME, MAYA])).toBe("Maya");
   });
+
+  test("a member off the viewer's roster is named from the rail's names, never 'Someone' (ct-105965)", () => {
+    const names = { "user-their-agent": "Bob's Agent", "user-former": "Fiona Former" };
+    expect(channelDisplayName(
+      { name: "", kind: "dm", dmMemberIds: [MAYA._id, "user-their-agent", "user-former"], dmMemberNames: names },
+      [ME, MAYA],
+    )).toBe("Maya, Bob's, Fiona");
+    expect(channelDisplayName({ name: "", kind: "dm", dmMemberIds: ["user-former"], dmMemberNames: names }, [ME]))
+      .toBe("Fiona Former");
+    // The roster still wins for anyone it holds.
+    expect(channelDisplayName({ name: "", kind: "dm", dmMemberIds: [MAYA._id], dmMemberNames: { [MAYA._id]: "Old" } }, [ME, MAYA]))
+      .toBe("Maya");
+  });
 });

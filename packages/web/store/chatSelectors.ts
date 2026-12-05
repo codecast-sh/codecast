@@ -265,6 +265,7 @@ export function selectChatRail(
       kind: channel.kind,
       isPrivate: channel.kind === "private",
       dmMemberIds,
+      dmMemberNames: isDm ? rail?.member_names : undefined,
       memberIds: rail?.member_ids,
       agents: rail?.agents,
       topic: channel.topic,

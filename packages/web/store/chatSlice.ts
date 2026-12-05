@@ -324,6 +324,8 @@ export type ChatRailRow = {
   /** Roster of a private room or DM — derived by the server, absent on public
    *  channels (their audience is the team). */
   member_ids?: string[];
+  /** Names for the members the team roster does not hold, keyed by id. */
+  member_names?: Record<string, string>;
   /** The roles and sessions inside the room (chat_channel_agents): each hears
    *  every line a person posts. Ids and short ids only; names come from the
    *  org tree and the session rows the store already holds. */
