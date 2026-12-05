@@ -27,6 +27,15 @@ export function pageTriggers(ctx: { db: any }, status: "scheduled" | "running", 
     .withIndex("by_page_status", (q: any) => q.eq("event_filter.page_id", pageId).eq("status", status));
 }
 
+/** One person's standing triggers armed on one event name: a personal event
+ *  (their own mail) reads only these. */
+export function ownerTriggers(ctx: { db: any }, status: "scheduled" | "running", userId: Id<"users">, eventType: string) {
+  return ctx.db
+    .query("agent_tasks")
+    .withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", status))
+    .filter((q: any) => q.eq(q.field("event_filter.event_type"), eventType));
+}
+
 export type TriggerMatchArgs = {
   event_type: string;
   action?: string;
@@ -40,11 +49,16 @@ export type TriggerMatchArgs = {
   page_id?: Id<"artifacts">;
   collection?: string;
   origin_conversation_id?: string;
+  owner_id?: Id<"users">;
+  redacted_event_ref?: { title: string };
+  mail?: { from_email: string; from_name?: string; thread_id: string; lane?: string };
+  imessage?: { from_handle: string; chat_guid: string };
   event_ref?: {
     external_event_id?: Id<"external_events">;
     group_short_id?: string;
     title: string;
     url?: string;
+    read?: string;
   };
 };
 
@@ -63,7 +77,9 @@ export async function scheduleTriggerMatch(
   args: TriggerMatchArgs,
 ): Promise<void> {
   const range = (status: "scheduled" | "running") =>
-    args.channel_id
+    args.owner_id
+      ? ownerTriggers(ctx, status, args.owner_id, args.event_type)
+      : args.channel_id
       ? channelTriggers(ctx, status, String(args.channel_id))
       : args.page_id
         ? pageTriggers(ctx, status, String(args.page_id))

@@ -44,6 +44,7 @@ import { UNDO_SPECS } from "./undo/policy";
 import { UNDO_WRITERS } from "./undo/writers";
 import { runUndoRevert } from "./undo/onRevert";
 import { OPTIONAL_INBOX_TIMESTAMPS } from "./syncProtocol";
+import { dispatchFieldMapForThisTab } from "./agentTabArrangement";
 
 
 export {
@@ -88,8 +89,10 @@ const SINGLETON_KEY = "_";
 
 // Everything the engine derives from the registry (dispatch table maps, the
 // protected-collection check) comes from the same CLIENT_SYNC_REGISTRY the
-// rest of the store wires from.
+// rest of the store wires from. A tab an agent drives sends no window
+// arrangement to the account (store/agentTabArrangement).
 const REGISTRY_MAPS = deriveRegistryMaps(CLIENT_SYNC_REGISTRY as any);
+REGISTRY_MAPS.dispatchFieldTableMap = dispatchFieldMapForThisTab(REGISTRY_MAPS.dispatchFieldTableMap);
 
 const GROUP_CTX: GroupPatchesContext = {
   tableMap: REGISTRY_MAPS.dispatchTableMap,

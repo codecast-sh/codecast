@@ -14,7 +14,8 @@ import { Text } from "@/components/Themed";
 // contrast reads are the right ones here too.
 import { SolarizedLight as Theme } from "@/constants/Theme";
 import { useAuth } from "@/lib/auth";
-import { appAlert } from "@/lib/popups";
+import { appAlert, showActionSheet } from "@/lib/popups";
+import { Ionicons } from "@expo/vector-icons";
 
 // THE DOOR, ON A PHONE: somebody from outside the team, on a guest link,
 // asking to be let in (callGuests.ts has the rules).
@@ -40,7 +41,7 @@ import { appAlert } from "@/lib/popups";
 // held up by a weak signal is still on its way), and a refused removal puts
 // the guest back on this phone's faces.
 //
-// And the link itself (GuestInviteRow): the "a guest is waiting" push brings
+// And the link itself (GuestInviteButton, in the header): the "a guest is waiting" push brings
 // the link's maker to this screen, so this screen is where they send it
 // again, or to somebody else, and turn it off. The phone's own share sheet
 // is the copy button.
@@ -85,26 +86,24 @@ export function useGuestRemover(roomKey: string | null): ((guestId: string, name
   };
 }
 
-/** Invite somebody from outside the team, from the phone: make a link (or
- *  take the one already open) and hand it to the share sheet, and turn it
- *  off. Shown to whoever could make one here, which is the server's answer:
+/** Invite somebody from outside the team, from the phone: a small link
+ *  button in the call's header whose sheet makes a link (or takes the one
+ *  already open) and hands it to the share sheet, or turns it off. Shown to
+ *  whoever could make one here, which is the server's answer:
  *  callGuests.listGuestLinks is null for anybody else, the gate the web's
  *  invite reads. The link stays open for the default time; picking another
- *  length is the web panel's. */
-export function GuestInviteRow({ roomKey }: { roomKey: string | null }) {
-  // The room's links off the store's guestLinks home (web's own feeder):
-  // whether the viewer may invite is the server's answer, unknown until it
-  // lands, and the row waits for it rather than offer a press that fails.
+ *  length is the web panel's. Guests at the door show on their own cards
+ *  (GuestDoor), so the button only wears a dot while a link of mine is open. */
+export function GuestInviteButton({ roomKey }: { roomKey: string | null }) {
   const { links, canInvite } = useGuestLinks(roomKey);
   const create = useMutation(api.callGuests.createGuestLink);
   const revoke = useMutation(api.callGuests.revokeGuestLink);
-  const [busy, setBusy] = useState<null | "share" | "off">(null);
+  const [busy, setBusy] = useState(false);
   if (!roomKey || !canInvite) return null;
   const mine = links.find((l) => l.mine) ?? null;
 
   const share = async () => {
-    setBusy("share");
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setBusy(true);
     try {
       // The server hands back the viewer's open link when there is one, so a
       // second press shares the same address rather than minting another.
@@ -114,7 +113,7 @@ export function GuestInviteRow({ roomKey }: { roomKey: string | null }) {
     } catch (err) {
       appAlert("Couldn't make a guest link", humanizeConvexError(err, "Something went wrong"));
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
   const turnOff = () => {
@@ -125,10 +124,10 @@ export function GuestInviteRow({ roomKey }: { roomKey: string | null }) {
         text: "Turn off",
         style: "destructive",
         onPress: () => {
-          setBusy("off");
+          setBusy(true);
           void revoke({ link_id: mine.link_id as any })
             .catch((err: unknown) => appAlert("Couldn't turn the link off", humanizeConvexError(err, "Something went wrong")))
-            .finally(() => setBusy(null));
+            .finally(() => setBusy(false));
         },
       },
     ]);
@@ -137,38 +136,26 @@ export function GuestInviteRow({ roomKey }: { roomKey: string | null }) {
     ? [mine.waiting > 0 ? `${mine.waiting} waiting` : null, mine.admitted > 0 ? `${mine.admitted} in the call` : null].filter(Boolean).join(" · ") ||
       "Your link is open"
     : "They join from a link in a browser, no account";
+  const open = () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    showActionSheet(`Guest link · ${state}`, [
+      { label: mine ? "Share link" : "Get link", icon: "share", onPress: () => void share() },
+      ...(mine ? [{ label: "Turn off link", icon: "x-circle" as const, destructive: true, onPress: turnOff }] : []),
+    ]);
+  };
 
   return (
-    <View style={styles.invite}>
-      <View style={styles.body}>
-        <Text style={styles.inviteTitle}>Invite a guest</Text>
-        <Text style={styles.text} numberOfLines={1}>
-          {state}
-        </Text>
-      </View>
-      <View style={styles.actions}>
-        {mine && (
-          <Pressable
-            disabled={!!busy}
-            onPress={turnOff}
-            hitSlop={6}
-            style={({ pressed }) => [styles.btn, (pressed || busy === "off") && styles.pressed]}
-            accessibilityLabel="Turn off your guest link"
-          >
-            <Text style={styles.btnText}>{busy === "off" ? "…" : "Turn off"}</Text>
-          </Pressable>
-        )}
-        <Pressable
-          disabled={!!busy}
-          onPress={() => void share()}
-          hitSlop={6}
-          style={({ pressed }) => [styles.btn, styles.btnPrimary, (pressed || busy === "share") && styles.pressed]}
-          accessibilityLabel={mine ? "Share your guest link" : "Make a guest link and share it"}
-        >
-          <Text style={styles.btnPrimaryText}>{busy === "share" ? "…" : mine ? "Share link" : "Get link"}</Text>
-        </Pressable>
-      </View>
-    </View>
+    <Pressable
+      disabled={busy}
+      onPress={open}
+      hitSlop={6}
+      style={({ pressed }) => [styles.inviteBtn, (pressed || busy) && styles.pressed]}
+      accessibilityRole="button"
+      accessibilityLabel={mine ? `Guest link: ${state}` : "Invite someone outside the team"}
+    >
+      <Ionicons name="link" size={16} color={mine ? Theme.yellow : Theme.bgAlt} />
+      {mine && <View style={styles.inviteDot} />}
+    </Pressable>
   );
 }
 
@@ -275,20 +262,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(181,137,0,0.30)",
   },
-  invite: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    marginHorizontal: 14,
-    marginBottom: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-    backgroundColor: "rgba(253,246,227,0.05)",
-    borderWidth: 1,
-    borderColor: "rgba(253,246,227,0.10)",
-  },
-  inviteTitle: { fontSize: 12.5, color: Theme.bgAlt },
+  inviteBtn: { minHeight: 44, minWidth: 32, alignItems: "center", justifyContent: "center", paddingHorizontal: 6, opacity: 0.85 },
+  inviteDot: { position: "absolute", top: 11, right: 3, width: 5, height: 5, borderRadius: 3, backgroundColor: Theme.yellow },
   body: { flex: 1, gap: 2 },
   title: { fontSize: 12.5, color: Theme.bgAlt },
   guest: { fontSize: 12.5, color: Theme.yellow },

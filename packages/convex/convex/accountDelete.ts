@@ -34,6 +34,9 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["priority_corrections", "by_user_workspace_created", "user_id"],
   // A person's voice samples (biometric): gone with the account.
   ["voiceprints", "by_user", "user_id"],
+  // Their texts with codecast's line, then the paired phone itself.
+  ["channel_messages", "by_user_created", "user_id"],
+  ["phone_links", "by_user", "user_id"],
   ["suggestion_outcomes", "by_user_created", "user_id"],
   ["notifications", "by_recipient", "recipient_user_id"],
   ["daemon_logs", "by_user_timestamp", "user_id"],
