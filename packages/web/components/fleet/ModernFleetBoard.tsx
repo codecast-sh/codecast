@@ -1,9 +1,10 @@
 "use client";
 import { memo, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { SquarePen } from "lucide-react";
 import { isHostedAgentType } from "@codecast/shared/contracts";
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
 import type { InboxSession, PlacedInbox } from "../../store/inboxStore";
-import { getProjectName } from "../../store/inboxStore";
+import { getProjectName, useInboxStore } from "../../store/inboxStore";
 import { splitStatusBands, type StatusBandOpts } from "../../lib/statusBands";
 import { SESSION_STATUS, STATUS_BANDS, type SessionStatus, type StatusBand } from "../../lib/sessionStatus";
 import { sessionCardLine } from "../../lib/sessionCardLine";
@@ -15,6 +16,7 @@ import { cleanUserMessage } from "../sessionMessage";
 import { SessionMark } from "../identity";
 import { SessionStatusMark, SessionStatusWord } from "../inbox/SessionStatusMark";
 import { ModernBranchChip, ModernProjectChip } from "../inbox/ModernCardParts";
+import { Button } from "../ui/button";
 
 // The fleet board in the Modern style (FleetBoard chooses it by the person's
 // style). Its bands are the rail's sections and its tiles say the rail's words
@@ -104,6 +106,50 @@ const ModernFleetTile = memo(function ModernFleetTile({ session, status, bandSay
   );
 });
 
+type TileRowsProps = {
+  tiles: Array<{ session: InboxSession; status: SessionStatus }>;
+  /** The status the heading above says, so a row in it leads with the work. */
+  bandStatus: SessionStatus | null;
+  now: number;
+  stoppedOf: (s: InboxSession) => NoticeKind | null;
+  onOpen: (id: string) => void;
+  onTileContextMenu?: (e: ReactMouseEvent, session: InboxSession) => void;
+};
+
+function TileRows({ tiles, bandStatus, now, stoppedOf, onOpen, onTileContextMenu }: TileRowsProps) {
+  return (
+    <div className="-mx-2 flex flex-col">
+      {tiles.map(({ session: s, status }) => {
+        const stateView = threadStateView(s, s.message_count ?? 0, now);
+        const line = sessionCardLine({
+          row: s,
+          status,
+          now,
+          live: { stoppedKind: stoppedOf(s) },
+          stateLine: stateView?.cardLine,
+          summary: sessionCardSummary(s),
+          prompt: cleanUserMessage(s.last_user_message),
+          hosted: isHostedAgentType(s.agent_type),
+        });
+        return (
+          <ModernFleetTile
+            key={s._id}
+            session={s}
+            status={status}
+            bandSays={status === bandStatus}
+            time={formatRowTime(s.updated_at, isHostedAgentType(s.agent_type), now)}
+            reason={line.reason}
+            text={line.text}
+            progress={status === "working" || status === "starting" ? Math.round(fleetProgress(s, now) * 100) : 0}
+            onOpen={onOpen}
+            onContextMenu={onTileContextMenu}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
 function BandHeader({ band, count }: { band: StatusBand; count: number }) {
   const status = BAND_STATUS[band];
   return (
@@ -135,35 +181,7 @@ function Band({ band, tiles, now, stoppedOf, onOpen, onTileContextMenu }: {
       {tiles.length === 0 ? (
         <div className="pl-5 text-ui text-sol-text-dim">Nothing needs you right now</div>
       ) : (
-        <div className="-mx-2 flex flex-col">
-          {shown.map(({ session: s, status }) => {
-            const stateView = threadStateView(s, s.message_count ?? 0, now);
-            const line = sessionCardLine({
-              row: s,
-              status,
-              now,
-              live: { stoppedKind: stoppedOf(s) },
-              stateLine: stateView?.cardLine,
-              summary: sessionCardSummary(s),
-              prompt: cleanUserMessage(s.last_user_message),
-              hosted: isHostedAgentType(s.agent_type),
-            });
-            return (
-              <ModernFleetTile
-                key={s._id}
-                session={s}
-                status={status}
-                bandSays={status === BAND_STATUS[band]}
-                time={formatRowTime(s.updated_at, isHostedAgentType(s.agent_type), now)}
-                reason={line.reason}
-                text={line.text}
-                progress={status === "working" || status === "starting" ? Math.round(fleetProgress(s, now) * 100) : 0}
-                onOpen={onOpen}
-                onContextMenu={onTileContextMenu}
-              />
-            );
-          })}
-        </div>
+        <TileRows tiles={shown} bandStatus={BAND_STATUS[band]} now={now} stoppedOf={stoppedOf} onOpen={onOpen} onTileContextMenu={onTileContextMenu} />
       )}
       {capped && (
         <button type="button" onClick={() => setShowAll(true)} className="mt-2 pl-5 text-ui font-medium text-sol-text-dim hover:text-sol-text">
@@ -171,6 +189,62 @@ function Band({ band, tiles, now, stoppedOf, onOpen, onTileContextMenu }: {
         </button>
       )}
     </section>
+  );
+}
+
+// How many set-aside sessions the empty board lists before a press shows the
+// rest; the rail's Stashed and Closed buckets hold all of them.
+const CLOSED_TILE_CAP = 8;
+
+/** The board with nothing in a band. Closed, stashed and snoozed sessions
+ *  never enter the bands, so an account whose sessions are all set aside is
+ *  shown those sessions to open, not told it has none; either way the one
+ *  action is New session. */
+function ModernFleetEmpty({ placed, now, stoppedOf, onOpen, onTileContextMenu }: {
+  placed: PlacedInbox;
+  now: number;
+  stoppedOf: (s: InboxSession) => NoticeKind | null;
+  onOpen: (id: string) => void;
+  onTileContextMenu?: (e: ReactMouseEvent, session: InboxSession) => void;
+}) {
+  const openCompose = useInboxStore((s) => s.openCompose);
+  const [showAll, setShowAll] = useState(false);
+  const setAside = useMemo(() => {
+    const rows: Array<{ session: InboxSession; status: SessionStatus }> = [
+      ...placed.dismissed.map((session) => ({ session, status: "killed" as const })),
+      ...placed.stashed.map((session) => ({ session, status: "stashed" as const })),
+      ...placed.snoozed.map((session) => ({ session, status: "dormant" as const })),
+    ];
+    return rows.sort((a, b) => (b.session.updated_at ?? 0) - (a.session.updated_at ?? 0));
+  }, [placed.dismissed, placed.stashed, placed.snoozed]);
+  const capped = !showAll && setAside.length > CLOSED_TILE_CAP;
+  const shown = capped ? setAside.slice(0, CLOSED_TILE_CAP) : setAside;
+  return (
+    <div className="flex flex-col gap-5">
+      <div data-fleet-empty className="flex items-center justify-between gap-3 rounded-card border border-sol-border px-4 py-4">
+        <span className="text-ui text-sol-text-muted">{setAside.length > 0 ? "Nothing open" : "No sessions yet"}</span>
+        <Button type="button" variant="primary" size="sm" data-new-session="board" onClick={() => openCompose()}>
+          <SquarePen aria-hidden />
+          New session
+        </Button>
+      </div>
+      {setAside.length > 0 && (
+        <section data-fleet-band="closed">
+          <h3 className="mb-2 flex h-6 items-center gap-2">
+            <SessionStatusMark status="killed" labeled />
+            <span className="text-mark font-semibold uppercase tracking-[0.08em] text-sol-text-muted">{SESSION_STATUS.killed.word}</span>
+            <span className="text-mark tabular-nums text-sol-text-dim">{setAside.length}</span>
+            <span aria-hidden className="h-px flex-1 bg-sol-border" />
+          </h3>
+          <TileRows tiles={shown} bandStatus="killed" now={now} stoppedOf={stoppedOf} onOpen={onOpen} onTileContextMenu={onTileContextMenu} />
+          {capped && (
+            <button type="button" onClick={() => setShowAll(true)} className="mt-2 pl-5 text-ui font-medium text-sol-text-dim hover:text-sol-text">
+              Show all {setAside.length}
+            </button>
+          )}
+        </section>
+      )}
+    </div>
   );
 }
 
@@ -184,7 +258,7 @@ export function ModernFleetBody({ placed, opts, onOpen, onTileContextMenu }: {
   const bands = useMemo(() => splitStatusBands(placed, opts), [placed, opts]);
   const total = STATUS_BANDS.reduce((n, b) => n + bands[b].length, 0);
   if (total === 0) {
-    return <div className="rounded-card border border-sol-border px-4 py-10 text-center text-ui text-sol-text-dim">No sessions yet. Start one from the CLI or the composer.</div>;
+    return <ModernFleetEmpty placed={placed} now={opts.now} stoppedOf={opts.stopped} onOpen={onOpen} onTileContextMenu={onTileContextMenu} />;
   }
   return (
     <div className="flex flex-col gap-5">
