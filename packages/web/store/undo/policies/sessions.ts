@@ -7,7 +7,7 @@
 // which a patch cannot reach, so their undo names restoreSession per row.
 // Labels read the state before the action, so they name what the user saw.
 import type { CellChange, Invocation, UndoCtx, UndoSpec } from "@platform/engine";
-import { isClosePatch, type UserRest } from "@codecast/shared/contracts";
+import { isClosePatch, isDimmed, type UserRest } from "@codecast/shared/contracts";
 import type { UndoPolicy } from "../policy";
 import { counted, quoted, sessionTitle } from "../labels";
 import { keepConversationRows } from "../thinConversation";
@@ -191,7 +191,8 @@ export const SESSIONS_UNDO_POLICY: UndoPolicy = {
   setConversationAgentDefinition: LIVE_SWITCH,
   restoreSession: onSession("Restored"),
   updateBucket: { spec: { label: bucketLabel } },
-  stashSession: onSession((ctx) => ((ctx.args[1] as { hidden?: boolean } | undefined)?.hidden ? "Stashed and hid" : "Stashed"), HIDE),
+  stashSession: onSession("Stashed", HIDE),
+  dimSession: onSession((ctx) => (isDimmed(ctx.before?.sessions?.[ctx.args[0] as string] ?? {}) ? "Undimmed" : "Dimmed")),
   killSession: {
     spec: {
       label: (ctx) => `Killed ${sessionTitle(ctx.before, ctx.args[0] as string)} ${KILL_NOTE}`,

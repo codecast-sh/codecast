@@ -84,3 +84,20 @@
 :root.modern-style .simple-view.inbox-compact [data-mc-sec] {
   padding-left: 12.5px;
 }
+
+/* A dimmed row (shared isDimmed): it stays in its section as one quiet line,
+   title and time only, until its next turn opens or the agent pins. Hover and
+   the open card show it whole. */
+[data-mc][data-mc-dimmed] :is([data-mc-line2], [data-mc-line3]),
+[data-sv-dimmed] [data-sv-band] {
+  display: none;
+}
+[data-mc][data-mc-dimmed] > [role="button"],
+[data-sv-dimmed] [data-sv-body] {
+  opacity: 0.45;
+  transition: opacity 150ms ease;
+}
+[data-mc][data-mc-dimmed]:hover > [role="button"],
+[data-sv-dimmed]:hover [data-sv-body] {
+  opacity: 0.8;
+}

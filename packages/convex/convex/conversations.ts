@@ -8,6 +8,7 @@ import { wakeFieldsOf } from "./wakeCost";
 import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSessionClassifier";
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
 import { v } from "convex/values";
+import { clipText } from "./lib/wellFormed";
 import { enqueueStartSession, resolveOwnerDevice } from "./devices";
 import { fleetRowFields, outcomeOfDeclaration, subagentEnded } from "./subagentFleet";
 import { leaveStartQueue, startQueuedForResume } from "./workQueue";
@@ -120,7 +121,7 @@ import { resolveWaitingOn, writeWaitingOn, type WaitingOnTarget } from "./lib/wa
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
 import { linkedPullRequestNumbers } from "./lib/prSessions";
-import { resolveSearchSelf, searchParentId, selfFamilyTest } from "./lib/searchSelf";
+import { resolveSearchSelf, searchParentLookup, selfFamilyTest } from "./lib/searchSelf";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { isStaff } from "./lib/staff";
 import { batchScanConversations, paginateTeamFeed } from "./feedPagination";
@@ -667,13 +668,14 @@ async function foldWorkersUnderParents(
     if (!loaded.has(key)) loaded.set(key, byId.get(key)?.conv ?? (await ctx.db.get(id)));
     return loaded.get(key)!;
   };
+  const parentOf = searchParentLookup(ctx);
   const folded = new Set<string>();
   const added: SearchCandidate[] = [];
   for (const c of candidates) {
     let root: Doc<"conversations"> | null = null;
     let at = c.conv;
     for (let hops = 0; hops < 4; hops++) {
-      const parentId = await searchParentId(ctx, at);
+      const parentId = await parentOf(at);
       const parent = parentId ? await load(parentId) : null;
       if (!parent || !isVisible(parent)) break;
       root = at = parent;
@@ -5321,6 +5323,38 @@ export const scanConversationLines = internalQuery({
 });
 
 /**
+ * One step of resolving a session's lines to its messages, for a viewer
+ * signed in on the web (a `jx72x09:3091` reference, messageLines.ts). Lines
+ * number the non-empty messages from 1, as `cast read` does. Resumes at
+ * `after` with `next_line` the line of the first non-empty row there, and
+ * stops at the last wanted line or after READ_STEP_BYTES.
+ */
+export const scanLinesForViewer = internalQuery({
+  args: {
+    user_id: v.id("users"),
+    session: v.string(),
+    lines: v.array(v.number()),
+    after: v.optional(v.object({ creation_time: v.number(), skip: v.number() })),
+    next_line: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const access = await readableConversationAs(ctx, args.user_id, args.session);
+    if ("error" in access) return { error: access.error };
+    const wanted = new Set(args.lines);
+    const last = Math.max(0, ...args.lines);
+    const found: { line: number; id: string }[] = [];
+    let line = args.next_line ?? 1;
+    const cursor = await streamMessageRows(ctx, access.conv._id, args.after, "asc", (m) => {
+      if (!isNonEmptyMessage(m)) return;
+      if (wanted.has(line)) found.push({ line, id: m._id });
+      line++;
+      return line > last;
+    });
+    return { conversation_id: access.conv._id as string, found, cursor: line > last ? undefined : cursor, next_line: line };
+  },
+});
+
+/**
  * One fetch step of a read: the messages behind `ids`, numbered from
  * `first_line`, until READ_PAGE_SIZE rows or READ_STEP_BYTES are read.
  * `consumed` says how many ids it covered, so the caller asks for the rest.
@@ -5341,7 +5375,7 @@ export const readConversationLines = internalQuery({
     const { conv } = access;
     const fullContent = args.full_content === true;
     const cap = (text: string | undefined, max: number) =>
-      fullContent || !text || text.length <= max ? text : `${text.slice(0, max)}...`;
+      fullContent || !text || text.length <= max ? text : `${clipText(text, max)}...`;
 
     const messages = [];
     let consumed = 0;
@@ -7793,11 +7827,18 @@ export const getMessageCountsForReconciliation = query({
       throw new Error("Authentication required");
     }
 
+    // `refused` marks a session createConversation will never accept from this
+    // account (its owner deleted it, or it moved to another account). The
+    // daemon skips those instead of resetting their read position: an absent
+    // row read as `missing_backend`, and every pass re-read the whole
+    // transcript into the same refusal (one user's 17 deleted sessions made
+    // ~200 refused creates an hour on 2026-12-01).
     const results: Array<{
       session_id: string;
       conversation_id: string;
       message_count: number;
       updated_at: number;
+      refused?: "deleted" | "moved";
     }> = [];
 
     const hintMap = new Map<string, Id<"conversations">>();
@@ -7821,7 +7862,14 @@ export const getMessageCountsForReconciliation = query({
           message_count: conv.message_count || 0,
           updated_at: conv.updated_at || conv._creationTime,
         });
+        continue;
       }
+      const refused = await isDeletedSession(ctx, authUserId, sessionId)
+        ? "deleted" as const
+        : await conversationMovedAwayFrom(ctx, authUserId.toString(), sessionId, (c) => isSessionOwner(ctx, c._id, authUserId))
+          ? "moved" as const
+          : null;
+      if (refused) results.push({ session_id: sessionId, conversation_id: "", message_count: 0, updated_at: 0, refused });
     }
 
     return results;
@@ -8895,6 +8943,7 @@ async function enrichInboxSessionRow(
     inbox_stashed_at: conv.inbox_stashed_at ?? null,
     inbox_snoozed_until: conv.inbox_snoozed_until ?? null,
     inbox_stash_hidden: conv.inbox_stash_hidden ?? null,
+    inbox_dimmed_at: conv.inbox_dimmed_at ?? null,
     // The retired marker: classifyWorkState uses it to keep a killed row out of
     // the Working bucket no matter what stale flags it still carries.
     inbox_killed_at: conv.inbox_killed_at ?? null,
@@ -9173,6 +9222,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     inbox_stashed_at: child.inbox_stashed_at ?? null,
     inbox_snoozed_until: child.inbox_snoozed_until ?? null,
     inbox_stash_hidden: child.inbox_stash_hidden ?? null,
+    inbox_dimmed_at: child.inbox_dimmed_at ?? null,
     inbox_killed_at: child.inbox_killed_at ?? null,
     inbox_closed_at: child.inbox_closed_at ?? null,
     inbox_adopted_at: child.inbox_adopted_at ?? null,
@@ -11988,8 +12038,11 @@ async function resurfaceHiddenSession(
 // run the same hide-transition side effects (applyHideTransition):
 //   dismiss   — stash: hide from the active inbox, agent keeps running
 //               (Stashed bucket). An EMPTY pre-warm gets reaped instead.
-//               `hidden` = "stash and hide": the stash survives trigger wakes
-//               (see isStashHidden); a plain stash pops back on the next one.
+//               Every stash survives trigger wakes (isStashHidden); only an
+//               ask or a person's send brings it back. `hidden` is accepted
+//               from older CLIs and changes nothing.
+//   dim       — quiet the row where it sits until its next turn or pin
+//               (shared isDimmed). Not a hide: placement never moves on it.
 //   kill      — retire: sets inbox_dismissed_at, which tears the agent down,
 //               marks the session completed (unless persistent), and cancels
 //               schedules bound to it (Killed bucket).
@@ -12000,7 +12053,7 @@ async function resurfaceHiddenSession(
 export const cliSetSessionVisibility = mutation({
   args: {
     session: v.string(),
-    action: v.union(v.literal("dismiss"), v.literal("kill"), v.literal("undismiss")),
+    action: v.union(v.literal("dismiss"), v.literal("kill"), v.literal("undismiss"), v.literal("dim")),
     hidden: v.optional(v.boolean()),
     api_token: v.optional(v.string()),
   },
@@ -12031,6 +12084,7 @@ export const cliSetSessionVisibility = mutation({
         const wasHidden = await unhideConversationForViewer(ctx, userId, seen._id);
         return { ok: true as const, short_id: seenShortId, action: args.action, was_hidden: wasHidden, rearmed_schedules: 0, outcome: "viewer_hide" as const };
       }
+      if (args.action === "dim") throw new Error(`Session ${seenShortId} is a teammate's: dim the sessions you run or own, or stash it to take it off your board`);
       const hid = await hideConversationForViewer(ctx, userId, seen, args.action === "kill" ? "dismiss" : "stash");
       if (!hid) {
         throw new Error(
@@ -12041,12 +12095,20 @@ export const cliSetSessionVisibility = mutation({
     }
     const shortId = conv.short_id ?? conv._id.toString().slice(0, 7);
 
+    if (args.action === "dim") {
+      // A team session's dim is this person's own, like its stash.
+      if (await isTeamOwnedConversation(ctx, conv._id, conv)) await recordViewerTriage(ctx, userId, conv._id, { inbox_dimmed_at: Date.now() });
+      else await ctx.db.patch(conv._id, { inbox_dimmed_at: Date.now() });
+      return { ok: true as const, short_id: shortId, action: args.action, outcome: "none" as const, was_hidden: false };
+    }
+
     if (args.action === "undismiss") {
       // A restore clears the caller's viewer hide too, in case the row was hidden
       // before they became an owner of it.
       await unhideConversationForViewer(ctx, userId, conv._id);
       // And their own triage of a team session.
-      if (await isTeamOwnedConversation(ctx, conv._id, conv)) await recordViewerTriage(ctx, userId, conv._id, { inbox_dismissed_at: null, inbox_stashed_at: null, inbox_stash_hidden: null, inbox_snoozed_until: null });
+      if (await isTeamOwnedConversation(ctx, conv._id, conv)) await recordViewerTriage(ctx, userId, conv._id, { inbox_dismissed_at: null, inbox_stashed_at: null, inbox_stash_hidden: null, inbox_dimmed_at: null, inbox_snoozed_until: null });
+      if (conv.inbox_dimmed_at) await ctx.db.patch(conv._id, { inbox_dimmed_at: undefined });
       const { wasHidden, rearmed } = await resurfaceHiddenSession(ctx, conv, userId);
       return { ok: true as const, short_id: shortId, action: args.action, was_hidden: wasHidden, rearmed_schedules: rearmed };
     }
@@ -12054,18 +12116,16 @@ export const cliSetSessionVisibility = mutation({
     const wasHidden = !!conv.inbox_dismissed_at;
     // A team session's stash is this person's own; a kill ends it for everyone.
     if (args.action !== "kill" && await isTeamOwnedConversation(ctx, conv._id, conv)) {
-      await recordViewerTriage(ctx, userId, conv._id, { inbox_stashed_at: Date.now(), inbox_stash_hidden: args.hidden ? true : null });
+      await recordViewerTriage(ctx, userId, conv._id, { inbox_stashed_at: Date.now(), inbox_stash_hidden: true });
       return { ok: true as const, short_id: shortId, action: args.action, outcome: "none" as const, was_hidden: wasHidden, teardown_enqueued: false, canceled_schedules: 0, canceled_messages: 0, cascaded_children: 0 };
     }
-    // Every stash write sets inbox_stash_hidden (true or cleared): the flag is
-    // only honored while the stamp is set, so a re-stash never inherits an
-    // earlier gesture's mode.
+    // Every stash writes inbox_stash_hidden: the stash survives machine wakes.
     // A kill of a team session is killed for everyone (inbox_killed_at).
     const teamKill = args.action === "kill" && await isTeamOwnedConversation(ctx, conv._id, conv);
     const patch =
       args.action === "kill"
         ? { inbox_dismissed_at: Date.now(), ...(teamKill && !conv.inbox_killed_at ? { inbox_killed_at: Date.now() } : {}) }
-        : { inbox_stashed_at: Date.now(), inbox_stash_hidden: args.hidden ? true : undefined };
+        : { inbox_stashed_at: Date.now(), inbox_stash_hidden: true as const };
     await ctx.db.patch(conv._id, patch);
     // `conv` is the pre-patch row — applyHideTransition gates on the transition.
     // The nested group (Task subagents + agent-team teammates) comes down with
@@ -12526,6 +12586,8 @@ export const setThreadState = mutation({
     const serves_unlinked = priorities && serves && !mapped ? { serves } : null;
     return {
       ok: true as const, short_id: shortId, cleared: false as const, state: text, status, previous_state: previous, at, resurfaced,
+      // Still stashed after this pin: the agent is told it runs out of sight (cast state).
+      ...(conv.inbox_stashed_at && !resurfaced && !conv.inbox_killed_at ? { stashed: true } : {}),
       ...(waitingOn ? { waiting_on: waitingOn } : {}),
       // A person's wait: the card that went to them (`cast decide` short id).
       ...(waitingOn?.decision_id ? { asked: { short_id: ((await ctx.db.get(waitingOn.decision_id)) as Doc<"session_decisions"> | null)?.short_id ?? null, person: waitingOn.ref } } : {}),
