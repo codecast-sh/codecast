@@ -10,7 +10,7 @@ const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></
 const w = dom.window as any;
 const restoreGlobals = replaceGlobals({
   window: w, document: w.document, navigator: w.navigator, localStorage: w.localStorage, IS_REACT_ACT_ENVIRONMENT: true,
-  HTMLElement: w.HTMLElement, HTMLButtonElement: w.HTMLButtonElement, Element: w.Element, Node: w.Node, MutationObserver: w.MutationObserver,
+  HTMLElement: w.HTMLElement, HTMLButtonElement: w.HTMLButtonElement, HTMLInputElement: w.HTMLInputElement, HTMLTextAreaElement: w.HTMLTextAreaElement, Element: w.Element, Node: w.Node, MutationObserver: w.MutationObserver,
   getComputedStyle: w.getComputedStyle.bind(w), DocumentFragment: w.DocumentFragment, KeyboardEvent: w.KeyboardEvent, Event: w.Event,
   CustomEvent: w.CustomEvent, MouseEvent: w.MouseEvent, PointerEvent: w.MouseEvent, FocusEvent: w.FocusEvent, NodeFilter: w.NodeFilter,
   ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
@@ -65,5 +65,37 @@ describe("the selection menu (BulkSessionMenuItems)", () => {
     // The miss: nothing sends a message to the selection.
     const reply = items.find((t) => /\b(reply|send|message)\b/i.test(t));
     expect(reply, `no reply/send item among: ${JSON.stringify(items)}`).toBeDefined();
+  });
+
+  test("sends the typed reply into every selected session, once each", async () => {
+    const ids = ["mh73xedd7ep2nmr082mqnxts2x86kzfy", "jx75sqw53801qvexsvem39mbhh88c8wt"];
+    const sent: [string, string, string | undefined][] = [];
+    useInboxStore.setState({
+      addOptimisticMessage: (convId: string) => `client-${convId}`,
+      sendMessage: (convId: string, content: string, _img?: string[], clientId?: string) => { sent.push([convId, content, clientId]); },
+    } as any);
+    let cleared = 0;
+    await React.act(async () => root.render(
+      <DropdownMenu open>
+        <DropdownMenuTrigger asChild><button type="button">open</button></DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <BulkSessionMenuItems sessions={ids.map(row)} onClear={() => { cleared++; }} />
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    ));
+    const item = w.document.querySelector("[data-bulk-reply]") as HTMLElement;
+    expect(item.textContent).toContain("Reply to 2 sessions");
+    await React.act(async () => { item.click(); });
+    await tick();
+    const box = w.document.querySelector("[data-bulk-reply-text]") as HTMLTextAreaElement;
+    expect(box).not.toBeNull();
+    const send = w.document.querySelector("[data-bulk-reply-send]") as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    const setValue = Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value")!.set!;
+    await React.act(async () => { setValue.call(box, "merge when complete, GO"); box.dispatchEvent(new w.Event("input", { bubbles: true })); });
+    await React.act(async () => { send.click(); });
+    expect(sent).toEqual(ids.map((id) => [id, "merge when complete, GO", `client-${id}`]));
+    expect(cleared).toBe(1);
+    expect(w.document.querySelector("[data-bulk-reply-text]")).toBeNull();
   });
 });

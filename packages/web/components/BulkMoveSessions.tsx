@@ -17,7 +17,7 @@
 
 import React from "react";
 import { toast } from "sonner";
-import { ArrowRightLeft, Archive, CheckCircle2, CircleDot, Moon, Square, Tag, X } from "lucide-react";
+import { ArrowRightLeft, Archive, CheckCircle2, CircleDot, MessageSquareReply, Moon, Square, Tag, X } from "lucide-react";
 import { DeviceDot, DeviceIcon, RUNNING_HERE_ROW, RunningHereTag, deviceDisplayName, deviceWakesOnUse } from "./DeviceBadge";
 import { useBulkMoveSessions, useMoveTargets } from "../hooks/useBulkMoveSessions";
 import { CtxHeader, CtxItem, CtxMenuClose, CtxSeparator, CtxSub, CtxSubContent, CtxSubTrigger } from "./ui/context-menu";
@@ -29,6 +29,10 @@ import { useMenuTarget } from "../lib/hoverTarget";
 import { SwitchReview } from "./consequential/ConsequentialSwitch";
 import { killReviewOf } from "./consequential/killReview";
 import type { TaskRow } from "./triggerTasks";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
+import { sendToSession } from "../lib/sendToSession";
+import { isMac } from "../shortcuts";
+import { Button } from "./ui/button";
 
 /** The device rows of a "Move to…" submenu: laptops, team machines, then cloud hosts. */
 export function MoveToDeviceItems({ sessions, onDone }: { sessions: any[]; onDone?: () => void }) {
@@ -127,6 +131,8 @@ export function BulkSessionMenuItems({
   return (
     <>
       <CtxHeader title={`${n} sessions selected`} />
+      <ReplyToSelection sessions={sessions} onClear={() => onClear?.()} />
+      <CtxSeparator />
       <MoveToDeviceSubmenu sessions={sessions} />
       <CtxItem
         icon={ArrowRightLeft}
@@ -271,6 +277,63 @@ export function KillSelection({ sessions, onKill, onClear, item, label }: {
           onClose={() => setReviewing(false)}
           onConfirm={kill}
         />
+      )}
+    </>
+  );
+}
+
+/** One reply sent to every session in a selection, each as if typed into its
+ *  own composer (sendToSession), so approving several waiting agents is one
+ *  message instead of a copy and paste per session. The dialog names every
+ *  recipient and sends only on a deliberate press (Send, or ⌘/Ctrl+Enter). */
+export function ReplyToSelection({ sessions, onClear }: { sessions: InboxSession[]; onClear: () => void }) {
+  const [open, setOpen] = React.useState(false);
+  const [text, setText] = React.useState("");
+  // A stub row not yet synced has no conversation to send into.
+  const targets = sessions.filter((s) => isConvexId(s._id));
+  const n = targets.length;
+  const body = text.trim();
+  const send = () => {
+    if (!body || n === 0) return;
+    for (const s of targets) sendToSession(s._id, body);
+    toast.success(`Sent to ${n} session${n === 1 ? "" : "s"}`);
+    setOpen(false);
+    setText("");
+    onClear();
+  };
+  return (
+    <>
+      {/* Keeping the menu open while the dialog shows keeps this item, and the dialog it owns, mounted. */}
+      <CtxItem icon={MessageSquareReply} disabled={n === 0} onSelect={(e) => { e.preventDefault(); setOpen(true); }} data-bulk-reply>
+        Reply to {n} sessions…
+      </CtxItem>
+      {open && (
+        <Dialog open onOpenChange={(o) => { if (!o) setOpen(false); }}>
+          <DialogContent className="w-[30rem] max-w-[calc(100vw-1.5rem)] gap-3 border-sol-border bg-sol-bg p-4 text-sol-text" data-bulk-reply-dialog>
+            <DialogTitle className="text-[15px] font-semibold text-sol-text">Reply to {n} sessions</DialogTitle>
+            <DialogDescription asChild>
+              <ul className="max-h-32 overflow-y-auto text-[12.5px] text-sol-text-muted">
+                {targets.map((s) => <li key={s._id} className="truncate">{s.title || s.session_id}</li>)}
+              </ul>
+            </DialogDescription>
+            <textarea
+              autoFocus
+              rows={4}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } }}
+              placeholder="Send a message..."
+              className="w-full resize-y rounded border border-sol-border bg-sol-bg-alt px-2 py-1.5 text-sm text-sol-text outline-none focus:border-sol-blue"
+              data-bulk-reply-text
+            />
+            <div className="flex items-center justify-end gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setOpen(false)}>Cancel</Button>
+              <Button variant="primary" size="sm" disabled={!body} onClick={send} data-bulk-reply-send>
+                Send to {n} <KeyCap size="xs">{isMac ? "⌘" : "Ctrl"}</KeyCap><KeyCap size="xs">Enter</KeyCap>
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
       )}
     </>
   );
