@@ -148,7 +148,7 @@ import { isManagedInstall } from "./managedInstall.js";
 import { checkForUpdates, performUpdate, UPDATE_IN_PROGRESS, showUpdateNotice, getVersion, getMemoryVersion, getTaskVersion, getWorkVersion, getWorkflowVersion, getMessagingVersion, getVisualVersion, getForksVersion, getPublishVersion, getStateVersion, getBrowserVersion, getChatVersion, ensureCastAlias, isDevMode, updateRecentlyFailed, recordUpdateFailure, getDecideVersion, getCallsVersion, getLimitsVersion, getComputerVersion, getCheckVersion, getSkillsVersion, getPrVersion, getModsVersion, getSimVersion, getVaultVersion} from "./update.js";
 import { type SectionSpec, getSnippetTargets, installSectionToTargets, cutOwnedSections, REFERENCES_SECTION, installMessagingSnippet, installReferencesSnippet, installPublishSnippet, installBrowserSnippet, installChatSnippet, snippetStale, stampSnippet } from "./snippets.js";
 import { installAllStableHooks, parseStableHookClient, removeAllStableHooks, runStableContextHook } from "./stableContext.js";
-import { isCredentialHelperFastPath, isRelayHookArgv, isStableContextFastPath as isStableContextFastPathArgv, isTaskContextFastPath, messagingOnly, runFastPath } from "./fastPath.js";
+import { isCredentialHelperFastPath, isRelayHookArgv, isStableContextFastPath as isStableContextFastPathArgv, isTaskContextFastPath, MESSAGING_ONLY_NO_DAEMON_MESSAGE, messagingOnly, runFastPath } from "./fastPath.js";
 import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
@@ -1617,6 +1617,13 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
 function startDaemon(opts: { afterStop?: boolean } = {}): void {
   if (!daemonSupportedOnPlatform()) {
     console.error(WINDOWS_DAEMON_UNSUPPORTED_MESSAGE);
+    return;
+  }
+  // A messaging-only machine runs cast relay instead, and the daemon and the
+  // relay must never both deliver one message. Every start path comes through
+  // here: cast start, cast restart, and the installer re-run on a signed-in machine.
+  if (messagingOnly(readConfig())) {
+    console.log(MESSAGING_ONLY_NO_DAEMON_MESSAGE);
     return;
   }
   ensureConfigDir();
@@ -4957,8 +4964,8 @@ program
     const startedAt = Date.now();
     startDaemon();
     // startDaemon only explains the refusal; a script asking for the daemon
-    // on native Windows must see it did not start.
-    if (!daemonSupportedOnPlatform()) process.exit(1);
+    // on native Windows or a messaging-only machine must see it did not start.
+    if (!daemonSupportedOnPlatform() || messagingOnly(readConfig())) process.exit(1);
     // Ensure autostart is configured so daemon restarts on reboot/crash
     ensureAutostart();
     if (options.wait) {
@@ -9630,6 +9637,8 @@ function ensureAutostart(): boolean {
   const platform = process.platform;
   // Something else supervises the daemon: a second, user-level one would race it.
   if (autostartDisabledByEnv()) return false;
+  // Nothing may restart a daemon a messaging-only machine never runs.
+  if (messagingOnly(readConfig())) return false;
   if (findSystemDaemonUnit()) {
     retireUserDaemonService();
     return false;

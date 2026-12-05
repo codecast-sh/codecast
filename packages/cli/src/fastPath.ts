@@ -55,6 +55,10 @@ export function messagingOnly(config: { messaging_only?: boolean } | null | unde
   return config?.messaging_only === true;
 }
 
+/** Why `cast start` (and the installer, which runs it) starts nothing here. */
+export const MESSAGING_ONLY_NO_DAEMON_MESSAGE =
+  "This machine is messaging-only, so the full daemon does not run here: cast relay delivers its messages. To run the daemon, set cast config messaging_only false.";
+
 export function isTaskContextFastPath(argv: string[]): boolean {
   return isSessionStartVerb(argv, "_task-context");
 }
