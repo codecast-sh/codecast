@@ -34,6 +34,9 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["priority_corrections", "by_user_workspace_created", "user_id"],
   // A person's voice samples (biometric): gone with the account.
   ["voiceprints", "by_user", "user_id"],
+  // Their texts with codecast's line, then the paired phone itself.
+  ["channel_messages", "by_user_created", "user_id"],
+  ["phone_links", "by_user", "user_id"],
   ["suggestion_outcomes", "by_user_created", "user_id"],
   ["notifications", "by_recipient", "recipient_user_id"],
   ["daemon_logs", "by_user_timestamp", "user_id"],
@@ -66,6 +69,26 @@ async function deleteOwned(
   return budget;
 }
 
+// Texts from the person's number before it paired carry the handle but no
+// user_id, so the by-user sweep misses them. Runs while phone_links still
+// names the handles. Only a verified handle counts, and rows another account
+// owns stay.
+async function deletePrePairingTexts(ctx: MutationCtx, userId: Id<"users">, budget: number): Promise<number> {
+  const links = await ctx.db.query("phone_links").withIndex("by_user", (q) => q.eq("user_id", userId)).collect();
+  for (const link of links) {
+    if (budget <= 0) break;
+    if (!link.verified_at) continue;
+    const rows = await ctx.db
+      .query("channel_messages")
+      .withIndex("by_handle_kind", (q) => q.eq("handle", link.handle))
+      .filter((q) => q.eq(q.field("user_id"), undefined))
+      .take(budget);
+    for (const row of rows) await ctx.db.delete(row._id);
+    budget -= rows.length;
+  }
+  return budget;
+}
+
 /** One budgeted pass over the account. Returns true when rows remain. */
 export async function purgeAccountPass(ctx: MutationCtx, userId: Id<"users">): Promise<boolean> {
   let budget = await deleteOwned(ctx, userId, FIRST, PASS_BUDGET);
@@ -90,6 +113,9 @@ export async function purgeAccountPass(ctx: MutationCtx, userId: Id<"users">): P
     .take(budget);
   for (const b of bookmarks) await deleteBookmarkWithRevision(ctx, b);
   budget -= bookmarks.length;
+  if (budget <= 0) return true;
+
+  budget = await deletePrePairingTexts(ctx, userId, budget);
   if (budget <= 0) return true;
 
   budget = await deleteOwned(ctx, userId, AFTER_CONVERSATIONS, budget);

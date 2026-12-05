@@ -65,12 +65,17 @@ class OverlayErrorBoundary extends Component<{ children: ReactNode }, { failed: 
 }
 
 
-// The keychain-backed token store; see lib/authStorage for why a read that
-// fails while the phone is locked waits for the foreground.
-const secureStorage = createAuthStorage(SecureStore, {
-  current: () => AppState.currentState,
-  onChange: (listener) => AppState.addEventListener('change', listener),
-});
+// The keychain-backed token store. AFTER_FIRST_UNLOCK keeps sign-in readable
+// on a locked phone, so a huddle answered from the Lock Screen can join; see
+// lib/authStorage.
+const secureStorage = createAuthStorage(
+  SecureStore,
+  {
+    current: () => AppState.currentState,
+    onChange: (listener) => AppState.addEventListener('change', listener),
+  },
+  { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK },
+);
 
 // Dev-only auth injection for simulator e2e harnesses (driven over the Hermes
 // inspector): writes a minted token pair into the SAME storage the auth

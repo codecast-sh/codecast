@@ -6,6 +6,7 @@ import { LIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.live";
 import { DATA_SYNC_COLLECTIONS } from "./clientSyncRegistry.data";
 import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
 import { POOL_SYNC_COLLECTIONS } from "./clientSyncRegistry.pool";
+import { SETTINGS_SYNC_SINGLETONS } from "./clientSyncRegistry.settings";
 import { DATA_SCOPE } from "./clientSyncRegistry.scope";
 import { thinPullRequestRow, thinTaskRow } from "../lib/detailRows";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
@@ -349,6 +350,7 @@ export const CLIENT_SYNC_REGISTRY = {
   },
   ...ORG_SYNC_COLLECTIONS,
   ...POOL_SYNC_COLLECTIONS,
+  ...SETTINGS_SYNC_SINGLETONS,
   // The decision queue (cast decide). Answering is local-first: the action
   // flips status on the draft and the resolution fields ride the generic
   // patch rail to the session_decisions table. Everything structural
@@ -1382,17 +1384,6 @@ export const CLIENT_SYNC_REGISTRY = {
     hydration: { phase: "deferred", merge: "fill" },
     sync: { kind: "singleton" },
     feeds: ["wallet.mine"],
-  },
-  // The viewer's own voice samples (voiceprints.myVoiceprint): how many and
-  // when, never the samples. The switch itself is currentUser.voice_id_enabled.
-  // setVoiceIdEnabled (off) and deleteMyVoiceprints zero it on the draft first.
-  myVoiceprint: {
-    writtenBy: ["voiceprints"],
-    persistence: { kind: "meta", key: "myVoiceprint" },
-    hydration: { phase: "deferred", merge: "fill" },
-    localFirst: true,
-    sync: { kind: "singleton" },
-    feeds: ["voiceprints.myVoiceprint"],
   },
   // The org tree (people, roles, anchors, top sessions per parent): one
   // server-derived snapshot for the active workspace. Singleton; the store's
@@ -2644,6 +2635,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   sessionThreads: "shared",
   wallet: "shared",
   myVoiceprint: "shared",
+  myPhone: "shared",
   orgTree: "shared",
   viewerRoles: "shared",
   orgHealth: "shared",
