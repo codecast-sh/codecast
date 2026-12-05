@@ -271,6 +271,9 @@ describe("which programs a tree carries", () => {
       { name: "packages-b", tsconfig: "packages/b/tsconfig.json" },
       { name: "tools-x", tsconfig: "tools/x/tsconfig.json" },
     ]);
+    // The names it mints read back, as `cast check --fresh <name>` hints write them.
+    expect(resolveProjects(tree, ["packages-b"], tree)).toEqual([{ name: "packages-b", tsconfig: "packages/b/tsconfig.json" }]);
+    expect(() => resolveProjects(tree, ["nope"], tree)).toThrow(/one of packages-a, packages-b, tools-x/);
     // The yarn form, { packages: [...] }.
     fs.writeFileSync(path.join(tree, "package.json"), JSON.stringify({ workspaces: { packages: ["packages/a"] } }));
     expect(resolveProjects(tree, [], tree)).toEqual([{ name: "packages-a", tsconfig: "packages/a/tsconfig.json" }]);

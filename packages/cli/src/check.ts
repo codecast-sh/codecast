@@ -131,8 +131,11 @@ export function resolveProjects(root: string, names: string[], cwd = process.cwd
     }
     return [{ name: slugOf(path.dirname(nearest)), tsconfig: nearest }];
   }
+  // Without a config, the names a bare call minted for workspace packages
+  // (`packages-web`) read back, so a hint like `cast check --fresh packages-web` works.
+  const named = configured ?? workspaceProjects(root);
   return names.map((name) => {
-    const hit = configured?.find((p) => p.name === name);
+    const hit = named.find((p) => p.name === name);
     if (hit) return hit;
     // A path reads from the caller's directory first, then from the tree root,
     // the way the config and the docs write paths (`outreach/backend` from inside outreach/backend).
@@ -157,7 +160,7 @@ export function resolveProjects(root: string, names: string[], cwd = process.cwd
       // name would start a second watcher holding the same program.
       return configured?.find((p) => path.normalize(p.tsconfig) === rel) ?? { name: slugOf(path.dirname(rel)), tsconfig: rel };
     }
-    const known = configured?.map((p) => p.name).join(", ");
+    const known = named.map((p) => p.name).join(", ");
     if (fs.existsSync(file)) {
       throw new Error(`'${name}' is outside this tree (${root}); a watcher belongs to one tree, so run cast check from inside that folder (cd ${path.dirname(file)} && cast check)`);
     }
