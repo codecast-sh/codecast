@@ -162,7 +162,7 @@ export function ModernSessionCardView({
     live: { pendingSend: isPendingSend, blocked, asking: liveness.asking, restarting: liveness.restarting && !liveness.isLive, asksOk: liveness.asksOk, stoppedKind: liveness.stopped ?? null },
     stateLine: stateView?.cardLine,
     summary: sessionCardSummary(session),
-    prompt: cleanUserMessage(session.last_user_message),
+    prompt: cleanUserMessage(liveness.sentText || session.last_user_message),
     draft: liveness.draft,
     hosted,
     stashHidden: isStashed && isStashHidden(session),

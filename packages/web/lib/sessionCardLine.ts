@@ -7,6 +7,7 @@
 
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
 import { queuedWords } from "@codecast/shared/contracts";
+import { rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
 import { NOTICE_ROW_WORD } from "./hostedNotice";
 import { sessionStartupState } from "./sessionLifecycle";
 import { statusFailure, type SessionStatus, type StatusLive, type StatusRow } from "./sessionStatus";
@@ -140,10 +141,20 @@ export function sessionCardLine(input: CardLineInput): CardLine {
   const draft = input.row._hasDraft ? (input.draft?.trim() || "") : "";
   // A session handing its plan to an implementation session says so with a
   // link on the third line; its own summary would describe the plan.
-  const about = input.row.implementation_session ? "" : (input.stateLine?.trim() || input.summary?.trim() || "");
+  // The person's reply is the latest word until the agent pins again: while it
+  // is sending, once a turn opened after the pin, and while the agent works a
+  // turn with no pin (a send takes the pin down, convex lib/userSend). The
+  // state and summary describe the turn before it, so they go to the tooltip.
+  const pinned = !!input.row.thread_state_at;
+  const replied = !!prompt && (
+    !!input.live?.pendingSend ||
+    (pinned ? rowPinPredatesTurn(input.row) : input.status === "working")
+  );
+  const about = input.row.implementation_session || replied ? "" : (input.stateLine?.trim() || input.summary?.trim() || "");
   const text = draft || about || prompt;
   const rest: string[] = [];
-  if (input.stateLine && input.summary && text !== input.summary) rest.push(input.summary.trim());
+  if (replied && input.stateLine) rest.push(input.stateLine.trim());
+  if ((input.stateLine || replied) && input.summary && text !== input.summary) rest.push(input.summary.trim());
   if (prompt && text !== prompt) rest.push(`> ${prompt}`);
   return { reason, reasonTitle, text, prompt: !draft && !about && !!prompt, rest, queuedPlace: queuedPlace ?? null };
 }

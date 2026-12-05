@@ -56,4 +56,47 @@ describe("ct-106113: the answered session's row shows the reply", () => {
     expect(line.text).toBe(REPLY);
     expect(line.prompt).toBe(true);
   });
+
+  test("once the send takes the pin down, the working row still shows the reply over the old summary", () => {
+    const unpinned = { ...answered, thread_state: undefined, thread_state_status: undefined, thread_state_at: undefined, thread_state_msg_count: undefined };
+    const line = cardLineOf(unpinned as typeof answered);
+    expect(line.text).toBe(REPLY);
+    expect(line.prompt).toBe(true);
+    expect(line.rest).toContain("Boost and following feature");
+  });
+
+  test("a pin written after the reply wins the line again", () => {
+    const repinned = { ...answered, thread_state: "Rolling out option A", thread_state_status: "working", thread_state_at: NOW - 1_000, thread_state_msg_count: 41 };
+    const line = cardLineOf(repinned as typeof answered);
+    expect(line.text).toBe("Rolling out option A");
+    expect(line.prompt).toBe(false);
+  });
+
+  test("a failed send is not Sending and not Working: the row says it failed", () => {
+    const failed = { ...answered, agent_status: "stopped", pending_api_error: true, pending_api_error_kind: "server_error" };
+    const line = sessionCardLine({
+      row: failed as never,
+      status: "error",
+      now: NOW,
+      live: { pendingSend: false },
+      stateLine: null,
+      summary: sessionCardSummary(failed as never),
+      prompt: REPLY,
+    });
+    expect(line.reason).not.toBe("Sending");
+    expect(line.reason).not.toBeNull();
+  });
+
+  test("an idle session the person has not answered keeps its summary", () => {
+    const idle = { ...answered, thread_state: undefined, thread_state_at: undefined, thread_state_status: undefined, agent_status: "idle" };
+    const line = sessionCardLine({
+      row: idle as never,
+      status: "idle",
+      now: NOW,
+      stateLine: null,
+      summary: sessionCardSummary(idle as never),
+      prompt: REPLY,
+    });
+    expect(line.text).toBe("Boost and following feature");
+  });
 });

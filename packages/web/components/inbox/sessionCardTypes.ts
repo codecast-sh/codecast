@@ -32,6 +32,8 @@ export type SessionCardLiveness = {
   isLive: boolean;
   /** A sent message the daemon has not confirmed yet. */
   pendingSend: boolean;
+  /** That send's text, so the row shows the reply before the server echoes it. */
+  sentText?: string | null;
   /** The blocked chip's revive stamp (showsBlockedBadge drops the chip while it is fresh). */
   blockedReviveAt?: number;
   /** A kill+restart is in flight for this session (useSessionRestart), age-gated. */

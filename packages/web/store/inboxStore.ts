@@ -182,6 +182,7 @@ export {
   overlaysAffecting,
   anyOverlayActive,
   convHasPendingSend,
+  pendingSendText,
   isInterruptControlMessage,
   sessionsWithPendingSend,
   pendingSendIdsOf,

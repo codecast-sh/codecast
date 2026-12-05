@@ -89,9 +89,23 @@ type PendingSendRow = { _isFailed?: boolean; _isSettled?: boolean; _isLocalQueue
 // With `now`, only sends inside PENDING_SEND_WORKING_TTL_MS count: the
 // question placement asks ("is my send still landing?").
 export function convHasPendingSend(pending?: PendingSendRow[], now?: number): boolean {
-  return !!pending?.some((m) =>
-    !m._isFailed && !m._isSettled && !m._isLocalQueue && !isInterruptControlMessage(m.content) &&
-    (now == null || m.timestamp == null || now - m.timestamp < PENDING_SEND_WORKING_TTL_MS));
+  return !!pending?.some((m) => countsAsPendingSend(m, now));
+}
+
+function countsAsPendingSend(m: PendingSendRow, now?: number): boolean {
+  return !m._isFailed && !m._isSettled && !m._isLocalQueue && !isInterruptControlMessage(m.content) &&
+    (now == null || m.timestamp == null || now - m.timestamp < PENDING_SEND_WORKING_TTL_MS);
+}
+
+// The text of the newest send convHasPendingSend counts, or null when there is
+// none: the session row says what the person just sent from the moment the
+// send runs, before the server's last_user_message catches up (ct-106113).
+export function pendingSendText(pending?: PendingSendRow[]): string | null {
+  if (!pending) return null;
+  for (let i = pending.length - 1; i >= 0; i--) {
+    if (countsAsPendingSend(pending[i])) return pending[i].content ?? "";
+  }
+  return null;
 }
 
 // Whether a conversation still holds a row this window alone knows about: an
