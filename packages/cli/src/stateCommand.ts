@@ -382,6 +382,8 @@ EOF
       }
       if ((result as { resurfaced?: boolean }).resurfaced) {
         console.log(`${c.yellow}!${c.reset} this session was hidden; declaring ${result.status ?? status} returned it to the user's inbox`);
+      } else if ((result as { stashed?: boolean }).stashed) {
+        console.log(fmt.muted("this session is stashed: out of the human's inbox, and trigger wakes keep it there. When they should see something, declare --status blocked or run cast restore to bring it back"));
       }
       const hint = servesHint(result, serves);
       if (hint) console.log(fmt.muted(hint));

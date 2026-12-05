@@ -185,7 +185,7 @@ const TABLE_CONFIG: Record<string, TableConfig> = {
 
 const PATCH_ONLY_ACTIONS = new Set([
   "answerDecision", "applyWorkbench", "clearCurrentConversation", "clearSelection",
-  "clearSidePanelSession", "closeSidePanel", "closeTab", "deferSession",
+  "clearSidePanelSession", "closeSidePanel", "closeTab", "deferSession", "dimSession",
   "initPagination", "injectSession", "markKilling", "navigateToSession", "openSidePanel", "openTab",
   "adoptSession", "patchConversation", "pinSession", "renameSession", "requestNavigate",
   "saveCurrentTabState", "selectPanelSession", "setActiveBucketFilter",
@@ -3592,6 +3592,22 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
   deleteMyVoiceprints: async (ctx) => {
     return await ctx.runMutation!(api.voiceprints.deleteMyVoiceprints, {});
+  },
+  // Settings › Phone (store phoneSettingsSlice paints first). Pairing returns
+  // the 6-digit code to the pressing window and nowhere else.
+  startPhonePairing: async (ctx, _userId, [handle]: [string]) => {
+    return await ctx.runMutation!(api.channels.linqInbound.startPairing, { handle });
+  },
+  unpairPhone: async (ctx) => {
+    return await ctx.runMutation!(api.channels.linqInbound.unpair, {});
+  },
+  setPhoneTextKinds: async (
+    ctx,
+    _userId,
+    [kinds]: [{ text_decisions?: boolean; text_blocked?: boolean; text_deploy_failed?: boolean }],
+  ) => {
+    const pick = (k: "text_decisions" | "text_blocked" | "text_deploy_failed") => (typeof kinds?.[k] === "boolean" ? { [k]: kinds[k] } : {});
+    return await ctx.runMutation!(api.channels.linqInbound.updateTextSettings, { ...pick("text_decisions"), ...pick("text_blocked"), ...pick("text_deploy_failed") });
   },
   // The dictation switch (store setDictationEnabled paints first).
   setDictationEnabled: async (ctx, _userId, [enabled]: [boolean]) => {

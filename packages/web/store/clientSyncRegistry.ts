@@ -1394,6 +1394,19 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { kind: "singleton" },
     feeds: ["voiceprints.myVoiceprint"],
   },
+  // Settings › Phone (channels.linqInbound.myPhone): the paired number, its
+  // state, which kinds text the person, and whether a text would reach their
+  // personal agent. Flat scalars, so each field the phoneSettingsSlice
+  // actions write on the draft holds until its own echo. The pairing flips
+  // to verified from this feed when the person's text arrives.
+  myPhone: {
+    writtenBy: ["channels.linqInbound"],
+    persistence: { kind: "meta", key: "myPhone" },
+    hydration: { phase: "deferred", merge: "fill" },
+    localFirst: true,
+    sync: { kind: "singleton" },
+    feeds: ["channels.linqInbound.myPhone"],
+  },
   // The org tree (people, roles, anchors, top sessions per parent): one
   // server-derived snapshot for the active workspace. Singleton; the store's
   // SYNC_REGISTRY strips generated_at so a no-op push doesn't wake the page.
@@ -2644,6 +2657,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   sessionThreads: "shared",
   wallet: "shared",
   myVoiceprint: "shared",
+  myPhone: "shared",
   orgTree: "shared",
   viewerRoles: "shared",
   orgHealth: "shared",

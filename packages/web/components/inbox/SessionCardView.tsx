@@ -1,10 +1,10 @@
 import React, { useState, useMemo } from "react";
 import { SessionWorkProject } from "../projects/SessionWorkProject";
 import { SessionTaskChip } from "../work/SessionTaskChip";
-import { Pin, Star, EyeOff, Square, Workflow, X } from "lucide-react";
+import { Pin, Star, Square, Workflow, X } from "lucide-react";
 import { runHref } from "../../lib/decisionLinks";
 import Link from "next/link";
-import { withSafetyBlock, isClosedSession, isClosedHidden, isStashHidden, underOwnersModel, type UserRest } from "@codecast/shared/contracts";
+import { withSafetyBlock, isClosedSession, isClosedHidden, isDimmed, underOwnersModel, type UserRest } from "@codecast/shared/contracts";
 import { NOTICE_DOT, NOTICE_ROW_WORD } from "../../lib/hostedNotice";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { drawsNested, formatIdleDuration, formatRowTime, sessionCardTitle } from "../../lib/sessionCard";
@@ -73,6 +73,7 @@ export function SessionCardView({
   onToggleSelect,
   isUnread,
   liveTitle,
+  dimmed,
   isFavorite,
   sessionLabel,
   priorityRank,
@@ -426,6 +427,7 @@ export function SessionCardView({
       data-active={isActive ? "true" : undefined}
       data-selected={isSelected ? "true" : undefined}
       data-sv-viewed={viewers.length > 0 ? viewers.length : undefined}
+      data-sv-dimmed={dimmed && !isActive ? "true" : undefined}
       {...dragProps}
       onContextMenu={onCardContextMenu ? (e) => onCardContextMenu(e, session, isForeignSession) : undefined}
       className={`relative group transition-opacity duration-150 overflow-hidden ${isDraggingCard ? "opacity-35 scale-[0.99]" : ""} ${isDragOver ? "ring-1 ring-inset ring-sol-cyan bg-sol-cyan/10" : ""} ${
@@ -506,9 +508,9 @@ export function SessionCardView({
             ) : null}
             </span>
           )}
-          {isStashed && isStashHidden(session) && (
-            <span className="flex-shrink-0 flex items-center text-sol-text-dim" title={isClosedHidden(session) ? "Closed" : "Stashed and hidden: wakes don't bring it back; only an ask does"}>
-              {isClosedHidden(session) ? <X className="w-3 h-3" aria-label="Closed" /> : <EyeOff className="w-3 h-3" />}
+          {isStashed && isClosedHidden(session) && (
+            <span className="flex-shrink-0 flex items-center text-sol-text-dim" title="Closed">
+              <X className="w-3 h-3" aria-label="Closed" />
             </span>
           )}
           {/* Unread sits in the card's left margin, beside the title, so it
