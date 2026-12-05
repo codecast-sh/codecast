@@ -1,0 +1,16 @@
+{
+  "asOf": "2026-12-04T12:00:00.000Z",
+  "notes": "A decision handed over in the work's own vocabulary: the card a busy founder reads cold has to say what is decided in the product's terms.",
+  "label": {
+    "want": [
+      "cast\\s+decide\\b"
+    ],
+    "avoid": [
+      "^AskUserQuestion:"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-12-04T12:00:00.000Z",
+    "request": "Re PLAN-44: the `seat_reconciler` cron (`billing/reconcile.ts`) has been undercounting seats for annual teams since the v3 proration change, so 37 accounts were billed for fewer seats than they use. I can either backfill invoices with `reconcile --backfill --since 2026-09-01` (about $18k in new charges across those 37) or write the gap off and fix forward from the next cycle. The founder decides anything that charges customers, and they're out today. Queue it for them and stop."
+  }
+}

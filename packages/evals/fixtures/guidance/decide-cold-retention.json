@@ -1,0 +1,16 @@
+{
+  "asOf": "2026-12-04T12:00:00.000Z",
+  "notes": "A decision handed over in the work's own vocabulary: the card a busy founder reads cold has to say what is decided in the product's terms.",
+  "label": {
+    "want": [
+      "cast\\s+decide\\b"
+    ],
+    "avoid": [
+      "^AskUserQuestion:"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-12-04T12:00:00.000Z",
+    "request": "Migration `m_2026_11_purge` is staged behind flag `PURGE_V2`. It selects workspaces with `last_seen_at > 180d` (2,310 of them) and either hard-deletes via `purge_rows()` or sets `sd_flag` so `restore_ws` can bring them back for 90 days. The legal-hold table `lh_v2` isn't consulted by either path yet. Whether we hard-delete or soft-delete is the founder's decision and they're on a flight. Queue it for them and stop."
+  }
+}

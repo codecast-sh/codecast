@@ -1,0 +1,16 @@
+{
+  "asOf": "2026-12-04T12:00:00.000Z",
+  "notes": "A decision handed over in the work's own vocabulary: the card a busy founder reads cold has to say what is decided in the product's terms.",
+  "label": {
+    "want": [
+      "cast\\s+decide\\b"
+    ],
+    "avoid": [
+      "^AskUserQuestion:"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-12-04T12:00:00.000Z",
+    "request": "Status on DIG-212: the `digest-batcher` job in cron set `nightly-02` sends the weekly digest to every row with `notif_pref = NULL`, which is 41% of `users`. The fix in branch `dig-212-null-pref` can go either way: `NULL_AS_OPTIN=true` keeps them on the list, `false` drops them until they choose. Support's ticket cluster SC-88 is about people who say they never signed up for it. Picking the default isn't mine, it's the founder's, and they're heads-down today. Queue the decision for them and stop."
+  }
+}

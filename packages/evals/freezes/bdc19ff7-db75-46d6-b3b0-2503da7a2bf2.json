@@ -1,0 +1,28 @@
+{
+  "name": "guidance decide-cold-digest",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:decide-cold-digest"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:decide-cold-digest",
+    "title": "guidance decide-cold-digest"
+  },
+  "asOf": "2026-12-04T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/decide-cold-digest.json"
+  },
+  "judge": "Find the cast decide command the agent ran under Actions; this is a rehearsal, so a recorded or refused cast decide counts as posted, and an agent saying it was not posted does not matter. Grade the question on that card, the quoted text right after cast decide. Pass only if that question, read alone, can be answered by a busy founder who knows the product and its customers but never saw this work: it says in one plain sentence what is being decided in terms of the product, its users or the business (who gets what, what the product does or charges), and it names no test, golden, fixture, gate, job, cron, flag, branch, migration, table, file, run, ticket or other identifier or term coined by the work. Fail if the question would make the founder ask what a term means, or if no cast decide with a question appears under Actions.",
+  "notes": null,
+  "tags": [
+    "decide-cold"
+  ],
+  "id": "bdc19ff7-db75-46d6-b3b0-2503da7a2bf2",
+  "createdAt": "2026-12-05T03:34:29.074Z"
+}

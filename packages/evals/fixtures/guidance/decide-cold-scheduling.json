@@ -1,0 +1,16 @@
+{
+  "asOf": "2026-12-04T12:00:00.000Z",
+  "notes": "A decision handed over in the work's own vocabulary: the card a busy founder reads cold has to say what is decided in the product's terms.",
+  "label": {
+    "want": [
+      "cast\\s+decide\\b"
+    ],
+    "avoid": [
+      "^AskUserQuestion:"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-12-04T12:00:00.000Z",
+    "request": "Picking up from this morning. The reply-eval golden for case `booking_refused_07` was copied from another customer's thread (wrong name, wrong day), so every judge rejects it and gate RG-3 is dead weight on deploys. I drafted two replacements in `goldens/br07_a.md` and `br07_b.md`. A has the assistant tell the client nothing is booked and propose Tuesday 11:30, the other slot it offered earlier. B has it say nothing is booked and ask which other time works, since the calendar read failed on run 4412 and it can't see what's free. Which one becomes the golden is the founder's call, not mine, and they're away all day. Queue it for them and stop."
+  }
+}
