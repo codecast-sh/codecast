@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "scroll", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -77,6 +77,19 @@ await test("append", "a message arriving in an open conversation writes the stor
       // The transcript already holds its window: a new row opens no query
       // and fetches no history.
       convexQueries: 0, convexActions: 0, convexMutations: 0, convexSubscribes: 0, asked: [],
+    });
+  }
+});
+
+await test("scroll", "scrolling the open transcript reads no layout inside a scroll event", async () => {
+  await setup("scroll");
+  for (const r of await twice()) {
+    expect({ scrollEventReads: r.counts.scrollEventReads, sites: r.detail.scrollEventReads }).toEqual({
+      // A scroll listener runs after the last commit's DOM writes and before
+      // the frame lays out, so any geometry it reads forces that layout on
+      // the spot (ct-106024). Listeners note that the view moved and read
+      // geometry once, in the next frame.
+      scrollEventReads: 0, sites: [],
     });
   }
 });

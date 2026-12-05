@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "scroll" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -489,6 +489,52 @@ async function setupAppend(): Promise<Bench> {
   };
 }
 
+// Reading up the open conversation: 200 cached messages on screen, the feed
+// scrolled up a few rows at a time, one scroll event per step, as a wheel
+// gesture delivers them. A browser runs every scroll listener before the frame
+// paints, after whatever the last commit wrote, so a geometry read inside one
+// forces a layout of the whole transcript (rp-35860: DIV.onscroll spent up to
+// 278 ms in forced layout). `scrollEventReads` counts the reads made
+// synchronously while the event dispatches; reads a listener defers to the
+// next frame are not in it.
+async function setupScroll(): Promise<Bench> {
+  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  await seedStore(2000);
+  const a = convId(1);
+  useInboxStore.getState().setMessages(a, messages(a, 200), { hasMoreAbove: true, initialized: true });
+  mount();
+  await render(<InboxConversation sessionId={a} isIdle autoFocusInput={false} />);
+  await until(() => host.textContent!.includes(`Last line of answer 199 in ${a.slice(-6)}`), `conversation ${a} to paint`);
+  await settle();
+  const feed = () => host.querySelector<HTMLElement>("[data-sv-feed]")!;
+  const STEPS = 5;
+  const STEP_PX = 120;
+  return {
+    run: async () => {
+      const inEvent: string[] = [];
+      const report = await measure(async () => {
+        for (let i = 0; i < STEPS; i++) {
+          const el = feed();
+          offsets.set(el, Math.max(0, (offsets.get(el) ?? scrollHeightOf(el) - heightOf(el)) - STEP_PX));
+          const before = layoutReads.length;
+          el.dispatchEvent(new w.Event("scroll"));
+          inEvent.push(...layoutReads.slice(before));
+          await settle(40);
+        }
+      });
+      report.counts.scrollEventReads = inEvent.length;
+      report.detail.scrollEventReads = tally(inEvent);
+      return report;
+    },
+    reset: async () => {
+      const el = feed();
+      offsets.set(el, Math.max(0, scrollHeightOf(el) - heightOf(el)));
+      el.dispatchEvent(new w.Event("scroll"));
+      await settle();
+    },
+  };
+}
+
 // The inbox's session list over a cache of 5,000 sessions, the size a busy
 // account holds. The panel caps what it draws (GLOBAL_CARD_BUDGET), so the
 // cost that grows with the cache is the walk over every row.
@@ -766,6 +812,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "palette-idle": () => setupPalette("idle"),
   switch: setupSwitch,
   append: setupAppend,
+  scroll: setupScroll,
   "inbox-load": () => setupInboxLoad(),
   "inbox-heartbeat": () => setupInboxHeartbeat(),
   "inbox-load-modern": () => setupInboxLoad(true),
