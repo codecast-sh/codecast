@@ -539,7 +539,7 @@ Next: 3 PM re-check, then merge if green
 EOF
 cast state --status blocked - <<'EOF'
 Release is waiting on a signing key
-You: add it to the repo secrets: \`gh secret set SIGN_KEY < key.p12\`
+You: add SIGN_KEY to the repo secrets on GitHub
 Next: re-run the release, then verify the download
 EOF
 \`\`\`
