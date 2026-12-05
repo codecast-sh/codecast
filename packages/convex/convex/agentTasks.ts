@@ -20,6 +20,8 @@ import { canAccessConversation, canAccessProject, workspaceGrantsAccess } from "
 import { canAccessChannel } from "./chatAccess";
 import { projectChannelRefusal } from "@codecast/shared/contracts";
 import { mainSessionFor, mainSessionRefusal } from "./lib/projectMainSession";
+import { mailFilterAdmits } from "./lib/whiskEvents";
+import { triggerRunPrivateTo } from "./lib/personalTriggerRun";
 import { restoreToInbox } from "./inboxFilters";
 import { resurfaceViewerTriageOnPin } from "./lib/viewerTriage";
 import { configuredCloudWakeHosts, getCloudWakeHostForConversation } from "./cloudWake";
@@ -38,7 +40,7 @@ import { performSetThreadState } from "./conversations";
 import { createDataContext } from "./data";
 import { triggerSourceName } from "./ingest";
 import { canReadCall } from "./transcripts";
-import { armedTriggers, channelTriggers, pageTriggers } from "./lib/triggerMatch";
+import { armedTriggers, channelTriggers, ownerTriggers, pageTriggers } from "./lib/triggerMatch";
 import { watchedPageFilter, watcherMayRead } from "./pageState";
 import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
 import { nextCadenceRun } from "@platform/assistant/cadence";
@@ -864,6 +866,11 @@ export const adminBackfillCreatedBy = internalMutation({
   },
 });
 
+type TriggerStatus = Doc<"agent_tasks">["status"];
+const ARMED_TRIGGER_STATUSES: TriggerStatus[] = ["scheduled", "running", "paused"];
+const FINISHED_TRIGGER_STATUSES: TriggerStatus[] = ["completed", "failed", "cancelled"];
+export const FINISHED_LIST_CAP = 500;
+
 export const listTasks = query({
   args: {
     api_token: v.string(),
@@ -871,10 +878,35 @@ export const listTasks = query({
     // `cast trigger ls --project`: the project's triggers the caller may
     // manage, whoever armed them, instead of the caller's own.
     project_id: v.optional(v.id("projects")),
+    // A narrow read for a caller that knows what it manages (an org template
+    // instance): the triggers armed from one session, plus these ids or short
+    // ids, instead of every trigger the caller ever made.
+    originating_conversation_id: v.optional(v.string()),
+    refs: v.optional(v.array(v.string())),
+    // `cast trigger ls --all`: add finished triggers (completed, failed,
+    // cancelled), the newest FINISHED_LIST_CAP of each. Without it the default
+    // list is the armed ones, which is all `cast trigger ls` shows.
+    include_finished: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
+
+    if (args.originating_conversation_id !== undefined || args.refs) {
+      const found = new Map<string, Doc<"agent_tasks">>();
+      const conversationId = args.originating_conversation_id ? ctx.db.normalizeId("conversations", args.originating_conversation_id) : null;
+      if (conversationId) {
+        for (const t of await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q) => q.eq("originating_conversation_id", conversationId)).collect()) found.set(String(t._id), t);
+      }
+      for (const ref of args.refs ?? []) {
+        const id = ctx.db.normalizeId("agent_tasks", ref);
+        const t = id ? await ctx.db.get(id) : await ctx.db.query("agent_tasks").withIndex("by_short_id", (q) => q.eq("short_id", ref)).first();
+        if (t) found.set(String(t._id), t);
+      }
+      const visible: Doc<"agent_tasks">[] = [];
+      for (const t of found.values()) if ((!args.status || t.status === args.status) && (String(t.user_id) === String(auth.userId) || await canViewTask(ctx, auth.userId, t))) visible.push(t);
+      return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible));
+    }
 
     if (args.project_id) {
       const project = await ctx.db.get(args.project_id);
@@ -885,17 +917,19 @@ export const listTasks = query({
       return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible));
     }
 
-    const tasks = args.status
-      ? await ctx.db
-          .query("agent_tasks")
-          .withIndex("by_user_status", (q) =>
-            q.eq("user_id", auth.userId).eq("status", args.status as any)
-          )
-          .collect()
-      : await ctx.db
-          .query("agent_tasks")
-          .withIndex("by_user_status", (q) => q.eq("user_id", auth.userId))
-          .collect();
+    // Finished triggers pile up for good (4,830 completed on one account by
+    // 2026-12-04), and the whole history crossed Convex's 16 MiB return limit,
+    // which failed every `cast trigger ls`, `show` and `log` for that account.
+    // So the default read is the armed statuses, and a finished status reads
+    // only its newest rows.
+    const statuses = args.status
+      ? [args.status as TriggerStatus]
+      : args.include_finished ? [...ARMED_TRIGGER_STATUSES, ...FINISHED_TRIGGER_STATUSES] : ARMED_TRIGGER_STATUSES;
+    const perStatus = await Promise.all(statuses.map((status) => {
+      const q = ctx.db.query("agent_tasks").withIndex("by_user_status", (q) => q.eq("user_id", auth.userId).eq("status", status));
+      return FINISHED_TRIGGER_STATUSES.includes(status) ? q.order("desc").take(FINISHED_LIST_CAP) : q.collect();
+    }));
+    const tasks = perStatus.flat().sort((a, b) => a._creationTime - b._creationTime);
 
     return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, tasks));
   },
@@ -3084,6 +3118,20 @@ export const matchTaskTriggers = internalMutation({
     collection: v.optional(v.string()),
     // The session that wrote the line, when one did: it never wakes itself.
     origin_conversation_id: v.optional(v.string()),
+    // The one person whose own data the event is about (their mail): only
+    // their triggers fire, and only a run whose session is private to them
+    // is told event_ref; any other gets redacted_event_ref (sd-5121,
+    // lib/personalTriggerRun.ts).
+    owner_id: v.optional(v.id("users")),
+    redacted_event_ref: v.optional(v.object({ title: v.string() })),
+    // A mail event's sender, thread and lane, matched against a trigger's
+    // from/thread/lane narrowings (lib/whiskEvents.ts mailFilterAdmits).
+    mail: v.optional(v.object({
+      from_email: v.string(),
+      from_name: v.optional(v.string()),
+      thread_id: v.string(),
+      lane: v.optional(v.string()),
+    })),
     // What fired, appended to each matched trigger's pending_events so the
     // run knows what woke it. Omitted by the git events, which carry their
     // context in the session they wake.
@@ -3092,6 +3140,7 @@ export const matchTaskTriggers = internalMutation({
       group_short_id: v.optional(v.string()),
       title: v.string(),
       url: v.optional(v.string()),
+      read: v.optional(v.string()),
     })),
   },
   handler: async (ctx, args) => {
@@ -3100,8 +3149,11 @@ export const matchTaskTriggers = internalMutation({
     // firing carries an event: its run never sees it, so it is held for the
     // run after (nextArmingAfterRun) rather than lost.
     // A chat line reads only the triggers watching its channel.
+    // A personal event reads only its owner's triggers.
     const armed = async (status: "scheduled" | "running"): Promise<Doc<"agent_tasks">[]> =>
-      args.channel_id
+      args.owner_id
+        ? ((await ownerTriggers(ctx, status, args.owner_id, args.event_type).collect()) as Doc<"agent_tasks">[])
+        : args.channel_id
         ? ((await channelTriggers(ctx, status, String(args.channel_id)).collect()) as Doc<"agent_tasks">[]).filter((t) => t.event_filter?.event_type === args.event_type)
         : args.page_id
           ? ((await pageTriggers(ctx, status, String(args.page_id)).collect()) as Doc<"agent_tasks">[]).filter((t) => t.event_filter?.event_type === args.event_type)
@@ -3120,6 +3172,7 @@ export const matchTaskTriggers = internalMutation({
     // triggers is the normal case.
     const ownerVerdicts = new Map<string, boolean>();
     const ownerMayBeWoken = async (userId: Id<"users">): Promise<boolean> => {
+      if (args.owner_id && userId !== args.owner_id) return false;
       if (!args.team_id && !args.workspace && !call && !channel && !page) return true;
       const key = String(userId);
       const known = ownerVerdicts.get(key);
@@ -3146,6 +3199,7 @@ export const matchTaskTriggers = internalMutation({
       if (channel && task.event_filter.channel_id !== String(channel._id)) continue;
       if (page && task.event_filter.page_id !== String(page._id)) continue;
       if (page && task.event_filter.collections?.length && !task.event_filter.collections.includes(args.collection ?? "")) continue;
+      if (args.mail && !mailFilterAdmits(task.event_filter, args.mail)) continue;
       if (args.origin_conversation_id && String(task.originating_conversation_id ?? "") === args.origin_conversation_id) continue;
       // Last, because they are the only checks that read the database.
       if (!(await ownerMayBeWoken(task.user_id))) continue;
@@ -3163,7 +3217,8 @@ export const matchTaskTriggers = internalMutation({
       const runAt = coalesceMs > 0 ? (windowOpen ? task.run_at! : now + coalesceMs) : now;
       const patch: Partial<Doc<"agent_tasks">> = running ? {} : { run_at: runAt };
       if (args.event_ref) {
-        const event: PendingEvent = { ...args.event_ref, event_type: args.event_type, at: now, ...(running ? { after_claim: true } : {}), ...(args.origin_conversation_id ? { origin_conversation_id: args.origin_conversation_id } : {}) };
+        const ref = args.owner_id && args.redacted_event_ref && !(await triggerRunPrivateTo(ctx, task, args.owner_id)) ? args.redacted_event_ref : args.event_ref;
+        const event: PendingEvent = { ...ref, event_type: args.event_type, at: now, ...(running ? { after_claim: true } : {}), ...(args.origin_conversation_id ? { origin_conversation_id: args.origin_conversation_id } : {}) };
         patch.pending_events = [...(task.pending_events ?? []), event].slice(-PENDING_EVENTS_CAP);
       }
       await ctx.db.patch(task._id, patch);

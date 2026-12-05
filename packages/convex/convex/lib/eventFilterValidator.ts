@@ -24,6 +24,11 @@ export const eventFilterValidator = v.object({
   // collections it narrows to: absent means every collection the owner reads.
   page_id: v.optional(v.string()),
   collections: v.optional(v.array(v.string())),
+  // A mail trigger's narrowings (whiskEvents.ts): the sender (an address,
+  // "@domain", or a word of the name or address), one thread, one Whisk lane.
+  from: v.optional(v.string()),
+  thread: v.optional(v.string()),
+  lane: v.optional(v.string()),
 });
 
 export type EventFilter = Infer<typeof eventFilterValidator>;
@@ -44,6 +49,9 @@ export const pendingEventValidator = v.object({
   after_claim: v.optional(v.boolean()),
   /** The session that wrote the line a chat event is about: a run resolved into that same session drops it. */
   origin_conversation_id: v.optional(v.string()),
+  /** The command that reads what fired (a mail thread's `whisk read <id>`),
+   *  built by codecast, so the frame shows it outside the quoted title. */
+  read: v.optional(v.string()),
 });
 
 export type PendingEvent = Infer<typeof pendingEventValidator>;

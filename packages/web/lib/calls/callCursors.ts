@@ -18,12 +18,13 @@
 // On the desktop the presenter's own copy goes further: the cursors pointing
 // at MY share are forwarded to the shell, which draws them on my real screen
 // over whatever the capture covers (electron shareCursors.js). The presenter
-// is looking at their screen, not at their own tile.
+// is looking at their screen, not at their own tile. The same glass borders
+// the shared area while my share is live, so I can see what everyone sees.
 
 import type { Room, RemoteParticipant } from "livekit-client";
 import { RoomEvent, Track } from "livekit-client";
 import { GHOST_IDLE_MS } from "../browserGhost";
-import { sendShareCursors, type ShareCursor } from "../desktop";
+import { sendShareCursors, sendShareFrame, type ShareCursor } from "../desktop";
 import { callSpeakerName } from "@codecast/shared/contracts";
 
 export const CURSOR_TOPIC = "cursor";
@@ -187,6 +188,16 @@ function forwardShareCursors() {
   sendShareCursors(list);
 }
 
+let sentSharing = false;
+
+// Tell the shell whether my screen share is live, once per change.
+function forwardSharing(room: Room | null) {
+  const sharing = !!room?.localParticipant?.getTrackPublication(Track.Source.ScreenShare)?.trackSid;
+  if (sharing === sentSharing) return;
+  sentSharing = sharing;
+  sendShareFrame(sharing);
+}
+
 /** Receive the room's cursor messages. Called once per Room, where the other
  *  room handlers are attached; the handlers die with the room. */
 export function bindCallCursors(room: Room): void {
@@ -201,10 +212,15 @@ export function bindCallCursors(room: Room): void {
     setState(applyCursorMessage(state, participant.identity, callSpeakerName(participant.identity, participant.name), msg, Date.now()));
   });
   // My share starting or stopping changes which cursors are mine to show.
-  room.on(RoomEvent.LocalTrackPublished, forwardShareCursors);
-  room.on(RoomEvent.LocalTrackUnpublished, forwardShareCursors);
+  const onLocalTracks = () => {
+    forwardShareCursors();
+    forwardSharing(room);
+  };
+  room.on(RoomEvent.LocalTrackPublished, onLocalTracks);
+  room.on(RoomEvent.LocalTrackUnpublished, onLocalTracks);
   room.on(RoomEvent.Disconnected, () => {
     resetCallCursors();
+    forwardSharing(null);
     if (boundRoom === room) boundRoom = null;
   });
 }
