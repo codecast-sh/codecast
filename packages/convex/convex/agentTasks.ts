@@ -864,6 +864,11 @@ export const adminBackfillCreatedBy = internalMutation({
   },
 });
 
+type TriggerStatus = Doc<"agent_tasks">["status"];
+const ARMED_TRIGGER_STATUSES: TriggerStatus[] = ["scheduled", "running", "paused"];
+const FINISHED_TRIGGER_STATUSES: TriggerStatus[] = ["completed", "failed", "cancelled"];
+export const FINISHED_LIST_CAP = 500;
+
 export const listTasks = query({
   args: {
     api_token: v.string(),
@@ -871,10 +876,35 @@ export const listTasks = query({
     // `cast trigger ls --project`: the project's triggers the caller may
     // manage, whoever armed them, instead of the caller's own.
     project_id: v.optional(v.id("projects")),
+    // A narrow read for a caller that knows what it manages (an org template
+    // instance): the triggers armed from one session, plus these ids or short
+    // ids, instead of every trigger the caller ever made.
+    originating_conversation_id: v.optional(v.string()),
+    refs: v.optional(v.array(v.string())),
+    // `cast trigger ls --all`: add finished triggers (completed, failed,
+    // cancelled), the newest FINISHED_LIST_CAP of each. Without it the default
+    // list is the armed ones, which is all `cast trigger ls` shows.
+    include_finished: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
+
+    if (args.originating_conversation_id !== undefined || args.refs) {
+      const found = new Map<string, Doc<"agent_tasks">>();
+      const conversationId = args.originating_conversation_id ? ctx.db.normalizeId("conversations", args.originating_conversation_id) : null;
+      if (conversationId) {
+        for (const t of await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q) => q.eq("originating_conversation_id", conversationId)).collect()) found.set(String(t._id), t);
+      }
+      for (const ref of args.refs ?? []) {
+        const id = ctx.db.normalizeId("agent_tasks", ref);
+        const t = id ? await ctx.db.get(id) : await ctx.db.query("agent_tasks").withIndex("by_short_id", (q) => q.eq("short_id", ref)).first();
+        if (t) found.set(String(t._id), t);
+      }
+      const visible: Doc<"agent_tasks">[] = [];
+      for (const t of found.values()) if ((!args.status || t.status === args.status) && (String(t.user_id) === String(auth.userId) || await canViewTask(ctx, auth.userId, t))) visible.push(t);
+      return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible));
+    }
 
     if (args.project_id) {
       const project = await ctx.db.get(args.project_id);
@@ -885,17 +915,19 @@ export const listTasks = query({
       return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible));
     }
 
-    const tasks = args.status
-      ? await ctx.db
-          .query("agent_tasks")
-          .withIndex("by_user_status", (q) =>
-            q.eq("user_id", auth.userId).eq("status", args.status as any)
-          )
-          .collect()
-      : await ctx.db
-          .query("agent_tasks")
-          .withIndex("by_user_status", (q) => q.eq("user_id", auth.userId))
-          .collect();
+    // Finished triggers pile up for good (4,830 completed on one account by
+    // 2026-12-04), and the whole history crossed Convex's 16 MiB return limit,
+    // which failed every `cast trigger ls`, `show` and `log` for that account.
+    // So the default read is the armed statuses, and a finished status reads
+    // only its newest rows.
+    const statuses = args.status
+      ? [args.status as TriggerStatus]
+      : args.include_finished ? [...ARMED_TRIGGER_STATUSES, ...FINISHED_TRIGGER_STATUSES] : ARMED_TRIGGER_STATUSES;
+    const perStatus = await Promise.all(statuses.map((status) => {
+      const q = ctx.db.query("agent_tasks").withIndex("by_user_status", (q) => q.eq("user_id", auth.userId).eq("status", status));
+      return FINISHED_TRIGGER_STATUSES.includes(status) ? q.order("desc").take(FINISHED_LIST_CAP) : q.collect();
+    }));
+    const tasks = perStatus.flat().sort((a, b) => a._creationTime - b._creationTime);
 
     return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, tasks));
   },

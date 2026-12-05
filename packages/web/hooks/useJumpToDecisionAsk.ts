@@ -4,6 +4,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore, isConvexId, isSessionHidden } from "../store/inboxStore";
 import { findDecisionAnchorMessage } from "../lib/decisionQueue";
 import { useOpenSession } from "./useOpenSession";
+import { requestThreadView } from "../lib/decisionOpenRegistry";
 
 /** Where a decision was asked: the `cast decide` call's message, found in the
  *  loaded rows or, when it is older than them, by the server from the decision
@@ -56,6 +57,8 @@ export function useJumpToDecisionAsk(
     const row = store.sessions[conversationId];
     if (row && (isSessionHidden(row) || row.inbox_killed_at)) store.restoreSession(conversationId);
     if (row) store.adoptSession(conversationId);
+    // The person asked for the conversation: its decision card folds so the thread shows.
+    requestThreadView(conversationId);
     openSession(conversationId);
     // The ask's message is scrolled to only while the view is on this session:
     // an open diverted elsewhere (a background tab, another window) leaves no
