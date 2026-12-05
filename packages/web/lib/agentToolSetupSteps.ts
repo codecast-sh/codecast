@@ -63,6 +63,27 @@ function computerSteps(s: ComputerStatus | undefined): AgentSetupStep[] {
       done: !!s?.screen_recording,
       action: s?.accessibility ? open : undefined,
     },
+    // Messages, only on a Mac where the person turned it on (`cast imsg enable`).
+    // Both open the helper's setup window, which holds the Full Disk Access
+    // link and the button that asks macOS for Automation.
+    ...(s?.messages
+      ? [
+          {
+            label: "Full Disk Access",
+            next: "turn on Full Disk Access for Messages",
+            hint: "Lets your sessions read your messages on this Mac.",
+            done: s.messages.full_disk_access === "granted",
+            action: open,
+          },
+          {
+            label: "Automation for Messages",
+            next: "allow sending through Messages",
+            hint: "Lets a session send a message after you confirm it.",
+            done: s.messages.automation === "granted",
+            action: { label: "Open setup", start: true as const },
+          },
+        ]
+      : []),
   ];
 }
 

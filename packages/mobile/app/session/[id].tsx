@@ -50,6 +50,7 @@ import { buildNavigatorRows, sampleTicks, stickyEligibleIds, pickStickyFallback,
 import { resolveMessageSender } from '@codecast/web/lib/messageSender';
 import { useSenderContext } from '@codecast/web/hooks/useSenderContext';
 import { resolveSessionTitle } from '@codecast/web/lib/sessionTitle';
+import { togglePinnedTab } from '@/lib/tabPin';
 import { hasRichMarkdown } from '@codecast/web/lib/richMarkdown';
 import { formatModel, isCommandMessage, isHiddenSystemNotice, isWarningSystemNotice } from '@codecast/web/lib/conversationProcessor';
 import { MessageNavigatorSheet } from '@/components/session/MessageNavigatorSheet';
@@ -3193,6 +3194,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const publicRefusal = usePolicyRefusal('public_sharing_disabled', conversation ? policyTeamOf('conversations', conversation) : null);
   const stashSession = useInboxStore((s) => s.stashSession);
   const toggleFavorite = useInboxStore((s) => s.toggleFavorite);
+  const updateClientUI = useInboxStore((s) => s.updateClientUI);
+  const tabPin = useInboxStore((s) => s.clientState?.ui?.mobile_tab_session ?? null);
   const setPrivacy = useInboxStore((s) => s.setPrivacy);
   const setTeamVisibility = useInboxStore((s) => s.setTeamVisibility);
 
@@ -3811,6 +3814,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     [
       { key: 'rename', label: 'Rename', icon: 'edit-3', onPress: () => setRenameVisible(true) },
       { key: 'favorite', label: 'Favorite', icon: 'star', on: !!conversation?.is_favorite, onPress: handleToggleFavorite },
+      ...(isRealConversation ? [{ key: 'tabpin', label: 'Pin to bottom bar', icon: 'map-pin' as const, on: tabPin === conversation!._id, onPress: () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); updateClientUI({ mobile_tab_session: togglePinnedTab(tabPin, conversation!._id) }); } }] : []),
       ...(notify.me ? [{ key: 'notify', label: 'Notifications', icon: (notifyValue === 'Muted' ? 'bell-off' : 'bell') as 'bell', value: notifyValue, onPress: handleNotifyMenu }] : []),
       ...(moveVerbs.includes('switch') ? [{ key: 'switch', label: 'Switch agent', icon: 'repeat' as const, value: conversation ? agentDisplayName(conversation.agent_type) : undefined, onPress: () => pickAgentFor('switch') }] : []),
       ...(moveVerbs.includes('fork') && isRealConversation ? [{ key: 'fork', label: 'Fork as…', icon: 'git-branch' as const, onPress: () => pickAgentFor('fork') }] : []),

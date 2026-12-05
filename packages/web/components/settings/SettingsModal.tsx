@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import {
   Terminal, Bot, RefreshCw, User, KeyRound, Users, Plug, Monitor, Bell, Laptop, UserCog, Blocks, X,
-  Search, Volume2, Keyboard, Code2, Video, AudioLines, ArrowRightLeft, MonitorSmartphone, AppWindow, Unplug, Cable, Cpu, ArrowUpRight, CircleGauge, ShieldCheck, Layers, ScrollText, BadgeCheck, ChevronLeft } from "lucide-react";
+  Search, Volume2, Keyboard, Code2, Video, AudioLines, ArrowRightLeft, MonitorSmartphone, AppWindow, Unplug, Cable, Cpu, ArrowUpRight, CircleGauge, ShieldCheck, Layers, ScrollText, BadgeCheck, ChevronLeft, Smartphone } from "lucide-react";
 import { useRouter } from "next/navigation";
 import type { LucideIcon } from "lucide-react";
 import { useInboxStore, useTrackedStore } from "../../store/inboxStore";
@@ -26,6 +26,7 @@ import AccessLogPage from "../../app/settings/access-log/page";
 import { useActiveTeamLogsAccess } from "../../hooks/useActiveTeamLogsAccess";
 import SyncPanel from "../../app/settings/sync/page";
 import IntegrationsPanel from "../../app/settings/integrations/page";
+import PhonePanel from "../../app/settings/phone/page";
 import AgentsPanel from "../../app/settings/agents/page";
 import AgentLibraryPanel from "../../app/settings/agent-library/page";
 import HarnessPanel from "../../app/settings/harness/page";
@@ -59,6 +60,7 @@ const PANELS: Record<PanelId, React.ComponentType> = {
   "access-log": AccessLogPage,
   "sync": SyncPanel,
   "integrations": IntegrationsPanel,
+  "phone": PhonePanel,
   "agents": AgentsPanel,
   "agent-library": AgentLibraryPanel,
   "harness": HarnessPanel,
@@ -125,6 +127,7 @@ const GROUPS: { label: string; sections: NavDef[] }[] = [
       { id: "account-pool", label: "Account pool", icon: Layers, desc: "Claude accounts your team shares, and who spends them", keywords: "shared pool team claude accounts usage tokens who spent" },
       { id: "sync", label: "Sync & Privacy", icon: RefreshCw, desc: "Which projects sync, and who can see them", keywords: "projects sharing visibility private workspace directories" },
       { id: "integrations", label: "Integrations", icon: Plug, desc: "The Chrome extension, Slack, GitHub, Linear, Google, Notion, and the product sources Ops reads", keywords: "whisk mail email calendar assistant chrome browser extension web store pair slack github linear google gmail notion connect oauth install repositories issues sync apps sentry posthog sdk ingest key product sources ops" },
+      { id: "phone", label: "Phone", icon: Smartphone, desc: "Text your agents at codecast's number, and get texts when one needs you", keywords: "phone text sms imessage number pair pairing linq stop decisions blocked deploy texts mobile" },
     ],
   },
   {

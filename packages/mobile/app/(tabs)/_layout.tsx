@@ -1,5 +1,7 @@
 import React, { useMemo } from 'react';
-import { Tabs, usePathname } from 'expo-router';
+import { Tabs, router, usePathname } from 'expo-router';
+import { usePinnedTab } from '@/hooks/usePinnedTab';
+import { pinnedTabLabel } from '@/lib/tabPin';
 import { SlideOutDrawer } from '@/components/inbox/SlideOutDrawer';
 import { TabBarIcon, useTabSignals } from '@/components/nav/TabBarIcon';
 import { AppMenu } from '@/components/nav/AppMenu';
@@ -37,6 +39,7 @@ export default function TabLayout() {
   // tab's root.
   const onTab = TAB_PATHS.has(usePathname());
   const menuOpen = useAppMenuOpen();
+  const pinned = usePinnedTab();
 
   // The tabs are memoized on what they read: the pathname changes on every
   // tab press, and rebuilding the navigator then re-rendered every tab.
@@ -102,6 +105,26 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
+        name="pinned"
+        options={{
+          // Shown only while a conversation is pinned (lib/tabPin.ts).
+          href: pinned ? undefined : null,
+          title: pinned?.title ?? 'Pinned',
+          tabBarLabel: pinnedTabLabel(pinned?.title),
+          tabBarAccessibilityLabel: pinned?.title ? `Pinned: ${pinned.title}` : 'Pinned conversation',
+          headerShown: false,
+          tabBarIcon: ({ color }) => <TabBarIcon name="thumb-tack" color={color} />,
+        }}
+        listeners={{
+          tabPress: (e) => {
+            e.preventDefault();
+            if (!pinned) return;
+            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            router.push(`/session/${pinned.id}` as never);
+          },
+        }}
+      />
+      <Tabs.Screen
         name="new"
         options={{
           title: 'New',
@@ -146,7 +169,7 @@ export default function TabLayout() {
       />
     </Tabs>
     );
-  }, [Theme, appearance, labelFace, titleFace, textSize, unreadCount, chatMentions, anyLive]);
+  }, [Theme, appearance, labelFace, titleFace, textSize, unreadCount, chatMentions, anyLive, pinned]);
 
   return (
     <SlideOutDrawer enabled={onTab} open={menuOpen} setOpen={setAppMenuOpen} drawer={menuPanel}>

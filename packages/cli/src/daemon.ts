@@ -32000,6 +32000,31 @@ async function main(): Promise<void> {
     log: (m) => log(`[DATA-SYNC] ${m}`),
     firstTickMs: 45_000 * bootPacing.fanoutOffsetScale,
   })).catch((err) => log(`[DATA-SYNC] did not start: ${err instanceof Error ? err.message : String(err)}`));
+  // The Messages service (imsg/service.ts): the computer helper runs imsg serve with its grants. Kept up while Messages is on for this Mac; a no-op otherwise.
+  if (process.platform === "darwin") {
+    let lastImsgServiceNote = "";
+    const keepImsgService = () => void import("./imsg/service.js").then(({ ensureMessagesService }) => ensureMessagesService()).then((r) => {
+      const note = r.ok ? (r.started ? `started (pid ${r.pid ?? "?"})` : "") : r.off ? "" : r.reason;
+      if (note && note !== lastImsgServiceNote) log(`[IMSG] messages service ${r.ok ? note : `not running: ${note}`}`);
+      lastImsgServiceNote = r.ok ? "" : note;
+    }).catch((err) => logError("[IMSG] messages service check failed", err as Error));
+    setTimeout(keepImsgService, 20_000 * bootPacing.fanoutOffsetScale);
+    setInterval(keepImsgService, 60_000);
+  }
+  // New texts in the person's own Messages fire their `imessage` triggers (imsg/watch.ts): an envelope, never a body. Idle until Messages is on for this Mac.
+  if (process.platform === "darwin") void import("./imsg/watch.js").then(({ createImsgWatch }) => createImsgWatch({
+    log,
+    post: async (envelope) => {
+      const siteUrl = getSiteUrl();
+      const token = getAuthToken();
+      if (!siteUrl || !token) throw new Error("not signed in");
+      const resp = await fetch(`${siteUrl}/cli/imsg/event`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: token, envelope }) });
+      const data = await resp.json().catch(() => null);
+      // A row the server will never take is skipped, so it cannot hold the watermark forever.
+      if (data?.code === "INVALID") return log(`[IMSG] server refused an envelope: ${data.error}`);
+      if (!resp.ok || data?.error) throw new Error(data?.error ?? `/cli/imsg/event answered ${resp.status}`);
+    },
+  })).catch((err) => log(`[IMSG] watch did not start: ${err instanceof Error ? err.message : String(err)}`));
   // The opt-in SSH agent bridge (cloud/agentBridge.ts), on the same tick.
   setTimeout(() => { maintainAgentBridges().catch(() => {}); }, 66_000 * bootPacing.fanoutOffsetScale);
   setInterval(() => { maintainAgentBridges().catch(() => {}); }, AGENT_BRIDGE_TICK_MS);
