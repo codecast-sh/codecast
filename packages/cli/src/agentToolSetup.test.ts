@@ -22,13 +22,16 @@ describe("agent_tool_setup", () => {
 
   test("computer check maps both grants from pretty-printed json", async () => {
     const json = JSON.stringify({ platform: "darwin", helperUnavailableReason: null, permissions: [{ id: "accessibility", status: "granted" }, { id: "screenshots", status: "not-granted" }] }, null, 2);
-    const status = await runAgentToolSetup({ tool: "computer", op: "check" }, { runCast: ran(json) });
+    const status = await runAgentToolSetup({ tool: "computer", op: "check" }, { runCast: ran(json), messagesGrants: async () => null });
     expect(status).toEqual({ tool: "computer", ready: false, accessibility: true, screen_recording: false, supported: true });
+    // A Mac with Messages on adds the helper's two Messages grants; they never gate ready.
+    const withMessages = await runAgentToolSetup({ tool: "computer", op: "check" }, { runCast: ran(json), messagesGrants: async () => ({ full_disk_access: "off", automation: "ask" }) });
+    expect(withMessages).toEqual({ tool: "computer", ready: false, accessibility: true, screen_recording: false, supported: true, messages: { full_disk_access: "off", automation: "ask" } });
   });
 
   test("computer off macOS and Linux is unsupported", async () => {
     const json = JSON.stringify({ platform: "win32", helperUnavailableReason: null, permissions: [{ id: "accessibility", status: "unsupported" }, { id: "screenshots", status: "unsupported" }] });
-    const status = await runAgentToolSetup({ tool: "computer", op: "check" }, { runCast: ran(json) });
+    const status = await runAgentToolSetup({ tool: "computer", op: "check" }, { runCast: ran(json), messagesGrants: async () => null });
     expect(status).toMatchObject({ ready: false, supported: false, detail: "cast computer does not run on win32" });
   });
 

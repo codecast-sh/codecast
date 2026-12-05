@@ -34,6 +34,7 @@
 
 import type { Command } from "commander";
 import type { CommandGroup, GroupDeps } from "./commandGroupTypes.js";
+import { DATA_COMMAND_GROUPS } from "./commandGroupsData.js";
 export type { CommandGroup, GroupDeps } from "./commandGroupTypes.js";
 
 export const COMMAND_GROUPS: readonly CommandGroup[] = [
@@ -497,6 +498,19 @@ Examples:
     load: () => import("./sayCommand.js").then((m) => m.registerSayCommand),
   },
   {
+    token: "text",
+    description: `Text your own person from codecast's number, when they paired a phone
+
+  cast text me "Deploy is green; nothing needs you."
+  cast text me - <<'EOF'
+  ...
+  EOF
+
+Only your own person's paired phone, never anyone else. Refused when they have
+not paired a phone or texted STOP.`,
+    load: () => import("./textCommand.js").then((m) => m.registerTextCommand),
+  },
+  {
     token: "integrations",
     aliases: ["integration"],
     description: `Connect Slack, GitHub, Linear, Gmail and Notion; sync issues into tasks`,
@@ -551,86 +565,8 @@ Subcommands:
   cast ship mark --surface web --sha <sha> --version 1.2.3`,
     load: () => import("./shipCommand.js").then((m) => m.registerShipCommand),
   },
-  {
-    token: "sources",
-    description: `Sources: the feeds of errors, jobs, checks and metrics from a running product
-
-  cast sources ls
-  cast sources add sdk|http <name>        Prints its ingest key and records it in codecast.json
-  cast sources add sentry <name> --org <slug> [--projects a,b]
-  cast sources add posthog <name> [--project-id <id>]
-  cast sources add app <name> --base-url <url>   The product's connector (cast connector), no secret
-  cast sources show|pause|resume|rm|test <source>
-  cast sources set <source> --moment-storage host|codecast   Change one setting, keep the rest
-  cast sources set <source> --moment-retention 30d|keep     How long codecast keeps moment bodies
-  cast sources set <source> --judge-on api|subscription     Where its judges make model calls
-  cast sources key rotate <source>
-
-add and key rotate record the source in the checkout's codecast.json (--write
-<path>, --no-write), which the product commits and reads instead of env vars.
-An app source is called with codecast's signature, so it needs no secret.
-Sentry and PostHog read through the workspace's connection, which holds the
-host and token: cast integrations connect <provider>`,
-    load: () => import("./sourcesCommand.js").then((m) => m.registerSourcesCommand),
-  },
-  {
-    token: "events",
-    description: `Events: what a running product reported, grouped, with the transitions that wake triggers
-
-  cast events ls [--source s] [--since 2h] [-w]     Transitions: new, regressed, spike, check failed...
-  cast events groups [--status open] [--kind error]
-  cast events show eg-N
-  cast events resolve eg-N [--in <release>]
-  cast events ignore eg-N`,
-    load: () => import("./eventsCommand.js").then((m) => m.registerEventsCommand),
-  },
-  {
-    token: "timeline",
-    description: "A workspace's work as major events, oldest first: tasks opened and closed, changes landed",
-    hasOptions: true,
-    load: () => import("./timelineCommand.js").then((m) => m.registerTimelineCommand),
-  },
-  {
-    token: "typed",
-    description: "When you typed messages into codecast sessions, on every machine and workspace: time, session and length, no text",
-    hasOptions: true,
-    load: () => import("./typedCommand.js").then((m) => m.registerTypedCommand),
-  },
-  {
-    token: "replay",
-    description: `Replays: what a person did before something broke, as text, as frames of the page and as a repro
-
-  cast replay ls [--source s] [--group eg-N]
-  cast replay show rp-N [--at 1:23]
-  cast replay snap rp-N@1:23 | rp-N@1:00-2:30 [--every 10s]
-  cast replay repro rp-N [--base-url https://app] [--out file]
-  cast replay import --source <posthog|sentry> [--since 30d|all] [--status|--stop]`,
-    load: () => import("./replayCommand.js").then((m) => m.registerReplayCommand),
-  },
-  {
-    token: "metrics",
-    description: `Metrics: watched numbers that alert when they cross a line, and HogQL passthrough
-
-  cast sources ls                                    the source names --source takes
-  cast metrics ls
-  cast metrics add <name> --source <source> --hogql "<q>" --above|--below <n> [--every 1h]
-  cast metrics show|rm mw-N
-  cast metrics backfill [mw-N] [--source <source>]   fill a chart with past values now
-  cast metrics query "<hogql>" --source <source>
-
---source is a posthog or app source's name as cast sources ls prints it, not the provider.`,
-    load: () => import("./metricsCommand.js").then((m) => m.registerMetricsCommand),
-  },
-  {
-    token: "connector",
-    description: `App connector: read and act through the readers and actions your product declares
-
-  cast connector ls | readers|actions|calls|refresh <source>
-  cast connector read <source> <reader> [--arg k=v] [--args -]
-  cast connector do <source> <action> [--arg k=v] [--yes] [--idempotency-key k]
-  cast connector grant|revoke <source> <action>   (a person grants in the browser; this prints where)`,
-    load: () => import("./connectorCommand.js").then((m) => m.registerConnectorCommand),
-  },
+  // Outside data and the person's own data (commandGroupsData.ts): sources, events, mail, iMessage, activity.
+  ...DATA_COMMAND_GROUPS,
   {
     token: "vault",
     aliases: ["secrets"],

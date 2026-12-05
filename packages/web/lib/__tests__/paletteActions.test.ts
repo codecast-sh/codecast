@@ -9,7 +9,7 @@ const keys = (type: PaletteTargetType, row: any = session, user = "me") => palet
 
 describe("command menu action coverage", () => {
   test("session operations include agent switching, forks, rename and lifecycle actions", () => {
-    expect(keys("session")).toEqual(expect.arrayContaining(["agent_switch", "agent_fork", "rename", "model", "session_pin", "session_favorite", "session_stash", "session_stash_hide", "session_defer", "session_dormant", "session_kill", "copy", "copylink", "forward", "newtab"]));
+    expect(keys("session")).toEqual(expect.arrayContaining(["agent_switch", "agent_fork", "rename", "model", "session_pin", "session_favorite", "session_stash", "session_dim", "session_defer", "session_dormant", "session_kill", "copy", "copylink", "forward", "newtab"]));
   });
   test("a hosted assistant conversation offers no agent moves and no machine move", () => {
     const hosted = keys("session", { ...session, agent_type: "codecast" });
@@ -50,7 +50,7 @@ describe("command menu action coverage", () => {
   test("killed sessions offer restore, never kill or the filing verbs", () => {
     const actions = keys("session", { ...session, inbox_killed_at: 123 });
     expect(actions).toContain("session_restore");
-    for (const verb of ["session_kill", "session_stash", "session_stash_hide", "session_defer", "session_dormant", "session_done", "session_needs_input", "snooze"]) {
+    for (const verb of ["session_kill", "session_stash", "session_dim", "session_defer", "session_dormant", "session_done", "session_needs_input", "snooze"]) {
       expect(actions).not.toContain(verb);
     }
   });
@@ -119,7 +119,7 @@ describe("command menu keyboard reuse", () => {
   test("lifecycle commands use the registered backspace family", () => {
     expect(paletteActionForKey(event(), actions)?.key).toBe("session_stash");
     expect(paletteActionForKey(event({ shiftKey: true }), actions)?.key).toBe("session_close");
-    expect(paletteActionForKey(event({ altKey: true }), actions)?.key).toBe("session_stash_hide");
+    expect(paletteActionForKey(event({ altKey: true }), actions)?.key).toBe("session_dim");
     expect(paletteActionForKey(event({ ctrlKey: false, shiftKey: true }), actions)?.key).toBe("session_defer");
     expect(paletteActionForKey(event({ ctrlKey: false, altKey: true, shiftKey: true }), actions)?.key).toBe("session_dormant");
   });

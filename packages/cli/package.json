@@ -25,6 +25,7 @@
     "@platform/auth": "file:../../platform/packages/auth",
     "@platform/cli-kit": "file:../../platform/packages/cli-kit",
     "@platform/evals": "file:../../platform/packages/evals",
+    "@platform/imsg": "file:../../platform/packages/imsg",
     "@platform/snippets": "file:../../platform/packages/snippets",
     "@types/ws": "^8.18.1",
     "chokidar": "^4.0.3",
