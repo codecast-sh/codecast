@@ -1,5 +1,6 @@
-import type { HtmlTagDescriptor, Plugin } from "vite";
-import type { OutputBundle } from "rollup";
+import type { HtmlTagDescriptor, Plugin, Rolldown } from "vite";
+
+type OutputBundle = Rolldown.OutputBundle;
 
 /**
  * Starts the Modern style's interface face with the page.

@@ -45,6 +45,25 @@ export async function patchSourceStats(ctx: any, source: Doc<"event_sources">, p
   return { ...prev, ...next };
 }
 
+/**
+ * How fresh a source's last_poll_at may be and still not be rewritten. Its
+ * readers work in minutes (a poll is late after POLL_LATE_MS, 15 minutes, in
+ * web sourceHealth), and a source whose watches come due together runs one
+ * recordPoint per watch at the same moment: each rewriting the one stats row
+ * made them conflict until some gave up and their reading was lost.
+ */
+export const POLL_STAMP_MS = 60_000;
+
+/**
+ * A poll of the source landed: stamps last_poll_at and moves groups_open by
+ * `openDelta`. A poll that moves no count leaves the row alone while its stamp
+ * is under POLL_STAMP_MS old, so concurrent polls of one source only read it.
+ */
+export async function notePoll(ctx: any, source: Doc<"event_sources">, now = Date.now(), openDelta = 0): Promise<void> {
+  if (!openDelta && ((await sourceStats(ctx, source)).last_poll_at ?? 0) > now - POLL_STAMP_MS) return;
+  await patchSourceStats(ctx, source, (st) => ({ ...(openDelta ? { groups_open: Math.max(0, (st.groups_open ?? 0) + openDelta) } : {}), last_poll_at: now }), now);
+}
+
 /** How many UTC days of counters a source keeps (event_source_stats.days). */
 export const SOURCE_STAT_DAYS = 30;
 

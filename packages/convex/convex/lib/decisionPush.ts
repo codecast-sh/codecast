@@ -9,6 +9,7 @@ import { internal } from "../_generated/api";
 import { ACTIVE_AGENT_STATUSES } from "@codecast/shared/contracts";
 import { AWAY_DEBOUNCE_MS, HOLD_WHILE_ACTIVE_MS, enqueuePush } from "../pushRouter";
 import { DECISION_PUSH_TYPE, decisionPushContent, lineNoticesCard, ringsPhone, sessionLabel } from "./decisionRing";
+import { stageTextAlert } from "./textRail";
 
 // The decision helpers type the scheduler optional; every mutation ctx has one.
 type Ctx = { db: any; scheduler?: any };
@@ -52,6 +53,16 @@ export async function announceDecisionWaiting(
     if (!user || user.is_bot) continue;
     // Rides the mention switch, as every other decision notice does (notificationRouter PREFERENCE_MAP).
     if (user.notification_preferences?.mention === false) continue;
+    // A person who paired a phone with decisions on also gets the card by
+    // text, numbered so a reply of "2" answers it (channels/textRail.flush
+    // renders it and holds while their desktop is active).
+    await stageTextAlert(ctx, userId, {
+      kind: "decision",
+      body: decision.question,
+      conversation_id: decision.conversation_id,
+      decision_id: decisionId,
+      ...(holding ? { hold_until: now + DECISION_TURN_HOLD_MS } : {}),
+    });
 
     const staged = await stagedGroup(ctx, userId, decision.conversation_id);
     if (staged) {

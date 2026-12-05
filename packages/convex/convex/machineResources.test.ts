@@ -53,6 +53,21 @@ test("a refused measurement names the field that failed", () => {
   expect(() => validateResourceSnapshot(sample(now), now)).not.toThrow();
 });
 
+test("an impossible process start time is dropped, and the report is stored", async () => {
+  const t = convexTest(schema, modules);
+  const now = Date.now();
+  const owner = await t.run(async ctx => {
+    const owner = await ctx.db.insert("users", { name: "Owner" });
+    await ctx.db.insert("devices", { user_id: owner, device_id: "mac", label: "Mac", platform: "linux", last_seen: now });
+    return owner;
+  });
+  const proc = { pid: 7, ppid: 1, name: "node", kind: "tool" as const, cpu: 1, rss: 10, startedAt: now - 60_000 };
+  const report = { ...sample(now), processes: [proc, { ...proc, pid: 8, startedAt: -3.8e16 }, { ...proc, pid: 9, startedAt: now + 86_400_000 }] };
+  expect((await t.run(ctx => storeResourceSnapshot(ctx, owner, report, now))).accepted).toBe(true);
+  const [row] = await t.withIdentity({ subject: owner }).query(listMine, {});
+  expect(row.snapshot.processes.map((p: { startedAt?: number }) => p.startedAt)).toEqual([now - 60_000, undefined, undefined]);
+});
+
 test("malformed or oversized reports cannot overwrite the last good reading", async () => {
   const t = convexTest(schema, modules);
   const now = Date.now();

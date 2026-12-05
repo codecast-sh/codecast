@@ -10,6 +10,7 @@ import { openaiFetch } from "./lib/openai";
 import { NO_TEAM_CONTENT_GATE, vendorAllowedFor, vendorRefusalFromDb, type VendorGate } from "./lib/vendorGuard";
 import { MAX_SUGGESTIONS, MAX_SUGGESTION_CHARS, outcomeArgs, suggestionsProvider, writeSuggestionOutcome } from "./lib/suggestionOutcomeWrite";
 import { rankInputs } from "./lib/suggestionInputRanking";
+import { isConversationOwner } from "./privacy";
 export { MAX_SUGGESTIONS, MAX_SUGGESTION_CHARS };
 
 // Suggested replies for the composer ("suggestion pills"). Fourth member of
@@ -161,6 +162,17 @@ export const getSuggestionContext = internalQuery({
       .take(SUGGESTION_CONTEXT_ROWS);
 
     return contextFromRows(raw.reverse(), conversation);
+  },
+});
+
+// Who may ask for a suggestion: anyone who owns the session (its author, the
+// person it was assigned to, a session owner), the same set the web reads as
+// is_own and shows the composer ghost to.
+export const viewerOwnsConversation = internalQuery({
+  args: { conversation_id: v.id("conversations"), user_id: v.id("users") },
+  handler: async (ctx, args) => {
+    const conversation = await ctx.db.get(args.conversation_id);
+    return !!conversation && (await isConversationOwner(ctx, args.user_id, conversation));
   },
 });
 
@@ -376,7 +388,10 @@ export const storeSuggestions = internalMutation({
       .withIndex("by_conversation_id", (q) => q.eq("conversation_id", args.conversation_id))
       .first();
     if (existing) {
+      // The row belongs to whoever asked last: a session with several owners
+      // keeps one row, and its readers show it only to its user_id.
       await ctx.db.patch(existing._id, {
+        user_id: args.user_id,
         anchor_message_uuid: args.anchor_message_uuid,
         suggestions: args.suggestions,
         generated_at: args.generated_at,
@@ -872,7 +887,11 @@ export const generateComposerSuggestions = action({
       conversation_id: args.conversation_id,
     });
     if (!context) return { status: "skipped", reason: "missing_conversation" };
-    if (context.conversation.user_id !== user._id) {
+    const owns = await ctx.runQuery(internal.composerSuggestions.viewerOwnsConversation, {
+      conversation_id: args.conversation_id,
+      user_id: user._id,
+    });
+    if (!owns) {
       throw new Error("Only the session owner can generate suggestions");
     }
     // Suggestions predict a reply to the AGENT; if the developer spoke last,
