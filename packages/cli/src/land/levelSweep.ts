@@ -13,7 +13,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { gitTry } from "../wipSnapshot.js";
-import { levelCheckout, type LevelResult } from "./level.js";
+import { levelCheckout, unshippedPaths, type LevelResult } from "./level.js";
 import { briefRacedStale, clearMerges, pruneStale, type BriefDeps } from "./levelConflicts.js";
 import { isAncestor } from "./replay.js";
 import { shipLockHeld, shipSpec, upstreamRef } from "./shipCheckout.js";
@@ -57,11 +57,9 @@ export async function levelOne(root: string, now = Date.now()): Promise<LevelSwe
   if (head && head === up) return { root, gitDir, skipped: "level" };
   if (!head || !up) return { root, skipped: TRANSIENT_SKIPS.unread };
   if (!(await isAncestor(root, head, up))) {
-    // Commits pushed from elsewhere (a detached worktree, a cherry-pick) leave
-    // the checkout diverged but holding nothing upstream lacks: `git cherry`
-    // marks each such commit "-". Those level like any other.
-    const cherry = ((await gitTry(root, ["cherry", upstream, head])) ?? "+").split("\n").filter(Boolean);
-    if (cherry.some((l) => !l.startsWith("-"))) return { root, skipped: "holds commits upstream lacks" };
+    // Commits upstream already holds under other shas (pushed from a worktree, a cherry-pick, a squash-merged pull
+    // request) leave the checkout diverged but holding nothing upstream lacks. Those level like any other.
+    if ((await unshippedPaths(root, head, up)).length) return { root, skipped: "holds commits upstream lacks" };
     return { root, gitDir, result: await levelCheckout(root, upstream, { rewritten: true }) };
   }
   return { root, gitDir, result: await levelCheckout(root, upstream) };

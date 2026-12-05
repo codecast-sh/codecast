@@ -370,7 +370,7 @@ function palettePerson(row: TeammateWhereabouts, following: boolean, session?: {
 const PALETTE_SESSION_VERB: Record<string, string> = {
   session_restore: "Restored",
   session_stash: "Stashed",
-  session_stash_hide: "Stashed and hid",
+  session_dim: "Dimmed",
   session_unsnooze: "Woke",
   session_defer: "Deferred",
 };
@@ -2428,7 +2428,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         // The teardown rides the hide transition server side (dispatch.applyPatches);
         // the notice hook names any schedules the kill cancels.
         session_stash: (id) => state.stashSession(id),
-        session_stash_hide: (id) => state.stashSession(id, { hidden: true }),
+        session_dim: (id) => state.dimSession(id),
         session_unsnooze: (id) => state.wakeSnoozedSession(id),
         session_defer: (id) => state.deferSession(id),
       };

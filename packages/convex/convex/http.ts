@@ -24,6 +24,7 @@ import { registerPriorityRoutes } from "./lib/priorityRoutes";
 import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes";
 import { registerCiRoutes } from "./lib/ciRoutes";
 import { registerSessionOwnerRoutes } from "./lib/sessionOwnerRoutes";
+import { registerPersonalRoutes } from "./lib/personalRoutes";
 import { INGEST_PREFIXES, ingestPreflight, ingestServe } from "./ingestHttp";
 import { publishedKeys } from "./lib/codecastSigning";
 import { CODECAST_KEYS_PATH } from "@codecast/shared/contracts/codecastSignature";
@@ -62,7 +63,6 @@ auth.addHttpRoutes(http);
 // Fail-open: a limiter error never blocks the route (availability > strictness).
 // The body moved to lib/httpRateLimit so the public repository route can use the
 // same limiter instead of carrying a second copy of it.
-
 
 // Google OAuth callback (Gmail connector). GET because Google redirects the
 // browser here; the handler validates state and closes the popup.
@@ -2613,7 +2613,6 @@ http.route({
 
 registerCliPreflight(http, "/cli/command-result");
 
-
 http.route({
   path: "/cli/fork",
   method: "POST",
@@ -2762,6 +2761,7 @@ http.route({
         api_token: body.api_token,
         status: body.status,
         ...(body.project_id ? { project_id: body.project_id } : {}),
+        ...(typeof body.include_finished === "boolean" ? { include_finished: body.include_finished } : {}),
         ...(typeof body.originating_conversation_id === "string" ? { originating_conversation_id: body.originating_conversation_id } : {}), ...(Array.isArray(body.refs) ? { refs: body.refs.filter((r: unknown) => typeof r === "string").slice(0, 200) } : {}),
       });
       return new Response(JSON.stringify(result), {
@@ -4318,13 +4318,9 @@ cliRoute("/cli/read/ask", async (ctx, body) => ctx.runAction(internal.sessionAsk
 // leaving the others alone. `owners/set` replaces the set wholesale (the web
 // multi-select, and `cast disown --all`).
 // body: { api_token, session_id, owner: "<email|name>" | "me" }.
-// Inbox visibility (cast dismiss / undismiss / kill): hide a session from the
-// user's inbox (agent keeps running), restore it, or retire it (teardown +
-// Killed bucket). One mutation, action pinned per route so the URLs stay
-// self-documenting. body: { api_token, session }.
-cliRoute("/cli/sessions/dismiss", async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action: "dismiss" }));
-cliRoute("/cli/sessions/undismiss", async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action: "undismiss" }));
-cliRoute("/cli/sessions/kill", async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action: "kill" }));
+// Inbox visibility (cast dismiss / undismiss / dim / kill): one mutation, the
+// action pinned per route so the URLs stay self-documenting. body: { api_token, session }.
+for (const action of ["dismiss", "undismiss", "dim", "kill"] as const) cliRoute(`/cli/sessions/${action}`, async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action }));
 // Retire (a flow run's subject once its change is live, flows.md FL4): a kill that refuses when anything would be
 // lost. body: { api_token, session, expected_message_count }.
 cliRoute("/cli/sessions/retire", async (ctx, body) => ctx.runMutation(api.conversations.cliRetireSession, body));
@@ -4497,7 +4493,7 @@ cliRoute("/cli/changes/mark-deploy", async (ctx, body) => ctx.runMutation((api a
 // Which deploy put each name (a function, route, index or table) on a surface: who to ask before dropping it.
 cliRoute("/cli/deploys/added-by", async (ctx, body) => ctx.runQuery((api as any).changesDeploy.addedBy, body));
 
-registerSessionOwnerRoutes(http);
+registerSessionOwnerRoutes(http); registerPersonalRoutes(http); // the person's own mail and texts (lib/personalRoutes.ts)
 
 // Cross-user device reparent (cast pull): pull a session you run or own — or a
 // team-visible one (see findPullableConversation) — onto the
