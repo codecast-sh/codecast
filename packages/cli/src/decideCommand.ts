@@ -641,13 +641,10 @@ function printPreview(question: string, optionList: DecideOption[], defaultOptio
   const contextChars = (contextMd ?? "").trim().length;
   // A --run card's command is its substance, and its options are fixed.
   if (runCard) return;
-  // The question is the one line a person reads in a queue of dozens before
-  // deciding whether to open the card, so it is read back on every ask.
-  console.log(fmt.muted(`\n  They see this line first, alone, among dozens: "${question}"\n  Could someone busy who never saw this session answer it cold? If it names anything this work coined (a test, a check, a run, a file), rewrite it in terms of the product and its people: cast decide edit --question.`));
   if (!reportSlug && contextChars < 200) {
     console.log(
       fmt.muted(
-        `\n  Note: ${contextChars} characters of context. They will probably have to open the session to answer this.\n  Say what happened, why it needs them, and what you would pick and why, in words someone who never saw this session follows, or attach --report.`
+        `\n  Note: ${contextChars} characters of context. They will probably have to open the session to answer this.\n  Open with what you would pick and why, in words someone who never saw this session follows, then the finding that forces the choice, or attach --report.`
       )
     );
   }
@@ -709,7 +706,7 @@ export const DECIDE_VERB_HELP: Record<string, VerbHelpSpec> = {
 export function registerDecideCommand(program: Command, deps: PublishDeps): void {
   addVerbHelp(program.command("decide"), DECIDE_VERB_HELP)
     .description(commandGroup("decide").description)
-    .argument("[question]", "The decision as one plain question a busy person answers cold, in terms of the product and the people it reaches; or a subcommand: ls | show | edit | cancel | answer | recommend | pass | brief | kit")
+    .argument("[question]", "The decision, phrased as one question; or a subcommand: ls | show | edit | cancel | answer | recommend | pass | brief | kit")
     .argument("[args...]", "subcommand arguments: a decision id (sd-N) for show, answer, recommend and pass; optional for edit and cancel")
     .option(
       "-o, --option <label>",
@@ -718,7 +715,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       [] as string[]
     )
     .option("--question <text>", stdinText("edit: replace the question"))
-    .option("--context <text>", stdinText("Markdown context for someone who never saw this session, read alone in about 30 seconds: what happened (one real case, its people and their words), why it needs them (what the answer changes, what waits on it), and the choice (the trade-off, what you would pick and why). Explain everything where you mention it, with no ids, file paths or rule numbers; never repeat the question or options. A cast-canvas block renders inline, so options worth comparing can sit side by side"))
+    .option("--context <text>", stdinText("Markdown context for someone who never saw this session, read alone: what went wrong (one real case), what you would pick and why, what cuts against it. Explain everything where you mention it, with no ids, file paths or rule numbers; never repeat the question or options. A cast-canvas block renders inline, so options worth comparing can sit side by side"))
     .option("--report <file>", "HTML/markdown report published as the decision's body (reuses cast publish)")
     .option("--proposal <xp-N>", "The expectations proposal this decision settles: an answer opening with Apply lands it, one opening with Keep closes it, any other course leaves it open for you")
     .option("--run <command>", "Ask permission for any cast command only your person may run (a grant, a spend, a publish, a pairing, a setting on their laptop): the question says in plain words what will happen, the card asks Yes or Not now with the command only as a small terminal line at its foot, and Yes runs it as theirs; its output comes back as the answer. Never ask them to type a cast command instead")
