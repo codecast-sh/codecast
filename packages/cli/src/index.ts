@@ -2949,6 +2949,11 @@ program
     "  cast agent-context --json  every command with its flags and arguments, as JSON"
   )
   .version(getVersion())
+  // Root options count only before the command name. Commander otherwise reads
+  // them anywhere, so the root's `--version` swallowed `cast ship mark --version
+  // 1.2.3`: it printed the CLI version and exited 0, and every release script's
+  // deploy marker went unrecorded (ct-99939).
+  .enablePositionalOptions()
   .action(() => {
     const operands = program.args.filter((a) => !a.startsWith("-"));
     if (operands.length > 0) failUnknownCommand(operands);
