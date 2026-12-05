@@ -299,6 +299,9 @@ export type ToastDecisionInput = {
   activeThreadRootId?: string;
   /** The thread this message belongs to, if any. */
   threadRootId?: string;
+  /** A thread reply that was also sent to the channel: it is a channel post
+   *  as well, so the room's notify level applies to it. */
+  broadcast?: boolean;
   /** The viewer has posted in this thread, so replies to it are addressed to
    *  them in every sense that matters. */
   viewerInThread?: boolean;
@@ -347,6 +350,7 @@ export function chatToastTier(input: ToastDecisionInput): ChatToastTier {
     activeChannelId,
     activeThreadRootId,
     threadRootId,
+    broadcast,
     viewerInThread,
     isDm,
     answersViewer,
@@ -384,6 +388,10 @@ export function chatToastTier(input: ToastDecisionInput): ChatToastTier {
   if (addressed) return "loud";
 
   if (channelMuted || notifyLevel === "mentions") return "silent";
+  // A reply in a thread you are not part of is not a post to the room: the
+  // server's "all" level (chat_post) and the channel's unread count both leave
+  // it out, as Slack's "All new posts" does. Also sent to the channel, it is.
+  if (threadRootId && !broadcast) return "silent";
   // The room is busy. Let it be a badge until it settles.
   if (recentToastsFromChannel >= QUIET_TOAST_BURST_CAP) return "silent";
   return "quiet";

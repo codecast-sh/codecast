@@ -795,7 +795,9 @@ export const backfillConversationImages = mutation({
     if (!authUserId) throw new Error("Unauthorized");
     const conversation = await ctx.db.get(args.conversation_id);
     if (!conversation) throw new Error("Conversation not found");
-    if (conversation.user_id.toString() !== authUserId.toString()) {
+    // The same owner rule that tells the page it owns the session (is_own):
+    // the author, or a person the session was assigned to.
+    if (!(await isConversationOwner(ctx, authUserId, conversation))) {
       throw new Error("Can only backfill your own conversations");
     }
     if (conversation.images_backfilled_at !== undefined) return;

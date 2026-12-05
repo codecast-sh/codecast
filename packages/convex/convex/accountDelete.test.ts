@@ -18,6 +18,9 @@ describe("purgeAccountPass", () => {
       team_memberships: [{ _id: "tm1", user_id: ME }],
       // My side answers on a teammate's session go with my account; theirs stay.
       side_answers: [{ _id: "sa1", user_id: ME, conversation_id: "mateconv" }, { _id: "sa2", user_id: MATE, conversation_id: "mateconv" }],
+      // My paired phone and my texts with codecast's line go; a teammate's stay.
+      phone_links: [{ _id: "pl1", user_id: ME }, { _id: "pl2", user_id: MATE }],
+      channel_messages: [{ _id: "cm1", user_id: ME, created_at: 1 }, { _id: "cm2", user_id: MATE, created_at: 1 }],
     });
     const purged: string[] = [];
     const ctx: any = { db, scheduler: { runAfter: async (_ms: number, _fn: any, a: any) => { if (a.conversation_id) purged.push(a.conversation_id); } } };
@@ -36,6 +39,8 @@ describe("purgeAccountPass", () => {
     expect(rows("notifications")).toEqual([]);
     expect(rows("team_memberships")).toEqual([]);
     expect(rows("side_answers").map((r: any) => r._id)).toEqual(["sa2"]);
+    expect(rows("phone_links").map((r: any) => r._id)).toEqual(["pl2"]);
+    expect(rows("channel_messages").map((r: any) => r._id)).toEqual(["cm2"]);
     expect(rows("authAccounts")).toEqual([]);
     expect(rows("users").map((r: any) => r._id)).toEqual([MATE]);
   });

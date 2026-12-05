@@ -44,6 +44,11 @@ export type RegistrySyncOpts = {
   // row) the identity reuse compares by content — see the engine's SyncOpts.
   deepFields?: string[];
   preserveFields?: string[];
+  // A row a push carries lifts its own exclude tombstone, so a row removed
+  // locally (a room left, a call cleared) comes back once the server lists it
+  // again. Set it where the server's word on readability outranks a local
+  // removal; elsewhere a tombstone holds until the server stops sending the row.
+  incomingLiftsExcludes?: boolean;
 };
 
 export type ClientSyncRegistryEntry = {
@@ -1185,6 +1190,15 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true, deepFields: ["targets"] },
     feeds: ["deployReach.get", "deployReach.many"],
   },
+  // One commit's CI (ciVerdicts.show), keyed `owner/repo@sha`: our runner's verdicts (jobs, failing tests,
+  // host) beside every GitHub run on it. Each CI mark and the commit's CI page feed their own row
+  // (hooks/useCommitCi), so delta, capped like the detail collections.
+  commitCi: {
+    persistence: { kind: "collection", key: "commitCi" },
+    hydration: { phase: "deferred" },
+    sync: { isDelta: true, deepFields: ["runs"] },
+    feeds: ["ciVerdicts.show"],
+  },
   // The names a push put on its target and took off it (deploys.get `adds`,
   // `drops`, up to 500 each), keyed by the deploy's id: what an opened deploy
   // draws. A teamDeploys row carries only their counts. A row exists only for
@@ -1379,6 +1393,19 @@ export const CLIENT_SYNC_REGISTRY = {
     localFirst: true,
     sync: { kind: "singleton" },
     feeds: ["voiceprints.myVoiceprint"],
+  },
+  // Settings › Phone (channels.linqInbound.myPhone): the paired number, its
+  // state, which kinds text the person, and whether a text would reach their
+  // personal agent. Flat scalars, so each field the phoneSettingsSlice
+  // actions write on the draft holds until its own echo. The pairing flips
+  // to verified from this feed when the person's text arrives.
+  myPhone: {
+    writtenBy: ["channels.linqInbound"],
+    persistence: { kind: "meta", key: "myPhone" },
+    hydration: { phase: "deferred", merge: "fill" },
+    localFirst: true,
+    sync: { kind: "singleton" },
+    feeds: ["channels.linqInbound.myPhone"],
   },
   // The org tree (people, roles, anchors, top sessions per parent): one
   // server-derived snapshot for the active workspace. Singleton; the store's
@@ -1869,6 +1896,16 @@ export const CLIENT_SYNC_REGISTRY = {
     localFirst: true,
     sync: {},
   },
+  // Whether calling is configured (calls.getCallConfig): LiveKit behind the
+  // deployment and the teams that have calls on. Every call control is gated
+  // on it, so it is cached: a face card draws Join huddle on first paint, not
+  // after the call chunk, auth and this query land. useCallSync feeds it everywhere.
+  callConfig: {
+    persistence: { kind: "meta", key: "callConfig" },
+    hydration: { phase: "deferred", merge: "fill" },
+    sync: { kind: "singleton" },
+    feeds: ["calls.getCallConfig"],
+  },
   // The flags a person flips from inside a huddle (calls.setRoomLocked,
   // calls.setRoomTranscribeOff, Record and Stop through
   // callRecordings.startRecording / stopRecording), one row per live room
@@ -2021,7 +2058,7 @@ export const CLIENT_SYNC_REGISTRY = {
   callList: {
     persistence: { kind: "collection", key: "callList" },
     hydration: { phase: "deferred" },
-    sync: { isDelta: true },
+    sync: { isDelta: true, incomingLiftsExcludes: true },
     feeds: ["transcripts.webListCalls"],
   },
   // The meeting bots the viewer sent (meetingBots.listMine, newest first): the
@@ -2445,6 +2482,16 @@ export function isProtectedSyncCollection(key: string): boolean {
   return !!entry?.localFirst;
 }
 
+/** Whether an action() write to this field holds a pending field lock: the
+ *  rule generateAutoPending applies (a localFirst collection, minus its
+ *  unprotectedFields). A lock anywhere else is one no action asked for, and
+ *  nothing retires it: no acknowledgement covers it, and it re-asserts its
+ *  value over every server push until the server happens to echo it exactly. */
+export function actionLocksField(key: string, field: string): boolean {
+  const entry = CLIENT_SYNC_REGISTRY[key as ClientSyncStoreKey] as ClientSyncRegistryEntry | undefined;
+  return !!entry?.localFirst && !entry.unprotectedFields?.includes(field);
+}
+
 export function collectionRowValidator(key: string): ((row: any) => boolean) | undefined {
   const entry = CLIENT_SYNC_REGISTRY[key as ClientSyncStoreKey] as ClientSyncRegistryEntry | undefined;
   return entry?.validRow;
@@ -2566,6 +2613,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   checkouts: "shared",
   teamDeploys: "shared",
   deployReach: "local",
+  commitCi: "local",
   deployDetails: "local",
   deployLines: "local",
   shippingRuns: "shared",
@@ -2609,6 +2657,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   sessionThreads: "shared",
   wallet: "shared",
   myVoiceprint: "shared",
+  myPhone: "shared",
   orgTree: "shared",
   viewerRoles: "shared",
   orgHealth: "shared",
@@ -2660,6 +2709,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   // Fed in every window by useCallSync (calls are window effects, not host
   // feeders), like the liveRooms roster it is split from.
   callRooms: "local",
+  callConfig: "local",
   callStagePins: "local",
   // Fed by the host (HostFeeders), like notifications.
   browserTabs: "shared",

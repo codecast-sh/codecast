@@ -29,8 +29,9 @@ import { decryptRefreshToken, encryptRefreshToken } from "./googleOAuth";
 import { connectionKey } from "./tokenConnectors";
 import { nextShortId } from "./counters";
 import { emitNotification } from "./notificationRouter";
-import { askCore, peopleFor, withdrawCore } from "./sessionDecisions";
-import { ASKS_TO_USE, approvalContext, approvalSecrets, bumpRedaction, joinNames, recordSecretEvent, redactionCounter, refreshApprovalDecision } from "./lib/secretApprovals";
+import { peopleFor, withdrawCore } from "./sessionDecisions";
+import { approvalHolds, askFirstGate } from "./lib/secretAskFirst";
+import { bumpRedaction, recordSecretEvent, redactionCounter, refreshApprovalDecision } from "./lib/secretApprovals";
 import { consumePresence } from "./lib/presence";
 import { displayName } from "./lib/displayNames";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -46,8 +47,6 @@ import {
   loginSitesProblem,
   siteProblem,
   ambiguousSecretName,
-  APPROVE_FOR_SESSION,
-  DENY,
   envFor,
   envNameProblem,
   payloadFingerprint,
@@ -58,14 +57,12 @@ import {
   signinExpiresAt,
   signinScopeProblem,
   validatePayload,
-  SECRET_APPROVAL_TTL_MS,
   SECRET_VERSION_TTL_MS,
   type LoginPayload,
   type SecretKind,
   type SecretMeta,
   type SecretNeedsApproval,
   type SecretPayload,
-  type SecretReadPurpose,
   type SecretVersionMeta,
   type SigninPayload,
 } from "@codecast/shared/contracts/secrets";
@@ -279,10 +276,6 @@ async function loadCiphertexts(ctx: any, refs: ValueRef[]): Promise<(string | nu
 }
 
 // ── Ask first approvals ──────────────────────────────────────────────────────
-
-/** An approval lets its session read while the session is active, for SECRET_APPROVAL_TTL_MS at most. */
-const approvalHolds = (a: Doc<"secret_approvals"> | null | undefined, conversation: any, now: number) =>
-  a?.status === "approved" && now - a.at < SECRET_APPROVAL_TTL_MS && conversation?.status === "active";
 
 /**
  * Drop a secret's approvals. After a new value, the approved ones: a person
@@ -1188,80 +1181,6 @@ export const readTargets = internalQuery({
   },
 });
 
-/**
- * Ask first: every gated secret of an agent's read needs an approval for
- * that conversation. Without one, a decision is filed on the conversation
- * (or the open one reused, its why rewritten when a newer one comes) and the
- * read answers with it instead of values.
- * Only the conversation's owner reads under its approval, so naming someone
- * else's approved session lends nothing.
- */
-async function askFirstGate(
-  ctx: any,
-  userId: Id<"users">,
-  rows: SecretRow[],
-  conversationId: Id<"conversations"> | undefined,
-  purpose: SecretReadPurpose,
-  why: string | undefined,
-): Promise<SecretNeedsApproval | { error: string } | null> {
-  const gated = rows.filter((r) => r.ask_first);
-  if (!gated.length) return null;
-  const conversation: any = conversationId ? await ctx.db.get(conversationId) : null;
-  // An ended session's approval lends nothing: its id is visible to every other session of the user.
-  if (!conversation || !conversation.session_id || String(conversation.user_id) !== String(userId) || conversation.status !== "active") {
-    return { error: `${gated[0].name} is Ask first: a person approves each session's use, so read it from inside your own live agent session` };
-  }
-  const now = Date.now();
-  const approvals: { decision: string; secret: string }[] = [];
-  const fresh: { row: SecretRow; existing: Doc<"secret_approvals"> | null }[] = [];
-  for (const row of gated) {
-    const existing = await ctx.db
-      .query("secret_approvals")
-      .withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id).eq("conversation_id", conversation._id))
-      .first();
-    if (approvalHolds(existing, conversation, now)) continue;
-    const open = existing?.status === "pending" ? await ctx.db.get(existing.decision_id) : null;
-    if (open?.status === "pending") {
-      // A newer why rewrites the open decision in place; a repeat without one leaves it as asked.
-      const context_md = approvalContext(await approvalSecrets(ctx, open._id), purpose, why);
-      if (why?.trim() && open.context_md !== context_md) await ctx.db.patch(open._id, { context_md, updated_at: now });
-      approvals.push({ decision: open.short_id, secret: row.name });
-      continue;
-    }
-    fresh.push({ row, existing });
-  }
-  // Every secret this read still needs goes on one decision: one Approve, and at most one Touch ID, opens them all.
-  if (fresh.length) {
-    const batch = fresh.map((f) => f.row);
-    const names = joinNames(batch.map((r) => r.name));
-    const asked = await askCore(ctx, { userId: conversation.user_id }, {
-      session_id: conversation.session_id,
-      question: `${conversation.title || conversation.short_id || "A session"}${ASKS_TO_USE}${names}`,
-      options: [{ label: APPROVE_FOR_SESSION }, { label: DENY }],
-      context_md: approvalContext(batch, purpose, why),
-      category: "access",
-      blocking: true,
-    });
-    if (asked?.error) return { error: `Could not ask for ${names}: ${asked.error}` };
-    if (batch.some((r) => r.touch_id)) await ctx.db.patch(asked.id, { touch_id: true });
-    for (const { row, existing } of fresh) {
-      const fields = { decision_id: asked.id, status: "pending" as const, approved_by: undefined, at: now };
-      if (existing) await ctx.db.patch(existing._id, fields);
-      else await ctx.db.insert("secret_approvals", { secret_id: row._id, workspace: row.workspace, conversation_id: conversation._id, ...fields });
-      await recordSecretEvent(ctx, row, "approval_requested", { actor: userId, conversation_id: conversation._id, purpose, decision_id: asked.id });
-      approvals.push({ decision: asked.short_id, secret: row.name });
-    }
-  }
-  if (!approvals.length) return null;
-  const ids = [...new Set(approvals.map((a) => a.decision))].join(", ");
-  const names = approvals.map((a) => a.secret).join(", ");
-  return {
-    needs_approval: approvals[0],
-    approvals,
-    message: `${names} ${approvals.length > 1 ? "are" : "is"} Ask first: a person approves this session in ${ids}. End your turn dormant naming ${ids}; the answer wakes you, then run the same command again.`,
-  };
-}
-
 export const recordReads = internalMutation({
   args: {
     user_id: v.id("users"),
@@ -1295,11 +1214,42 @@ export const recordReads = internalMutation({
       // An Ask first value reaching this user's agents the first time joins their daemon's feed (redactionRows); a reveal reached only their screen.
       if (kind !== "revealed" && row.ask_first && !(await reachedUser(ctx, row, args.user_id))) await bumpRedaction(ctx, row.workspace);
       await recordSecretEvent(ctx, row, kind, { actor: args.user_id, conversation_id: args.conversation_id, purpose: args.purpose });
-      if (args.kind === "read") {
-        await ctx.db.patch(row._id, { last_used_at: now, last_used_by_conversation: args.conversation_id, use_count: (row.use_count ?? 0) + 1 });
-      }
+      if (args.kind === "read") await ctx.scheduler.runAfter(USE_TALLY_DELAY_MS, internal.secrets.tallyUse, { id: row._id, through: now });
     }
     return null;
+  },
+});
+
+/**
+ * A read leaves its use on the row later. Patching the row inside the read
+ * made every concurrent read of one secret conflict on it, and a burst (a
+ * fleet starting with the same key, 22 in one minute on 2026-12-02) failed
+ * the reads themselves after Convex's retries. The read's event is the
+ * record; `tallyUse` runs USE_TALLY_DELAY_MS later and folds the read events
+ * since the row's last_used_at into use_count, last_used_at and
+ * last_used_by_conversation. By then every read that started before the
+ * cutoff has committed, so nothing is counted twice or skipped, and the
+ * first tally of a burst counts it all: the later ones find nothing and
+ * write nothing.
+ */
+const USE_TALLY_DELAY_MS = 10_000;
+const USE_TALLY_SETTLE_MS = 3_000;
+const USE_KINDS = new Set(["read", "signed_in"]);
+
+export const tallyUse = internalMutation({
+  args: { id: v.id("secrets"), through: v.number() },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.id);
+    if (!row) return 0;
+    const from = row.last_used_at ?? 0;
+    const through = Math.max(args.through, Date.now() - USE_TALLY_SETTLE_MS);
+    if (through <= from) return 0;
+    const events = await ctx.db.query("secret_events").withIndex("by_secret_at", (q) => q.eq("secret_id", args.id).gt("at", from).lte("at", through)).collect();
+    const uses = events.filter((e) => USE_KINDS.has(e.kind));
+    const last = uses.at(-1);
+    if (!last) return 0;
+    await ctx.db.patch(row._id, { last_used_at: last.at, last_used_by_conversation: last.conversation_id, use_count: (row.use_count ?? 0) + uses.length });
+    return uses.length;
   },
 });
 

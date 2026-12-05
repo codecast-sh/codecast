@@ -92,6 +92,7 @@ import { closeDeadRunPanes, liveRunnerPid, paneReplaceable, restartsForNewerFlow
 import { liveRunIdsOf, type LiveRunsOnDevice } from "./workflow/liveRuns.js";
 import {
   accountSwitchRestartReason,
+  healedTokenRestartReason,
   previousAccountToClaim,
   readDeviceAccountStamp,
   readDeviceAccountBearer,
@@ -102,10 +103,11 @@ import {
 } from "./deviceAccount.js";
 import { readInputIdleMs } from "./inputIdle.js";
 import { folderFetchGate } from "./folderFetchGate.js";
+import { startHostWorkTicks } from "./hostWorkTicks.js";
 import { execGitIn, getGitLocation, repoCheckoutRoot } from "./gitLocation.js";
 import { copyAgentAuthToRemoteAsync, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, currentBranch, listScalewayHosts, readPushableCredentialAsync, remoteHome, shq, type RemoteHost } from "./remote/session-move.js";
 import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, keptLoginNote, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush, primeGhToken } from "./remote/agentAuth.js";
-import { dialRemoteHost, dialsWithoutWaking, hostForDevice, noteDialError, reachableRemoteHost, reachableRemoteHosts, readHosts, sshReachable, toRemoteHost, type CloudHost } from "./browser/cloudHost.js";
+import { reachableCredentialHosts, dialRemoteHost, dialsWithoutWaking, hostForDevice, noteDialError, reachableRemoteHost, readHosts, sshReachable, toRemoteHost, type CloudHost } from "./browser/cloudHost.js";
 import {
   AGENT_BRIDGE_REFUSED_EXIT, AGENT_BRIDGE_TICK_MS, HOST_AGENT_SOCK, agentBridgeArgs, hostAgentSocket, hostAgentSocketEnv,
   bridgeAddressStale, shouldRunBridge,
@@ -4357,8 +4359,9 @@ async function wakeCloudDevice(deviceId: string, label?: string): Promise<void> 
   }
 }
 
+/** Where this laptop's credentials are pushed: every reachable host but a CI machine (reachableCredentialHosts). */
 async function reachableTransferHosts(): Promise<RemoteHost[]> {
-  return reachableRemoteHosts(listScalewayHosts());
+  return reachableCredentialHosts(listScalewayHosts());
 }
 
 async function pushCredentialToRemoteHosts(
@@ -5915,6 +5918,11 @@ async function sendHeartbeat(): Promise<void> {
   // process keeps presenting the rejected one. Restart onto the new sign-in.
   if (ownTokenRejected && activeConfig?.auth_token && config.auth_token !== activeConfig.auth_token) {
     log("[AUTH] sign-in changed on disk after this daemon's token was rejected — restarting");
+    process.exit(0);
+  }
+  const healReason = healedTokenRestartReason(activeConfig?.auth_token, config.auth_token, deviceId());
+  if (healReason) {
+    log(`[AUTH] ${healReason} — restarting onto the healed token`);
     process.exit(0);
   }
 
@@ -31992,6 +32000,31 @@ async function main(): Promise<void> {
     log: (m) => log(`[DATA-SYNC] ${m}`),
     firstTickMs: 45_000 * bootPacing.fanoutOffsetScale,
   })).catch((err) => log(`[DATA-SYNC] did not start: ${err instanceof Error ? err.message : String(err)}`));
+  // The Messages service (imsg/service.ts): the computer helper runs imsg serve with its grants. Kept up while Messages is on for this Mac; a no-op otherwise.
+  if (process.platform === "darwin") {
+    let lastImsgServiceNote = "";
+    const keepImsgService = () => void import("./imsg/service.js").then(({ ensureMessagesService }) => ensureMessagesService()).then((r) => {
+      const note = r.ok ? (r.started ? `started (pid ${r.pid ?? "?"})` : "") : r.off ? "" : r.reason;
+      if (note && note !== lastImsgServiceNote) log(`[IMSG] messages service ${r.ok ? note : `not running: ${note}`}`);
+      lastImsgServiceNote = r.ok ? "" : note;
+    }).catch((err) => logError("[IMSG] messages service check failed", err as Error));
+    setTimeout(keepImsgService, 20_000 * bootPacing.fanoutOffsetScale);
+    setInterval(keepImsgService, 60_000);
+  }
+  // New texts in the person's own Messages fire their `imessage` triggers (imsg/watch.ts): an envelope, never a body. Idle until Messages is on for this Mac.
+  if (process.platform === "darwin") void import("./imsg/watch.js").then(({ createImsgWatch }) => createImsgWatch({
+    log,
+    post: async (envelope) => {
+      const siteUrl = getSiteUrl();
+      const token = getAuthToken();
+      if (!siteUrl || !token) throw new Error("not signed in");
+      const resp = await fetch(`${siteUrl}/cli/imsg/event`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: token, envelope }) });
+      const data = await resp.json().catch(() => null);
+      // A row the server will never take is skipped, so it cannot hold the watermark forever.
+      if (data?.code === "INVALID") return log(`[IMSG] server refused an envelope: ${data.error}`);
+      if (!resp.ok || data?.error) throw new Error(data?.error ?? `/cli/imsg/event answered ${resp.status}`);
+    },
+  })).catch((err) => log(`[IMSG] watch did not start: ${err instanceof Error ? err.message : String(err)}`));
   // The opt-in SSH agent bridge (cloud/agentBridge.ts), on the same tick.
   setTimeout(() => { maintainAgentBridges().catch(() => {}); }, 66_000 * bootPacing.fanoutOffsetScale);
   setInterval(() => { maintainAgentBridges().catch(() => {}); }, AGENT_BRIDGE_TICK_MS);
@@ -32598,20 +32631,8 @@ async function main(): Promise<void> {
   setInterval(() => { void resumeOrphanedWorkflowRuns().catch((err) => logError("resumeOrphanedWorkflowRuns failed", err as Error)); }, WORKFLOW_RESUME_TICK_MS);
   // Shared and line checkouts follow their upstream, with or without a session (runLevelSweep).
   setInterval(() => { void runLevelSweep(); }, LEVEL_SWEEP_INTERVAL_MS);
-  // Moments (learning-loop.md LL7): a machine that published a product's
-  // extractors claims what is due and runs them in the product's checkout.
-  setInterval(() => {
-    void import("./momentsHost.js")
-      .then(({ daemonMomentsTick }) => daemonMomentsTick({ siteUrl: getSiteUrl(), token: getAuthToken(), deviceId: deviceId(), log }))
-      .catch((err) => logError("moments tick failed", err as Error));
-  }, 60_000);
-  // Agent reviews (agentReviewsHost.ts): a machine a person set to run reviews
-  // claims queued ones into its free slots and runs each in the dry-run harness.
-  setInterval(() => {
-    void import("./agentReviewsHost.js")
-      .then(({ daemonReviewsTick }) => daemonReviewsTick({ siteUrl: getSiteUrl(), token: getAuthToken(), deviceId: deviceId(), log }))
-      .catch((err) => logError("reviews tick failed", err as Error));
-  }, 30_000);
+  // Host work ticks (hostWorkTicks.ts): moments, the CI pool and agent reviews, each a no-op where unset.
+  startHostWorkTicks({ siteUrl: getSiteUrl, token: getAuthToken, deviceId, log, logError });
 
   const watcher = new SessionWatcher();
   const fileSyncs = new Map<string, InvalidateSync>();
@@ -33417,8 +33438,8 @@ async function main(): Promise<void> {
       return pin ? pin.cc_account ?? undefined : saved;
     },
     mayResume: async (convId, sessionId, userInitiated) => !backendSwitchHeld(convId, sessionId) && resumeAllowed(sessionId, convId, userInitiated ? { userInitiated: true } : undefined),
-    transcriptExists: (sessionId, cwd, agent) => agent === "grok"
-      ? findSessionFile(sessionId, { staleOk: true })?.agentType === "grok"
+    resumeCwd: async (convId, sessionId, cwd) => { const placed = await resolveResumeCwdOrRefuse({ recordedCwd: cwd, conversationId: convId }); return placed ? { cwd: placed } : { refused: await refuseResumeNoLocalCheckout(sessionId, convId, cwd) }; },
+    transcriptExists: (sessionId, cwd, agent) => agent === "grok" ? findSessionFile(sessionId, { staleOk: true })?.agentType === "grok"
       : !!claudeTranscriptFor(sessionId) || fs.existsSync(path.join(os.homedir(), ".claude", "projects", claudeProjectDirName(cwd), `${sessionId}.jsonl`)),
     // Grok records no delivery uuid, so a resend after a host death is decided by the host's own message-id dedupe alone.
     transcriptHas: async (sessionId, uuid) => {
