@@ -27,6 +27,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { canAccessConversation } from "./lib/access";
 import { resolveConversationRef } from "./conversations";
+import { markWatchedActivityRead } from "./sessionWatch";
 
 /** How many marks one client carries. Far past any inbox's visible depth; a
  *  session older than the cap has no mark and reads as unread, which is the
@@ -132,8 +133,10 @@ export async function acknowledgeIfReadable(
   if (!conversation) return null;
   const now = Date.now();
   // Never accept a future stamp: it would swallow turns that have not landed.
+  const stamp = Math.min(acknowledgedAt ?? now, now);
+  await markWatchedActivityRead(ctx, userId, conversation, stamp);
   return await upsertMark(ctx, userId, conversation._id, {
-    acknowledgedAt: Math.min(acknowledgedAt ?? now, now),
+    acknowledgedAt: stamp,
     manualUnread: false,
   });
 }

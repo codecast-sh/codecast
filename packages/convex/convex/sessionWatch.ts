@@ -232,6 +232,29 @@ export async function performWatchedActivityFlush(
   return { notified, count: replies.length };
 }
 
+// The viewer's read ack (sessionReads.acknowledgeIfReadable) answers the bell
+// item above: once they have seen the conversation through the last message
+// that batch announced (watch_flushed_at), the "new messages" row is news they
+// have read, so it goes read too. A newer batch writes a fresh unread row.
+export async function markWatchedActivityRead(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  conv: Doc<"conversations">,
+  acknowledgedAt: number,
+): Promise<void> {
+  const rows = await ctx.db
+    .query("notifications")
+    .withIndex("by_recipient_conversation", (q: any) =>
+      q.eq("recipient_user_id", userId).eq("conversation_id", conv._id),
+    )
+    .collect();
+  for (const n of rows) {
+    if (n.type !== "session_activity" || n.read) continue;
+    if ((conv.watch_flushed_at ?? n.created_at) > acknowledgedAt) continue;
+    await ctx.db.patch(n._id, { read: true });
+  }
+}
+
 export const flushWatchedActivity = internalMutation({
   args: { conversation_id: v.id("conversations") },
   handler: (ctx, args) => performWatchedActivityFlush(ctx, args.conversation_id),
