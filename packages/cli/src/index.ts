@@ -2459,6 +2459,8 @@ async function refreshEnabledSnippets(config: Record<string, any>): Promise<void
   if (config.publish_enabled) installPublishSnippet(true);
   if (config.browser_enabled) installBrowserSnippet(true);
   if (config.chat_enabled) installChatSnippet(true);
+  if (config.decide_enabled) installSnippetSection("decide", true);
+  if (config.state_enabled) installStateSnippet(true);
   for (const slug of Object.keys(SECTION_SNIPPET_VERSIONS) as SectionSnippetSlug[]) {
     if (config[snippetDescriptor(slug).enabledKey]) installSnippetSection(slug, true);
   }

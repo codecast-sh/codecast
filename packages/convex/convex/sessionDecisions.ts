@@ -22,12 +22,13 @@ import { canAccessConversation, canAccessTask, computeWorkspaceKey } from "./lib
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
-import { pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
+import { formatSessionMessage, pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
 import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
 import { nextShortId } from "./counters";
 import { internal } from "./_generated/api";
 import { enqueuePendingMessage, reachableRole, tellRole, wakeHostedConversation } from "./pendingMessages";
+import { sayIntoSession } from "./lib/sessionTell";
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, projectLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
@@ -1462,7 +1463,9 @@ async function ownedDecision(
   const row = await findDecision(ctx, decisionRef);
   if (!row) return { error: "Decision not found" };
   if (row.user_id.toString() !== auth.userId.toString()) return { error: "Unauthorized: not your decision" };
-  if (sessionId && row.session_id !== sessionId) return { error: "Decision belongs to another session" };
+  if (sessionId && row.session_id !== sessionId) {
+    return { error: `Decision belongs to another session. To withdraw it from here, say why it no longer applies: cast decide cancel ${row.short_id ?? decisionRef} --note "<why>"; that session is told.` };
+  }
   // A priority card is posted by codecast for its person to answer; no session's agent edits or takes it back.
   if (isPriorityCard(row)) return { error: "Decision not found" };
   return { row };
@@ -1604,17 +1607,39 @@ export const withdraw = mutation({
     api_token: v.string(),
     decision_id: v.string(),
     session_id: v.optional(v.string()),
+    // Why it no longer applies. With one, any session of the same person may withdraw the card, and the asking
+    // session is told: a card whose asker finished or died otherwise sat in the person's queue (sd-5438).
+    reason: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
-    const found = await ownedDecision(ctx, auth, args.decision_id, args.session_id);
+    const reason = args.reason?.trim() || undefined;
+    const found = await ownedDecision(ctx, auth, args.decision_id, reason ? undefined : args.session_id);
     if ("error" in found) return found;
     const { row } = found;
     if (row.status !== "pending") {
       return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
     }
-    return withdrawCore(ctx, row, Date.now(), row.conversation_id, undefined, { presentAgain: true });
+    const now = Date.now();
+    if (!reason || !args.session_id || row.session_id === args.session_id) {
+      return withdrawCore(ctx, row, now, row.conversation_id, reason, { presentAgain: true });
+    }
+    // Another session takes it back: no card is asked in its place, and the asker hears why.
+    const caller = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", args.session_id)).first();
+    const result = await withdrawCore(ctx, row, now, caller?._id ?? row.conversation_id, reason);
+    // An asker that finished or died is the case this serves: it reads the line on its next turn rather than being woken (sayIntoSession).
+    const asker = await ctx.db.get(row.conversation_id);
+    if (asker) {
+      const handle = row.short_id ?? String(row._id);
+      await sayIntoSession(ctx, auth.userId, asker, {
+        content: formatSessionMessage(caller?.short_id ?? args.session_id, `Your decision ${handle} ("${row.question}") was withdrawn by another session: ${reason}`, { intent: "inform" }),
+        client_id: `decision-withdrawn:${row._id}`,
+        sender: caller ?? null,
+        human: false,
+      });
+    }
+    return result;
   },
 });
 
@@ -1664,7 +1689,7 @@ export async function withdrawClosedProblemAsks(ctx: Ctx, task: { _id: Id<"tasks
  * were closed by hand (Nov 15). A proposal asked again on a newer card points
  * at that card instead, so it stays open. The card's withdrawn_reason says why.
  */
-async function withdrawWithCard(ctx: Ctx, row: DecisionRow, reason: string, now: number): Promise<void> {
+export async function withdrawWithCard(ctx: Ctx, row: DecisionRow, reason: string, now: number): Promise<void> {
   await withdrawCore(ctx, row, now, undefined, reason);
   const cards = await ctx.db.query("trial_cards").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).collect();
   for (const c of cards) if (c.status === "waiting") await ctx.db.patch(c._id, { status: "closed", updated_at: now });
@@ -2111,8 +2136,14 @@ export const showForCli = query({
     const row = await findDecision(ctx, args.decision_id);
     if (!row) return { error: "Decision not found" };
     if (!(await userMayRead(ctx, auth.userId, row))) return { error: "Unauthorized: not your decision" };
+    // Only the asking session can edit or withdraw a card, so the reader is told which one it is
+    // (when they may open it): the way to get a stale card rewritten.
+    const conversation = await ctx.db.get(row.conversation_id);
+    const asked_in = conversation?.short_id && (await canAccessConversation(ctx, auth.userId, conversation)) ? conversation.short_id : undefined;
     // The card's context (what it turns on, a CI-edit card's files) is the card itself: one card read in full here.
-    return { decision: { ...cliRowShape(row), context_md: row.context_md }, ...(await decisionContext(ctx, row, auth.userId)) };
+    // Only the card's own person may withdraw it (ownedDecision), so the CLI offers that only to them.
+    const yours = String(row.user_id) === String(auth.userId);
+    return { decision: { ...cliRowShape(row), context_md: row.context_md, asked_in, yours }, ...(await decisionContext(ctx, row, auth.userId)) };
   },
 });
 

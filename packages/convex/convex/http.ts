@@ -1352,7 +1352,7 @@ http.route({
         }
         result =
           action === "cancel"
-            ? await ctx.runMutation(api.sessionDecisions.withdraw, { api_token, decision_id: body.decision_id, session_id })
+            ? await ctx.runMutation(api.sessionDecisions.withdraw, { api_token, decision_id: body.decision_id, session_id, ...(typeof body.reason === "string" ? { reason: body.reason } : {}) })
             : await ctx.runMutation(api.sessionDecisions.edit, {
                 api_token,
                 decision_id: body.decision_id,
