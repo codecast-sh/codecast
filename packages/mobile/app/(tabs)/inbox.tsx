@@ -3,6 +3,7 @@ import { probeRender, PERF_PROBE } from '@/lib/perfProbe';
 import { TextInput, Text as RNText } from '@/components/Themed';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { api } from '@codecast/convex/convex/_generated/api';
+import { isDimmed } from '@codecast/shared/contracts';
 import { Component, type ReactNode, useState, useCallback, useRef, useMemo, useEffect } from 'react';
 import { useViewableOwnerCards } from '@/hooks/useViewableOwnerCards';
 import { pendingSendIdsOf } from '@codecast/web/store/inboxOverlays';
@@ -329,6 +330,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       { label: 'Label…', icon: 'tag', onPress: () => openLabelPicker(session) },
       ...workspaceSheetItems(session),
       { label: 'Stash', icon: 'archive', onPress: () => handleStash(session._id) },
+      { label: isDimmed(session) ? 'Undim' : 'Dim until something happens', icon: 'sun', onPress: () => store.dimSession(session._id) },
       { label: 'Kill session', icon: 'x-octagon', destructive: true, onPress: kill },
     ]);
   }, [handlePin, handleStash, handleClose, openLabelPicker, reviewedKillOf]);

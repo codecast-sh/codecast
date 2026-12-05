@@ -4134,3 +4134,18 @@ export const getCommandResult = query({
     };
   },
 });
+
+/**
+ * Drops a person's stored GitHub token after GitHub refused it as revoked (isRevokedGithubToken), so callers stop
+ * trying it and fall back to the App's token or to "connect GitHub". Only the token that failed is dropped: one a
+ * fresh sign-in stored meanwhile stays. Their GitHub identity (id, username) stays too.
+ */
+export const forgetRevokedGithubToken = internalMutation({
+  args: { user_id: v.id("users"), token: v.string() },
+  handler: async (ctx, args): Promise<boolean> => {
+    const user = await ctx.db.get(args.user_id);
+    if (!user || user.github_access_token !== args.token) return false;
+    await ctx.db.patch(args.user_id, { github_access_token: undefined });
+    return true;
+  },
+});
