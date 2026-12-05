@@ -885,16 +885,41 @@ export interface InboxVisibilityRow extends InboxRowIdentity, RunLogIdentity {
   inbox_pinned_at?: number | null;
 }
 
-// A stash that survives machine wakes ("stash and hide"). A plain stash is
-// cleared by any send into the session, a trigger wake included — the user
-// wants to see the row when something happens to it. A hidden stash keeps the
-// agent working out of sight; only an ask (blocked declaration, needs-attention
-// run, a stall) brings it back. The flag is honored only while the stash stamp
-// is set, so a stale `true` on an unstashed row means nothing.
+// A stash that survives machine wakes. Every Stash a person or agent makes
+// today writes it: the agent keeps working out of sight, and only an ask
+// (blocked declaration, needs-attention run, a stall) or a person's own send
+// brings it back. A stash without the flag is one made before Stash took this
+// meaning (or a call chat's own stash), and any send clears it. The flag is
+// honored only while the stash stamp is set, so a stale `true` on an
+// unstashed row means nothing.
 export function isStashHidden(
   row: { inbox_stashed_at?: number | null; inbox_stash_hidden?: boolean | null },
 ): boolean {
   return !!row.inbox_stashed_at && !!row.inbox_stash_hidden;
+}
+
+/** Dim: the person quieted a row where it sits, until something happens in
+ *  it. One stamp (inbox_dimmed_at), the state derived: the row reads dimmed
+ *  until a newer turn opens (a trigger, a message from anyone: last_turn_at)
+ *  or the agent pins its state at the end of a turn (thread_state_at). A stale
+ *  stamp behind newer activity is inert, so nothing has to clear it. */
+export function isDimmed(row: { inbox_dimmed_at?: number | null; last_turn_at?: number | null; thread_state_at?: number | null }): boolean {
+  const at = row.inbox_dimmed_at;
+  if (!at) return false;
+  return !((row.last_turn_at ?? 0) > at || (row.thread_state_at ?? 0) > at);
+}
+
+/** A stashed session a wake ran since the stash: "Ran 5m ago", so the person
+ *  sees it working out of sight and can bring it back. Null when it has not
+ *  run since. */
+export function ranSinceStashWords(row: { inbox_stashed_at?: number | null; last_turn_at?: number | null }, now: number): string | null {
+  const ran = row.last_turn_at;
+  if (!ran || !row.inbox_stashed_at || ran <= row.inbox_stashed_at) return null;
+  const minutes = Math.max(0, Math.floor((now - ran) / 60000));
+  if (minutes < 1) return "Ran just now";
+  if (minutes < 60) return `Ran ${minutes}m ago`;
+  if (minutes < 1440) return `Ran ${Math.floor(minutes / 60)}h ago`;
+  return `Ran ${Math.floor(minutes / 1440)}d ago`;
 }
 
 /** A send that wakes a session without anyone looking at it: a trigger firing,
@@ -1356,6 +1381,8 @@ export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow,
   /** The Close marker (closedSession isClosedRow). */
   inbox_closed_at?: number | null;
   inbox_stash_hidden?: boolean | null;
+  /** Dim (isDimmed): quieted in place until the next turn or pin. */
+  inbox_dimmed_at?: number | null;
   /** Legacy dormant-only stamp; userRestOf still honors it. */
   inbox_dormant_at?: number | null;
   anchor_id?: unknown;
