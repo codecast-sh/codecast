@@ -30,6 +30,15 @@ describe("agentSetupSteps", () => {
     expect(ax.action).toBeDefined();
     expect(sr.action).toBeUndefined();
   });
+
+  test("computer: the Messages rows appear only where Messages is on, and tick off from the helper's grants", () => {
+    const base = { tool: "computer" as const, ready: true, accessibility: true, screen_recording: true, supported: true };
+    expect(agentSetupSteps("computer", base).map((s) => s.label)).toEqual(["Accessibility", "Screen Recording"]);
+    const steps = agentSetupSteps("computer", { ...base, messages: { full_disk_access: "granted", automation: "ask" } });
+    expect(steps.map((s) => s.label)).toEqual(["Accessibility", "Screen Recording", "Full Disk Access", "Automation for Messages"]);
+    expect(steps[2].done).toBe(true);
+    expect(steps[3]).toMatchObject({ done: false, action: { start: true } });
+  });
 });
 
 describe("the setup page in one Chrome profile", () => {

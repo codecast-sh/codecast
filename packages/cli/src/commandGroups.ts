@@ -497,6 +497,19 @@ Examples:
     load: () => import("./sayCommand.js").then((m) => m.registerSayCommand),
   },
   {
+    token: "text",
+    description: `Text your own person from codecast's number, when they paired a phone
+
+  cast text me "Deploy is green; nothing needs you."
+  cast text me - <<'EOF'
+  ...
+  EOF
+
+Only your own person's paired phone, never anyone else. Refused when they have
+not paired a phone or texted STOP.`,
+    load: () => import("./textCommand.js").then((m) => m.registerTextCommand),
+  },
+  {
     token: "integrations",
     aliases: ["integration"],
     description: `Connect Slack, GitHub, Linear, Gmail and Notion; sync issues into tasks`,
@@ -583,6 +596,39 @@ host and token: cast integrations connect <provider>`,
   cast events resolve eg-N [--in <release>]
   cast events ignore eg-N`,
     load: () => import("./eventsCommand.js").then((m) => m.registerEventsCommand),
+  },
+  {
+    token: "mail",
+    description: `Your mail through Whisk, from any session nobody else can read
+
+  cast mail ls [--unread] [--since 2d] [--from ana] [--all]
+  cast mail search "<gmail query>"
+  cast mail read <thread>
+  cast mail draft --to a@b.co --subject "..." --body "..."
+  cast mail send --to a@b.co --subject "..." --body "..."   Asks the person first
+  cast mail reply <thread> --body "..." [--all]             Asks the person first
+  cast mail archive <thread...>
+
+send and reply file a decision card showing the message and exit 3; once the
+person answers Send, run the same command with --approval sd-N.`,
+    load: () => import("./mailCommand.js").then((m) => m.registerMailCommand),
+  },
+  {
+    token: "imsg",
+    description: `Your own iMessage, through your Mac, from any session nobody else can read
+
+  cast imsg ls [--unread] [--since 2d]
+  cast imsg read <who>                      A chat id, phone, email, contact or group name
+  cast imsg search <text...> [--chat <who>]
+  cast imsg unread
+  cast imsg send <who> <text...>            Asks the person first
+  cast imsg enable | disable                On the Mac: the person's opt-in and grants
+  cast imsg remote grant|revoke --host <id> On the Mac: let a cloud host's sessions reach it
+
+From a cloud host the verbs run on the person's Mac. send files a decision card
+showing the recipient and text and exits 3; once the person answers Send, run
+the same command with --approval sd-N.`,
+    load: () => import("./imsg/command.js").then((m) => m.registerImsgCommand),
   },
   {
     token: "timeline",
@@ -783,7 +829,7 @@ Examples:
   { token: "repo", description: "A repository's lease across machines: cast repo lease --repo <owner/name> [--holder <text>] -- <cmd...> runs cmd in its turn behind every merge that asked first", load: () => import("./land/repoLeaseCommand.js").then((m) => m.registerRepoCommand) },
   { token: "slot", description: "Named slots on this machine: at most a few holders of one name at once, none while memory is short (cast config <name>.per_machine <n>)", load: () => import("./slotCommand.js").then((m) => m.registerSlotCommand) },
   { token: "force-update", args: ["[version]"], hasOptions: true, description: "Set the minimum CLI version machines update to: every machine (platform staff) or a team's (its admins and its Release Captain raise it, its admins lower or clear it)", load: () => import("./forceUpdate.js").then((m) => m.registerForceUpdateCommand) },
-  { token: "ci", description: "Our own CI runner's verdict per commit: cast ci record --file <dir>/verdict.json | show <sha> [--json] | log <sha> <job>", load: () => import("./ciCommand.js").then((m) => m.registerCiCommand) },
+  { token: "ci", description: "codecast's own CI: cast ci run <sha> [--repo <dir>] [--landing <branch>] [--unsandboxed] | record --file <dir>/verdict.json | show <sha> [--json] | log <sha> <job>", load: () => import("./ciCommand.js").then((m) => m.registerCiCommand) },
   { token: "register", hasOptions: true, description: "Register this agent session for messaging only (run from a Claude Code SessionStart hook)", load: () => import("./relay/commands.js").then((m) => m.registerRegisterCommand) },
   { token: "unregister", hasOptions: true, description: "End this agent session's messaging-only registration (run from a Claude Code SessionEnd hook)", load: () => import("./relay/commands.js").then((m) => m.registerUnregisterCommand) },
   { token: "relay", hasOptions: true, description: "Deliver messages to registered herdr and paseo agent sessions on this machine", load: () => import("./relay/commands.js").then((m) => m.registerRelayCommand) },

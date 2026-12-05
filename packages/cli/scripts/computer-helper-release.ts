@@ -29,7 +29,8 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { COMPUTER_HELPER_BUNDLE_ID, COMPUTER_HELPER_BUNDLE_NAME, buildComputerHelper } from "./build-with-native.js";
+import { COMPUTER_HELPER_BUNDLE_ID, COMPUTER_HELPER_BUNDLE_NAME, COMPUTER_HELPER_IMSG_PATH, buildComputerHelper } from "./build-with-native.js";
+import { IMSG_BUNDLE_IDENTIFIER } from "./imsg-binary.js";
 import { gradeAssessment } from "../src/computer/helperApp.js";
 
 /**
@@ -66,7 +67,7 @@ export function buildHelperPayload(output: string): { sha256: string; size: numb
   fs.mkdirSync(path.dirname(output), { recursive: true });
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), "cast-computer-helper-"));
   try {
-    const size = buildComputerHelper({ stage, output });
+    const size = buildComputerHelper({ stage, output, imsg: "required" });
     if (size === 0) throw new Error("swift is not on PATH, so this build would ship a macOS CLI with no cast computer helper. Install the Xcode command line tools, or set CODECAST_SKIP_COMPUTER_HELPER=1 to ship without it.");
     return { sha256: sha256File(output), size };
   } finally {
@@ -127,10 +128,30 @@ export function verifyHelperBundle(tar: string, expect: HelperIdentityExpectatio
     if (field("Identifier") !== COMPUTER_HELPER_BUNDLE_ID) throw new Error(`helper signing identifier is ${field("Identifier")}, expected ${COMPUTER_HELPER_BUNDLE_ID}`);
     if (expect.identity && authority !== expect.identity) throw new Error(`helper is signed by ${authority || "nobody"}, expected ${expect.identity}`);
     if (expect.team && field("TeamIdentifier") !== expect.team) throw new Error(`helper team is ${field("TeamIdentifier")}, expected ${expect.team}`);
+    verifyMessagesParts(app, field("TeamIdentifier"));
     return { version, authority };
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });
   }
+}
+
+/**
+ * The Messages half of the bundle: the nested imsg, signed by the bundle's own
+ * team, and the Automation entitlement plus its usage string. Without any one
+ * of them Messages silently cannot work on a machine that installs this.
+ */
+export function verifyMessagesParts(app: string, team: string): void {
+  const nested = path.join(app, COMPUTER_HELPER_IMSG_PATH);
+  if (!fs.existsSync(nested)) throw new Error(`the helper has no ${COMPUTER_HELPER_IMSG_PATH}`);
+  run("/usr/bin/codesign", ["--verify", "--strict", "--deep", app]);
+  const info = run("/usr/bin/codesign", ["-dvv", nested]);
+  const field = (name: string) => info.split("\n").find((line) => line.startsWith(`${name}=`))?.slice(name.length + 1).trim() ?? "";
+  if (field("Identifier") !== IMSG_BUNDLE_IDENTIFIER) throw new Error(`nested imsg signing identifier is ${field("Identifier")}, expected ${IMSG_BUNDLE_IDENTIFIER}`);
+  if (field("TeamIdentifier") !== team) throw new Error(`nested imsg team is ${field("TeamIdentifier")}, the helper's is ${team}`);
+  const entitlements = run("/usr/bin/codesign", ["-d", "--entitlements", "-", "--xml", app]);
+  if (!entitlements.includes("com.apple.security.automation.apple-events")) throw new Error("the helper lacks the com.apple.security.automation.apple-events entitlement");
+  const usage = run("/usr/libexec/PlistBuddy", ["-c", "Print :NSAppleEventsUsageDescription", path.join(app, "Contents/Info.plist")]).trim();
+  if (!usage) throw new Error("the helper's Info.plist has no NSAppleEventsUsageDescription");
 }
 
 function carriesHelper(binary: string): boolean {
