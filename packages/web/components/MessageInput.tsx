@@ -1,4 +1,5 @@
 import { captureException } from "@sentry/react";
+import { quotePastedPassage } from "../lib/quoteSelection";
 import { awaitingOkIds } from "../lib/decisionQueue";
 import { hostedComposerWords, hostedLastExchange, type HostedLast } from "../lib/hostedComposer";
 import { HostedStatusLine } from "./conversation/HostedStatusLine";
@@ -1701,6 +1702,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   }, [onDropFiles, takeImage, takeFile, screenRec.attach]);
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
+    // A passage just copied out of an agent's message becomes a quote card.
+    if (quotePastedPassage(conversationId, e.clipboardData?.getData("text/plain") ?? "")) { e.preventDefault(); return; }
     const items = e.clipboardData?.items;
     if (!items) return;
     let hasImage = false;
@@ -1717,7 +1720,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         else takeFile(file);
       }
     }
-  }, [takeImage, takeFile, screenRec.attach]);
+  }, [conversationId, takeImage, takeFile, screenRec.attach]);
 
   // Set when a submit could not commit its send (the optimistic row + outbox
   // enqueue refused). Read synchronously right after handleSubmit() is called:

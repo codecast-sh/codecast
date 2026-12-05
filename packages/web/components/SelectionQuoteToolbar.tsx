@@ -7,10 +7,13 @@
 // The same action has a key: `r` (conv.review). The button carries its keycap, so
 // the shortcut is learned from the place you already use. Resolving the selection
 // lives in lib/quoteSelection so the button and the key quote the same thing.
+//
+// A plain copy of the selection is the third way in: the copied passage is
+// remembered, and pasting it into the composer makes the same quote card.
 
 import React, { useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { liveSelectionRange, resolveQuoteSelection, quoteSelectionIntoReply, type QuoteSelection } from "../lib/quoteSelection";
+import { liveSelectionRange, rememberCopiedQuote, resolveQuoteSelection, quoteSelectionIntoReply, type QuoteSelection } from "../lib/quoteSelection";
 import { MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { FilePathContext, filePathHref, filePathMention } from "../lib/filePathLinks";
 import { openFiles } from "../lib/filesPane";
@@ -50,19 +53,22 @@ export function SelectionQuoteToolbar({ conversationId }: { conversationId: stri
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setAnchor(null);
     };
+    const onCopy = () => rememberCopiedQuote(conversationId);
 
     document.addEventListener("selectionchange", onSelChange);
     document.addEventListener("mouseup", onMouseUp);
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("copy", onCopy);
     return () => {
       if (timer.current) clearTimeout(timer.current);
       document.removeEventListener("selectionchange", onSelChange);
       document.removeEventListener("mouseup", onMouseUp);
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("copy", onCopy);
     };
-  }, []);
+  }, [conversationId]);
 
   const fileCtx = useContext(FilePathContext);
   if (!anchor) return null;

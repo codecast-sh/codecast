@@ -81,3 +81,29 @@ export function quoteSelectionIntoReply(conversationId: string): boolean {
   window.getSelection()?.removeAllRanges();
   return true;
 }
+
+// A passage copied out of an agent's message, remembered so that pasting it into
+// the composer makes the same quote card "Quote into reply" makes. A person who
+// answers passage by passage copies and pastes by hand; the paste is the moment
+// they meet the card. Only a paste whose text is exactly the copied passage
+// counts: anything else (another copy, text from outside) pastes as text.
+let copiedQuote: (QuoteSelection & { conversationId: string }) | null = null;
+
+const sameText = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
+
+// On copy: remember the selection when it is a quotable agent passage, forget
+// the last one otherwise (the clipboard now holds something else).
+export function rememberCopiedQuote(conversationId: string): void {
+  const sel = resolveQuoteSelection();
+  copiedQuote = sel && conversationId ? { ...sel, conversationId } : null;
+}
+
+// On paste into the composer: when the pasted text is the remembered passage,
+// quote it into the reply and return true so the caller drops the plain paste.
+export function quotePastedPassage(conversationId: string, text: string): boolean {
+  const copied = copiedQuote;
+  if (!copied || copied.conversationId !== conversationId || !text || !sameText(text, copied.quote)) return false;
+  copiedQuote = null;
+  createReviewComment(conversationId, copied.messageId, copied.blockIndex, copied.quote);
+  return true;
+}
