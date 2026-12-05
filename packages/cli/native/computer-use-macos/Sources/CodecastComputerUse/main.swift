@@ -4008,6 +4008,10 @@ private func writeAll(_ data: Data, to fd: Int32) -> Bool {
 private enum PermissionKind {
     case accessibility
     case screenshots
+    /// Messages: the archive. No prompt exists; the person turns it on.
+    case fullDiskAccess
+    /// Messages: sending. Prompted once, only from its row's button.
+    case automation
 
     static func parse(_ value: String?) -> PermissionKind? {
         switch value {
@@ -4017,10 +4021,14 @@ private enum PermissionKind {
         }
     }
 
+    static let messages: [PermissionKind] = [.fullDiskAccess, .automation]
+
     var title: String {
         switch self {
         case .accessibility: return "Accessibility"
         case .screenshots: return "Screen Recording"
+        case .fullDiskAccess: return "Full Disk Access"
+        case .automation: return "Automation for Messages"
         }
     }
 
@@ -4030,6 +4038,10 @@ private enum PermissionKind {
             return "Add codecast computer to the Accessibility list in System Settings, then turn it on. Reveal the helper below and drag it into the list if it is not already there."
         case .screenshots:
             return "Add codecast computer to the Screen Recording list in System Settings, then turn it on. Reveal the helper below and drag it into the list if it is not already there."
+        case .fullDiskAccess:
+            return "Messages: add codecast computer to the Full Disk Access list and turn it on, so your sessions can read your messages. Reveal the helper below and drag it into the list if it is not already there."
+        case .automation:
+            return "Messages: let codecast computer control Messages, so a session can send a message after you confirm it."
         }
     }
 
@@ -4039,7 +4051,17 @@ private enum PermissionKind {
             return "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
         case .screenshots:
             return "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        case .fullDiskAccess:
+            return "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+        case .automation:
+            return "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
         }
+    }
+
+    /// The Messages rows act only on their button; opening the window does
+    /// nothing for them.
+    var actsOnOpen: Bool {
+        self == .accessibility || self == .screenshots
     }
 
     func requestAndOpenSettings() {
@@ -4050,8 +4072,200 @@ private enum PermissionKind {
     }
 }
 
+/// The nested imsg, and nothing a caller names. `--messages-service` and the
+/// Automation button both run this one file.
+private func nestedImsgURL() -> URL {
+    Bundle.main.bundleURL.appendingPathComponent(MessagesServicePolicy.nestedImsg)
+}
+
+private func homeDirectory() -> String {
+    ProcessInfo.processInfo.environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+}
+
+/// Full Disk Access, read the only way that never prompts: list a directory
+/// only that grant opens.
+private func messagesArchiveReadable() -> Bool {
+    let dir = MessagesServicePolicy.messagesDirectory(environment: ProcessInfo.processInfo.environment, home: homeDirectory())
+    return (try? FileManager.default.contentsOfDirectory(atPath: dir)) != nil
+}
+
+/// Automation for Messages, asked of the OS with no prompt. Nil when it
+/// cannot tell (Messages is not running).
+private func messagesAutomationState() -> String {
+    let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.MobileSMS")
+    let status = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
+    switch status {
+    case noErr: return "granted"
+    case OSStatus(errAEEventNotPermitted): return "off"
+    case OSStatus(errAEEventWouldRequireUserConsent): return "not asked yet"
+    case OSStatus(procNotFound): return "unknown until Messages is open"
+    default: return "unknown (\(status))"
+    }
+}
+
+/// Supervises `imsg serve` for as long as this process lives (ct-105992).
+///
+/// The helper is the responsible process for anything it spawns, so imsg
+/// reads chat.db with the helper's Full Disk Access and sends with its
+/// Automation grant. It runs the nested binary only, never a path it is told,
+/// and never while another process already serves the socket (Averil's imsg
+/// takes the same default path, and two servers would steal it from each
+/// other on every restart).
+/// Every member runs on the main queue, which is the only queue its timers,
+/// signal sources and termination hops use.
+private final class MessagesServiceRuntime: @unchecked Sendable {
+    private let queue = DispatchQueue.main
+    private let socketPath: String
+    private var child: Process?
+    private var childStdin: Pipe?
+    private var startedAt = Date()
+    private var backoff = MessagesServiceBackoff()
+    private var fullDiskAccess: Bool?
+    private var stopping = false
+    private var waitingOnOther = false
+    private var timers: [DispatchSourceTimer] = []
+    private var signals: [DispatchSourceSignal] = []
+
+    init() {
+        socketPath = MessagesServicePolicy.socketPath(environment: ProcessInfo.processInfo.environment, home: homeDirectory())
+    }
+
+    func run() -> Never {
+        let lockPath = MessagesServicePolicy.lockPath(environment: ProcessInfo.processInfo.environment, home: homeDirectory())
+        try? FileManager.default.createDirectory(atPath: (lockPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let fd = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0, flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            fputs("codecast computer: another messages service holds \(lockPath)\n", stderr)
+            exit(0)
+        }
+        guard FileManager.default.isExecutableFile(atPath: nestedImsgURL().path) else {
+            fputs("codecast computer: this helper build has no \(MessagesServicePolicy.nestedImsg)\n", stderr)
+            exit(3)
+        }
+        for sig in [SIGTERM, SIGINT, SIGHUP] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: queue)
+            source.setEventHandler { [weak self] in self?.stop() }
+            source.resume()
+            signals.append(source)
+        }
+        fullDiskAccess = messagesArchiveReadable()
+        log("starting; Full Disk Access \(fullDiskAccess == true ? "granted" : "not granted"); socket \(socketPath)")
+        every(5) { [weak self] in self?.watchGrant() }
+        start()
+        dispatchMain()
+    }
+
+    private func every(_ seconds: TimeInterval, _ body: @escaping () -> Void) {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + seconds, repeating: seconds)
+        timer.setEventHandler(handler: body)
+        timer.resume()
+        timers.append(timer)
+    }
+
+    private func log(_ line: String) {
+        fputs("[messages-service] \(line)\n", stderr)
+    }
+
+    /// Someone other than our child answers on the socket.
+    private func socketServedElsewhere() -> Bool {
+        guard child == nil else { return false }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(socketPath.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: addr.sun_path) else { return false }
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            raw.copyBytes(from: bytes)
+            raw[bytes.count] = 0
+        }
+        let size = socklen_t(MemoryLayout<sockaddr_un>.size)
+        return withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, size) == 0 }
+        }
+    }
+
+    private func start() {
+        guard !stopping, child == nil else { return }
+        if socketServedElsewhere() {
+            if !waitingOnOther { log("another process serves \(socketPath); waiting for it to stop") }
+            waitingOnOther = true
+            queue.asyncAfter(deadline: .now() + 30) { [weak self] in self?.start() }
+            return
+        }
+        waitingOnOther = false
+        let process = Process()
+        process.executableURL = nestedImsgURL()
+        process.arguments = MessagesServicePolicy.serveArguments(socketPath: socketPath)
+        process.environment = MessagesServicePolicy.childEnvironment(parent: ProcessInfo.processInfo.environment)
+        // imsg serve exits when its stdin closes, its sign that the parent
+        // died. This process is started with stdin on /dev/null, so the child
+        // gets a pipe whose write end only this process holds.
+        let stdin = Pipe()
+        process.standardInput = stdin
+        childStdin = stdin
+        process.terminationHandler = { [weak self] ended in
+            self?.queue.async { self?.ended(ended) }
+        }
+        do {
+            try process.run()
+        } catch {
+            log("could not start imsg: \(error)")
+            retry(afterRunOf: 0)
+            return
+        }
+        child = process
+        startedAt = Date()
+        log("imsg serve started (pid \(process.processIdentifier))")
+    }
+
+    private func ended(_ process: Process) {
+        guard child === process else { return }
+        child = nil
+        childStdin = nil
+        if stopping {
+            exit(0)
+        }
+        log("imsg serve exited (\(process.terminationReason == .exit ? "status" : "signal") \(process.terminationStatus))")
+        retry(afterRunOf: Date().timeIntervalSince(startedAt))
+    }
+
+    private func retry(afterRunOf uptime: TimeInterval) {
+        let wait = backoff.delay(afterRunOf: uptime)
+        queue.asyncAfter(deadline: .now() + wait) { [weak self] in self?.start() }
+    }
+
+    private func watchGrant() {
+        let now = messagesArchiveReadable()
+        let restart = MessagesServicePolicy.restartForGrant(previous: fullDiskAccess, current: now)
+        fullDiskAccess = now
+        guard restart else { return }
+        log("Full Disk Access turned on; restarting imsg serve")
+        backoff.reset()
+        if let child, child.isRunning {
+            child.terminate()
+        } else {
+            start()
+        }
+    }
+
+    private func stop() {
+        stopping = true
+        guard let child, child.isRunning else { exit(0) }
+        child.terminate()
+        queue.asyncAfter(deadline: .now() + 5) {
+            kill(child.processIdentifier, SIGKILL)
+            exit(0)
+        }
+    }
+}
+
 /// The setup window: the System Settings pane, plus the one instruction the
 /// human needs and a way to reach the helper the list wants dragged into it.
+@MainActor
 private final class PermissionRuntime: NSObject, NSApplicationDelegate {
     private let kinds: [PermissionKind]
     private var window: NSWindow?
@@ -4075,7 +4289,19 @@ private final class PermissionRuntime: NSObject, NSApplicationDelegate {
             let detail = NSTextField(wrappingLabelWithString: kind.instruction)
             detail.preferredMaxLayoutWidth = 420
             stack.addArrangedSubview(detail)
-            kind.requestAndOpenSettings()
+            if kind.actsOnOpen {
+                kind.requestAndOpenSettings()
+            } else {
+                stack.addArrangedSubview(messagesRow(kind))
+            }
+        }
+        if kinds.contains(where: { !$0.actsOnOpen }) {
+            refreshMessagesStates()
+            nonisolated(unsafe) weak var window = self
+            let timer = Timer(timeInterval: 2, repeats: true) { _ in
+                MainActor.assumeIsolated { window?.refreshMessagesStates() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
         }
 
         let reveal = NSButton(title: "Reveal codecast computer in Finder", target: self, action: #selector(revealHelper))
@@ -4089,6 +4315,8 @@ private final class PermissionRuntime: NSObject, NSApplicationDelegate {
         )
         window.title = "codecast computer"
         window.contentView = stack
+        // The Messages rows make the window taller than the fixed frame.
+        window.setContentSize(NSSize(width: max(460, stack.fittingSize.width), height: max(220, stack.fittingSize.height)))
         window.center()
         window.makeKeyAndOrderFront(nil)
         self.window = window
@@ -4104,6 +4332,73 @@ private final class PermissionRuntime: NSObject, NSApplicationDelegate {
     @objc private func revealHelper() {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
+
+    private var fullDiskAccessState: NSTextField?
+    private var automationState: NSTextField?
+    private var automationButton: NSButton?
+
+    private func messagesRow(_ kind: PermissionKind) -> NSView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.spacing = 10
+        let state = NSTextField(labelWithString: "")
+        state.textColor = .secondaryLabelColor
+        switch kind {
+        case .fullDiskAccess:
+            row.addArrangedSubview(NSButton(title: "Open Full Disk Access settings", target: self, action: #selector(openFullDiskAccess)))
+            fullDiskAccessState = state
+        default:
+            let button = NSButton(title: "Allow codecast to control Messages", target: self, action: #selector(requestAutomation))
+            row.addArrangedSubview(button)
+            automationButton = button
+            automationState = state
+        }
+        row.addArrangedSubview(state)
+        return row
+    }
+
+    private func refreshMessagesStates() {
+        fullDiskAccessState?.stringValue = messagesArchiveReadable() ? "Granted" : "Not granted"
+        if automationButton?.isEnabled != false {
+            automationState?.stringValue = messagesAutomationState().capitalizedFirst
+        }
+    }
+
+    @objc private func openFullDiskAccess() {
+        openSystemSettings(PermissionKind.fullDiskAccess.settingsURL)
+    }
+
+    /// The one Apple event that raises the Automation prompt, sent by the
+    /// nested imsg as this helper's child, so the prompt and the grant name
+    /// codecast computer. Only this button runs it.
+    @objc private func requestAutomation() {
+        let process = Process()
+        process.executableURL = nestedImsgURL()
+        process.arguments = ["permissions", "--request", "automation", "--client", MessagesServicePolicy.client]
+        process.environment = MessagesServicePolicy.childEnvironment(parent: ProcessInfo.processInfo.environment)
+        process.standardOutput = FileHandle.nullDevice
+        nonisolated(unsafe) weak var window = self
+        process.terminationHandler = { _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    window?.automationButton?.isEnabled = true
+                    window?.refreshMessagesStates()
+                }
+            }
+        }
+        do {
+            automationButton?.isEnabled = false
+            automationState?.stringValue = "Answer the prompt from macOS"
+            try process.run()
+        } catch {
+            automationButton?.isEnabled = true
+            automationState?.stringValue = "Could not ask: this helper has no imsg"
+        }
+    }
+}
+
+private extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
 
 @MainActor
@@ -4159,13 +4454,21 @@ case "--agent":
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), AppResponsiveness.readSeconds)
     runAgent(socketPath: arguments[1], token: token)
 case "--permissions":
-    runPermissionSetup(kinds: [.accessibility, .screenshots])
+    // `--messages` adds the two Messages rows; the CLI passes it only when
+    // Messages is on for this Mac.
+    runPermissionSetup(kinds: [.accessibility, .screenshots] + (arguments.contains("--messages") ? PermissionKind.messages : []))
 case "--permission":
+    if arguments.dropFirst().first == "messages" {
+        runPermissionSetup(kinds: PermissionKind.messages)
+        exit(0)
+    }
     guard let kind = PermissionKind.parse(arguments.dropFirst().first) else {
-        fputs("--permission must be \"accessibility\" or \"screenshots\"\n", stderr)
+        fputs("--permission must be \"accessibility\", \"screenshots\" or \"messages\"\n", stderr)
         exit(2)
     }
     runPermissionSetup(kinds: [kind])
+case "--messages-service":
+    MessagesServiceRuntime().run()
 case "--permission-status-file":
     guard arguments.count >= 2 else {
         fputs("usage: codecast-computer --permission-status-file <path>\n", stderr)

@@ -98,7 +98,7 @@ import {
   STALE_TASK_WORDS,
   TASK_PRIORITIES,
 } from "@codecast/shared/tasks";
-import { buildEventFilter, narrowingWithoutOn } from "./triggerEventFilter.js";
+import { IMESSAGE_CHAT_HELP, MAIL_FROM_HELP, MAIL_LANE_HELP, MAIL_THREAD_HELP, buildEventFilter, narrowingWithoutOn } from "./triggerEventFilter.js";
 import { describeDatesFull, formatDateSmart, parseClockTime, parseDuration as parseSharedDuration, parseEndDate, parseRelativeDate, wasEdited } from "@codecast/shared/time";
 import { SESSION_QUERY_OPERATORS } from "@codecast/shared/search";
 import { describeShareSpan, formatDateRange, formatSessionCount, summarizeShareImpact, type PathShareSummary } from "@codecast/shared/team";
@@ -2949,6 +2949,11 @@ program
     "  cast agent-context --json  every command with its flags and arguments, as JSON"
   )
   .version(getVersion())
+  // Root options count only before the command name. Commander otherwise reads
+  // them anywhere, so the root's `--version` swallowed `cast ship mark --version
+  // 1.2.3`: it printed the CLI version and exited 0, and every release script's
+  // deploy marker went unrecorded (ct-99939).
+  .enablePositionalOptions()
   .action(() => {
     const operands = program.args.filter((a) => !a.startsWith("-"));
     if (operands.length > 0) failUnknownCommand(operands);
@@ -3111,33 +3116,28 @@ program
     "Stash a session: out of the inbox, the agent keeps running\n\n" +
     "Moves the session to the Stashed bucket: out of the active inbox, agent\n" +
     "alive and resumable. Use it to tidy finished or parked workers out of the\n" +
-    "human's view without killing them. A stashed session returns to the inbox\n" +
-    "when a trigger fires into it or another session writes to it (something\n" +
-    "happened, so show it), when a settle\n" +
-    "is declared --status blocked, a run completes --needs-attention, or it\n" +
-    "stalls (permission prompt, open question, dead process). Pass --hide to\n" +
-    "keep it out through trigger wakes and other sessions' messages: only the\n" +
-    "asks bring it back.\n" +
+    "human's view without killing them. It stays out while triggers fire into\n" +
+    "it and other sessions write to it. It returns to the inbox when the agent\n" +
+    "declares --status blocked, a run completes --needs-attention, it stalls\n" +
+    "(permission prompt, open question, dead process), or a person writes to it.\n" +
     "An empty never-used session is cleaned up entirely. Reverse with cast\n" +
-    "restore.\n\n" +
+    "restore. For a lighter touch that leaves the row in place, use cast dim.\n\n" +
     "Examples:\n" +
     "  cast stash jx7c6zk\n" +
-    "  cast stash --hide jx7c6zk  # a reviewed loop the human wants quiet\n" +
     "  cast stash               # current session (tidy yourself away when done)"
   )
   .argument("[session]", "Session short ID (default: current session)")
-  .option("--hide", "Stash and stay hidden: trigger wakes and session messages don't bring it back, only asks do")
-  .action(async (session: string | undefined, opts: { hide?: boolean }) => {
+  .addOption(new Option("--hide", "Accepted for older scripts; every stash stays out through wakes").hideHelp())
+  .action(async (session: string | undefined) => {
     const target = session || detectCurrentSessionId();
     if (!target) {
       console.error("No session given and none detected: pass a short ID (e.g. cast stash jx7c6zk)");
       process.exit(1);
     }
-    const result = await cliPost("/cli/sessions/dismiss", { session: target, ...(opts.hide ? { hidden: true } : {}) });
+    const result = await cliPost("/cli/sessions/dismiss", { session: target, hidden: true });
     const grouped = result.cascaded_children
       ? ` with ${result.cascaded_children} nested worker${result.cascaded_children === 1 ? "" : "s"}`
       : "";
-    const wake = opts.hide ? "stays hidden through trigger wakes and session messages" : "returns on the next trigger wake or session message";
     if (result.outcome === "viewer_hide") {
       // A teammate's session: out of YOUR board only; the runner still sees it.
       console.log(`${c.green}ok${c.reset} hid ${c.cyan}${result.short_id}${c.reset}${c.dim}: a teammate's session, hidden from your team board only; their inbox and the agent are untouched (cast restore ${result.short_id} to bring back)${c.reset}`);
@@ -3145,8 +3145,29 @@ program
     }
     const note = result.outcome === "reap"
       ? ` ${c.dim}(empty session, cleaned up entirely)${c.reset}`
-      : `${c.dim}: hidden from inbox${grouped}, agent still alive, ${wake} (cast restore ${result.short_id} to bring back)${c.reset}`;
-    console.log(`${c.green}ok${c.reset} ${opts.hide ? "stashed and hid" : "stashed"} ${c.cyan}${result.short_id}${c.reset}${note}`);
+      : `${c.dim}: hidden from inbox${grouped}, agent still alive, stays out through trigger wakes until it asks for the human (cast restore ${result.short_id} to bring back)${c.reset}`;
+    console.log(`${c.green}ok${c.reset} stashed ${c.cyan}${result.short_id}${c.reset}${note}`);
+  });
+
+program
+  .command("dim")
+  .description(
+    "Dim a session: it stays in its inbox section as one quiet line\n\n" +
+    "The lighter set-aside. The row keeps its place but shrinks to its title,\n" +
+    "faded, until its next turn opens (a trigger, a message) or its agent pins\n" +
+    "a state. cast restore clears it sooner.\n\n" +
+    "Examples:\n" +
+    "  cast dim jx7c6zk"
+  )
+  .argument("[session]", "Session short ID (default: current session)")
+  .action(async (session: string | undefined) => {
+    const target = session || detectCurrentSessionId();
+    if (!target) {
+      console.error("No session given and none detected: pass a short ID (e.g. cast dim jx7c6zk)");
+      process.exit(1);
+    }
+    const result = await cliPost("/cli/sessions/dim", { session: target });
+    console.log(`${c.green}ok${c.reset} dimmed ${c.cyan}${result.short_id}${c.reset}${c.dim}: stays in place as one quiet line until its next turn or pin${c.reset}`);
   });
 
 program
@@ -12671,6 +12692,7 @@ program
   .option("--from <source>", "With --cloud: what each worktree starts from: checkout (this machine's branch, HEAD and uncommitted changes; default) or origin-main")
   .option("--label <name>", "File the spawned sessions under a label (created if new). Only when the human asks, or to group two or more independent sessions; never for --subagent workers")
   .option("--local", "Start on this machine even when the load governor would send unattended work to the cloud host")
+  .option("--stash", "Fire and forget: each session starts already stashed, out of the inbox. It runs through trigger wakes out of sight and comes back when it asks for you")
   .option("--unattended", "Run as an unattended principal: reversible actions proceed, protected decisions go through cast decide, no inline questions (the briefing every line hand gets)")
   .option("--json", "Machine-readable output")
   .action(async (rawPrompts: string[], options: any) => {
@@ -12867,6 +12889,7 @@ program
           parent_session: parentSession,
           spawner_session: spawnerSession,
           unattended: options.unattended || undefined,
+          ...(options.stash ? { stashed: true } : {}),
           cloud_device_id: cloud.prepared.deviceId,
           cloud_workspace: "shared",
           cloud_checkout_path: cloud.prepared.repoPath,
@@ -12997,6 +13020,7 @@ program
           parent_session: parentSession,
           spawner_session: spawnerSession,
           unattended: options.unattended || undefined,
+          ...(options.stash ? { stashed: true } : {}),
           ...(parentSession ? { subagent_caps: fleetCaps, spawn_device_id: fleetDevice } : {}),
           ...(options.mergeBack !== undefined ? { merge_back: options.mergeBack === true } : {}),
           ...placement,
@@ -13033,7 +13057,7 @@ program
       : "";
     const placement = roster[0]?.parent_short_id
       ? `nested under ${c.cyan}${roster[0].parent_short_id}${c.reset} as subagent row${roster.length === 1 ? "" : "s"}:`
-      : "all in your inbox:";
+      : options.stash ? "stashed, running out of sight:" : "all in your inbox:";
     console.log(
       `${c.green}✓${c.reset} spawned ${c.bold}${roster.length}${c.reset} session${roster.length === 1 ? "" : "s"} in ` +
       `${c.dim}${dirNote}${c.reset} — ${placement}${labelNote}`
@@ -16213,6 +16237,10 @@ trigger
   .option("--channel <#name|id>", "The team channel a chat_message trigger watches (required with --on chat_message; cast chat channels lists them). Checked when saved")
   .option("--page <slug|url|path>", "The published page a page_state trigger watches (required with --on page_state; cast publish watch is the short form). Checked when saved")
   .option("--collection <names>", "With --page: only these state collections, comma-separated (default: every one you can read)")
+  .option("--from <sender>", MAIL_FROM_HELP)
+  .option("--mail-thread <id>", MAIL_THREAD_HELP)
+  .option("--lane <lane>", MAIL_LANE_HELP)
+  .option("--chat <guid>", IMESSAGE_CHAT_HELP)
   .option("--title <title>", stdinText("Short title (defaults to first 60 chars of prompt)"))
   // Accepted so old snippets still parse; it captures nothing.
   .addOption(new Option("--context <mode>").hideHelp())
@@ -16536,6 +16564,7 @@ trigger
       const body: any = { api_token: config.auth_token };
       if (options.status) body.status = options.status;
       if (options.project) body.project_id = await resolveProjectId(options.project);
+      body.include_finished = !!options.all; // always sent: the server reads its absence as a CLI from before the flag
 
       const response = await cliFetchRead(`${siteUrl}/cli/tasks/list`, {
         method: "POST",
@@ -16760,6 +16789,10 @@ trigger
   .option("--repo <owner/name>", "Only fire for this repository (with --on; pull request events default to the checkout's origin)")
   .option("--pr <number>", "Only fire for this pull request (with --on)")
   .option("--source <name|src-N>", "Only fire for this source (with --on and an event a source reports). Checked when saved")
+  .option("--from <sender>", MAIL_FROM_HELP)
+  .option("--mail-thread <id>", MAIL_THREAD_HELP)
+  .option("--lane <lane>", MAIL_LANE_HELP)
+  .option("--chat <guid>", IMESSAGE_CHAT_HELP)
   .option("--safe", "Read-only: a spawned run gets write tools removed and state-changing commands blocked")
   .option("--mode <mode>", "Agent mode: apply (can act) or propose (read-only). Prefer --safe.")
   .option("--project-path <path>", "Project path for agent cwd")
@@ -17158,7 +17191,7 @@ async function resolveTaskId(config: any, siteUrl: string, idInput: string): Pro
     const response = await cliFetchRead(`${siteUrl}/cli/tasks/list`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ api_token: config.auth_token }),
+      body: JSON.stringify({ api_token: config.auth_token, include_finished: true }),
     });
     const tasks = await response.json();
     if (!Array.isArray(tasks)) {
@@ -17180,10 +17213,13 @@ async function resolveTaskId(config: any, siteUrl: string, idInput: string): Pro
 /** One trigger's full row, by any id resolveTaskId takes; exits when there is none. */
 async function fetchTrigger(config: any, siteUrl: string, id: string): Promise<any> {
   const taskId = await resolveTaskId(config, siteUrl, id);
+  // One row by id, never the whole list (a busy account's history outgrew
+  // Convex's 16 MiB return limit); a server without `refs` answers with the
+  // armed list, which still holds an armed trigger.
   const response = await cliFetchRead(`${siteUrl}/cli/tasks/list`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_token: config.auth_token }),
+    body: JSON.stringify({ api_token: config.auth_token, refs: [taskId] }),
   });
   const tasks = await response.json();
   const row = Array.isArray(tasks) ? tasks.find((x: any) => x._id === taskId) : null;
@@ -22813,6 +22849,10 @@ workflow
     }
     if (resume && !fs.existsSync(projectPath)) {
       console.error(`Cannot resume ${runId} here: its checkout ${projectPath} is not on this machine.`);
+      // Recorded, or the daemon's resume sweep launches a runner that refuses here every few minutes (runFailure.ts resumeRefused).
+      const { resumeRefused } = await import("./workflow/runFailure.js");
+      const refused = resumeRefused(run, deviceId(), `its checkout ${projectPath} is gone`);
+      if (refused) await cliPost("/cli/workflow-runs/progress", { run_id: runId, ...refused }).catch(() => {});
       process.exit(1);
     }
     if (!resume && run.status !== "pending") {

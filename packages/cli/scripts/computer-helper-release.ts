@@ -29,7 +29,8 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { COMPUTER_HELPER_BUNDLE_ID, COMPUTER_HELPER_BUNDLE_NAME, buildComputerHelper } from "./build-with-native.js";
+import { COMPUTER_HELPER_BUNDLE_ID, COMPUTER_HELPER_BUNDLE_NAME, COMPUTER_HELPER_IMSG_PATH, buildComputerHelper, type HelperImsgMode } from "./build-with-native.js";
+import { IMSG_BUNDLE_IDENTIFIER } from "./imsg-binary.js";
 import { gradeAssessment } from "../src/computer/helperApp.js";
 
 /**
@@ -61,12 +62,25 @@ function run(command: string, argv: string[]): string {
   return output;
 }
 
+/**
+ * Whether a release helper must carry imsg. `CODECAST_HELPER_IMSG=required`
+ * makes a build without it fail. The default takes imsg wherever a source
+ * exists and otherwise ships without it, loudly, and `verify` records which
+ * (computer-helper.json `imsg`): until a current imsg release is pinned in
+ * imsg-binary.ts and the release runner can read it, requiring it would stop
+ * every CLI release.
+ */
+export function releaseImsgMode(env: NodeJS.ProcessEnv = process.env): HelperImsgMode {
+  const mode = env.CODECAST_HELPER_IMSG;
+  return mode === "required" || mode === "skip" ? mode : "optional";
+}
+
 /** Compile and sign the bundle once, into `output`. Returns its sha256. */
 export function buildHelperPayload(output: string): { sha256: string; size: number } {
   fs.mkdirSync(path.dirname(output), { recursive: true });
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), "cast-computer-helper-"));
   try {
-    const size = buildComputerHelper({ stage, output });
+    const size = buildComputerHelper({ stage, output, imsg: releaseImsgMode() });
     if (size === 0) throw new Error("swift is not on PATH, so this build would ship a macOS CLI with no cast computer helper. Install the Xcode command line tools, or set CODECAST_SKIP_COMPUTER_HELPER=1 to ship without it.");
     return { sha256: sha256File(output), size };
   } finally {
@@ -87,6 +101,8 @@ export interface HelperIdentityExpectations {
    * build, never for a release, so the flag has to be asked for.
    */
   allowAdhoc?: boolean;
+  /** Fail when the bundle carries no imsg (releaseImsgMode "required"). */
+  requireImsg?: boolean;
 }
 
 /**
@@ -94,7 +110,7 @@ export interface HelperIdentityExpectations {
  * claims to ship: right path, right bundle id, right version, and a signature
  * macOS itself still accepts.
  */
-export function verifyHelperBundle(tar: string, expect: HelperIdentityExpectations = {}): { version: string; authority: string } {
+export function verifyHelperBundle(tar: string, expect: HelperIdentityExpectations = {}): { version: string; authority: string; imsg: boolean } {
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), "cast-computer-verify-"));
   try {
     run("/usr/bin/tar", ["-xf", tar, "-C", stage]);
@@ -127,10 +143,34 @@ export function verifyHelperBundle(tar: string, expect: HelperIdentityExpectatio
     if (field("Identifier") !== COMPUTER_HELPER_BUNDLE_ID) throw new Error(`helper signing identifier is ${field("Identifier")}, expected ${COMPUTER_HELPER_BUNDLE_ID}`);
     if (expect.identity && authority !== expect.identity) throw new Error(`helper is signed by ${authority || "nobody"}, expected ${expect.identity}`);
     if (expect.team && field("TeamIdentifier") !== expect.team) throw new Error(`helper team is ${field("TeamIdentifier")}, expected ${expect.team}`);
-    return { version, authority };
+    const imsg = verifyMessagesParts(app, field("TeamIdentifier"), expect.requireImsg);
+    return { version, authority, imsg };
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });
   }
+}
+
+/**
+ * The Messages half of the bundle: the Automation entitlement plus its usage
+ * string, and the nested imsg, signed by the bundle's own team. Returns
+ * whether imsg is there; a bundle without it is refused only when required.
+ */
+export function verifyMessagesParts(app: string, team: string, requireImsg = false): boolean {
+  const entitlements = run("/usr/bin/codesign", ["-d", "--entitlements", "-", "--xml", app]);
+  if (!entitlements.includes("com.apple.security.automation.apple-events")) throw new Error("the helper lacks the com.apple.security.automation.apple-events entitlement");
+  const usage = run("/usr/libexec/PlistBuddy", ["-c", "Print :NSAppleEventsUsageDescription", path.join(app, "Contents/Info.plist")]).trim();
+  if (!usage) throw new Error("the helper's Info.plist has no NSAppleEventsUsageDescription");
+  const nested = path.join(app, COMPUTER_HELPER_IMSG_PATH);
+  if (!fs.existsSync(nested)) {
+    if (requireImsg) throw new Error(`the helper has no ${COMPUTER_HELPER_IMSG_PATH}`);
+    return false;
+  }
+  run("/usr/bin/codesign", ["--verify", "--strict", "--deep", app]);
+  const info = run("/usr/bin/codesign", ["-dvv", nested]);
+  const field = (name: string) => info.split("\n").find((line) => line.startsWith(`${name}=`))?.slice(name.length + 1).trim() ?? "";
+  if (field("Identifier") !== IMSG_BUNDLE_IDENTIFIER) throw new Error(`nested imsg signing identifier is ${field("Identifier")}, expected ${IMSG_BUNDLE_IDENTIFIER}`);
+  if (field("TeamIdentifier") !== team) throw new Error(`nested imsg team is ${field("TeamIdentifier")}, the helper's is ${team}`);
+  return true;
 }
 
 function carriesHelper(binary: string): boolean {
@@ -185,6 +225,8 @@ export interface HelperReleaseRecord {
   artifacts: Record<string, string | null>;
   /** What the runnable darwin artifact parses before it picks a verb. */
   bootBytes: number;
+  /** The helper carries imsg, so Messages works with this release. */
+  imsg: boolean;
 }
 
 /**
@@ -222,7 +264,7 @@ export function verifyRelease(binariesDir: string, expect: HelperIdentityExpecta
     throw new Error(`${native} parses ${parsed} bytes before it picks a verb, over the ${BOOT_BYTES_CEILING} ceiling — the lazy command groups are being parsed eagerly. Either the compile step lost --splitting (build-with-native.ts) or fastPath.ts gained a static import.`);
   }
 
-  const record: HelperReleaseRecord = { version: bundle.version, sha256, size: fs.statSync(tar).size, authority: bundle.authority, artifacts, bootBytes: parsed };
+  const record: HelperReleaseRecord = { version: bundle.version, sha256, size: fs.statSync(tar).size, authority: bundle.authority, artifacts, bootBytes: parsed, imsg: bundle.imsg };
   fs.writeFileSync(path.join(binariesDir, HELPER_JSON_NAME), `${JSON.stringify(record, null, 2)}\n`);
   return record;
 }
@@ -248,9 +290,10 @@ if (import.meta.main) {
     console.log(`compiled boot: ${parsed} bytes parsed before the verb is picked`);
   } else if (command === "verify") {
     if (!target) throw new Error("usage: computer-helper-release.ts verify <binaries-dir> [--identity <authority>] [--team <id>] [--version <v>] [--allow-adhoc]");
-    const record = verifyRelease(target, { identity: flag("identity"), team: flag("team"), version: flag("version"), allowAdhoc: rest.includes("--allow-adhoc") });
+    const record = verifyRelease(target, { identity: flag("identity"), team: flag("team"), version: flag("version"), allowAdhoc: rest.includes("--allow-adhoc"), requireImsg: releaseImsgMode() === "required" });
     console.log(`cast computer helper ${record.version}: sha256 ${record.sha256}, ${record.authority}`);
     console.log(`compiled boot: ${record.bootBytes} bytes parsed before the verb is picked`);
+    console.log(record.imsg ? "imsg: carried, Messages works with this release" : "imsg: NOT carried, Messages is unavailable in this release");
   } else {
     throw new Error(`unknown command ${JSON.stringify(command ?? "")}; expected build, verify or boot`);
   }

@@ -20,3 +20,13 @@ export async function rest(url: string, token: string, init: { method?: string; 
 }
 
 export const encodePath = (path: string) => path.split("/").map(encodeURIComponent).join("/");
+
+/**
+ * Whether a GitHub failure says the token itself is dead: 401 "Bad credentials". A person's stored OAuth token (an
+ * OAuth App token, which never expires) answers this only once they revoked it or the app's grant, so every later call
+ * with it fails the same way until it is forgotten.
+ */
+export function isRevokedGithubToken(error: unknown): boolean {
+  const text = String((error as { message?: unknown } | null)?.message ?? error);
+  return /\b401\b/.test(text) && /bad credentials/i.test(text);
+}

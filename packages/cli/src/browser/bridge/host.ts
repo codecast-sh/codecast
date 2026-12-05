@@ -857,6 +857,8 @@ export async function startBridgeHost(opts: {
   hostAllowsBrowser?: (host: string) => boolean;
   /** Serve one cloud host's `/computer` socket (computer/remoteServe.ts); absent, the face is refused. */
   computer?: (ws: BridgeSocket, caller: { host: string; session: string | null; tokenLive: () => boolean }) => void;
+  /** Serve one cloud host's `/imsg` socket (imsg/remote.ts); absent, the face is refused. */
+  imsg?: (ws: BridgeSocket, caller: { host: string; session: string | null; tokenLive: () => boolean }) => void;
   /** Take-back marks and each session's profile, as a previous host left them. */
   takenBack?: TakenBack;
   sessionProfiles?: Record<string, string>;
@@ -2146,19 +2148,20 @@ export async function startBridgeHost(opts: {
     const url = new URL(req.url);
     const origin = req.headers.get("origin") ?? undefined;
     const pathToken = /^\/devtools\/browser\/([^/?]+)$/.exec(url.pathname)?.[1];
-    const role: "ext" | "cdp" | "computer" | null =
-      url.pathname === "/ext" ? "ext" : url.pathname === "/computer" ? "computer" : pathToken || url.pathname === "/devtools/browser" ? "cdp" : null;
+    const role: "ext" | "cdp" | "computer" | "imsg" | null =
+      url.pathname === "/ext" ? "ext" : url.pathname === "/computer" ? "computer" : url.pathname === "/imsg" ? "imsg" : pathToken || url.pathname === "/devtools/browser" ? "cdp" : null;
     const presented = url.searchParams.get("token") ?? pathToken;
 
     // A cloud host's own token only: this machine's processes talk to the
     // helper directly, so the machine token has no business on this face.
-    if (role === "computer") {
+    if (role === "computer" || role === "imsg") {
       const host = matchHostClient(opts.hostClients?.(), presented);
       if (!bridgeUpgradeOriginAllowed(origin) || !isLoopbackHost(req.headers.get("host") ?? undefined)) return new Response("forbidden\n", { status: 403 });
-      if (!host || !opts.computer) return (ws) => ws.close(CLOSE_BAD_TOKEN, "bad token");
+      const serve = opts[role];
+      if (!host || !serve) return (ws) => ws.close(CLOSE_BAD_TOKEN, "bad token");
       const hash = hashHostToken(presented!);
       const tokenLive = () => opts.hostClients?.()?.[host]?.hash === hash;
-      return (ws) => opts.computer!(ws, { host, session: url.searchParams.get("session") || null, tokenLive });
+      return (ws) => serve(ws, { host, session: url.searchParams.get("session") || null, tokenLive });
     }
 
     // CDP clients present the token in the URL (they are our own processes,
@@ -2306,16 +2309,36 @@ function hostClientsReader(): () => HostClients | undefined {
  * The cloud hosts' switches as hosts.json holds them now, and the `/computer`
  * face that serves a granted host's session (computer/remoteServe.ts).
  */
-async function remoteComputerFace(log: (line: string) => void): Promise<Pick<Parameters<typeof startBridgeHost>[0], "hostAllowsBrowser" | "computer">> {
-  const [{ readHosts, registryFile }, { serveComputerSocket }, { noticeDue }, { createComputerClient }, os, { execFile }] = await Promise.all([
+async function remoteComputerFace(log: (line: string) => void): Promise<Pick<Parameters<typeof startBridgeHost>[0], "hostAllowsBrowser" | "computer" | "imsg">> {
+  const [{ readHosts, registryFile }, { serveComputerSocket }, { noticeDue }, { createComputerClient }, os, { execFile }, { serveImsgSocket }, { runLocal }, { cliEndpoint }] = await Promise.all([
     import("../cloudHost.js"), import("../../computer/remoteServe.js"), import("../../computer/remoteGrant.js"), import("../../computer/run.js"), import("node:os"), import("../../proc.js"),
+    import("../../imsg/remote.js"), import("../../imsg/run.js"), import("../../secrets/signinBrowser.js"),
   ]);
   const hosts = fileReader(registryFile(), () => readHosts());
   const entry = (id: string) => hosts()?.find((h) => h.id === id);
   const laptop = os.hostname().replace(/\.local$/, "");
   const seen: Record<string, string> = {};
+  const seenImsg: Record<string, string> = {};
+  const notify = (text: string) => execFile("osascript", ["-e", `display notification "${text}" with title "codecast"`], () => {});
   return {
     hostAllowsBrowser: (id) => entry(id)?.laptopBrowser !== false,
+    imsg: (ws, caller) => serveImsgSocket(ws, {
+      host: caller.host,
+      session: caller.session,
+      laptop,
+      hostEntry: () => (caller.tokenLive() ? entry(caller.host) : undefined),
+      // The laptop's own sign-in asks the server about the host's session, read per call so a re-auth binds at once.
+      run: (verb, args, session) => {
+        const endpoint = cliEndpoint();
+        if (!endpoint) return Promise.reject(new Error(`${laptop} is signed out of codecast, so it cannot check this session's privacy: run cast auth there`));
+        return runLocal(verb, args, { endpoint: { getCliEndpoint: () => endpoint }, session });
+      },
+      log,
+      onFirstUse: (id) => {
+        if (!noticeDue(seenImsg, id) || process.platform !== "darwin") return;
+        notify(`A session on cloud host ${id} is using your Messages on this Mac. cast imsg remote revoke --host ${id} stops it.`);
+      },
+    }),
     computer: (ws, caller) => serveComputerSocket(ws, {
       host: caller.host,
       session: caller.session,
