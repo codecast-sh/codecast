@@ -4702,3 +4702,46 @@ describe("session thinking rows", () => {
     expect(thinking(ctx).length).toBe(0);
   });
 });
+
+describe("a DM's rail row names members the viewer's roster does not hold (ct-105965)", () => {
+  // The client names a DM from the rail row's member ids against the team
+  // roster and the viewer's own anchor bots. Another teammate's agent and a
+  // person who left the team are on neither, so the rail drew the room as
+  // "vijendra11singh, Someone". The rail row has to carry a name for every
+  // member of the room, or no client can say who is in it without opening it.
+  const THEIR_AGENT = "user-their-agent" as any;
+  const FORMER = "user-former" as any;
+  const GROUP_DM = "dm-group" as any;
+  const indexed = { indexes: schemaIndexes(schema as any) };
+
+  function seedGroupDm() {
+    return {
+      users: [
+        ...users(),
+        // Bob's anchor's bot: no team membership, not the viewer's anchor.
+        { _id: THEIR_AGENT, name: "Bob's Agent", is_bot: true, bot_kind: "anchor" },
+        // Was on the team; the membership is gone, the DM is not.
+        { _id: FORMER, name: "Fiona Former", email: "fiona@example.test", github_username: "fiona" },
+      ],
+      chat_channels: [
+        ...channels(),
+        { _id: GROUP_DM, team_id: TEAM, name: "", kind: "dm", dm_key: dmKeyFor(TEAM, [ALICE, BOB, THEIR_AGENT, FORMER]), created_by: BOB, created_at: 1, updated_at: 1 },
+      ],
+      chat_channel_members: [ALICE, BOB, THEIR_AGENT, FORMER].map((uid, i) => ({
+        _id: `cm-group-${i}`, channel_id: GROUP_DM, user_id: uid, added_by: BOB, added_at: 1,
+      })),
+    };
+  }
+
+  test("the rail row carries the name of a teammate's agent and of a former teammate", async () => {
+    const ctx = context(ALICE, seedGroupDm(), indexed);
+    const listed = await call(listChannels, ctx, { team_id: TEAM });
+    const row = listed.rail.find((r: any) => String(r.channel_id) === String(GROUP_DM));
+    expect(row).toBeDefined();
+    const said = JSON.stringify(row);
+    expect(said).toContain("Bob's Agent");
+    expect(said).toContain("Fiona Former");
+    // A name, never the address behind it.
+    expect(said).not.toContain("fiona@example.test");
+  });
+});
