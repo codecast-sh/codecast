@@ -48,6 +48,7 @@ export {
 } from "./middleware";
 
 export { applySyncTable, applySyncRecord, applySyncPatch, applyShapeLocks, sameShape } from "./syncProtocol";
+export { freezeTable, revokedDraftPaths } from "./freeze";
 export { createSyncEngine, applyMerge, rekeyPending, type SyncEngine } from "./syncEngine";
 
 export { deriveRegistryMaps, type RegistryMaps } from "./registry";
