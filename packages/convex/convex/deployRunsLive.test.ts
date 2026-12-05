@@ -322,6 +322,44 @@ describe("a run whose pull request someone else merged reads that merge and goes
     expect(await heal(false)).toEqual([]);
   });
 
+  // sd-5438: a run paused on its card asking a person to approve the merge, and the person merged the pull request
+  // on GitHub instead. The card asked about a change that had landed, and nobody's session could take it back.
+  test("a run paused on its card withdraws the card, records the merge, and goes live with it", async () => {
+    const { t, mark, drain, mergedOnGitHub } = await world();
+    t.session_decisions = [{ _id: "dec_gate", short_id: "sd-9", user_id: ME, conversation_id: "conv_subject", session_id: "s_subject", question: "Ship the fix?", options: [{ label: "Ship" }, { label: "Revise" }], status: "pending", blocking: true, workflow_run_id: "run_p", task_id: "task_c", created_at: NOW - 35_000, updated_at: NOW - 35_000 }];
+    t.workflow_runs.push({ ...endedBeforeMerge("run_p", 14, "task_c", "stopped"), status: "paused", current_node_id: "land__card__decide", fail_reason: undefined, gate_node_id: "land__card__decide", gate_decision_id: "dec_gate" });
+    expect(await mergedOnGitHub(14, 2, "samvit")).toBe("run_p");
+    expect(t.session_decisions[0]).toMatchObject({ status: "withdrawn", withdrawn_reason: `Merged by someone else: #14 merged as ${sha(2).slice(0, 7)} by samvit; going live.` });
+    expect(run(t, "run_p")).toMatchObject({ status: "failed", fail_reason: `Merged by someone else: #14 merged as ${sha(2).slice(0, 7)} by samvit; going live.` });
+    expect(run(t, "run_p").merge).toMatchObject({ sha: sha(2), outside: true, by: "samvit" });
+    await mark("cli", 2, "live");
+    expect(await drain()).toContain("run_p");
+    expect(run(t, "run_p")).toMatchObject({ status: "completed", current_node_id: "exit" });
+  });
+
+  test("a paused run whose card was already answered is left to resume and see the merge itself", async () => {
+    const { t, mergedOnGitHub } = await world();
+    t.session_decisions = [{ _id: "dec_done", short_id: "sd-10", user_id: ME, conversation_id: "conv_subject", session_id: "s_subject", question: "Ship the fix?", options: [{ label: "Ship" }], status: "answered", answer_index: 0, blocking: true, workflow_run_id: "run_q", created_at: NOW - 35_000, updated_at: NOW - 35_000 }];
+    t.workflow_runs.push({ ...endedBeforeMerge("run_q", 15, "task_c", "stopped"), status: "paused", current_node_id: "land__card__decide", fail_reason: undefined, gate_node_id: "land__card__decide", gate_decision_id: "dec_done" });
+    expect(await mergedOnGitHub(15, 2)).toBeNull();
+    expect(run(t, "run_q")).toMatchObject({ status: "paused" });
+    expect(run(t, "run_q").merge).toBeUndefined();
+  });
+
+  test("the backfill finds a paused run whose pull request was merged on GitHub before this was fixed", async () => {
+    const { t, ctx } = await world();
+    t.session_decisions = [{ _id: "dec_old", short_id: "sd-11", user_id: ME, conversation_id: "conv_subject", session_id: "s_subject", question: "Ship the fix?", options: [{ label: "Ship" }], status: "pending", blocking: true, workflow_run_id: "run_r", created_at: NOW - 35_000, updated_at: NOW - 35_000 }];
+    t.workflow_runs.push({ ...endedBeforeMerge("run_r", 16, "task_c", "stopped"), status: "paused", current_node_id: "land__card__decide", fail_reason: undefined, gate_node_id: "land__card__decide", gate_decision_id: "dec_old" });
+    t.pull_requests.push({ _id: "pr_16", team_id: TEAM, github_pr_id: 16, repository: REPO, number: 16, title: "x", body: "", state: "merged", author_github_username: "ana", head_ref: "fix-16", base_ref: "main", linked_session_ids: [], merged_at: NOW - 20_000, merge_commit_sha: sha(2), created_at: NOW - 90_000, updated_at: NOW - 20_000 });
+    const pass = async (dry: boolean) => (await (healOutsideMerges as any)._handler(ctx, { dry, status: "paused" })).healed;
+    expect(await pass(true)).toEqual(["run_r"]);
+    expect(t.session_decisions[0].status).toBe("pending");
+    expect(await pass(false)).toEqual(["run_r"]);
+    expect(t.session_decisions[0].status).toBe("withdrawn");
+    expect(run(t, "run_r").merge.outside).toBe(true);
+    expect(await pass(false)).toEqual([]);
+  });
+
   test("a running run, a run that recorded its own merge, and an older run on the same pull request are left alone", async () => {
     const { t, mergedOnGitHub } = await world();
     t.workflow_runs.push({ ...endedBeforeMerge("run_old7", 9, "task_c", "stopped"), created_at: NOW - 200_000 });
