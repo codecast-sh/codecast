@@ -238,6 +238,8 @@ export function readCheckpoint(runDir: string, runId: string): RunCheckpoint | n
 export interface ResumeRow {
   status: string;
   current_node_id?: string | null;
+  /** The machine driving the run: only it records a refused resume as the run's failure (runFailure.ts resumeRefused). */
+  runner_device?: string | null;
   node_statuses?: Array<{ node_id: string; status: string; outcome?: string | null; session_id?: string | null; completed_at?: number | null }>;
   gate_node_id?: string | null;
   gate_response?: string | null;

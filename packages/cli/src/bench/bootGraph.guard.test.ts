@@ -125,9 +125,9 @@ describe("command groups stay off the boot graph", () => {
     expectUnderCeiling(graph.nodes.size, "source files on daemon.ts's static graph", DAEMON_FILES);
   }, GRAPH_WALK_TIMEOUT);
 
-  test("commandGroups.ts is a leaf: it imports no repo module at runtime", () => {
+  test("commandGroups.ts is a leaf: it imports no repo module at runtime but its own slice", () => {
     const graph = buildBootGraph(path.join(SRC, "commandGroups.ts"));
-    expect([...graph.nodes.keys()].map(rel)).toEqual(["packages/cli/src/commandGroups.ts"]);
+    expect([...graph.nodes.keys()].map(rel).sort()).toEqual(["packages/cli/src/commandGroups.ts", "packages/cli/src/commandGroupsData.ts"]);
   });
 });
 
