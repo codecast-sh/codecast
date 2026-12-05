@@ -1,0 +1,29 @@
+{
+  "name": "@platform/imsg",
+  "version": "0.2.0",
+  "description": "The Messages library half of imsg (github.com/ashot/imsg): read the chat.db archive, send through Messages, serve both over a unix socket, read the grants",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./messages": "./src/messages/index.ts",
+    "./messages/fixture": "./src/messages/fixture.ts",
+    "./permissions": "./src/permissions/index.ts",
+    "./service": "./src/service/index.ts",
+    "./service/client": "./src/service/client.ts"
+  },
+  "files": [
+    "src",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.7.2"
+  }
+}

@@ -83,7 +83,7 @@ function clear(): void {
 }
 
 /** The confirm was pressed: start what was asked for, private when the
- *  dialog said so (a window with no dialog starts team shared). */
+ *  dialog said so (a window with no dialog gets the room's default). */
 export function runHuddleStart(req: HuddleStartRequest, opts: { private?: boolean } = {}): void {
   clear();
   if (req.answer) {
@@ -93,6 +93,14 @@ export function runHuddleStart(req: HuddleStartRequest, opts: { private?: boolea
   } else {
     void joinCall(req.roomKey, { intent: "deliberate", private: opts.private });
   }
+}
+
+/** Where the start dialog's toggle begins: private for a DM or group DM,
+ *  which is a conversation between the people in it, team elsewhere. The
+ *  server picks the same default when a start says nothing (calls.joinRoom). */
+export function startsPrivate(req: HuddleStartRequest): boolean {
+  const parsed = parseRoomKey(req.roomKey);
+  return parsed?.kind === "dm" && parsed.users.length > 1;
 }
 
 /** A channel's room is the channel's own space and keeps the channel's wall,

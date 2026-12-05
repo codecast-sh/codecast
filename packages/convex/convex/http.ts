@@ -22,11 +22,15 @@ import { cliAuthRequest } from "./cliAuthHttp";
 import { registerCliPreflight, registerCliRoute, type CliRouteOptions } from "./lib/cliRoute";
 import { registerPriorityRoutes } from "./lib/priorityRoutes";
 import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes";
+import { registerCiRoutes } from "./lib/ciRoutes";
 import { registerSessionOwnerRoutes } from "./lib/sessionOwnerRoutes";
+import { registerMailRoutes } from "./mailCli";
+import { registerImsgRoutes } from "./imsgCli";
 import { INGEST_PREFIXES, ingestPreflight, ingestServe } from "./ingestHttp";
 import { publishedKeys } from "./lib/codecastSigning";
 import { CODECAST_KEYS_PATH } from "@codecast/shared/contracts/codecastSignature";
 import { ENROLL_PATH, enrollHttp } from "./lib/enrollHttp";
+import { WHISK_EVENTS_PATH, whiskEventsHttp } from "./whiskEvents";
 import { TEAM_SESSIONS_PATH, teamSessionsHttp } from "./lib/teamReadKeyHttp";
 import { REPLAY_CHUNK_PATH, REPLAY_FRAME_ADMIT_PATH, REPLAY_PLAYER_MANIFEST_PATH, REPLAY_SIGN_PREFIXES, replayChunk, replayChunkPreflight, replayFrameAdmit, replayPlayerManifest, replayPlayerManifestPreflight, replaySign } from "./replaysHttp";
 import { signReplayChunks } from "./lib/replayChunks";
@@ -34,6 +38,7 @@ import { hmacSha256Hex, timingSafeEqualHex } from "./lib/hmac";
 import { handleFaceRequest } from "./callFace";
 import { sentryWebhook, setEventGroupStatus } from "./lib/sentryHttp";
 import { slackWebhook } from "./lib/slackHttp";
+import { LINQ_WEBHOOK_PATH, linqWebhook } from "./channels/linqInbound";
 import { STRIPE_WEBHOOK_PATH, stripeWebhook } from "./billing";
 import { realtimeWebhook as recallRealtimeWebhook, statusWebhook as recallStatusWebhook } from "./meetingBotsHttp";
 import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH } from "./lib/recall";
@@ -201,6 +206,10 @@ registerCliPreflight(http, "/cli/claim-auth");
 // (lib/enrollHttp.enrollHttp).
 http.route({ path: ENROLL_PATH, method: "POST", handler: enrollHttp });
 http.route({ path: TEAM_SESSIONS_PATH, method: "GET", handler: teamSessionsHttp });
+
+// New mail from Whisk, signed with the app secret (whiskEvents.ts): fires the
+// owner's `mail` triggers.
+http.route({ path: WHISK_EVENTS_PATH, method: "POST", handler: whiskEventsHttp });
 
 // The install callback is a plain function (lib/githubInstallCallback.ts) so
 // a test can drive the real handler.
@@ -2761,6 +2770,8 @@ http.route({
         api_token: body.api_token,
         status: body.status,
         ...(body.project_id ? { project_id: body.project_id } : {}),
+        ...(body.include_finished === true ? { include_finished: true } : {}),
+        ...(typeof body.originating_conversation_id === "string" ? { originating_conversation_id: body.originating_conversation_id } : {}), ...(Array.isArray(body.refs) ? { refs: body.refs.filter((r: unknown) => typeof r === "string").slice(0, 200) } : {}),
       });
       return new Response(JSON.stringify(result), {
         status: 200,
@@ -3190,6 +3201,12 @@ registerCliPreflight(http, "/cli/tasks/history");
 // Verified, deduped and routed in lib/slackHttp.ts.
 http.route({ path: "/api/webhooks/slack", method: "POST", handler: slackWebhook });
 
+// ── Codecast's own iMessage number (Linq) ────────────────────────────────────
+// Signed with LINQ_WEBHOOK_SECRET; verified and handled in channels/linqInbound.ts.
+http.route({ path: LINQ_WEBHOOK_PATH, method: "POST", handler: linqWebhook });
+// `cast text me "<msg>"`: an agent texts its own person's paired phone, and no one else's.
+cliRoute("/cli/text/me", (ctx, body) => ctx.runMutation(api.channels.textRail.textMeFromCli, body));
+
 // Projects
 // ── Capability library (cast cap …) ──
 //
@@ -3462,7 +3479,7 @@ cliRoute("/cli/line/merge/check", async (ctx, body) => ctx.runQuery(api.orgLineM
 cliRoute("/cli/line/merge/record", async (ctx, body) => ctx.runMutation(api.orgLineMerge.record, body));
 // The Merge station: the run's own graph cleared it to land with no card, on the proof the server recorded.
 cliRoute("/cli/workflow-runs/clear", async (ctx, body) => ctx.runMutation(api.orgLineMerge.clearForMerge, body));
-for (const [route, fn, write] of [["workflow-runs/ci-verdict", api.orgLineMerge.recordCiVerdict, true], ["workflow-runs/review-verdict", api.orgLineMerge.recordReviewVerdict, true], ["workflow-runs/rebase", api.orgLineMerge.recordStationRebase, true], ["workflow-runs/pr", api.orgLineMerge.recordRunPr, true], ["workflow-runs/merge-proof", api.orgLineMerge.mergeProof, false], ["repo-lease", api.repoLeases.lease, true], ["main-red/open", api.mainRed.open, false]] as const) cliRoute(`/cli/${route}`, async (ctx, body) => write ? ctx.runMutation(fn as any, body) : ctx.runQuery(fn as any, body));
+for (const [route, fn, write] of [["workflow-runs/ci-verdict", api.orgLineMerge.recordCiVerdict, true], ["workflow-runs/review-verdict", api.orgLineMerge.recordReviewVerdict, true], ["workflow-runs/rebase", api.orgLineMerge.recordStationRebase, true], ["workflow-runs/pr", api.orgLineMerge.recordRunPr, true], ["workflow-runs/landing", api.orgLineMerge.recordRunLanding, true], ["workflow-runs/merge-proof", api.orgLineMerge.mergeProof, false], ["repo-lease", api.repoLeases.lease, true], ["main-red/open", api.mainRed.open, false]] as const) cliRoute(`/cli/${route}`, async (ctx, body) => write ? ctx.runMutation(fn as any, body) : ctx.runQuery(fn as any, body));
 cliRoute("/cli/line/requeue", async (ctx, body) => ctx.runMutation(api.orgLine.requeueFromCli, body));
 // `cast flow show|on|off` on a team's live flow (liveFlows.ts). on and off are a person's, on the web: the CLI's are refused with that reason.
 cliRoute("/cli/flow/live/show", async (ctx, body) => ctx.runQuery(api.liveFlows.showFromCli, body));
@@ -3482,9 +3499,6 @@ cliRoute("/cli/line/fixloop/summary", async (ctx, body) => ctx.runQuery((api as 
 cliRoute("/cli/deploys/get", async (ctx, body) => ctx.runQuery(api.deploys.get, body));
 // A team's CLI floor and which of its machines run a release (teamCliFloor.ts).
 for (const [route, fn, write] of [["set", api.teamCliFloor.set, true], ["fleet", api.teamCliFloor.fleet, false], ["lower", api.teamCliFloor.lower, true], ["forced", api.teamCliFloor.forcedRelease, false], ["tell-release", api.teamCliFloor.tellRelease, true], ["tell-other-teams", api.teamCliFloor.tellOtherTeams, true]] as const) cliRoute(`/cli/team-cli-floor/${route}`, async (ctx, body) => write ? ctx.runMutation(fn as any, body) : ctx.runQuery(fn as any, body));
-// Our own CI runner's verdict per commit (ciVerdicts.ts): logs upload through /cli/images/upload-url first.
-cliRoute("/cli/ci/record", async (ctx, body) => ctx.runMutation(api.ciVerdicts.record, body));
-for (const r of ["show", "log"] as const) cliRoute(`/cli/ci/${r}`, async (ctx, body) => ctx.runQuery(api.ciVerdicts[r], body));
 // Deploy targets (deploys.md DP10 to DP14): the checkout's declared targets, each one's live sha and waiting queue, a deploy of one from codecast, a ship pass.
 cliRoute("/cli/deploys/targets/publish", async (ctx, body) => ctx.runMutation(api.deployTargets.publish, body), { forwardDeviceId: true });
 cliRoute("/cli/deploys/targets", async (ctx, body) => ctx.runQuery(api.deployTargets.view, body));
@@ -3497,7 +3511,7 @@ cliRoute("/cli/pipelines", async (ctx, body) => ctx.runQuery(api.pipelines.forTe
 cliRoute("/cli/checkouts/report", async (ctx, body) => ctx.runMutation(api.checkouts.report, body), { forwardDeviceId: true });
 cliRoute("/cli/checkouts", async (ctx, body) => ctx.runQuery(api.checkouts.forTeam, body));
 cliRoute("/cli/deploys/target/request", async (ctx, body) => ctx.runMutation(api.deployTargets.request, body));
-registerDeployPauseRoutes(http);
+registerDeployPauseRoutes(http); registerCiRoutes(http);
 cliRoute("/cli/deploys/target/for-deploy", async (ctx, body) => ctx.runQuery(api.deployTargets.forDeploy, body));
 cliRoute("/cli/deploys/main-commits", async (ctx, body) => ctx.runMutation(api.deployTargets.reportMainCommits, body));
 cliRoute("/cli/deploys/ship-pass", async (ctx, body) => ctx.runMutation(api.deployTargets.recordShipPass, body), { forwardDeviceId: true });
@@ -4325,6 +4339,7 @@ cliRoute("/cli/read/ask", async (ctx, body) => ctx.runAction(internal.sessionAsk
 // self-documenting. body: { api_token, session }.
 cliRoute("/cli/sessions/dismiss", async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action: "dismiss" }));
 cliRoute("/cli/sessions/undismiss", async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action: "undismiss" }));
+cliRoute("/cli/sessions/dim", async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action: "dim" }));
 cliRoute("/cli/sessions/kill", async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action: "kill" }));
 // Retire (a flow run's subject once its change is live, flows.md FL4): a kill that refuses when anything would be
 // lost. body: { api_token, session, expected_message_count }.
@@ -4499,6 +4514,10 @@ cliRoute("/cli/changes/mark-deploy", async (ctx, body) => ctx.runMutation((api a
 cliRoute("/cli/deploys/added-by", async (ctx, body) => ctx.runQuery((api as any).changesDeploy.addedBy, body));
 
 registerSessionOwnerRoutes(http);
+// `cast mail`: the person's mail through Whisk, private sessions only (mailCli.ts).
+registerMailRoutes(http);
+// `cast imsg`: the privacy and send-approval checks the Mac asks before it reads or sends the person's texts (imsgCli.ts).
+registerImsgRoutes(http);
 
 // Cross-user device reparent (cast pull): pull a session you run or own — or a
 // team-visible one (see findPullableConversation) — onto the

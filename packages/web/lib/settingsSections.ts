@@ -26,6 +26,7 @@ export type SettingsSectionId =
   | "sync"
   | "privacy"
   | "integrations"
+  | "phone"
   | "agents"
   | "agent-library"
   | "harness"
@@ -61,6 +62,7 @@ const PATH_TO_SECTION: Record<string, SettingsSectionId> = {
   "/settings/sync": "sync",
   "/settings/privacy": "privacy",
   "/settings/integrations": "integrations",
+  "/settings/phone": "phone",
   "/settings/integrations/github-app": "integrations",
   "/settings/agents": "agents",
   "/settings/agent-library": "agent-library",

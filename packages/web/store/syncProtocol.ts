@@ -36,6 +36,7 @@ export const OPTIONAL_INBOX_TIMESTAMPS: ReadonlySet<string> = new Set([
   "inbox_stashed_at",
   "inbox_snoozed_until",
   "inbox_stash_hidden",
+  "inbox_dimmed_at",
   "inbox_pinned_at",
   "inbox_killed_at",
   // A Close's marker: written by the close, cleared by its undo, unset by the server.
@@ -150,6 +151,7 @@ export function applySyncTable<T extends { _id: string }>(
     // so the cast below is sound.
     preserveFields?: readonly string[];
     pruneAbsentScope?: (record: T) => boolean;
+    incomingLiftsExcludes?: boolean;
   },
 ): { table: Record<string, T>; pending: Record<string, PendingEntry> } {
   ({ pending, rows: incoming } = releaseAckedRows(pending, tableName, incoming));

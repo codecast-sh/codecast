@@ -1,0 +1,422 @@
+// Codecast's own iMessage number: the signed webhook, pairing, STOP, the
+// stranger line, a paired person's text into their private personal anchor,
+// a decision texted with numbered options and answered by "2", the line pinned
+// on every send, the link rule for a chat's first message, and the reconciler.
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "../schema";
+import { allModules } from "../testModules.testkit";
+import { api, internal } from "../_generated/api";
+import { hmacSha256Hex } from "../lib/hmac";
+import { answerCore, askCore } from "../sessionDecisions";
+import { LINQ_OPENER, PAIR_CODE_BAD_REPLY, PAIRED_REPLY, STOP_REPLY, splitForNewChat, verifyLinqSignature } from "../lib/linqProtocol";
+import { PERSONAL_DATA_BLOCK_WORDS } from "../lib/personalData";
+import { PAIR_CODES_PER_NUMBER_PER_HOUR, PAIR_CODES_PER_USER_PER_HOUR, issuePairCode } from "./linqInbound";
+import { openChat } from "./linq";
+
+setDefaultTimeout(120_000);
+
+const SECRET = "linq_webhook_test_secret";
+const LINE = "+14155550000";
+const PHONE = "+14155551234";
+const CHAT = "chat-ash";
+
+type Call = { method: string; path: string; body: any };
+let calls: Call[] = [];
+let savedFetch: typeof fetch;
+let savedEnv: Record<string, string | undefined> = {};
+let nextId = 0;
+// Per-test overrides: a function answering a call before the default does.
+let respond: ((c: Call) => Response | null) | null = null;
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+beforeEach(() => {
+  calls = [];
+  respond = null;
+  savedEnv = { LINQ_WEBHOOK_SECRET: process.env.LINQ_WEBHOOK_SECRET, LINQ_API_KEY: process.env.LINQ_API_KEY };
+  process.env.LINQ_WEBHOOK_SECRET = SECRET;
+  process.env.LINQ_API_KEY = "linq_test_key";
+  savedFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init: any = {}) => {
+    const url = new URL(String(input));
+    const call: Call = { method: init.method ?? "GET", path: url.pathname.replace("/api/partner", "") + url.search, body: init.body ? JSON.parse(init.body) : undefined };
+    calls.push(call);
+    const custom = respond?.(call);
+    if (custom) return custom;
+    if (call.method === "POST" && call.path === "/v3/chats") return json({ chat: { id: `chat-new-${++nextId}`, message: { id: `out-${++nextId}` } } });
+    if (call.method === "POST" && /\/v3\/chats\/[^/]+\/messages$/.test(call.path)) return json({ message: { id: `out-${++nextId}` } });
+    return new Response(null, { status: 204 });
+  }) as any;
+});
+
+afterEach(() => {
+  globalThis.fetch = savedFetch;
+  for (const [k, val] of Object.entries(savedEnv)) {
+    if (val === undefined) delete process.env[k];
+    else process.env[k] = val;
+  }
+});
+
+async function world(opts: { anchor?: "private" | "team" | "none" } = {}) {
+  const t = convexTest(schema, allModules);
+  await t.mutation(internal.channels.linqInbound.setLine, { phone_number: LINE });
+  const ids = await t.run(async (ctx: any) => {
+    const ash = await ctx.db.insert("users", { name: "Ash", email: "ash@example.dev" });
+    const team = await ctx.db.insert("teams", { name: "Team", invite_code: "TEAM1234", created_at: 1 });
+    await ctx.db.insert("team_memberships", { user_id: ash, team_id: team, role: "member", joined_at: 1, visibility: "full" });
+    const anchorConv = await ctx.db.insert("conversations", {
+      user_id: ash, session_id: "anchor-s", agent_type: "claude_code", started_at: 10, updated_at: 10, message_count: 0, status: "active",
+      is_private: opts.anchor !== "team", ...(opts.anchor === "team" ? { team_id: team } : {}),
+    });
+    if (opts.anchor !== "none") {
+      await ctx.db.insert("anchors", { scope_type: "user", scope_user_id: ash, bot_user_id: ash, host_user_id: ash, conversation_id: anchorConv, name: "Ash's agent", status: "active", created_at: 1 });
+    }
+    const work = await ctx.db.insert("conversations", {
+      user_id: ash, session_id: "work-s", title: "Billing fix", agent_type: "claude_code", started_at: 10, updated_at: 10, message_count: 0, status: "active", is_private: true,
+    });
+    return { ash, team, anchorConv, work };
+  });
+  return { t, ...ids };
+}
+
+// Runs what was scheduled to start now (deliveries, tapbacks), a few rounds
+// deep; the delayed alert flushes are run by hand where a test needs them.
+async function drain(t: any) {
+  for (let i = 0; i < 4; i++) {
+    await new Promise((r) => setTimeout(r, 5));
+    await t.finishInProgressScheduledFunctions();
+  }
+}
+
+let msgSeq = 0;
+async function inbound(t: any, text: string, extra: { from?: string; chat?: string; id?: string; reply_to?: string; ts?: number; sign?: string } = {}) {
+  const id = extra.id ?? `in-${++msgSeq}`;
+  const body = JSON.stringify({
+    api_version: "v3",
+    event_type: "message.received",
+    data: {
+      id,
+      direction: "inbound",
+      chat: { id: extra.chat ?? CHAT, is_group: false, owner_handle: { handle: LINE, is_me: true } },
+      sender_handle: { handle: extra.from ?? PHONE, is_me: false },
+      parts: [{ type: "text", value: text }],
+      ...(extra.reply_to ? { reply_to: { message_id: extra.reply_to } } : {}),
+    },
+  });
+  const ts = String(extra.ts ?? Math.floor(Date.now() / 1000));
+  const sig = extra.sign ?? (await hmacSha256Hex(SECRET, `${ts}.${body}`));
+  const res = await t.fetch("/linq/webhook", { method: "POST", headers: { "x-webhook-signature": sig, "x-webhook-timestamp": ts, "content-type": "application/json" }, body });
+  await drain(t);
+  return { status: res.status as number, body: (await res.json()) as any, id };
+}
+
+const rows = (t: any) => t.run((ctx: any) => ctx.db.query("channel_messages").collect());
+const outbound = async (t: any) => (await rows(t)).filter((r: any) => r.direction === "outbound");
+const sends = () => calls.filter((c) => c.method === "POST" && (c.path === "/v3/chats" || /\/messages$/.test(c.path)));
+const sentText = (c: Call) => (c.body.message.parts[0] as any).value as string;
+
+async function pair(t: any, ash: any) {
+  const { code } = await t.run((ctx: any) => issuePairCode(ctx, ash, PHONE));
+  const r = await inbound(t, code);
+  expect(r.body.outcome).toBe("paired");
+  calls = [];
+}
+
+describe("webhook signature", () => {
+  test("a correct signature is accepted, a wrong one and a stale timestamp are refused", async () => {
+    const { t } = await world();
+    expect((await inbound(t, "hello")).status).toBe(200);
+    expect((await inbound(t, "hello", { sign: "00".repeat(32) })).status).toBe(401);
+    expect((await inbound(t, "hello", { ts: Math.floor(Date.now() / 1000) - 301 })).status).toBe(401);
+  });
+
+  test("no secret configured fails closed", async () => {
+    expect(await verifyLinqSignature({ secret: undefined, signature: "ab", timestamp: "1", rawBody: "{}" })).toMatchObject({ ok: false, status: 503 });
+    const ts = String(Math.floor(Date.now() / 1000));
+    const good = await hmacSha256Hex(SECRET, `${ts}.{}`);
+    expect(await verifyLinqSignature({ secret: SECRET, signature: good, timestamp: ts, rawBody: "{}" })).toEqual({ ok: true });
+    expect(await verifyLinqSignature({ secret: SECRET, signature: good, timestamp: ts, rawBody: "{ }" })).toMatchObject({ ok: false, status: 401 });
+  });
+});
+
+describe("pairing and strangers", () => {
+  test("a number nobody paired gets one fixed reply with a sign-in link, and nothing else ever", async () => {
+    const { t } = await world();
+    const first = await inbound(t, "who is this?", { from: "+12025550199", chat: "chat-x" });
+    expect(first.body.outcome).toBe("stranger");
+    const second = await inbound(t, "hello??", { from: "+12025550199", chat: "chat-x" });
+    expect(second.body.outcome).toBe("stranger_quiet");
+    expect(sends()).toHaveLength(1);
+    expect(sentText(sends()[0])).toContain("/settings/phone");
+    expect(sends()[0].path).toBe("/v3/chats/chat-x/messages");
+    const pending = await t.run((ctx: any) => ctx.db.query("pending_messages").collect());
+    expect(pending).toHaveLength(0);
+  });
+
+  test("texting the code verifies the number and records the chat", async () => {
+    const { t, ash } = await world();
+    const { code } = await t.run((ctx: any) => issuePairCode(ctx, ash, PHONE));
+    const r = await inbound(t, code.slice(0, 3) + " " + code.slice(3));
+    expect(r.body.outcome).toBe("paired");
+    const link = await t.run((ctx: any) => ctx.db.query("phone_links").first());
+    expect(link).toMatchObject({ handle: PHONE, linq_chat_id: CHAT });
+    expect(link.verified_at).toBeNumber();
+    expect(link.pair_code_hash).toBeUndefined();
+    expect(sentText(sends()[0])).toBe(PAIRED_REPLY);
+  });
+
+  test("an expired code is refused and the number stays unverified", async () => {
+    const { t, ash } = await world();
+    const { code } = await t.run((ctx: any) => issuePairCode(ctx, ash, PHONE));
+    await t.run(async (ctx: any) => {
+      const link = await ctx.db.query("phone_links").first();
+      await ctx.db.patch(link._id, { pair_code_expires_at: Date.now() - 1 });
+    });
+    const r = await inbound(t, code);
+    expect(r.body.outcome).toBe("pair_code_bad");
+    expect(sentText(sends()[0])).toBe(PAIR_CODE_BAD_REPLY);
+    const link = await t.run((ctx: any) => ctx.db.query("phone_links").first());
+    expect(link.verified_at).toBeUndefined();
+  });
+});
+
+describe("pairing rate limits", () => {
+  test("a person gets at most 5 codes an hour, across numbers", async () => {
+    const { t, ash } = await world();
+    const as = t.withIdentity({ subject: ash });
+    for (let i = 0; i < PAIR_CODES_PER_USER_PER_HOUR; i++) {
+      // A different number each time, so only the person's own limit applies.
+      await as.mutation(api.channels.linqInbound.startPairing, { handle: `+1415555020${i}` });
+    }
+    await expect(as.mutation(api.channels.linqInbound.startPairing, { handle: "+14155550299" })).rejects.toThrow(/Too many pairing codes\. Try again in \d+ minutes?/);
+  });
+
+  test("a number gets at most 3 codes an hour, across people, and a refusal spends nothing", async () => {
+    const { t } = await world();
+    const people = await t.run(async (ctx: any) => Promise.all([1, 2, 3, 4].map((i) => ctx.db.insert("users", { name: `P${i}` }))));
+    for (let i = 0; i < PAIR_CODES_PER_NUMBER_PER_HOUR; i++) {
+      await t.withIdentity({ subject: people[i] }).mutation(api.channels.linqInbound.startPairing, { handle: PHONE });
+    }
+    await expect(t.withIdentity({ subject: people[3] }).mutation(api.channels.linqInbound.startPairing, { handle: PHONE })).rejects.toThrow(/Too many pairing codes/);
+    // The refused person still has their own hour: another number works.
+    await t.withIdentity({ subject: people[3] }).mutation(api.channels.linqInbound.startPairing, { handle: "+14155550300" });
+    // And a fourth person's code for this number was never issued.
+    const forPhone = await t.run((ctx: any) => ctx.db.query("phone_links").withIndex("by_handle", (q: any) => q.eq("handle", PHONE)).collect());
+    expect(forPhone).toHaveLength(PAIR_CODES_PER_NUMBER_PER_HOUR);
+  });
+});
+
+describe("compliance", () => {
+  test("STOP opts out before anything else, confirms once, and later texts wake nothing", async () => {
+    const { t, ash } = await world();
+    await pair(t, ash);
+    const r = await inbound(t, "stop");
+    expect(r.body.outcome).toBe("stop");
+    expect(sentText(sends()[0])).toBe(STOP_REPLY);
+    const link = await t.run((ctx: any) => ctx.db.query("phone_links").first());
+    expect(link.opted_out_at).toBeNumber();
+    calls = [];
+    expect((await inbound(t, "are you there")).body.outcome).toBe("opted_out");
+    expect(sends()).toHaveLength(0);
+    const res = await t.mutation(internal.channels.textRail.textMe, { user_id: ash, body: "build is green" });
+    expect(res).toMatchObject({ ok: false });
+    expect((await inbound(t, "START")).body.outcome).toBe("start");
+  });
+});
+
+describe("a paired person's text", () => {
+  test("reaches a private personal anchor, saying it came by text and goes back by text", async () => {
+    const { t, ash, anchorConv } = await world();
+    await pair(t, ash);
+    const r = await inbound(t, "what's blocking the release?");
+    expect(r.body.outcome).toBe("delivered");
+    const pending = await t.run((ctx: any) => ctx.db.query("pending_messages").collect());
+    expect(pending).toHaveLength(1);
+    expect(pending[0].conversation_id).toBe(anchorConv);
+    expect(pending[0].content).toContain("came by text");
+    expect(pending[0].content).toContain("cast text me");
+    expect(pending[0].content).toContain("what's blocking the release?");
+    const row = (await rows(t)).find((m: any) => m.linq_message_id === r.id);
+    expect(row).toMatchObject({ status: "delivered_to_anchor", conversation_id: anchorConv, user_id: ash });
+  });
+
+  test("a duplicate delivery (webhook retry) is a no-op", async () => {
+    const { t, ash } = await world();
+    await pair(t, ash);
+    await inbound(t, "ping", { id: "dup-1" });
+    const again = await inbound(t, "ping", { id: "dup-1" });
+    expect(again.body.outcome).toBe("duplicate");
+    expect(await t.run((ctx: any) => ctx.db.query("pending_messages").collect())).toHaveLength(1);
+  });
+
+  test("is refused for a team-visible anchor, naming why, once", async () => {
+    const { t, ash } = await world({ anchor: "team" });
+    await pair(t, ash);
+    const r = await inbound(t, "read my mail");
+    expect(r.body.outcome).toBe("refused_team_visible");
+    expect(sentText(sends()[0])).toContain(PERSONAL_DATA_BLOCK_WORDS.team_visible);
+    expect(await t.run((ctx: any) => ctx.db.query("pending_messages").collect())).toHaveLength(0);
+    calls = [];
+    expect((await inbound(t, "hello?")).body.outcome).toBe("refused_team_visible_quiet");
+    expect(sends()).toHaveLength(0);
+  });
+
+  test("with no personal anchor gets a refusal and wakes nothing", async () => {
+    const { t, ash } = await world({ anchor: "none" });
+    await pair(t, ash);
+    expect((await inbound(t, "hi")).body.outcome).toBe("refused_no_anchor");
+    expect(await t.run((ctx: any) => ctx.db.query("pending_messages").collect())).toHaveLength(0);
+  });
+});
+
+describe("decisions by text", () => {
+  async function askAndText(t: any, ash: any) {
+    const d = await t.run((ctx: any) =>
+      askCore(ctx, { userId: ash }, { session_id: "work-s", question: "Ship the billing fix now?", options: [{ label: "Ship it" }, { label: "Wait for review" }], context_md: "Why.", category: "approach" }),
+    );
+    expect(d.error).toBeUndefined();
+    const staged = (await outbound(t)).find((r: any) => r.kind === "decision");
+    expect(staged).toMatchObject({ status: "queued", decision_id: d.id });
+    await t.run((ctx: any) => ctx.db.patch(staged._id, { due_at: Date.now() }));
+    await t.mutation(internal.channels.textRail.flush, { message_id: staged._id });
+    await drain(t);
+    return { d, staged };
+  }
+
+  test("a card texts its question with numbered options, and a reply of 2 answers it", async () => {
+    const { t, ash } = await world();
+    await pair(t, ash);
+    const { d, staged } = await askAndText(t, ash);
+    const text = sentText(sends()[0]);
+    expect(text).toContain("Ship the billing fix now?");
+    expect(text).toContain("1. Ship it\n2. Wait for review");
+    const sent = (await outbound(t)).find((r: any) => r._id === staged._id);
+    expect(sent.status).toBe("sent");
+    calls = [];
+    const r = await inbound(t, "2", { reply_to: sent.linq_message_id });
+    expect(r.body.outcome).toBe("decision_answered");
+    const row = await t.run((ctx: any) => ctx.db.get(d.id));
+    expect(row).toMatchObject({ status: "answered", answer_index: 1 });
+    expect(sentText(sends()[0])).toContain("Wait for review");
+  });
+
+  test("a word reply to a decision text reaches the anchor with the decision id", async () => {
+    const { t, ash } = await world();
+    await pair(t, ash);
+    const { d, staged } = await askAndText(t, ash);
+    const sent = (await outbound(t)).find((r: any) => r._id === staged._id);
+    const r = await inbound(t, "what does review cover?", { reply_to: sent.linq_message_id });
+    expect(r.body.outcome).toBe("delivered");
+    const pending = await t.run((ctx: any) => ctx.db.query("pending_messages").collect());
+    expect(pending[0].content).toContain(d.short_id);
+  });
+
+  test("a card answered before the hold ends is not texted", async () => {
+    const { t, ash } = await world();
+    await pair(t, ash);
+    const d = await t.run((ctx: any) =>
+      askCore(ctx, { userId: ash }, { session_id: "work-s", question: "Ship?", options: [{ label: "Yes" }, { label: "No" }], context_md: "Why.", category: "approach" }),
+    );
+    await t.run(async (ctx: any) => {
+      await answerCore(ctx, { userId: ash }, { decision_id: d.short_id, answer_index: 0 });
+    });
+    const staged = (await outbound(t)).find((r: any) => r.kind === "decision");
+    await t.run((ctx: any) => ctx.db.patch(staged._id, { due_at: Date.now() }));
+    await t.mutation(internal.channels.textRail.flush, { message_id: staged._id });
+    expect((await outbound(t)).find((r: any) => r._id === staged._id).status).toBe("skipped");
+  });
+});
+
+describe("sending", () => {
+  test("a new chat always names codecast's line as from, and a link never rides its first message", async () => {
+    await openChat(LINE, PHONE, "Your sign-in link is ready. Open https://codecast.sh/settings/phone to pair.");
+    expect(calls[0]).toMatchObject({ method: "POST", path: "/v3/chats" });
+    expect(calls[0].body.from).toBe(LINE);
+    expect(sentText(calls[0])).toBe("Your sign-in link is ready.");
+    expect(sentText(calls[1])).toContain("https://codecast.sh");
+    expect(calls[1].path).toMatch(/^\/v3\/chats\/chat-new-\d+\/messages$/);
+  });
+
+  test("a link Linq still refuses as a first message (1005) goes again behind the fixed opener", async () => {
+    let refused = false;
+    respond = (c) => {
+      if (c.path === "/v3/chats" && !refused) {
+        refused = true;
+        return json({ error: { code: 1005, message: "first message cannot contain a link" } }, 400);
+      }
+      return null;
+    };
+    await openChat(LINE, PHONE, "Hello there friend");
+    expect(calls.filter((c) => c.path === "/v3/chats").every((c) => c.body.from === LINE)).toBe(true);
+    expect(sentText(calls[1])).toBe(LINQ_OPENER);
+    expect(splitForNewChat("no links here")).toBeNull();
+  });
+
+  test("codecast never opens a chat on its own: every reply goes into the chat the person opened, never through auto-routing", async () => {
+    const { t, ash } = await world();
+    await pair(t, ash);
+    await t.mutation(internal.channels.textRail.textMe, { user_id: ash, body: "build is green" });
+    await drain(t);
+    expect(calls.some((c) => c.path === "/v3/messages")).toBe(false);
+    expect(calls.some((c) => c.path === "/v3/chats")).toBe(false);
+    expect(sends()[0].path).toBe(`/v3/chats/${CHAT}/messages`);
+    // An outbound row with no chat is refused rather than opened.
+    const id = await t.run((ctx: any) => ctx.db.insert("channel_messages", { direction: "outbound", kind: "text", status: "sending", body: "hi", handle: "+12025550111", created_at: 1, updated_at: 1 }));
+    calls = [];
+    await t.action(internal.channels.linq.deliver, { message_id: id });
+    expect(calls).toHaveLength(0);
+    expect((await t.run((ctx: any) => ctx.db.get(id))).status).toBe("skipped");
+  });
+
+  test("DELIVERY_LIMITED holds texts and recovery releases them", async () => {
+    const { t, ash } = await world();
+    await pair(t, ash);
+    await t.mutation(internal.channels.linqInbound.handleEvent, { event: "phone_number.status_updated", data: { phone_number: LINE, new_reputation: "CRITICAL" } });
+    await t.mutation(internal.channels.textRail.textMe, { user_id: ash, body: "build is green" });
+    await drain(t);
+    expect(sends()).toHaveLength(0);
+    expect((await outbound(t)).at(-1).status).toBe("held");
+    await t.mutation(internal.channels.linqInbound.handleEvent, { event: "phone_number.status_updated", data: { phone_number: LINE, reputation: { state: "HEALTHY" } } });
+    await drain(t);
+    expect(sends()).toHaveLength(1);
+    expect((await outbound(t)).at(-1).status).toBe("sent");
+  });
+});
+
+describe("reconciler", () => {
+  test("replays a text the webhook missed, once, and holds the cursor when a call fails", async () => {
+    const { t, ash } = await world();
+    await pair(t, ash);
+    let fail = true;
+    respond = (c) => {
+      if (c.method === "GET" && c.path.startsWith("/v3/chats?")) {
+        return fail ? json({ error: "boom" }, 500) : json({ chats: [{ id: CHAT, updated_at: new Date().toISOString(), is_group: false }] });
+      }
+      if (c.method === "GET" && c.path.startsWith(`/v3/chats/${CHAT}/messages`)) {
+        return json({ messages: [{ id: "missed-1", is_from_me: false, parts: [{ type: "text", value: "did you get this?" }], from_handle: { handle: PHONE } }] });
+      }
+      return null;
+    };
+    const failed = await t.action(internal.channels.linqInbound.reconcile, {});
+    expect(failed.advanced).toBe(false);
+    const line1 = await t.run((ctx: any) => ctx.db.query("linq_lines").first());
+    expect(line1.reconcile_since).toBeUndefined();
+
+    fail = false;
+    const ok = await t.action(internal.channels.linqInbound.reconcile, {});
+    expect(ok).toMatchObject({ advanced: true, messages: 1 });
+    await drain(t);
+    const pending = await t.run((ctx: any) => ctx.db.query("pending_messages").collect());
+    expect(pending).toHaveLength(1);
+    expect(pending[0].content).toContain("did you get this?");
+    const line2 = await t.run((ctx: any) => ctx.db.query("linq_lines").first());
+    expect(line2.reconcile_since).toBeString();
+    expect(line2.reconcile_chat_cursors).toEqual({ [CHAT]: "missed-1" });
+
+    // A second run with the same window replays nothing new.
+    await t.run((ctx: any) => ctx.db.patch(line2._id, { reconcile_since: undefined, reconcile_chat_cursors: {} }));
+    await t.action(internal.channels.linqInbound.reconcile, {});
+    expect(await t.run((ctx: any) => ctx.db.query("pending_messages").collect())).toHaveLength(1);
+  });
+});
