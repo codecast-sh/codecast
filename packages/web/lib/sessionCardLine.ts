@@ -6,7 +6,7 @@
 // the one that says the most and leaves the rest to the line's tooltip.
 
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
-import { queuedWords } from "@codecast/shared/contracts";
+import { queuedWords, ranSinceStashWords } from "@codecast/shared/contracts";
 import { NOTICE_ROW_WORD } from "./hostedNotice";
 import { sessionStartupState } from "./sessionLifecycle";
 import { statusFailure, type SessionStatus, type StatusLive, type StatusRow } from "./sessionStatus";
@@ -40,8 +40,6 @@ export type CardLineInput = {
   /** The kept compose draft's text. */
   draft?: string | null;
   hosted?: boolean;
-  /** Stashed and hidden: machine wakes do not bring it back. */
-  stashHidden?: boolean;
   /** The hidden stash is a Close a machine woke (isClosedHidden): what brings it back. */
   closedBack?: string;
   /** Its place in the work queue (1 = next) while it waits for a machine with room (workQueuePlaces). */
@@ -127,10 +125,16 @@ function reasonOf(input: CardLineInput): Reason {
       return { reason: null };
     case "stashed":
       if (input.closedBack) return { reason: "Closed", reasonTitle: `Closed: ${input.closedBack}` };
-      return input.stashHidden ? { reason: "Hidden", reasonTitle: "Stashed and hidden: wakes don't bring it back; only an ask does" } : { reason: null };
+      return ranSinceStash(row, now);
     case "killed":
       return { reason: null };
   }
+}
+
+/** A stashed session a wake ran since the stash says when (ranSinceStashWords). */
+function ranSinceStash(row: StatusRow, now: number): { reason: string | null; reasonTitle?: string } {
+  const ran = ranSinceStashWords(row, now);
+  return ran ? { reason: ran, reasonTitle: "Woke and ran out of sight since you stashed it. Restore it to bring it back." } : { reason: null };
 }
 
 /** The card's second line. */
