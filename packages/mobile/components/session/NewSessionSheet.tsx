@@ -16,7 +16,8 @@ import {
   AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, compareMachineChips, featuredModelsFor, fromConvexAgentType, isHostedAgentType, launchRailOptions, toConvexAgentType,
   type AgentClientId, type DeviceModelInventory,
 } from '@codecast/shared/contracts';
-import { defaultMachineId, intendedMachineId, listedMachines, savedDefaultProject } from '@codecast/web/lib/machinePicker';
+import { defaultMachineId, intendedMachineId, listedMachines, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
+import { firstServableProject, machineLacksProject, projectPathOnPick, routeProjectPick } from '@codecast/web/lib/sessionMachines';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
 import { OptionSheet } from '@/components/OptionSheet';
 import { appAlert, showActionSheet } from '@/lib/popups';
@@ -31,7 +32,7 @@ import { checkoutMatches, displayPath, expandHome, newFolderPath } from '@/lib/f
 import { MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT } from '@/components/session/MessageComposer';
 import { useComposerField, nativeComposerText } from '@/lib/composerField';
 import { GestureHandlerRootView } from '@/lib/gestureHandler';
-import { useScopedRecentProjects } from '@codecast/web/hooks/useScopedRecentProjects';
+import { useNewSessionProjects } from '@codecast/web/hooks/useNewSessionProjects';
 import { labelHexColor } from '@/lib/labelColors';
 import { type Device, deviceDisplayName } from '@/components/DevicesSection';
 import { AgentGlyph } from '@/components/AgentLogo';
@@ -222,9 +223,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // Images the opening came with (shared to the app) start attached; the
   // sheet remounts on every opening, so this runs once for each.
   useEffect(() => { if (sharedImages.length) images.attachImages(sharedImages); }, []);
-  // Machine picker. `deviceId` holds an EXPLICIT pick only: left null, routing
-  // picks the machine (deviceRouting) and the folder list stays the union across
-  // online devices — the behaviour before this row existed.
+  // `deviceId`: an explicit pick or where a project pick moved; null lets routing choose.
   const [deviceId, setDeviceId] = useState<string | null>(null);
   // Store-fed (StoreSyncBridge mounts useSyncDevices), so the row paints at open.
   const rawDevices = useInboxStore((s) => s.machineRoster) as MachineDevice[];
@@ -236,8 +235,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // the folder being typed so a machine holding that checkout wins — the same
   // rung routing uses. The ladder is deterministic (stable tie-breaks), so no
   // feedback loop is needed to pin the highlight against heartbeats.
-  // The folder list for the picked machine (or the union with no pick), from
-  // the store: the same ladder web's ProjectSwitcher uses.
+  // The person's project list across every machine, the one web draws.
   // The person's saved defaults and last hand pick (account-wide, Settings >
   // New sessions) decide before any heuristic; one that cannot serve falls through.
   const ui = {
@@ -247,17 +245,18 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   };
   const savedProject = savedDefaultProject({ default_project: ui.defaultProject }, rawDevices);
   // The machine intent names, judged against the folder the person chose or
-  // saved (not the recents list, which is itself scoped to this machine).
+  // saved.
   const intendedDeviceId = deviceId ? null : intendedMachineId(rawDevices, {
     projectPath: (pathPick ?? savedProject ?? "").trim() || null,
     defaultDevice: ui.defaultDevice,
     lastPicked: ui.lastPicked,
   });
   const scopedDeviceId = deviceId ?? intendedDeviceId;
-  const pickedDevice = useMemo(() => (scopedDeviceId ? devices.find((d) => d.device_id === scopedDeviceId) ?? null : null), [devices, scopedDeviceId]);
-  const recentProjects = useScopedRecentProjects({ scopedDeviceId, routedDevice: pickedDevice, active: visible });
+  const recentProjects = useNewSessionProjects({ machines: rawDevices, active: visible });
   const startPath = useStartFolderPath(start);
-  const projectPath = pathPick ?? startPath ?? savedProject ?? recentProjects[0]?.path ?? "";
+  const fittingProject = useMemo(() => firstServableProject(rawDevices, recentProjects, scopedDeviceId), [recentProjects, rawDevices, scopedDeviceId]);
+  const projectPath = pathPick ?? startPath ?? savedProject ?? fittingProject?.path ?? "";
+  const currentProject = useMemo(() => projectOfPath(projectPath, recentProjects), [projectPath, recentProjects]);
   const defaultDeviceId = intendedDeviceId ?? defaultMachineId(rawDevices, {
     ownerDeviceId: null,
     projectPath: projectPath.trim() || null,
@@ -473,8 +472,12 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
       .map((p) => ({ path: p.path, label: folderName(p.path), dim: p.suggested }));
     return current ? [{ path: current, label: folderName(current) }, ...rest] : rest;
   }, [recentProjects, machineRoots, query, folderQuery, projectPath]);
+  // A listed project moves the machine row to one holding it (routeProjectPick); a typed path stays.
   const pickFolder = (path: string) => {
-    setProjectPath(path);
+    const listed = recentProjects.find((p) => p.path === path);
+    const route = listed ? routeProjectPick(rawDevices, listed, { selectedDeviceId }) : null;
+    if (route?.moved) setDeviceId(route.deviceId);
+    setProjectPath(route?.path ?? path);
     setFolderQuery("");
     setFolderSearching(false);
     setSubmitError(null);
@@ -720,19 +723,17 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
           options={devices.map((d) => ({
             key: d.device_id,
             label: deviceDisplayName(d),
-            hint: d.online ? undefined : "Offline",
+            hint: machineLacksProject(d, currentProject) ? `No ${folderName(currentProject!.path)}` : d.online ? undefined : "Offline",
             dim: !d.online,
             leading: <RNView style={[modalStyles.machineDot, { backgroundColor: d.online ? Theme.green : Theme.textMuted0 }]} />,
           }))}
           selectedKey={selectedDeviceId ?? null}
           onSelect={(id) => {
-            // Scoping the folder list to another machine can drop the current
-            // path (it may have no such checkout), so clear it and let the
-            // field fall back to the new list's top folder.
             setDeviceId(id === defaultDeviceId ? null : id);
             // "Last used" for the next new session, on every device.
             useInboxStore.getState().updateClientUI({ last_picked_device_id: id });
-            setProjectPath(null);
+            const picked = devices.find((d) => d.device_id === id);
+            if (picked && currentProject) setProjectPath(projectPathOnPick(picked, currentProject));
             setSubmitError(null);
           }}
         />

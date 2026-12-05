@@ -73,8 +73,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   const discussion = useDecisionThread(decision._id);
   const [discussOpen, setDiscussOpen] = useState(false);
 
-  // The thread that asked opens from its own button ("Talk to the session"),
-  // the page's lead action: the session is selected in the inbox at once.
+  // Once answered, "Open the session" selects the session that asked, at its ask.
   const jumpToAsk = useJumpToDecisionAsk(decision.conversation_id, decision._id, decision.question);
   // Read before the answer, so the slot this decision held is known once it leaves the list.
   const step = useDecisionStep([decision.short_id, decision._id]);
@@ -135,7 +134,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
               it, so the first line says what and the second says why. */}
           {decision.card ? <ChangeCardHeadline card={decision.card} question={decision.question} questionFirst className="mt-3" /> : priorityCard ? null : (
             <>
-              <h1 className="mt-3 decision-question text-sol-text">{decision.question}</h1>
+              <h1 className="mt-3 decision-question text-sol-text" data-long={decision.question.length > 140 ? "" : undefined}>{decision.question}</h1>
               {meta}
             </>
           )}
@@ -148,14 +147,9 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
         {/* The card asks, answers and records in one place: no option list or answer footer beside it. */}
         {priorityCard && <section className="mt-5" data-decision-priority-card><PriorityCardDecision decision={decision} card={priorityCard} onAnswer={onAnswer} /></section>}
 
-        {/* Two ways to discuss, each saying where the words go: into the
-            session that asked (its transcript, where a message brings it to
-            the inbox), or onto the decision for the team. A priority card is
-            its person's alone and is acted on only through the card, so it has neither. */}
+        {/* Comments are for the team. A priority card is its person's alone
+            and is acted on only through the card, so it has none. */}
         {!priorityCard && <div className="mt-4 flex items-center gap-2.5 flex-wrap" data-decision-discuss>
-          <Button type="button" variant="blue" size="sm" onClick={() => void jumpToAsk()} data-decision-open-thread>
-            <MessagesSquare />Talk to the session
-          </Button>
           <Button
             type="button"
             variant="outline"
@@ -173,7 +167,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
         {!priorityCard && (discussOpen || discussion.rows.length > 0) && (
           <section className="mt-5" id="discuss" data-decision-discuss-section>
             <h2 className="decision-kicker mb-3">Comments</h2>
-            <DecisionDiscussion decisionId={decision._id} open={discussOpen} onOpenChange={setDiscussOpen} bare noAsk />
+            <DecisionDiscussion decisionId={decision._id} open={discussOpen} onOpenChange={setDiscussOpen} bare />
           </section>
         )}
 
