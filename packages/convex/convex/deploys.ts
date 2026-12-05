@@ -47,6 +47,7 @@ import {
   workspaceDeploys,
   workspaceMerges,
 } from "./deployCarries";
+import { stageTextAlert } from "./lib/textRail";
 import { closeSuperseded, deployByRef, deploysOfRun, finishable, liveOf, MARKER_SCAN, OPEN, urlFields } from "./lib/deployRows";
 import { capNames, deployDropper, NAME_MAX, newNames, noticeDroppedWork, scheduleDroppedWork } from "./lib/droppedWork";
 import {
@@ -384,6 +385,11 @@ export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true):
   if (quiet) return;
   const sha = d.sha ? ` at ${d.sha.slice(0, 7)}` : d.version ? ` ${d.version}` : "";
   const title = d.status === "live" ? `${d.short_id} live on ${d.target}${sha}` : `${d.short_id} to ${d.target}${sha} failed`;
+  // The person who started a failed deploy hears it by text, if they paired a
+  // phone and turned failed deploys on (off by default; lib/textRail).
+  if (d.status === "failed" && d.started_by?.user_id) {
+    await stageTextAlert(ctx, d.started_by.user_id, { kind: "deploy_failed", body: `Deploy ${title}.`, deploy_id: d._id });
+  }
   await scheduleTriggerMatch(ctx, {
     event_type: d.status === "live" ? DEPLOY_LIVE_EVENT : DEPLOY_FAILED_EVENT,
     ...(d.team_id ? { team_id: d.team_id } : {}),

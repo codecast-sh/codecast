@@ -19,6 +19,18 @@ export interface AgentToolSetupDeps {
   runCast: (args: string[]) => Promise<{ code: number | null; stdout: string; stderr: string }>;
   /** Starts `cast <args>` detached and answers its pid. */
   startCast?: (args: string[]) => number | undefined;
+  /** The helper's Messages grants, or null where Messages is off. */
+  messagesGrants?: () => Promise<NonNullable<Extract<AgentToolSetupStatus, { tool: "computer" }>["messages"]> | null>;
+}
+
+/** Messages' two grants, from the helper's own service; null unless Messages is on for this Mac. */
+async function readMessagesGrants(): Promise<NonNullable<Extract<AgentToolSetupStatus, { tool: "computer" }>["messages"]> | null> {
+  const { messagesEnabled } = await import("./imsg/settings.js");
+  if (!messagesEnabled()) return null;
+  const { readGrants, readServiceState } = await import("./imsg/service.js");
+  const { defaultSocketPath } = await import("@platform/imsg/service");
+  const grants = await readGrants(readServiceState()?.socketPath ?? defaultSocketPath(), 1_500);
+  return { full_disk_access: grants.fullDiskAccess, automation: grants.automation };
 }
 
 /**
@@ -78,12 +90,14 @@ async function checkAgentTool(tool: AgentToolSetupArgs["tool"], deps: AgentToolS
   const supported = !raw.permissions.some((p) => p.status === "unsupported") && !raw.helperUnavailableReason;
   const accessibility = granted("accessibility");
   const screenRecording = granted("screenshots");
+  const messages = await (deps.messagesGrants ?? readMessagesGrants)();
   return {
     tool,
     ready: supported && accessibility && screenRecording,
     accessibility,
     screen_recording: screenRecording,
     supported,
+    ...(messages ? { messages } : {}),
     ...(raw.helperUnavailableReason ? { detail: raw.helperUnavailableReason } : !supported ? { detail: `cast computer does not run on ${raw.platform ?? "this platform"}` } : {}),
   };
 }

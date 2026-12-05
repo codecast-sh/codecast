@@ -80,5 +80,29 @@ export const oauthConnectorTables = {
     updated_at: v.number(),
   })
     .index("by_provider_user", ["provider", "scope_user_id"])
-    .index("by_provider_team", ["provider", "team_id"]),
+    .index("by_provider_team", ["provider", "team_id"])
+    // An inbound Whisk event names the Whisk user it is for (whiskEvents.ts).
+    .index("by_provider_account", ["provider", "account_id"]),
+
+  /** New-mail events from Whisk already taken (whiskEvents.ts), one per
+   *  person and Gmail message, so Whisk's retries and a history replay wake
+   *  nobody twice. Ids only, never a sender or subject. Pruned after a week. */
+  whisk_mail_receipts: defineTable({
+    user_id: v.id("users"),
+    message_id: v.string(),
+    received_at: v.number(),
+  })
+    .index("by_user_message", ["user_id", "message_id"])
+    .index("by_received", ["received_at"]),
+
+  /** New-text envelopes from a person's Macs already taken (imsgEvents.ts),
+   *  one per person and Messages guid, so two Macs on one Apple ID wake
+   *  nobody twice. The guid only, never a sender or text. Pruned after a week. */
+  imsg_event_receipts: defineTable({
+    user_id: v.id("users"),
+    message_guid: v.string(),
+    received_at: v.number(),
+  })
+    .index("by_user_guid", ["user_id", "message_guid"])
+    .index("by_received", ["received_at"]),
 };
