@@ -22,8 +22,15 @@ export function usePendingAgentFeatures() {
 
   useWatchEffect(() => {
     if (!pending) return;
-    const clear = () => useInboxStore.getState().updateClientUI({ agent_features_pending: null });
-    if (Date.now() - pending.at > PENDING_FOR_MS) return clear();
+    // A block body: updateClientUI returns its patch, and an effect that
+    // returns it hands React an object to call as cleanup.
+    const clear = () => {
+      useInboxStore.getState().updateClientUI({ agent_features_pending: null });
+    };
+    if (Date.now() - pending.at > PENDING_FOR_MS) {
+      clear();
+      return;
+    }
     if (ready.length === 0) return;
     const features = pending.slugs.map((s) => snippetBySlug(s)).filter((s): s is SnippetDescriptor => !!s);
     applyAgentFeatures(ready, features);
