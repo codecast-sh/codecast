@@ -571,7 +571,8 @@ async function hideNestedChildren(
     const alreadyHidden = !!child[field];
     if (alreadyHidden && !opts?.forceKill) continue;
     const childPatch = { [field]: alreadyHidden ? child[field] : stamp };
-    if (!alreadyHidden) await ctx.db.patch(child._id, childPatch);
+    // A stash survives machine wakes on every row it takes down (isStashHidden).
+    if (!alreadyHidden) await ctx.db.patch(child._id, field === "inbox_stashed_at" ? { ...childPatch, inbox_stash_hidden: true } : childPatch);
     await applyHideTransition(ctx, child, childPatch, { cascade: false, cascadeVictim: true, forceKill: opts?.forceKill, close: opts?.close, cause: `cascade<-${opts?.cause ?? "hide"}` });
   }
   let standNow = standingIds.slice(0, Math.max(0, budget - now.length));

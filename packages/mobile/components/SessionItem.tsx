@@ -21,7 +21,7 @@ import { IdentityPrefsOverride, useIdentityPrefs } from '@codecast/web/hooks/use
 import { MobileIdentityFace, MobileSessionIdentityLine, useSessionIdentityRow } from '@/components/identity';
 import { coOwnersOf, coOwnersSig } from '@codecast/web/lib/coOwners';
 import { rowWithOwnerLabel } from '@/lib/rowWithOwner';
-import { underOwnersModel } from '@codecast/shared/contracts';
+import { isDimmed, underOwnersModel } from '@codecast/shared/contracts';
 import { holdOwnerCard } from '@codecast/web/lib/visibleOwnerCards';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 import { isConvexId } from '@codecast/web/lib/entityLinks';
@@ -72,6 +72,8 @@ export type SessionData = {
   model?: string | null;
   inbox_stashed_at?: number | null;
   inbox_stash_hidden?: boolean | null;
+  inbox_dimmed_at?: number | null;
+  last_turn_at?: number | null;
   inbox_closed_at?: number | null;
   inbox_dismissed_at?: number | null;
   // Newest image in the session (server-denormalized) — the row thumbnail
@@ -251,14 +253,17 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
   // Shipping and Sleeping need nobody to watch them: a quiet title line
   // (title, time), the priority chip alone on the chip row when ranked, and
   // the under-line saying where its change is or what wakes it.
-  const compact = !!activity && activity.state !== 'working';
+  // A dimmed row (shared isDimmed) is the same one quiet line, faded, until
+  // its next turn or pin.
+  const dimmed = isDimmed(session);
+  const compact = dimmed || (!!activity && activity.state !== 'working');
 
   return (
     <TouchableOpacity
       onPress={onPress}
       onLongPress={onLongPress ? () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); onLongPress(); } : undefined}
       delayLongPress={400}
-      style={[styles.conversationContent, selected ? { backgroundColor: Theme.bgHighlight } : null]}
+      style={[styles.conversationContent, selected ? { backgroundColor: Theme.bgHighlight } : null, dimmed ? { opacity: 0.45 } : null]}
       activeOpacity={0.6}
     >
       <RNView style={styles.conversationHeader}>
