@@ -114,8 +114,15 @@ export type AgentToolSetupStatus =
       screen_recording: boolean;
       /** False off macOS/Linux or when the helper cannot be read. */
       supported: boolean;
+      /** The helper's Messages grants, present only on a Mac where Messages
+       *  is on (`cast imsg enable`). They never gate `ready`: cast computer
+       *  works without them. */
+      messages?: { full_disk_access: MessagesGrantState; automation: MessagesGrantState };
       detail?: string;
     };
+
+/** One Messages grant as the helper's own imsg service reads it. `ask`: never asked; `unknown`: the service did not answer. */
+export type MessagesGrantState = "granted" | "off" | "ask" | "unknown";
 
 /**
  * The setup a session's agent hit and only a person can do: the tool whose

@@ -1,5 +1,6 @@
 import { expect, it } from "bun:test";
 import { EditorState } from "@codemirror/state";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { describeLanguage, loadLanguage } from "../languages";
 import { lezerSymbols } from "../lsp/symbols";
 import { symbolPathAt } from "./symbolPath";
@@ -19,6 +20,9 @@ const doc = [
   "const handlers = { run: () => 0 };",
 ].join("\n");
 const state = EditorState.create({ doc, extensions: typescript });
+// A new state parses only within a small time budget, which a loaded machine
+// can run out of: read the whole tree before asking about it.
+if (!ensureSyntaxTree(state, doc.length, 10_000)) throw new Error("the test document did not parse");
 const at = (text: string) => doc.indexOf(text) + 1;
 
 it("the crumbs and the outline name a symbol with one kind", () => {

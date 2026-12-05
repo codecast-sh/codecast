@@ -359,6 +359,7 @@ export const LEFT_OUT: Record<string, string> = {
   users: "accounts belong to people, not to the team; retireTeam repoints their team",
   team_subscriptions: "billing records",
   user_send_daily: "per-person counts, no content",
+  channel_messages: "a person's own texts with codecast's line, kept by person and number like their phone's history; conversation_id only records which session a text went to",
   user_usage_daily: "per-person counts, no content",
   user_activity_daily: "per-person counts, no content",
   project_task_counts: "counts, no content",
