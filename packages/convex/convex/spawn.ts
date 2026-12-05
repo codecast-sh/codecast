@@ -19,7 +19,7 @@ import { actsForRole } from "@codecast/shared/contracts/sessionOwners";
 import { roleOfConversation } from "./lib/actor";
 import { actingPersonOf } from "./lib/userSend";
 import { canAccessTask } from "./lib/access";
-import { capsFor, countersFor, roleStartsOnItsOwn, roleTokensToday } from "./lib/orgCaps";
+import { addRoleHand, capsFor, roleHandsToday, roleStartsOnItsOwn, roleTokensToday } from "./lib/orgCaps";
 import { atCap } from "@codecast/shared/contracts/orgCapacity";
 import { applyHandoffLink, findHandoffSource, handoffChildFields } from "./handoff";
 import { defaultDeviceFor } from "./newSessionDefaults";
@@ -578,7 +578,7 @@ export const createSessionFromCli = mutation({
     if (roleGate || args.unattended) await ctx.db.patch(conversationId, { unattended: true });
     if (review) {
       await ctx.db.patch(conversationId, { review_of_task_id: review.task._id });
-      if (review.role) await countHand(ctx, review.role);
+      if (review.role) await countHand(ctx, review.role, conversationId);
     }
 
     return {
@@ -659,8 +659,7 @@ export async function gateRoleCaps(ctx: { db: any }, role: any): Promise<void> {
   }
   const now = Date.now();
   const caps = capsFor(role);
-  const counters = countersFor(role, now);
-  if (atCap(counters.hands, caps.hands_per_day)) {
+  if (caps.hands_per_day != null && atCap(await roleHandsToday(ctx, role, now), caps.hands_per_day)) {
     throw new Error(`${role.name} (@${role.handle}) reached today's limit of ${caps.hands_per_day} hands; write one line in the brief, pin that you are waiting for tomorrow, and wait`);
   }
   // Tokens are read only for a role with a token limit: their rows change with
@@ -670,16 +669,16 @@ export async function gateRoleCaps(ctx: { db: any }, role: any): Promise<void> {
   }
 }
 
-async function countHand(ctx: { db: any }, role: any): Promise<void> {
-  const now = Date.now();
-  const counters = countersFor(role, now);
-  await ctx.db.patch(role._id, { counters: { ...counters, hands: counters.hands + 1 }, updated_at: now });
+// One row per hand, never a write to the role: concurrent spawns under one
+// role all read the role row (lib/orgCaps addRoleHand).
+async function countHand(ctx: { db: any }, role: any, conversationId: Id<"conversations">): Promise<void> {
+  await addRoleHand(ctx, role._id, conversationId, Date.now());
 }
 
 // `roleStarted`: the role itself started it (a hand whose spawner acts for
 // the role, or a line run), not a person's session filed under it.
 export async function recordHandStart(ctx: { db: any }, role: any, conversationId: Id<"conversations">, roleStarted: boolean): Promise<void> {
-  await countHand(ctx, role);
+  await countHand(ctx, role, conversationId);
   await ctx.db.patch(conversationId, { org_role_id: role._id, org_role_hold: "filed", ...(roleStarted ? { role_started: true } : {}) });
 }
 

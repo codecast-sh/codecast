@@ -8,7 +8,7 @@ import { hashToken } from "./apiTokens";
 import { decryptSecret, encryptSecret } from "./secrets";
 import { SECRET_APPROVAL_TTL_MS, isPresenceRequired } from "@codecast/shared/contracts/secrets";
 import { formatVaultDeclined, parseVaultReady } from "@codecast/shared/contracts";
-import { ANA_TOKEN, BEN_TOKEN, CAT_TOKEN, STRIPE, answer, api, read, seed, touch, useVaultTestEnv } from "./secrets.testkit";
+import { ANA_TOKEN, BEN_TOKEN, CAT_TOKEN, STRIPE, answer, api, read, seed, tallyUses, touch, useVaultTestEnv } from "./secrets.testkit";
 import { isHumanOnlyCategory } from "./lib/decisionCategory";
 
 setDefaultTimeout(60_000);
@@ -95,6 +95,7 @@ test("cliRead records one read per secret naming the session, and bumps use", as
   await as(ana).action(api.secrets.create, { name: "staging", kind: "login", payload: { username: "admin", password: "pw-staging-1" }, sites: ["example.com"], team_id: acme });
   const r = await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-test", "staging"], conversation: "jx7ana1", purpose: "run" });
   expect(r.secrets.map((s: any) => [s.name, s.payload])).toEqual([["stripe-test", { value: STRIPE }], ["staging", { username: "admin", password: "pw-staging-1" }]]);
+  await tallyUses(t);
   const { rows, reads } = await t.run(async (ctx: any) => ({
     rows: await ctx.db.query("secrets").collect(),
     reads: (await ctx.db.query("secret_events").collect()).filter((e: any) => e.kind === "read"),
@@ -522,11 +523,30 @@ test("the redaction feed holds an Ask first value only once a person approved on
   expect(kinds).toContain("approval_requested");
 });
 
+test("concurrent reads of one secret never write its row, and one later tally counts them all", async () => {
+  const { t, as, ana, acme, conv } = await seed();
+  await as(ana).action(api.secrets.create, { name: "plain", kind: "key", payload: { value: "plain-value-123456" }, team_id: acme });
+  const before = await t.run(async (ctx: any) => (await ctx.db.query("secrets").first()));
+  const got = await Promise.all(Array.from({ length: 5 }, () => t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["plain"], conversation: "jx7ana1", purpose: "get" })));
+  for (const r of got) expect(r.secrets[0].payload).toEqual({ value: "plain-value-123456" });
+  // The reads left the row as it was: concurrent reads have nothing to conflict on.
+  expect(await t.run(async (ctx: any) => ctx.db.get(before._id))).toEqual(before);
+  const id = before._id;
+  expect(await t.mutation(api.secrets.tallyUse, { id, through: Date.now() })).toBe(5);
+  // The burst's other scheduled tallies find nothing new and write nothing.
+  expect(await t.mutation(api.secrets.tallyUse, { id, through: Date.now() })).toBe(0);
+  expect(await t.run(async (ctx: any) => ctx.db.get(id))).toMatchObject({ use_count: 5, last_used_by_conversation: conv });
+  await read(t, ["plain"]);
+  await tallyUses(t);
+  expect((await as(ana).query(api.secrets.show, { ref: "plain" })).use_count).toBe(6);
+});
+
 test("a read naming one secret twice, by name and by short id, reads, counts, logs and asks once", async () => {
   const { t, as, ana, acme } = await seed();
   const made = await as(ana).action(api.secrets.create, { name: "plain", kind: "key", payload: { value: "plain-value-123456" }, team_id: acme });
   const got = await read(t, ["plain", made.short_id]);
   expect(got.secrets.map((s: any) => s.name)).toEqual(["plain"]);
+  await tallyUses(t);
   expect((await as(ana).query(api.secrets.show, { ref: "plain" })).use_count).toBe(1);
   expect((await as(ana).query(api.secrets.events, { ref: "plain" })).filter((e: any) => e.kind === "read")).toHaveLength(1);
 
@@ -785,6 +805,7 @@ test("a request and a read name only the caller's own session, never a teammate'
   const reads = (await t.run(async (ctx: any) => ctx.db.query("secret_events").collect())).filter((e: any) => e.kind === "read");
   expect(reads).toHaveLength(1);
   expect(reads[0].conversation_id).toBeUndefined();
+  await tallyUses(t);
   expect((await as(ana).query(api.secrets.show, { ref: "vercel-token" })).last_used_by_conversation).not.toBe(String(benConv));
 });
 
