@@ -1175,22 +1175,21 @@ function pushIntent(draft: OrgDraft, intent: OrgIntent): void {
 
 /**
  * Settle the journal against a pushed collection and replay the intents still
- * open onto it. The pushed table lands on the store draft as a frozen plain
- * whole (inboxStore.syncTable), which mutative does not draft: an edit written
- * into its rows would change rows the previous state still holds, and an
- * intent's stamp read off the draft would land in them as a proxy that is
- * revoked at commit, so the next read of the row throws. The replay therefore
- * runs in a draft of its own over the table, from plain intents, and the
- * result replaces the table.
+ * open onto it. `table` is the frozen plain whole syncTable just committed: an
+ * edit written into its rows would change rows the previous state still holds,
+ * and an intent's stamp read off the draft would land in them as a proxy that
+ * is revoked at commit. The replay therefore runs in a draft of its own over
+ * the table, from plain intents, and returns the result for syncTable to
+ * commit in the table's place.
  */
 function replayOntoPush<F extends "orgProposalChanges" | "orgProposals" | "orgLog">(
   draft: any,
   field: F,
+  table: NonNullable<OrgDraft[F]>,
   replay: (rows: NonNullable<OrgDraft[F]>, intent: OrgIntent) => void,
-): void {
-  if (!draft?.orgIntents?.length) return;
+): NonNullable<OrgDraft[F]> | undefined {
+  if (!draft?.orgIntents?.length) return undefined;
   const intents: OrgIntent[] = isDraft(draft.orgIntents) ? current(draft.orgIntents) : draft.orgIntents;
-  const table = draft[field] ?? {};
   let settled = intents;
   let notice = draft.orgIntentNotice;
   const next = create(table, (rows: any) => {
@@ -1202,7 +1201,7 @@ function replayOntoPush<F extends "orgProposalChanges" | "orgProposals" | "orgLo
   });
   if (settled !== intents) draft.orgIntents = settled;
   if (notice !== draft.orgIntentNotice) draft.orgIntentNotice = notice;
-  if (next !== table) draft[field] = Object.freeze(next);
+  return next === table ? undefined : next;
 }
 
 /** Whether a pushed org tree is the one this window holds: with no scope set, any (the feeders' own
@@ -1264,7 +1263,7 @@ export const ORG_SYNC_REGISTRY = {
     // A hand entry replaces the registry's derived opts for its key, so the
     // window semantics (clientSyncRegistry `sync`) are restated here.
     isDelta: true,
-    transform: (draft: any) => replayOntoPush(draft, "orgProposalChanges", (rows, i) => {
+    transform: (draft: any, table: any) => replayOntoPush(draft, "orgProposalChanges", table, (rows, i) => {
       if (i.kind === "decideChange" || i.kind === "noteChange") applyOrgChangeIntent(rows, i);
     }),
   },
@@ -1274,7 +1273,7 @@ export const ORG_SYNC_REGISTRY = {
   orgProposals: {
     kind: "collection" as const,
     isDelta: true,
-    transform: (draft: any) => replayOntoPush(draft, "orgProposals", (rows, i) => {
+    transform: (draft: any, table: any) => replayOntoPush(draft, "orgProposals", table, (rows, i) => {
       if (i.kind === "withdraw" || i.kind === "noteProposal") applyOrgProposalIntent(rows, i);
     }),
   },
@@ -1284,7 +1283,7 @@ export const ORG_SYNC_REGISTRY = {
   orgLog: {
     kind: "collection" as const,
     isDelta: true,
-    transform: (draft: any) => replayOntoPush(draft, "orgLog", (rows, i) => {
+    transform: (draft: any, table: any) => replayOntoPush(draft, "orgLog", table, (rows, i) => {
       if (i.kind === "undoChange") applyOrgUndoIntent(rows, i);
     }),
   },

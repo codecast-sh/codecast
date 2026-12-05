@@ -207,8 +207,10 @@ export function profileMeta(profile: CcProfile): Omit<CcProfileMeta, "name" | "a
   return {
     email: profile.oauthAccount?.emailAddress,
     uuid: profile.oauthAccount?.accountUuid,
-    tier: oauth.rateLimitTier,
-    subscription: oauth.subscriptionType,
+    // Claude Code writes null for these on some accounts; the index and the
+    // heartbeat carry absent, never null.
+    tier: oauth.rateLimitTier ?? undefined,
+    subscription: oauth.subscriptionType ?? undefined,
     saved_at: profile.saved_at,
   };
 }
@@ -3030,9 +3032,10 @@ function accountsPayload(active: ReturnType<typeof activeAccountIdentity>): Acco
       const setup = access_refused_at ? null : accountTokenInfo(name);
       return {
         name,
-        email,
-        tier,
-        subscription,
+        // An index written before profileMeta dropped nulls can still hold them.
+        email: email ?? undefined,
+        tier: tier ?? undefined,
+        subscription: subscription ?? undefined,
         // This machine's probe. The server keeps whichever reading is newer, and the holder's when they tie.
         usage: publishableUsage(usage[uuid || email || ""]),
         ...(tok ? { token: { stored_at: tok.stored_at, expires_at: tok.expires_at } } : {}),

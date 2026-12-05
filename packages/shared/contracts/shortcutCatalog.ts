@@ -16,7 +16,7 @@ export type ShortcutAction =
   | 'session.moveToBucket'
   | 'view.switch'
   | 'session.stash'
-  | 'session.stashHide'
+  | 'session.dim'
   | 'session.close'
   | 'session.deferAdvance'
   | 'session.dormantAdvance'
@@ -239,9 +239,9 @@ export const SHORTCUTS: ShortcutDef[] = [
   // the editor whenever there is text to delete. Stash sets the session aside
   // with the agent still running; dismiss retires it AND kills the agent.
   { key: 'ctrl+backspace', action: 'session.stash', skipInputCheck: 'whenEmpty', description: 'Stash session (keep agent running)' },
-  // Stash and hide: the stash survives machine wakes (a plain stash pops back
-  // on one). One modifier up from stash, same as dormant sits above defer.
-  { key: 'ctrl+alt+backspace', action: 'session.stashHide', skipInputCheck: 'whenEmpty', description: 'Stash and hide (stays out through wakes)' },
+  // Dim: the lighter set-aside. The row stays where it is, quieted until its
+  // next turn or pin. One modifier up from stash, same as dormant sits above defer.
+  { key: 'ctrl+alt+backspace', action: 'session.dim', skipInputCheck: 'whenEmpty', description: 'Dim session until something happens' },
   { key: 'ctrl+shift+backspace', action: 'session.close', skipInputCheck: 'whenEmpty', description: 'Close session (sets it aside if it is mid-turn)' },
   { key: 'shift+backspace', action: 'session.deferAdvance', skipInputCheck: 'whenEmpty', description: 'Defer and advance' },
   // Dormant joins the backspace triage family one modifier up from defer, its
@@ -325,6 +325,11 @@ export const SHORTCUTS: ShortcutDef[] = [
   { key: 'ctrl+.', action: 'ui.zenToggle', skipInputCheck: true, description: 'Toggle zen mode' },
   { key: 'ctrl+,', action: 'inbox.toggleFlatView', skipInputCheck: true, description: 'Cycle inbox view (grouped / time / label)' },
   { key: '?', action: 'ui.toggleShortcutsHelp', description: 'Toggle shortcuts help' },
+  // The same from inside a field or a focused code editor, where "?" is typed
+  // text (or vim's backward search). shift+slash arrives as '/' or '?'
+  // depending on browser/layout: both spellings.
+  { key: 'ctrl+shift+/', mac: 'meta+shift+/', action: 'ui.toggleShortcutsHelp', skipInputCheck: true, description: 'Toggle shortcuts help' },
+  { key: 'ctrl+shift+?', mac: 'meta+shift+?', action: 'ui.toggleShortcutsHelp', skipInputCheck: true, description: 'Toggle shortcuts help' },
   // meta+, is the OS settings convention on mac; ctrl+, is taken by the inbox
   // view cycle above, so non-mac gets the shifted variant. shift+comma arrives
   // as ',' or '<' depending on browser/layout — register both spellings.
