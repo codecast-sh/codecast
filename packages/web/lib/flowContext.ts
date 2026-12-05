@@ -27,7 +27,15 @@ export type FlowStation = {
   output?: string;
   /** The verdict it routed on, when one differs from plain success. */
   outcome?: string;
+  /** How many times the run passed through it, when more than once (a loop back after a fix). */
+  visits?: number;
+  /** A fan-out's shared name and this station's part of it, when its label reads `group:member` (`extract:chunk-1`). */
+  group?: string;
+  member?: string;
 };
+
+/** What the strip draws in order: one station, or a fan-out's run of stations folded into one chip. */
+export type StationItem = { kind: "one"; index: number } | { kind: "group"; name: string; from: number; to: number; state: StationState; done: number };
 
 /** Where the run's work came from, read before its first station: the session the task was filed from, then the task. */
 export type FlowOrigin = { key: "session" | "task"; label: string; ref?: string; href: string };
@@ -51,16 +59,46 @@ const STRUCTURAL = new Set(["start", "exit", "conditional", "parallel_fanout", "
 const WORK = new Set(["agent", "prompt", "call", "command", "human"]);
 
 const words = (id: string) => {
-  const w = id.replace(/_/g, " ").trim();
+  const w = id.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
   return w ? w[0].toUpperCase() + w.slice(1) : id;
 };
+
+// A label written like an id (`synthesize`, `extract:chunk-1`): lowercase, no spaces. A person's own label keeps its case.
+const ID_LIKE = /^[a-z0-9_:.\-]+$/;
 
 /** A node id read as a name: the part after an imported segment's prefix (`ship__rebase` → "Rebase"). */
 export function stationName(id: string, label?: string | null): string {
   const l = label?.trim();
-  if (l) return l;
+  if (l) return ID_LIKE.test(l) ? words(l.replace(/:/g, " ")) : l;
   const at = id.lastIndexOf("__");
   return words(at >= 0 ? id.slice(at + 2) : id);
+}
+
+/** A fan-out member's two halves (`extract:chunk-1` → Extract, Chunk 1), read from its label, else its id. */
+export function stationGroup(id: string, label?: string | null): { group: string; member: string } | null {
+  const raw = (label?.trim() || id).replace(/^.*__/, "");
+  const at = raw.indexOf(":");
+  if (at <= 0 || at === raw.length - 1) return null;
+  const name = (t: string) => (ID_LIKE.test(t) ? words(t) : t.trim());
+  return { group: name(raw.slice(0, at)), member: name(raw.slice(at + 1)) };
+}
+
+const FOLD: StationState[] = ["failed", "waiting", "live", "next", "done"];
+
+/** The strip's chips: back-to-back stations of one fan-out fold into a single chip whose state is its worst member's. */
+export function stationItems(stations: FlowStation[]): StationItem[] {
+  const out: StationItem[] = [];
+  for (let i = 0; i < stations.length; ) {
+    const g = stations[i].group;
+    let j = i;
+    while (g && j + 1 < stations.length && stations[j + 1].group === g) j++;
+    if (j === i) { out.push({ kind: "one", index: i }); i++; continue; }
+    const members = stations.slice(i, j + 1);
+    const state = FOLD.find((st) => members.some((m) => m.state === st)) ?? "done";
+    out.push({ kind: "group", name: g!, from: i, to: j, state, done: members.filter((m) => m.state === "done").length });
+    i = j + 1;
+  }
+  return out;
 }
 
 const segmentOf = (id: string): string | undefined => {
@@ -69,6 +107,16 @@ const segmentOf = (id: string): string | undefined => {
 };
 
 const ALIVE = new Set(["pending", "running", "paused"]);
+
+/**
+ * Whether a session's page carries the strip for a run it is tied to. A station's session and the run's own log
+ * always do: the flow is where they sit. A session that only started the run (a Workflow tool call mid-conversation)
+ * carries it while it runs; once it ends, the run's card in that session's transcript is the record.
+ */
+export function sessionCarriesRun(run: { status?: string; node_statuses?: any[] }, conversationId: string, isRunLog?: boolean): boolean {
+  if (isRunLog || ALIVE.has(run.status ?? "")) return true;
+  return (run.node_statuses ?? []).some((n: any) => String(n.session?._id ?? "") === conversationId);
+}
 
 /**
  * Whether a row is a station a person would name: work that ran (a session, a decision, a command that took time),
@@ -112,7 +160,11 @@ export function flowContext(
   const lineChanged = graphNodes.length > 0 && [...reachedIds, ...(alive && standing ? [standing] : [])].some((id) => !STRUCTURAL.has(id) && !inGraph.has(id));
   const types = new Map(graphNodes.map((n) => [n.id, n.type]));
   const labels = new Map(graphNodes.map((n) => [n.id, n.label]));
-  const rows = runNodeRows(run, lineChanged ? null : graph);
+  // The run's own history reads in the order its stations started, not the order their statuses were last written.
+  const rows = lineChanged
+    ? runNodeRows(run, null).sort((a, b) => (a.started_at ?? Infinity) - (b.started_at ?? Infinity))
+    : runNodeRows(run, graph);
+  const visitsOf = new Map<string, number>((run.node_statuses ?? []).map((n: any) => [n.node_id, n.visits ?? 1]));
   const stations: FlowStation[] = [];
   for (const r of rows) {
     if (!isStation(r, lineChanged ? undefined : types.get(r.id), run.gate_node_id)) continue;
@@ -125,10 +177,13 @@ export function flowContext(
     const sessionId = r.session?._id ?? undefined;
     const handle = sessionId ?? r.session?.session_id ?? r.session_id;
     const decision = isHuman && r.id === run.gate_node_id ? (run.gate_decision_short_id ?? run.gate_decision_id) : undefined;
+    const given = labels.get(r.id) ?? (r.label !== r.id && r.label !== nodeWords(r.id) ? r.label : undefined);
+    const fan = stationGroup(r.id, given);
     stations.push({
       id: r.id,
       // A row no graph names carries its id as words (nodeWords); here it reads by its station, past the segment prefix.
-      label: stationName(r.id, labels.get(r.id) ?? (r.label !== r.id && r.label !== nodeWords(r.id) ? r.label : undefined)),
+      label: fan ? `${fan.group} · ${fan.member}` : stationName(r.id, given),
+      ...(fan ?? {}),
       segment: segmentOf(r.id),
       state,
       current,
@@ -137,13 +192,15 @@ export function flowContext(
       completed_at: r.completed_at,
       output: r.result_preview || r.activity || (r.status === "failed" && r.id === run.current_node_id ? run.fail_reason : undefined) || undefined,
       ...(r.outcome && r.outcome !== "success" && r.outcome !== "failure" ? { outcome: r.outcome } : {}),
+      ...((visitsOf.get(r.id) ?? 1) > 1 ? { visits: visitsOf.get(r.id) } : {}),
     });
   }
   // What happened leads, in the order it ran; what has not happened folds: a station not reached that the graph lists
   // before the last one reached is a branch the run passed by, and the rest are still ahead.
   const graphAt = new Map(graphNodes.map((n, i) => [n.id, i]));
   const lastReached = stations.reduce((last, s) => (s.state !== "next" ? Math.max(last, graphAt.get(s.id) ?? -1) : last), -1);
-  const ahead = stations.filter((s) => s.state === "next" && (graphAt.get(s.id) ?? Infinity) > lastReached);
+  // An ended run has nothing ahead: what it never reached is simply not part of it.
+  const ahead = alive ? stations.filter((s) => s.state === "next" && (graphAt.get(s.id) ?? Infinity) > lastReached) : [];
   const shown = stations.filter((s) => s.state !== "next");
   stations.length = 0;
   stations.push(...shown);
@@ -179,9 +236,11 @@ const RUN_WORDS: Record<string, string> = { pending: "starting", running: "runni
 /** Where the run stands, in a few words ("waiting at Decide"), and the state its tone follows. */
 export function runStanding(run: { status?: string }, ctx: FlowContext): { words: string; state: StationState } {
   const where = ctx.at >= 0 ? ctx.stations[ctx.at] : null;
+  const last = ctx.stations[ctx.stations.length - 1];
   const status = run.status ?? "";
   return {
-    words: `${RUN_WORDS[status] ?? status}${where ? ` at ${where.label}` : ""}`,
+    // A finished run says only that; a stopped one names where it stopped.
+    words: `${RUN_WORDS[status] ?? status}${where ? ` at ${where.label}` : status === "failed" && last ? ` after ${last.label}` : ""}`,
     state: where?.state ?? (status === "failed" ? "failed" : status === "completed" ? "done" : "next"),
   };
 }

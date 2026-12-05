@@ -28,6 +28,13 @@
 //              owners file beside the judges file (`<path-prefix> <user id> <name>`), else the pull request's
 //              author; a mechanism, an engineer or that owner.
 //
+//   landing    a run that lands with no pull request (one commit squashed onto main's tip, pushed for CI, then main
+//              fast-forwarded to it) reports each push (orgLineMerge.recordRunLanding). The same rule reads the change from
+//              GitHub's comparison of the default branch with that commit and posts the same status on it; the run, never a
+//              pull request number, keys its press, approvals and cards. A commit carried onto a newer main is the first one
+//              through a recorded rebase. Another run of the same task (one that stopped and was run again) carries the
+//              approvals of an unchanged diff, and a Revise or Drop on any of them takes back the task's. A commit no run reported is not evaluated at all: nothing posts on it.
+//
 // Nothing posts for a repository until an admin opts it in (setGate), "shadow" first, under its own context.
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
@@ -38,16 +45,14 @@ import { verifyApiToken } from "./apiTokens";
 import { normalizeRepository, repositoryKeyOfRemote } from "@codecast/shared/contracts";
 import { canAccessConversation } from "./lib/access";
 import { requireInstallationRevoker } from "./githubApp";
-import { fetchPRFiles, PR_FILES_CAP, type PRPath } from "./githubApi";
 import { patchPullRequest } from "./prShepherd";
 import { coveredHeads, runAttempt } from "./orgLineMerge";
-import { approvalContext, askerOf, changeJudgedFiles, gateOf, isCam, isReleaseCaptain, mayReadGate, preBuildYes } from "./lib/changeApprovalRows";
+import { approvalContext, askerOf, changeJudgedFiles, gateOf, isCam, isReleaseCaptain, landingApprovals, mayReadGate, preBuildYes } from "./lib/changeApprovalRows";
 import { askReviewForMechanism, cardPeople, cardStale, postApprovalCard, withdrawApprovalCard, type CardReason } from "./lib/changeApprovalCards";
-import { MECHANISM_FILE } from "./lib/automaticReview";
 import { automaticOutcome, automaticReviewFor, claimHead, countedWithoutRun, type Claim } from "./lib/automaticReviewHold";
 import { automaticReviewValidator } from "./lib/automaticReviewValidator";
-import { GITHUB, encodePath, rest } from "./lib/githubRest";
-import { diffKey, isJudged, judgedPaths, keyChanged, keyEntriesFor, ownerOf, parseJudges, parseOwners, pathDiffsOf, pathsOf, requestedBy, revertedShas, type GitHubFile } from "./lib/judgedDiff";
+import { GITHUB, rest } from "./lib/githubRest";
+import { readLanding, readPull, shownStatus, wholeKey } from "./lib/changeApprovalReads";
 
 /** GitHub cuts a status description at 140 characters. */
 const DESCRIPTION_MAX = 140;
@@ -156,176 +161,6 @@ export function cardReason(f: ApprovalFacts): CardReason | null {
   return f.judged.length && !f.press ? "judged" : null;
 }
 
-// ── Reading GitHub ──
-
-/** The newest status GitHub shows on a commit under one context (its list is newest first), or undefined. */
-async function shownStatus(repository: string, sha: string, context: string, token: string): Promise<{ state?: string; description?: string } | undefined> {
-  const statuses = await rest(`${GITHUB}/repos/${repository}/commits/${sha}/statuses?per_page=100`, token);
-  return (Array.isArray(statuses.json) ? statuses.json : []).find((s: any) => s?.context === context);
-}
-
-const dirOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
-const baseOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-
-/**
- * Modes (from each parent tree's entries) and texts (a renamed file's two sides), by GraphQL "sha:path"
- * expressions, a hundred to a call. A mode reads as git prints it ("100644"); a binary or cut text reads null.
- */
-async function readObjects(repository: string, token: string, wants: Array<{ sha: string; path: string; text: boolean }>): Promise<{ mode: (sha: string, path: string) => string | null; text: (sha: string, path: string) => string | null }> {
-  const [owner, name] = repository.split("/");
-  const trees = new Map<string, Map<string, string>>();
-  const texts = new Map<string, string | null>();
-  const asks = [
-    ...[...new Set(wants.map((w) => `${w.sha}:${dirOf(w.path)}`))].map((e) => ({ e, kind: "tree" as const })),
-    ...[...new Set(wants.filter((w) => w.text).map((w) => `${w.sha}:${w.path}`))].map((e) => ({ e, kind: "blob" as const })),
-  ];
-  for (let i = 0; i < asks.length; i += 100) {
-    const chunk = asks.slice(i, i + 100);
-    const vars = chunk.map((_, j) => `$e${j}: String!`).join(", ");
-    const fields = chunk.map((_, j) => `o${j}: object(expression: $e${j}) { ... on Tree { entries { name mode } } ... on Blob { text isBinary isTruncated } }`).join("\n");
-    const variables: Record<string, string> = { owner, name };
-    chunk.forEach((a, j) => { variables[`e${j}`] = a.e; });
-    const r = await rest(`${GITHUB}/graphql`, token, { method: "POST", body: { query: `query($owner: String!, $name: String!, ${vars}) { repository(owner: $owner, name: $name) { ${fields} } }`, variables } });
-    if (r.json?.errors?.length) throw new Error(`GitHub GraphQL: ${r.json.errors[0]?.message ?? "error"}`);
-    const repo = r.json?.data?.repository ?? {};
-    chunk.forEach((a, j) => {
-      const o = repo[`o${j}`];
-      if (a.kind === "tree") trees.set(a.e, new Map((o?.entries ?? []).map((x: any) => [String(x.name), Number(x.mode).toString(8)])));
-      else texts.set(a.e, o && !o.isBinary && !o.isTruncated && typeof o.text === "string" ? o.text : null);
-    });
-  }
-  return {
-    mode: (sha, path) => trees.get(`${sha}:${dirOf(path)}`)?.get(baseOf(path)) ?? null,
-    text: (sha, path) => texts.get(`${sha}:${path}`) ?? null,
-  };
-}
-
-/** GitHub's entries completed with what the rebuild needs from each side, for the paths `keep` selects. */
-async function withSides(repository: string, token: string, files: PRPath[], base: string, head: string, keep: (p: string) => boolean): Promise<GitHubFile[]> {
-  const chosen = files.filter((f) => pathsOf(f).some(keep));
-  const wants = chosen.flatMap((f) => {
-    const old = f.previous_filename ?? f.filename;
-    const renamed = f.status === "renamed" && !!f.previous_filename;
-    return [
-      ...(f.status === "added" ? [] : [{ sha: base, path: old, text: renamed }]),
-      ...(f.status === "removed" ? [] : [{ sha: head, path: f.filename, text: renamed }]),
-    ];
-  });
-  const read = wants.length ? await readObjects(repository, token, wants) : null;
-  return chosen.map((f) => {
-    const old = f.previous_filename ?? f.filename;
-    const renamed = f.status === "renamed" && !!f.previous_filename;
-    return {
-      ...f,
-      base_mode: f.status === "added" ? null : read!.mode(base, old),
-      head_mode: f.status === "removed" ? null : read!.mode(head, f.filename),
-      ...(renamed ? { base_text: read!.text(base, old), head_text: read!.text(head, f.filename) } : {}),
-    };
-  });
-}
-
-/**
- * The key of the pull request's whole diff against its merge base (patch-id --verbatim, as the judged diff's): what a
- * card that read the change whole approves, so a pure rebase carries it and any code change asks again. When a file's
- * diff cannot be rebuilt (binary, too large, unreadable), undefined: settle then keys it to the head, so every push
- * asks again.
- */
-async function wholeKey(repository: string, token: string, paths: PRPath[], base: string, head: string): Promise<string | undefined> {
-  try {
-    const all = pathDiffsOf(await withSides(repository, token, paths, base, head, () => true), () => true);
-    return "unreadable" in all ? undefined : await diffKey(all.diffs);
-  } catch {
-    return undefined;
-  }
-}
-
-async function prMessages(repository: string, token: string, prNumber: number): Promise<string[]> {
-  const commits: any[] = [];
-  for (let page = 1; page <= 3; page++) {
-    const r = await rest(`${GITHUB}/repos/${repository}/pulls/${prNumber}/commits?per_page=100&page=${page}`, token);
-    const batch: any[] = r.json ?? [];
-    commits.push(...batch);
-    if (batch.length < 100) break;
-  }
-  return commits.map((c) => String(c.commit?.message ?? ""));
-}
-
-/** Who a card may go to, as GitHub and main's files beside the judges file name them. */
-export type PullPeople = {
-  title: string;
-  author_login: string | null;
-  /** The area's owner by main's owners file (lib/judgedDiff parseOwners), or null when the file or its area is missing. */
-  area_owner: { user_id: string; name: string } | null;
-  /** Main's engineers file: one `<codecast user id> <name>` a line; null when GitHub could not be read (none is not []). */
-  engineers: Array<{ user_id: string; name: string }> | null;
-};
-
-export type PullRead =
-  | { open: false }
-  | { open: true; head_sha: string; unreadable: string; judges?: string[]; people: PullPeople }
-  | {
-      open: true; head_sha: string; judged: string[]; key: string; whole_key?: string; judges: string[]; reverts: boolean; requested_by?: string; people: PullPeople;
-      base_sha: string; paths: string[]; default_branch: string;
-      /** Where main's mechanism file is (lib/automaticReview MECHANISM_FILE, beside the judges file): read only when the automatic review runs. */
-      mechanism_path: string;
-    };
-
-/** Main's engineers file: `<codecast user id> <name>` a line, blank and "#" lines skipped. */
-export function parseEngineers(text: string): Array<{ user_id: string; name: string }> {
-  return text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).flatMap((l) => {
-    const m = /^(\S+)\s+(.+)$/.exec(l);
-    return m ? [{ user_id: m[1], name: m[2].trim() }] : [];
-  });
-}
-
-/** Everything the rule reads from GitHub for one pull request. Never throws past the head: a failure is unreadable. */
-export async function readPull(repository: string, prNumber: number, token: string, judgesPath: string): Promise<PullRead> {
-  const pr = await fetchPRFiles(repository, prNumber, token);
-  if (pr.state !== "open" || !pr.head_sha) return { open: false };
-  const head = pr.head_sha;
-  const main = pr.default_branch ?? pr.base_ref ?? "main";
-  const changed = pr.paths.flatMap(pathsOf);
-  const beside = (name: string) => `${judgesPath.includes("/") ? judgesPath.slice(0, judgesPath.lastIndexOf("/") + 1) : ""}${name}`;
-  const onMain = async (path: string) => {
-    const r = await rest(`${GITHUB}/repos/${repository}/contents/${encodePath(path)}?ref=${encodeURIComponent(main)}`, token, { accept: "application/vnd.github.raw+json" });
-    return r.status === 404 ? null : r.text ?? "";
-  };
-  const people: PullPeople = { title: pr.title ?? "", author_login: pr.author_login ?? null, area_owner: null, engineers: null };
-  try {
-    const [ownersText, engineersText] = await Promise.all([onMain(beside("owners.txt")), onMain(beside("engineers.txt"))]);
-    const owners = ownersText === null ? [] : parseOwners(ownersText);
-    people.engineers = engineersText === null ? [] : parseEngineers(engineersText);
-    people.area_owner = ownerOf(changed, owners);
-    const judgesText = await onMain(judgesPath);
-    if (judgesText === null) return { open: true, head_sha: head, unreadable: `${judgesPath} on ${main}`, people };
-    const judges = parseJudges(judgesText);
-    if (!pr.complete || pr.paths.length >= PR_FILES_CAP) return { open: true, head_sha: head, unreadable: "every file (over 3,000, or GitHub cut the list short)", judges, people };
-    const compare = await rest(`${GITHUB}/repos/${repository}/compare/${encodeURIComponent(main)}...${head}`, token);
-    const mb: string | undefined = compare.json?.merge_base_commit?.sha;
-    if (!mb) return { open: true, head_sha: head, unreadable: `the merge base with ${main}`, judges, people };
-    // A `name#key` entry judges a file of that name only when its key's value changed: read both sides to decide.
-    const byKey = changed.filter((p) => !isJudged(p, judges) && keyEntriesFor(p, judges).length);
-    const sides = byKey.length ? await readObjects(repository, token, byKey.flatMap((p) => [{ sha: mb, path: p, text: true }, { sha: head, path: p, text: true }])) : null;
-    const keyHits = byKey.filter((p) => keyEntriesFor(p, judges).some((k) => keyChanged(sides!.text(mb, p), sides!.text(head, p), k.key)));
-    const judged = judgedPaths(changed, judges, keyHits);
-    // The area is the judged files' when there are any.
-    if (judged.length) people.area_owner = ownerOf(judged, owners) ?? people.area_owner;
-    const rebuilt = pathDiffsOf(await withSides(repository, token, pr.paths, mb, head, (p) => judged.includes(p)), (p) => judged.includes(p));
-    if ("unreadable" in rebuilt) return { open: true, head_sha: head, unreadable: `${rebuilt.unreadable}'s diff`, judges, people };
-    const key = await diffKey(rebuilt.diffs);
-    const whole_key = await wholeKey(repository, token, pr.paths, mb, head);
-    const messages = await prMessages(repository, token, prNumber);
-    const asker = requestedBy(messages);
-    // The Captain's exemption is for a pull request of reverts only: one other commit and it is judged like any.
-    return {
-      open: true, head_sha: head, judged, key, ...(whole_key ? { whole_key } : {}), judges, reverts: messages.length > 0 && messages.every((m) => revertedShas(m).length > 0), ...(asker ? { requested_by: asker } : {}), people,
-      base_sha: mb, paths: changed, default_branch: main, mechanism_path: beside(MECHANISM_FILE),
-    };
-  } catch (error) {
-    return { open: true, head_sha: head, unreadable: `GitHub (${(error instanceof Error ? error.message : String(error)).slice(0, 60)})`, people };
-  }
-}
-
 /** Why a token cannot post statuses, or null when it can or nobody recorded what it may do. */
 export function statusesRefusal(permissions: Record<string, string> | undefined): string | null {
   if (!permissions) return null;
@@ -336,21 +171,33 @@ export function statusesRefusal(permissions: Record<string, string> | undefined)
 
 export type Evaluation = { opted: false } | { opted: true; open: false } | ({ opted: true; open: true; head_sha: string; context: string; posted: boolean; unchanged?: boolean; reason?: string } & ApprovalVerdict);
 
-async function evaluateCore(ctx: any, args: { repository: string; pr_number: number; post: boolean }): Promise<Evaluation & { token?: string }> {
+/** What an evaluation is about: a pull request, or a run's landing commit (no pull request). */
+type Subject = { pr_number: number } | { run_id: Id<"workflow_runs"> };
+
+async function evaluateCore(ctx: any, args: { repository: string; post: boolean } & Subject): Promise<Evaluation & { token?: string }> {
   const repository = normalizeRepository(args.repository);
   const gate: any = await ctx.runQuery(internal.changeApprovals.gateFor, { repository });
   if (!gate) return { opted: false };
+  // A landing is read at the sha its run holds now, while the run can still land it.
+  const landing: { sha: string; title: string; first_sha?: string } | null = "run_id" in args ? await ctx.runQuery(internal.changeApprovals.landingOf, { repository, run_id: args.run_id }) : null;
+  if ("run_id" in args && !landing) return { opted: true, open: false };
+  const subject: Subject = "run_id" in args ? { run_id: args.run_id } : { pr_number: args.pr_number };
   const minted: { token: string; permissions?: Record<string, string> } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: gate.installation_id });
-  const read = await readPull(repository, args.pr_number, minted.token, gate.judges_path);
+  const read = landing ? await readLanding(repository, landing.sha, minted.token, gate.judges_path, landing.title) : await readPull(repository, (subject as { pr_number: number }).pr_number, minted.token, gate.judges_path);
   if (!read.open) return { opted: true, open: false };
-  // No codecast run behind it: the automatic review reads this head, once (lib/automaticReviewHold.ts).
-  const automatic = "unreadable" in read ? undefined : await automaticReviewFor(ctx, {
-    repository, pr_number: args.pr_number, head_sha: read.head_sha, base_sha: read.base_sha, paths: read.paths,
+  // A landing carried off its first commit: that commit's judged diff, which a press or a pre-build yes approved, is read
+  // too, so a recorded rebase binds them only when the diff it made is the same one (settle firstHead).
+  const first = landing?.first_sha && !("unreadable" in read) ? await readLanding(repository, landing.first_sha, minted.token, gate.judges_path, landing.title) : null;
+  const first_key = first?.open && !("unreadable" in first) ? first.key : undefined;
+  // No codecast run behind it: the automatic review reads this head, once (lib/automaticReviewHold.ts). A landing
+  // always has its run.
+  const automatic = "unreadable" in read || !("pr_number" in subject) ? undefined : await automaticReviewFor(ctx, {
+    repository, pr_number: subject.pr_number, head_sha: read.head_sha, base_sha: read.base_sha, paths: read.paths,
     default_branch: read.default_branch, mechanism_path: read.mechanism_path, token: minted.token,
   });
   const verdict: ApprovalVerdict & { context: string } = await ctx.runMutation(internal.changeApprovals.settle, {
-    repository, pr_number: args.pr_number, head_sha: read.head_sha,
-    ...(automatic ? { automatic } : {}),
+    repository, ...subject, head_sha: read.head_sha,
+    ...(automatic ? { automatic } : {}), ...(first_key !== undefined ? { first_key } : {}),
     ...("unreadable" in read ? { unreadable: read.unreadable } : {
       judged: read.judged, key: read.key, ...(read.whole_key ? { whole_key: read.whole_key } : {}),
       ...(read.reverts ? { reverts: true } : {}),
@@ -369,7 +216,7 @@ async function evaluateCore(ctx: any, args: { repository: string; pr_number: num
   if (!args.post) return { ...done, posted: false };
   const refusal = statusesRefusal(minted.permissions);
   const unposted = async (reason: string) => {
-    await ctx.runMutation(internal.changeApprovals.noteUnposted, { repository, pr_number: args.pr_number, head_sha: read.head_sha, reason: fit(reason) });
+    await ctx.runMutation(internal.changeApprovals.noteUnposted, { repository, ...subject, head_sha: read.head_sha, reason: fit(reason) });
     return { ...done, posted: false, reason };
   };
   if (refusal) return unposted(refusal);
@@ -394,27 +241,82 @@ export const evaluate = internalAction({
   },
 });
 
+/**
+ * Work a run's landing commit's status out and, with `post`, post it on the commit from the app. `sha` is the one the
+ * trigger saw: when the run has moved on to another, the evaluation scheduled for that one posts instead.
+ */
+export const evaluateLanding = internalAction({
+  args: { repository: v.string(), run_id: v.id("workflow_runs"), sha: v.optional(v.string()), post: v.optional(v.boolean()) },
+  handler: async (ctx, args): Promise<Evaluation> => {
+    const { token: _token, ...out } = await evaluateCore(ctx, { repository: args.repository, run_id: args.run_id, post: args.post ?? true }) as any;
+    return out;
+  },
+});
+
+/**
+ * The landing an evaluation reads: the run's current landing sha in this repository, the title its card shows (the
+ * task's, else the flow's), and the first sha when the landing has moved off it, or null when there is nothing to land
+ * any more (the run finished or failed, or its merge landed that sha).
+ */
+export const landingOf = internalQuery({
+  args: { repository: v.string(), run_id: v.id("workflow_runs") },
+  handler: async (ctx, args): Promise<{ sha: string; title: string; first_sha?: string } | null> => {
+    const run: any = await ctx.db.get(args.run_id);
+    const landing = run?.landing;
+    if (!landing || normalizeRepository(landing.repository) !== normalizeRepository(args.repository)) return null;
+    if (run.status === "completed" || run.status === "failed" || run.merge?.sha === landing.sha) return null;
+    return { sha: landing.sha, title: await landingTitle(ctx, run), ...(landing.first_sha !== landing.sha ? { first_sha: landing.first_sha } : {}) };
+  },
+});
+
+/**
+ * The live landing runs of a repository the sweep works out again: those whose current commit has no settled success
+ * (never evaluated, an evaluation that failed or could not post, or one still waiting), at most SWEEP_PRS a status.
+ */
+export const sweepLandings = internalQuery({
+  args: { repository: v.string() },
+  handler: async (ctx, args): Promise<Array<Id<"workflow_runs">>> => {
+    const live: any[] = [];
+    for (const status of ["running", "pending"] as const) {
+      live.push(...await ctx.db.query("workflow_runs").withIndex("by_landing", (q) => q.eq("landing.repository", args.repository).eq("status", status)).take(SWEEP_PRS));
+    }
+    const settled = (run: any) => run.landing.approval?.head_sha === run.landing.sha && run.landing.approval.state === "success";
+    return live.filter((run) => run.merge?.sha !== run.landing.sha && !settled(run)).map((run) => run._id);
+  },
+});
+
+async function landingTitle(ctx: { db: any }, run: any): Promise<string> {
+  const task: any = run.task_id ? await ctx.db.get(run.task_id) : null;
+  if (task?.title) return String(task.title);
+  const workflow: any = run.workflow_id ? await ctx.db.get(run.workflow_id) : null;
+  return String(workflow?.name ?? "");
+}
+
 /** How many open pull requests one sweep reads per repository, and how far apart their reads start. */
 const SWEEP_PRS = 100;
 const SWEEP_SPACING_MS = 3_000;
 
 /**
- * The periodic sweep (crons.ts): every opted-in repository's open pull requests are worked out again, so a dropped
- * webhook or a deploy mid-event never leaves one pending with nobody told. Reads start a few seconds apart, and a
- * status GitHub already shows the same on its head is not posted again.
+ * The periodic sweep (crons.ts): every opted-in repository's open pull requests, and its live landings not yet at
+ * success, are worked out again, so a dropped webhook, a failed evaluation or a deploy mid-event never leaves one pending
+ * with nobody told. Reads start a few seconds apart, and a status GitHub already shows the same is not posted again.
  */
 export const sweep = internalAction({
   args: {},
-  handler: async (ctx): Promise<{ repositories: number; pulls: number }> => {
+  handler: async (ctx): Promise<{ repositories: number; pulls: number; landings: number }> => {
     const repositories: string[] = await ctx.runQuery(internal.changeApprovals.optedRepositories, {});
     let n = 0;
+    let pulls = 0;
     for (const repository of repositories) {
       const numbers: number[] = await ctx.runQuery(internal.changeApprovals.openNumbers, { repository });
       for (const pr_number of numbers.slice(0, SWEEP_PRS)) {
+        pulls++;
         await ctx.scheduler.runAfter(n++ * SWEEP_SPACING_MS, internal.changeApprovals.evaluate, { repository, pr_number, post: true });
       }
+      const runs: Array<Id<"workflow_runs">> = await ctx.runQuery(internal.changeApprovals.sweepLandings, { repository });
+      for (const run_id of runs) await ctx.scheduler.runAfter(n++ * SWEEP_SPACING_MS, internal.changeApprovals.evaluateLanding, { repository, run_id, post: true });
     }
-    return { repositories: repositories.length, pulls: n };
+    return { repositories: repositories.length, pulls, landings: n - pulls };
   },
 });
 
@@ -477,14 +379,17 @@ export function mechanismOf(run: any, head: string): boolean | null {
 }
 
 /**
- * The records half of a status: the run behind the pull request and its review's answer, a Ship press tied to the
- * judged diff of the first head the run pushed, the approvals for this diff (a card approves only the diff it was
- * stamped with), and the verdict, stored on the pull request's rows.
+ * The records half of a status: the run behind the change and its review's answer, a Ship press tied to the judged
+ * diff of the first head the run pushed, the approvals for this diff (a card approves only the diff it was stamped
+ * with), and the verdict, stored on the pull request's rows. A landing (`run_id`, no pull request) is the same rule
+ * keyed by its run: the press ties to the first landing sha or a recorded rebase of it, approvals are the run's, and
+ * the verdict is stored on the run's landing.
  */
 export const settle = internalMutation({
   args: {
     repository: v.string(),
-    pr_number: v.number(),
+    pr_number: v.optional(v.number()),
+    run_id: v.optional(v.id("workflow_runs")),
     head_sha: v.string(),
     unreadable: v.optional(v.string()),
     judged: v.optional(v.array(v.string())),
@@ -494,6 +399,8 @@ export const settle = internalMutation({
     requested_by: v.optional(v.string()),
     judges: v.optional(v.array(v.string())),
     automatic: v.optional(automaticReviewValidator),
+    // A landing moved off its first commit: the judged-diff key of that first commit, read with this one (evaluateCore).
+    first_key: v.optional(v.string()),
     people: v.optional(v.object({
       title: v.string(),
       author_login: v.optional(v.string()),
@@ -510,14 +417,35 @@ export const settle = internalMutation({
       const row = await ctx.db.get(gate.installation_row);
       if (row) await ctx.db.patch(row._id, { approval_gate: (row.approval_gate ?? []).map((g) => (normalizeRepository(g.repository) === repository ? { ...g, ...(args.judges ? { judges: args.judges } : {}), ...(readEngineers ? { engineers: readEngineers } : {}) } : g)) });
     }
-    const run: any = await ctx.db.query("workflow_runs").withIndex("by_pr", (q) => q.eq("pr.repository", repository).eq("pr.number", args.pr_number)).order("desc").first();
+    const landing = args.run_id !== undefined;
+    if (landing === (args.pr_number !== undefined)) throw new Error("settle names a pull request or a run's landing, one of them");
+    const run: any = landing
+      ? await ctx.db.get(args.run_id!)
+      : await ctx.db.query("workflow_runs").withIndex("by_pr", (q) => q.eq("pr.repository", repository).eq("pr.number", args.pr_number!)).order("desc").first();
+    const context = approvalContext(gate.mode);
+    if (landing && (!run?.landing || normalizeRepository(run.landing.repository) !== repository)) throw new Error(`run ${args.run_id} has no landing in ${repository}`);
+    // The run moved on to another landing commit while this one was read: that one's evaluation settles it.
+    if (landing && run.landing.sha !== args.head_sha) return { state: "pending", description: fit(`replaced by ${run.landing.sha.slice(0, 10)}`), context };
+    const name = landing ? `${repository}@${args.head_sha.slice(0, 10)}` : `${repository}#${args.pr_number}`;
+    const byPr = landing ? {} : { pr_number: args.pr_number! };
     const key = args.key;
     const judged = args.judged ?? [];
+    // The first head the run pushed: a Ship press and an engineer's pre-build yes bind to its judged diff. A landing
+    // commit carried onto a newer main by a recorded rebase is still that head, but only when its judged diff is the
+    // first commit's: a rebase record is the runner's claim, never checked here (orgLineMerge.recordStationRebaseCore),
+    // so a claimed link to a different diff binds nothing and a person is asked again.
+    const firstHead = (head: string) => (landing
+      ? head === run.landing.first_sha || (args.first_key !== undefined && args.first_key === args.key && coveredHeads(run, runAttempt(run), run.landing.first_sha).has(head))
+      : run?.pr?.first_head_sha === head);
 
     if (run && key !== undefined) {
-      const press: any = run.pressed_approval_id ? await ctx.db.get(run.pressed_approval_id) : null;
-      if (press && !press.revoked_at && press.judged_key === undefined && run.pr?.first_head_sha === args.head_sha && judged.every((p) => press.files.includes(p))) {
-        await ctx.db.patch(press._id, { pr_number: args.pr_number, judged_key: key, head_sha: args.head_sha });
+      // A landing run no press started stands on one an earlier run of its task claimed and never tied (it stopped
+      // before it pushed a landing).
+      const press: any = run.pressed_approval_id ? await ctx.db.get(run.pressed_approval_id)
+        : landing ? (await landingApprovals(ctx, run)).filter((a) => a.source === "ship_press" && a.judged_key === undefined && !a.revoked_at).sort((a, b) => b.created_at - a.created_at)[0] ?? null
+        : null;
+      if (press && !press.revoked_at && press.judged_key === undefined && firstHead(args.head_sha) && judged.every((p) => press.files.includes(p))) {
+        await ctx.db.patch(press._id, { ...byPr, judged_key: key, head_sha: args.head_sha, ...(run.task_id ? { task_id: run.task_id } : {}) });
       }
     }
 
@@ -526,11 +454,11 @@ export const settle = internalMutation({
     const engineers = args.people?.engineers ?? gate.engineers ?? [];
     const camAsked = !!run && isCam(await askerOf(ctx, run));
     const engineerYes = camAsked ? await preBuildYes(ctx, run, engineers) : null;
-    if (engineerYes && key !== undefined && run.pr?.first_head_sha === args.head_sha) {
+    if (engineerYes && key !== undefined && firstHead(args.head_sha)) {
       const tied = await ctx.db.query("change_approvals").withIndex("by_run", (q) => q.eq("workflow_run_id", run._id)).collect();
       if (!tied.some((a) => a.source === "engineer_yes" && String(a.decision_id) === String(engineerYes.decision_id))) {
         await ctx.db.insert("change_approvals", {
-          repository, pr_number: args.pr_number, judged_key: key, files: judged, user_id: engineerYes.user_id, source: "engineer_yes",
+          repository, ...byPr, judged_key: key, files: judged, user_id: engineerYes.user_id, source: "engineer_yes",
           workflow_run_id: run._id, ...(run.task_id ? { task_id: run.task_id } : {}), decision_id: engineerYes.decision_id, head_sha: args.head_sha, created_at: Date.now(),
         });
       }
@@ -543,12 +471,14 @@ export const settle = internalMutation({
     // Whole keys are namespaced (`whole:`, `head:`) apart from judged-diff keys: when every changed file is judged the two
     // patch ids are equal, and a yes to the judged files must never read as a yes to the change whole.
     const wholeKey = args.whole_key ? `whole:${args.whole_key}` : `head:${args.head_sha}`;
-    const keyed = async (k: string | undefined): Promise<Doc<"change_approvals">[]> => (k === undefined ? [] : (await ctx.db
-      .query("change_approvals")
-      .withIndex("by_pr_key", (q) => q.eq("repository", repository).eq("pr_number", args.pr_number).eq("judged_key", k))
-      .collect()).filter((a) => !a.revoked_at).sort((a, b) => b.created_at - a.created_at));
+    // A landing's approvals are its run's and its task's other runs' (lib/changeApprovalRows landingApprovals); a pull
+    // request's, its number's.
+    const keyed = async (k: string | undefined): Promise<Doc<"change_approvals">[]> => (k === undefined ? [] : (landing
+      ? await landingApprovals(ctx, run, k)
+      : await ctx.db.query("change_approvals").withIndex("by_pr_key", (q) => q.eq("repository", repository).eq("pr_number", args.pr_number).eq("judged_key", k)).collect()
+    ).filter((a) => !a.revoked_at).sort((a, b) => b.created_at - a.created_at));
     // With no run behind the pull request, only codecast's own approval card counts (lib/automaticReviewHold.ts).
-    const countable = async (rows: Doc<"change_approvals">[]) => (run ? rows : countedWithoutRun(ctx, repository, args.pr_number, rows));
+    const countable = async (rows: Doc<"change_approvals">[]) => (run ? rows : countedWithoutRun(ctx, repository, args.pr_number!, rows));
     const approvals = await countable(await keyed(key));
     const wholeRow = (await countable(await keyed(wholeKey))).find((a) => a.source === "card");
     const pressRow = approvals.find((a) => a.source === "ship_press");
@@ -559,9 +489,9 @@ export const settle = internalMutation({
     const press = pressRow ? { who: await nameOf(ctx, pressRow.user_id) }
       : judgedCardRow ? { who: await nameOf(ctx, judgedCardRow.user_id), ref: await refOf(judgedCardRow) }
       : yesRow ? { who: await nameOf(ctx, yesRow.user_id), ref: `${await refOf(yesRow)} before the build` } : null;
-    const rows = await ctx.db.query("pull_requests").withIndex("by_repository_number", (q) => q.eq("repository", repository).eq("number", args.pr_number)).collect();
+    const rows = landing ? [] : await ctx.db.query("pull_requests").withIndex("by_repository_number", (q) => q.eq("repository", repository).eq("number", args.pr_number!)).collect();
     const pr = rows[0] ?? null;
-    const before = pr?.approval;
+    const before = landing ? run.landing.approval : pr?.approval;
     // A card codecast asked and then took back (or that is gone) asks nothing now: its key no longer stands, so the
     // question is asked again. A card someone answered keeps it.
     const heldCard: any = before?.card_id ? await ctx.db.get(before.card_id) : null;
@@ -605,54 +535,59 @@ export const settle = internalMutation({
 
     // A review that finished without a mechanism answer is asked again, once per head, while it can still answer.
     const askedReview = run && runState === "live" && mechanism === null && before?.review_asked !== args.head_sha
-      && (await askReviewForMechanism(ctx, run, args.head_sha, `${repository}#${args.pr_number}`, runAttempt(run)));
+      && (await askReviewForMechanism(ctx, run, args.head_sha, name, runAttempt(run)));
     // The one card a person is asked, per judged diff and question; the one it replaces is taken back first.
     const reason: CardReason | null = cardReason(facts);
     // A card about the judged files binds to their diff; any other reads the change whole.
     const cardKey = reason === "judged" && key !== undefined ? key : wholeKey;
     const stale = cardStale(beforeKey, { diffs: reason ? [cardKey] : [key, wholeKey].filter((k): k is string => !!k), reason, success: verdict.state === "success" });
-    if (stale && before?.card_id) await withdrawApprovalCard(ctx, before.card_id, now, "The pull request's judged diff or what it waits on changed; a new card asks if anything is needed.");
+    if (stale && before?.card_id) await withdrawApprovalCard(ctx, before.card_id, now, `${landing ? "The landing's" : "The pull request's"} judged diff or what it waits on changed; a new card asks if anything is needed.`);
     const posted = reason ? await postApprovalCard(ctx, {
-      repository, pr_number: args.pr_number, head_sha: args.head_sha, key: cardKey, judged, reason, to: to[reason], run, pr,
+      repository, ...byPr, head_sha: args.head_sha, key: cardKey, judged, reason, to: to[reason], run, pr,
       title: args.people?.title ?? pr?.title ?? "", before_key: beforeKey, now,
       // The automatic review's own words are what the card shows, its reason or why it gave none.
       ...(auto ? { words: `${auto.failed ? "The automatic review could not answer" : `The automatic review of this head (${auto.mechanism ? "a mechanism" : "not a mechanism"})`}: ${auto.reason}` } : {}),
       ...(held ? { held } : {}),
     }) : null;
 
-    for (const row of rows) {
-      await patchPullRequest(ctx, row._id, {
-        approval: {
-          head_sha: args.head_sha, state: verdict.state, description: verdict.description,
-          // Both keys as approvals bind to them: the run's own card stamps them (lib/changeApprovalRows approvalStampFor).
-          ...(key !== undefined ? { judged_key: key, judged_files: judged, whole_key: wholeKey } : {}),
-          ...(run ? { run_id: run._id } : {}),
-          ...(typeof mechanism === "boolean" ? { mechanism } : {}),
-          ...(captainRevert ? { captain_revert: true } : {}),
-          ...(posted ? { card_key: posted.card_key, card_id: posted.card_id } : beforeKey && !stale ? { card_key: beforeKey, ...(before?.card_id ? { card_id: before.card_id } : {}) } : {}),
-          ...(askedReview ? { review_asked: args.head_sha } : before?.review_asked ? { review_asked: before.review_asked } : {}),
-          ...(before?.engineer_told ? { engineer_told: true } : {}),
-          // An answer is stored only over its own head's claim (or nothing): an older head's late answer never
-          // overwrites a newer head's record, though its hold still holds.
-          ...(answer && (!before?.automatic || before.automatic.head_sha === args.head_sha) ? { automatic: answer } : before?.automatic ? { automatic: before.automatic } : {}),
-          ...(held ? { held } : {}),
-        },
-      });
-    }
+    const record = {
+      head_sha: args.head_sha, state: verdict.state, description: verdict.description,
+      // Both keys as approvals bind to them: the run's own card stamps them (lib/changeApprovalRows approvalStampFor).
+      ...(key !== undefined ? { judged_key: key, judged_files: judged, whole_key: wholeKey } : {}),
+      ...(run ? { run_id: run._id } : {}),
+      ...(typeof mechanism === "boolean" ? { mechanism } : {}),
+      ...(captainRevert ? { captain_revert: true } : {}),
+      ...(posted ? { card_key: posted.card_key, card_id: posted.card_id } : beforeKey && !stale ? { card_key: beforeKey, ...(before?.card_id ? { card_id: before.card_id } : {}) } : {}),
+      ...(askedReview ? { review_asked: args.head_sha } : before?.review_asked ? { review_asked: before.review_asked } : {}),
+      ...(before?.engineer_told ? { engineer_told: true } : {}),
+      // An answer is stored only over its own head's claim (or nothing): an older head's late answer never
+      // overwrites a newer head's record, though its hold still holds.
+      ...(answer && (!before?.automatic || before.automatic.head_sha === args.head_sha) ? { automatic: answer } : before?.automatic ? { automatic: before.automatic } : {}),
+      ...(held ? { held } : {}),
+    };
+    if (landing) await ctx.db.patch(run._id, { landing: { ...run.landing, approval: record } });
+    for (const row of rows) await patchPullRequest(ctx, row._id, { approval: record });
     // A hold an older head's answer set reaches the pull request's head now, not at the next sweep.
-    if (newHold && pr?.head_sha && pr.head_sha !== args.head_sha) await ctx.scheduler.runAfter(0, internal.changeApprovals.evaluate, { repository, pr_number: args.pr_number, post: true });
-    return { ...verdict, context: approvalContext(gate.mode) };
+    if (newHold && pr?.head_sha && pr.head_sha !== args.head_sha) await ctx.scheduler.runAfter(0, internal.changeApprovals.evaluate, { repository, pr_number: args.pr_number!, post: true });
+    return { ...verdict, context };
   },
 });
 
 /** The person who installed codecast's app for the repository: a personal install's owner, else who installed it. */
 const installerOf = (installation: any): Id<"users"> | undefined => installation?.scope_user_id ?? installation?.installed_by_user_id ?? undefined;
 
-/** The status was worked out and could not be posted: the pull request says why. */
+/** The status was worked out and could not be posted: the pull request (or the run's landing) says why. */
 export const noteUnposted = internalMutation({
-  args: { repository: v.string(), pr_number: v.number(), head_sha: v.string(), reason: v.string() },
+  args: { repository: v.string(), pr_number: v.optional(v.number()), run_id: v.optional(v.id("workflow_runs")), head_sha: v.string(), reason: v.string() },
   handler: async (ctx, args) => {
-    const rows = await ctx.db.query("pull_requests").withIndex("by_repository_number", (q) => q.eq("repository", args.repository).eq("number", args.pr_number)).collect();
+    if (args.run_id) {
+      const run = await ctx.db.get(args.run_id);
+      const a = run?.landing?.approval;
+      if (run?.landing && a?.head_sha === args.head_sha) await ctx.db.patch(run._id, { landing: { ...run.landing, approval: { ...a, state: "unposted", description: args.reason } } });
+      return;
+    }
+    if (args.pr_number === undefined) return;
+    const rows = await ctx.db.query("pull_requests").withIndex("by_repository_number", (q) => q.eq("repository", args.repository).eq("number", args.pr_number!)).collect();
     for (const pr of rows) {
       if (pr.approval?.head_sha !== args.head_sha) continue;
       await patchPullRequest(ctx, pr._id, { approval: { ...pr.approval, state: "unposted", description: args.reason } });

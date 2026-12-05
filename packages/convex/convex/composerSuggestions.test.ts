@@ -4,12 +4,15 @@ import { readFileSync } from "node:fs";
 import { CHEAP_MODEL } from "./lib/anthropic";
 import { captureFetch, goldenBody, recordGolden, loadGolden, type GoldenCase } from "./__golden__/golden.testkit";
 import { hashToken } from "./apiTokens";
+import { makeFakeDb } from "./testDb";
 import {
   buildMinerPrompt,
   contextFromRows,
   getOwnSuggestionProfile,
   getRecentUserInputs,
   getSuggestionContext,
+  storeSuggestions,
+  viewerOwnsConversation,
   haikuRequest,
   isConversationTurn,
   minePatternsWithLLM,
@@ -644,5 +647,29 @@ describe("near-verbatim replays are dropped too", () => {
     const prompt = normalizeForMatch("find 10 ways it can be clearer, fix them, verify, and repeat that 5 times");
     const banned = new Set([normalizeForMatch("on the checkout page: find 10 ways it can be clearer, fix them, verify, and repeat that 5 times")]);
     expect(sanitizeSuggestions([{ text: "on the export flow: find 10 ways it can be clearer, fix them, verify, and repeat that 5 times", confidence: 0.9 }], null, banned, [prompt])).toHaveLength(1);
+  });
+});
+
+describe("who may generate suggestions", () => {
+  const handlerOf = (fn: any) => fn._handler ?? fn.handler;
+  const db = () => makeFakeDb({
+    users: [{ _id: "author" }, { _id: "assignee" }, { _id: "outsider" }],
+    conversations: [{ _id: "c1", user_id: "author", owner_user_id: "assignee", is_private: true, message_count: 0, updated_at: 1 }],
+    composer_suggestions: [{ _id: "s1", conversation_id: "c1", user_id: "author", anchor_message_uuid: "a1", suggestions: ["x"], generated_at: 1 }],
+  });
+
+  test("the author and the person the session was assigned to may; an outsider may not", async () => {
+    const ctx = { db: db() };
+    const run = (user_id: string) => handlerOf(viewerOwnsConversation)(ctx, { conversation_id: "c1", user_id });
+    expect(await run("author")).toBe(true);
+    expect(await run("assignee")).toBe(true);
+    expect(await run("outsider")).toBe(false);
+  });
+
+  test("a later owner's suggestion takes the row, so its readers show it to them", async () => {
+    const ctx = { db: db() };
+    await handlerOf(storeSuggestions)(ctx, { conversation_id: "c1", user_id: "assignee", anchor_message_uuid: "a2", suggestions: ["y"], generated_at: 2 });
+    expect(ctx.db._tables.composer_suggestions).toHaveLength(1);
+    expect(ctx.db._tables.composer_suggestions[0]).toMatchObject({ user_id: "assignee", anchor_message_uuid: "a2", suggestions: ["y"] });
   });
 });
