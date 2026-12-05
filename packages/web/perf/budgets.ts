@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "append", "send", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -77,6 +77,23 @@ await test("append", "a message arriving in an open conversation writes the stor
       // The transcript already holds its window: a new row opens no query
       // and fetches no history.
       convexQueries: 0, convexActions: 0, convexMutations: 0, convexSubscribes: 0, asked: [],
+    });
+  }
+});
+
+await test("send", "Enter in the composer renders the new row and no transcript row already on screen", async () => {
+  await setup("send");
+  // A send runs inside the keydown: the store write that paints the pending
+  // bubble renders synchronously, before the page can show it or the cleared
+  // box (ct-105930: a 263-277 ms frame in the root keydown on every send). The
+  // rows already on screen have nothing new to show; each one drawn again is
+  // keydown time. The new bubble is counted as mounted, not rendered.
+  const ROWS = ["UserPromptImpl", "AssistantBlockImpl"];
+  const count = (r: Report, name: string) => Number(r.detail.rendered.find((x) => x.startsWith(`${name} x`))?.split(" x")[1] ?? 0);
+  for (const r of await twice()) {
+    expect({ newRow: Number(r.detail.mounted.find((x) => x.startsWith("UserPromptImpl x"))?.split(" x")[1] ?? 0), rowsDrawnAgain: Object.fromEntries(ROWS.map((n) => [n, count(r, n)])) }).toEqual({
+      newRow: 1,
+      rowsDrawnAgain: { UserPromptImpl: 0, AssistantBlockImpl: 0 },
     });
   }
 });
