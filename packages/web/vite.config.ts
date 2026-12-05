@@ -335,6 +335,11 @@ export default defineConfig(({ mode, command }) => ({
         codeSplitting: {
           groups: CHUNK_GROUPS.map(([name, test], i) => ({ name, test, priority: CHUNK_GROUPS.length - i })),
         },
+        // Run modules in import order. Rolldown otherwise wraps a CommonJS
+        // module (prismjs) to run on first require while a script-style module
+        // beside it (prismjs/components/*, which reads the global Prism) runs at
+        // chunk load, before its dependency: boot threw "Prism is not defined".
+        strictExecutionOrder: true,
       },
     },
   },
