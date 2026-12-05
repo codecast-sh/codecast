@@ -8,6 +8,10 @@ crons.interval("recover pending sync delivery", { minutes: 1 }, (internal as any
 // Read Expo push receipts, where a revoked APNs key shows (pushReceipts.ts).
 crons.interval("check push receipts", { minutes: 30 }, (internal as any).pushReceipts.sweep, {});
 // Outside agents over MCP: expired codes, unapproved clients, lapsed grants (mcpAuth.sweep).
+// Receipts of new-mail events from Whisk past their week (whiskEvents.ts).
+crons.interval("prune whisk mail receipts", { hours: 6 }, (internal as any).whiskEvents.pruneReceipts, {});
+// Receipts of new-text envelopes from the person's Macs past their week (imsgEvents.ts).
+crons.interval("prune imsg event receipts", { hours: 6 }, (internal as any).imsgEvents.pruneReceipts, {});
 crons.interval("mcp grant sweep", { hours: 1 }, (internal as any).mcpAuth.sweep, {});
 // Sign-in requests filled from a person's Chrome: laptops back online, signed-out sites due again (signinAutofill.ts).
 crons.interval("sign-in autofill", { minutes: 10 }, (internal as any).signinAutofill.sweep, {});
@@ -688,5 +692,8 @@ crons.interval("resume stalled data deletions", { minutes: 15 }, internal.regula
 
 // Dashboards with a refresh schedule read their queries while nobody has them open, so KPI alerts can fire (dataQueries.ts).
 crons.interval("refresh scheduled dashboards", { minutes: 10 }, internal.dataQueries.runSchedules, {});
+
+// Replays texts the Linq webhook missed (channels/linqInbound.reconcile); the cursor holds on any error.
+crons.interval("reconcile linq line", { minutes: 10 }, internal.channels.linqInbound.reconcile, {});
 
 export default crons;

@@ -24,10 +24,14 @@ import { registerPriorityRoutes } from "./lib/priorityRoutes";
 import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes";
 import { registerCiRoutes } from "./lib/ciRoutes";
 import { registerSessionOwnerRoutes } from "./lib/sessionOwnerRoutes";
+import { registerMailRoutes } from "./mailCli";
+import { registerImsgRoutes } from "./imsgCli";
+import { registerImsgEventRoutes } from "./imsgEvents";
 import { INGEST_PREFIXES, ingestPreflight, ingestServe } from "./ingestHttp";
 import { publishedKeys } from "./lib/codecastSigning";
 import { CODECAST_KEYS_PATH } from "@codecast/shared/contracts/codecastSignature";
 import { ENROLL_PATH, enrollHttp } from "./lib/enrollHttp";
+import { WHISK_EVENTS_PATH, whiskEventsHttp } from "./whiskEvents";
 import { TEAM_SESSIONS_PATH, teamSessionsHttp } from "./lib/teamReadKeyHttp";
 import { REPLAY_CHUNK_PATH, REPLAY_FRAME_ADMIT_PATH, REPLAY_PLAYER_MANIFEST_PATH, REPLAY_SIGN_PREFIXES, replayChunk, replayChunkPreflight, replayFrameAdmit, replayPlayerManifest, replayPlayerManifestPreflight, replaySign } from "./replaysHttp";
 import { signReplayChunks } from "./lib/replayChunks";
@@ -35,6 +39,7 @@ import { hmacSha256Hex, timingSafeEqualHex } from "./lib/hmac";
 import { handleFaceRequest } from "./callFace";
 import { sentryWebhook, setEventGroupStatus } from "./lib/sentryHttp";
 import { slackWebhook } from "./lib/slackHttp";
+import { LINQ_WEBHOOK_PATH, linqWebhook } from "./channels/linqInbound";
 import { STRIPE_WEBHOOK_PATH, stripeWebhook } from "./billing";
 import { realtimeWebhook as recallRealtimeWebhook, statusWebhook as recallStatusWebhook } from "./meetingBotsHttp";
 import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH } from "./lib/recall";
@@ -202,6 +207,10 @@ registerCliPreflight(http, "/cli/claim-auth");
 // (lib/enrollHttp.enrollHttp).
 http.route({ path: ENROLL_PATH, method: "POST", handler: enrollHttp });
 http.route({ path: TEAM_SESSIONS_PATH, method: "GET", handler: teamSessionsHttp });
+
+// New mail from Whisk, signed with the app secret (whiskEvents.ts): fires the
+// owner's `mail` triggers.
+http.route({ path: WHISK_EVENTS_PATH, method: "POST", handler: whiskEventsHttp });
 
 // The install callback is a plain function (lib/githubInstallCallback.ts) so
 // a test can drive the real handler.
@@ -2762,6 +2771,7 @@ http.route({
         api_token: body.api_token,
         status: body.status,
         ...(body.project_id ? { project_id: body.project_id } : {}),
+        ...(body.include_finished === true ? { include_finished: true } : {}),
         ...(typeof body.originating_conversation_id === "string" ? { originating_conversation_id: body.originating_conversation_id } : {}), ...(Array.isArray(body.refs) ? { refs: body.refs.filter((r: unknown) => typeof r === "string").slice(0, 200) } : {}),
       });
       return new Response(JSON.stringify(result), {
@@ -3191,6 +3201,12 @@ registerCliPreflight(http, "/cli/tasks/history");
 // ── Slack webhook (Anchor inbound) ───────────────────────────────────────────
 // Verified, deduped and routed in lib/slackHttp.ts.
 http.route({ path: "/api/webhooks/slack", method: "POST", handler: slackWebhook });
+
+// ── Codecast's own iMessage number (Linq) ────────────────────────────────────
+// Signed with LINQ_WEBHOOK_SECRET; verified and handled in channels/linqInbound.ts.
+http.route({ path: LINQ_WEBHOOK_PATH, method: "POST", handler: linqWebhook });
+// `cast text me "<msg>"`: an agent texts its own person's paired phone, and no one else's.
+cliRoute("/cli/text/me", (ctx, body) => ctx.runMutation(api.channels.textRail.textMeFromCli, body));
 
 // Projects
 // ── Capability library (cast cap …) ──
@@ -4324,6 +4340,7 @@ cliRoute("/cli/read/ask", async (ctx, body) => ctx.runAction(internal.sessionAsk
 // self-documenting. body: { api_token, session }.
 cliRoute("/cli/sessions/dismiss", async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action: "dismiss" }));
 cliRoute("/cli/sessions/undismiss", async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action: "undismiss" }));
+cliRoute("/cli/sessions/dim", async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action: "dim" }));
 cliRoute("/cli/sessions/kill", async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action: "kill" }));
 // Retire (a flow run's subject once its change is live, flows.md FL4): a kill that refuses when anything would be
 // lost. body: { api_token, session, expected_message_count }.
@@ -4498,6 +4515,12 @@ cliRoute("/cli/changes/mark-deploy", async (ctx, body) => ctx.runMutation((api a
 cliRoute("/cli/deploys/added-by", async (ctx, body) => ctx.runQuery((api as any).changesDeploy.addedBy, body));
 
 registerSessionOwnerRoutes(http);
+// `cast mail`: the person's mail through Whisk, private sessions only (mailCli.ts).
+registerMailRoutes(http);
+// `cast imsg`: the privacy and send-approval checks the Mac asks before it reads or sends the person's texts (imsgCli.ts).
+registerImsgRoutes(http);
+// The daemon's new-text envelopes (no body), firing the owner's `imessage` triggers (imsgEvents.ts).
+registerImsgEventRoutes(http);
 
 // Cross-user device reparent (cast pull): pull a session you run or own — or a
 // team-visible one (see findPullableConversation) — onto the
