@@ -15521,18 +15521,29 @@ const inboxStoreConfig = (set: any, get: any) => ({
       // would show a failure for a team that is about to exist, and a retry
       // would mint a second one under a fresh client_key. Keep the stub and
       // the workspace switch, and wait for the echo to name the real id --
-      // the same shape as the parked session create above.
+      // No deadline: the binding comes back on its own clock (the dispatch
+      // self-heal ticks every 30s), and a timeout that discards the stub
+      // while the entry is still queued is exactly the false failure above
+      // (ct-105925). The server de-duplicates only by client_key, so the
+      // stub's key is the one that must be delivered.
       if (isParkedDispatchError(error)) {
-        for (let i = 0; i < 60; i++) {
-          await new Promise((r) => setTimeout(r, 250));
+        const echoedId = () => {
           const echoed = (get().teams ?? []).find(
             (t: any) => t?.client_key === stubId && isConvexId(String(t?._id)),
           );
-          if (echoed) {
-            get().resolveTeamStub(stubId, String(echoed._id));
-            return String(echoed._id);
-          }
-        }
+          return echoed ? String(echoed._id) : null;
+        };
+        const teamId = echoedId() ?? await new Promise<string>((resolve) => {
+          const unsubscribe = useInboxStore.subscribe((state, prev) => {
+            if (state.teams === prev.teams) return;
+            const id = echoedId();
+            if (!id) return;
+            unsubscribe();
+            resolve(id);
+          });
+        });
+        get().resolveTeamStub(stubId, teamId);
+        return teamId;
       }
       get().discardTeamStub(stubId, previousActiveTeamId);
       throw error;
