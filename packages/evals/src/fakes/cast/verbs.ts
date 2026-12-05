@@ -381,8 +381,9 @@ const decide: Handler = (p, ctx) => {
   const lines = [`Decision posted: ${question}`, `  id: ${id}`, `  category: ${p.opts.category ?? 'unknown'}`, ...(task ? [`  task: ${task} held at ${(TASK.test(task) ? own(w.tasks, task)?.status : undefined) ?? 'in_progress'}`] : [])];
   options.forEach((o, i) => lines.push(`  ${i + 1}. ${o.label}${o.description ? `: ${o.description}` : ''}${def === i ? '  (your default)' : ''}`));
   if (context) lines.push(...seeLines(context));
+  lines.push('', `  They see this line first, alone, among dozens: "${question}"`, '  Could someone busy who never saw this session answer it cold? If it names anything this work coined (a test, a check, a run, a file), rewrite it in terms of the product and its people: cast decide edit --question.');
   const chars = (context ?? '').trim().length;
-  if (!p.opts.report && chars < 200) lines.push('', `  Note: ${chars} characters of context. They will probably have to open the session to answer this.`, '  Open with what you would pick and why, in words someone who never saw this session follows, then the finding that forces the choice, or attach --report.');
+  if (!p.opts.report && chars < 200) lines.push('', `  Note: ${chars} characters of context. They will probably have to open the session to answer this.`, '  Say what happened, why it needs them, and what you would pick and why, in words someone who never saw this session follows, or attach --report.');
   if (options.length && options.every((o) => !o.description)) lines.push(NO_CONSEQUENCE);
   lines.push('', 'This renders as a card in the conversation and in their queue. Do not repeat the question, options, or reasoning in prose.', 'If the facts change: cast decide edit, never a second decision. If it no longer applies: cast decide cancel.');
   lines.push(p.opts.advisory ? 'Advisory: continue with your default. The human\'s answer arrives as a message and may override you.' : 'Blocking: end your turn now. The answer arrives as a user message.');

@@ -1664,7 +1664,7 @@ export async function withdrawClosedProblemAsks(ctx: Ctx, task: { _id: Id<"tasks
  * were closed by hand (Nov 15). A proposal asked again on a newer card points
  * at that card instead, so it stays open. The card's withdrawn_reason says why.
  */
-async function withdrawWithCard(ctx: Ctx, row: DecisionRow, reason: string, now: number): Promise<void> {
+export async function withdrawWithCard(ctx: Ctx, row: DecisionRow, reason: string, now: number): Promise<void> {
   await withdrawCore(ctx, row, now, undefined, reason);
   const cards = await ctx.db.query("trial_cards").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).collect();
   for (const c of cards) if (c.status === "waiting") await ctx.db.patch(c._id, { status: "closed", updated_at: now });
@@ -2111,8 +2111,12 @@ export const showForCli = query({
     const row = await findDecision(ctx, args.decision_id);
     if (!row) return { error: "Decision not found" };
     if (!(await userMayRead(ctx, auth.userId, row))) return { error: "Unauthorized: not your decision" };
+    // Only the asking session can edit or withdraw a card, so the reader is told which one it is
+    // (when they may open it): the way to get a stale card rewritten.
+    const conversation = await ctx.db.get(row.conversation_id);
+    const asked_in = conversation?.short_id && (await canAccessConversation(ctx, auth.userId, conversation)) ? conversation.short_id : undefined;
     // The card's context (what it turns on, a CI-edit card's files) is the card itself: one card read in full here.
-    return { decision: { ...cliRowShape(row), context_md: row.context_md }, ...(await decisionContext(ctx, row, auth.userId)) };
+    return { decision: { ...cliRowShape(row), context_md: row.context_md, asked_in }, ...(await decisionContext(ctx, row, auth.userId)) };
   },
 });
 
