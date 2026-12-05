@@ -33,16 +33,20 @@ block by "everything to end of file" destroys this paragraph.
 Never re-ask what an earlier card (`cast decide ls`), ruling or project instruction answered. When the answer deploys, spends, changes access or messages outside the team, pass `--category production|billing|data|access|external|product|limit`: the card is then a person's alone, else (outside a run) `review`, open to a granted role.
 
 ```bash
-cast decide "<one question>" \
+cast decide "<what is being decided, in the business's terms>" \
   -o "First option :: what happens if chosen" \
   -o "Second option :: what happens instead" \
   --impact "<1-5> :: what waits on the answer" \
   --context -  <<'EOF'
-What you would pick and why, then what the choice turns on.
+**What happened.** The real case: who, what they said or got.
+**Why it needs you.** What the answer changes, and what waits on it.
+**The choice.** The trade-off in plain words; what you would pick and why.
 EOF
 ```
 
-**The card is the whole message, written for someone who was not here.** The person answering knows the product and its people but did not follow this session: they read the card once, in their queue or on their phone, with nothing else open, and answer without opening the session. Name things the way they would. The names this work coined, its shorthand, and ids or references only the session explains (a task, a trigger, a script, "the rule from earlier") mean nothing to them, and neither does a pointer back to something said earlier in the session, their own words included: say what the thing is instead. The question is the choice as they would put it to themselves. Each option says what happens to the product or the people it reaches, then `::` and the fact that sizes it. The context opens on what you would pick and why, then gives only what the choice turns on: the finding that forces it, what cuts against your pick, and what you do meanwhile. It reads in a minute, under 150 words; how you got there and the supporting detail go in `--report report.html`. Every number and claim on it is one the session established; an estimate says so. Before posting, read the card as that person: whatever they would have to ask you about, rewrite. After posting, don't repeat the options.
+**The card is the whole message, written for someone who was not here.** The person answering knows the product and its people but did not follow this session: they read the card once, in their queue or on their phone, with nothing else open, and answer without opening the session. Name things the way they would. The names this work coined, its shorthand, and ids or references only the session explains (a task, a trigger, a script, "the rule from earlier") mean nothing to them, and neither does a pointer back to something said earlier in the session, their own words included: say what the thing is instead.
+
+**The question is read first and alone**, in a list of dozens, by someone busy: one plain sentence they can answer cold, saying what is being decided in terms of the product and the people it reaches. "When the broker can't book the time a contact asked for, what should its reply say?" is answerable cold; "Should the booking-refused test's good example be replaced?" is answerable only by someone inside the work. Each option says what happens to the product or the people it reaches, then `::` and the fact that sizes it. The context runs in three parts: **what happened** (the real case, its people and their words), **why it needs you** (what the answer changes and what waits on it), and **the choice** (the trade-off in plain words, with what you would pick and the one reason). It reads in about 30 seconds; how you got there and the supporting detail go in `--report report.html`. Every number and claim on it is one the session established; an estimate says so. Before posting, read the card as that person: whatever they would have to ask you about, rewrite. After posting, don't repeat the options.
 
 **A step only the person may take** (a grant, a spend, a pairing, an approval) is a permission ask, never a command to type: `cast decide "<what Yes does, in plain words>?" --run "cast …"` runs it as theirs on Yes (`--on laptop` from a cloud host). A refusal that posted an approval card has asked already: end your turn.
 

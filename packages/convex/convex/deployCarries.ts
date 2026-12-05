@@ -24,6 +24,7 @@ import { workspaceKeyHasFeature } from "./lib/teamFeatureGuard";
 import { HANDED_EXIT } from "@codecast/shared/contracts/mergeOff";
 import { deployStopOf } from "@codecast/shared/contracts/deployStop";
 import { distinctShortRef } from "./conversationSessionLookup";
+import { withdrawWithCard } from "./sessionDecisions";
 
 /** How far back merges are read for the waiting set and a marker's carries. */
 const MERGE_WINDOW_MS = 90 * DAY;
@@ -359,6 +360,10 @@ type UnmergedRun = Pick<Doc<"workflow_runs">, "status" | "current_node_id" | "me
 export const endedBeforeMerge = (run: UnmergedRun): boolean =>
   !run.merge && (run.status === "failed" || (run.status === "completed" && run.current_node_id === HANDED_EXIT));
 
+/** A run paused on a card before its own merge: merging its pull request elsewhere answers the card (recordOutsideMerge). */
+export const pausedBeforeMerge = (run: Pick<Doc<"workflow_runs">, "status" | "merge" | "gate_decision_id">): boolean =>
+  !run.merge && run.status === "paused" && !!run.gate_decision_id;
+
 /** A run that ended before its own merge whose pull request was then merged outside it (recordOutsideMerge). */
 export const mergedOutside = (run: UnmergedRun): boolean =>
   !!run.merge?.outside && (run.status === "failed" || (run.status === "completed" && run.current_node_id === HANDED_EXIT));
@@ -387,7 +392,12 @@ async function outsideMergeRun(ctx: any, pr: Doc<"pull_requests">, now: number):
     .withIndex("by_pr", (q: any) => q.eq("pr.repository", pr.repository).eq("pr.number", pr.number))
     .order("desc")
     .first();
-  return run && endedBeforeMerge(run) && !run.resume_queued && run.updated_at >= now - STOPPED_RUN_WINDOW_MS ? run : null;
+  if (!run || run.resume_queued || run.updated_at < now - STOPPED_RUN_WINDOW_MS) return null;
+  if (endedBeforeMerge(run)) return run;
+  // A card already answered resumes its run, whose Merge station reads the merged pull request itself.
+  if (!pausedBeforeMerge(run)) return null;
+  const card = await ctx.db.get(run.gate_decision_id!);
+  return card?.status === "pending" ? run : null;
 }
 
 /**
@@ -396,9 +406,11 @@ async function outsideMergeRun(ctx: any, pr: Doc<"pull_requests">, now: number):
  * else; going live" in place of its stop, drops the blocker its stop left on the task, and completes at Live at once
  * when deploys already carry the merge (else the deploy that does completes it, completeLiveRuns). A run still running
  * sees the merge itself (its Merge station reads a merged pull request), and a run that recorded a merge is left alone.
+ * A run paused on a pending card (sd-5438: a person merged on GitHub instead of answering) has the card withdrawn with
+ * these words, which fails the run at its gate, and then records the merge like a stopped one.
  */
 export async function recordOutsideMerge(ctx: any, pr: Doc<"pull_requests">, named: string | undefined, now = Date.now()): Promise<Id<"workflow_runs"> | null> {
-  const run = await outsideMergeRun(ctx, pr, now);
+  let run = await outsideMergeRun(ctx, pr, now);
   if (!run || !pr.merge_commit_sha) return null;
   const by = named ?? (await mergedByOf(ctx, pr));
   const sha = pr.merge_commit_sha.toLowerCase();
@@ -410,6 +422,10 @@ export async function recordOutsideMerge(ctx: any, pr: Doc<"pull_requests">, nam
   const graph = await runWorkflowOf(ctx, run);
   const prefix = graph ? deployPrefixOf(graph as unknown as GraphShape) : null;
   const words = outsideMergeWords(pr, sha, by, !!(prefix && liveExitOf(graph as unknown as GraphShape, prefix)));
+  if (pausedBeforeMerge(run)) {
+    await withdrawWithCard(ctx, (await ctx.db.get(run.gate_decision_id!))!, words, now);
+    run = (await ctx.db.get(run._id)) as Doc<"workflow_runs">;
+  }
   await ctx.db.patch(run._id, { merge, ...(run.status === "failed" ? { fail_reason: words } : {}), updated_at: now });
   const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
   if (task) await clearStopBlocker(ctx, task, run.fail_reason, now);
@@ -509,13 +525,14 @@ export const recordOutsideMergeOnPr = internalMutation({
  * the webhook would have, and the runs that recorded such a merge, or stopped at Deploy (deployStopOf), but did not
  * complete at Live though deploys carry it, and names who merged a run's recorded outside merge when the merge's event
  * says and the record does not. Idempotent: a run that completed at Live is never healed again. A dry run by
- * default; one page of runs of `status` (failed, or completed: a Deploy stop whose runner lost the exit's stop),
+ * default; one page of runs of `status` (failed; completed: a Deploy stop whose runner lost the exit's stop; or paused on a card),
  * newest first, and with `auto` each page schedules the next until runs older than the window.
  *   packages/convex/run.sh deployCarries:healOutsideMerges '{"dry": false, "auto": true}'
  *   packages/convex/run.sh deployCarries:healOutsideMerges '{"dry": false, "auto": true, "status": "completed"}'
+ *   packages/convex/run.sh deployCarries:healOutsideMerges '{"dry": false, "auto": true, "status": "paused"}'   (a run paused on its card)
  */
 export const healOutsideMerges = internalMutation({
-  args: { dry: v.optional(v.boolean()), auto: v.optional(v.boolean()), cursor: v.optional(v.union(v.string(), v.null())), status: v.optional(v.union(v.literal("failed"), v.literal("completed"))) },
+  args: { dry: v.optional(v.boolean()), auto: v.optional(v.boolean()), cursor: v.optional(v.union(v.string(), v.null())), status: v.optional(v.union(v.literal("failed"), v.literal("completed"), v.literal("paused"))) },
   handler: async (ctx, args) => {
     const now = Date.now();
     const dry = args.dry !== false;
@@ -539,7 +556,7 @@ export const healOutsideMerges = internalMutation({
         if (dry ? await runLiveAt(ctx, run, run.pr.repository, null, now) : await completeRunIfLive(ctx, run, run.pr.repository, null, now)) healed.push(String(run._id));
         continue;
       }
-      if (status !== "failed" || !endedBeforeMerge(run)) continue;
+      if (!(status === "failed" ? endedBeforeMerge(run) : status === "paused" && pausedBeforeMerge(run))) continue;
       const pr: Doc<"pull_requests"> | null = await ctx.db.query("pull_requests").withIndex("by_repository_number", (q: any) => q.eq("repository", run.pr!.repository).eq("number", run.pr!.number)).first();
       if (!pr) continue;
       // The run a real pass records the merge on, which is the pull request's newest, not always the run this page read.

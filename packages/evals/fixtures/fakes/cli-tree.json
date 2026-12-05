@@ -123,7 +123,7 @@
     },
     {
      "flags": "--context <text>",
-     "description": "Markdown context for someone who never saw this session, read alone: what went wrong (one real case), what you would pick and why, what cuts against it. Explain everything where you mention it, with no ids, file paths or rule numbers; never repeat the question or options. A cast-canvas block renders inline, so options worth comparing can sit side by side; '-' reads it from stdin (heredoc-friendly)",
+     "description": "Markdown context for someone who never saw this session, read alone in about 30 seconds: what happened (one real case, its people and their words), why it needs them (what the answer changes, what waits on it), and the choice (the trade-off, what you would pick and why). Explain everything where you mention it, with no ids, file paths or rule numbers; never repeat the question or options. A cast-canvas block renders inline, so options worth comparing can sit side by side; '-' reads it from stdin (heredoc-friendly)",
      "type": "value",
      "long": "--context"
     },
@@ -332,7 +332,7 @@
      "name": "question",
      "required": false,
      "variadic": false,
-     "description": "The decision, phrased as one question; or a subcommand: ls | show | edit | cancel | answer | recommend | pass | brief | kit"
+     "description": "The decision as one plain question a busy person answers cold, in terms of the product and the people it reaches; or a subcommand: ls | show | edit | cancel | answer | recommend | pass | brief | kit"
     },
     {
      "name": "args",
