@@ -1,4 +1,4 @@
-import { Archive, Clock, EyeOff, Moon, Pin, Tag, X, type LucideIcon } from "lucide-react";
+import { Archive, Clock, Moon, Pin, SunDim, Tag, X, type LucideIcon } from "lucide-react";
 import type { ShortcutAction } from "../../shortcuts/registry";
 
 // The triage vocabulary, in one place. The bar, the intro tour, and any
@@ -7,7 +7,7 @@ import type { ShortcutAction } from "../../shortcuts/registry";
 // accents match the ones the session context menu and the card hover toolbar
 // already established (menus/ObjectContextMenus.tsx, GlobalSessionPanel.tsx).
 
-export type TriageVerbId = "defer" | "dormant" | "stash" | "hide" | "close" | "pin" | "label";
+export type TriageVerbId = "defer" | "dormant" | "stash" | "dim" | "close" | "pin" | "label";
 
 export interface TriageVerb {
   id: TriageVerbId;
@@ -63,21 +63,10 @@ export const PARK_VERBS: TriageVerb[] = [
     label: "Stash",
     done: "Stashed",
     icon: Archive,
-    blurb: "Out of the inbox. The agent keeps running, and the card comes back when a trigger or another session wakes it.",
+    blurb: "Out of the inbox. The agent keeps running through triggers and comes back when it asks for you.",
     hover: "hover:text-sol-yellow hover:bg-sol-yellow/10",
     text: "text-sol-yellow",
     bg: "bg-sol-yellow/10",
-  },
-  {
-    id: "hide",
-    action: "session.stashHide",
-    label: "Hide",
-    done: "Stashed and hid",
-    icon: EyeOff,
-    blurb: "Stash that stays out through wakes. Only an ask brings it back.",
-    hover: "hover:text-sol-violet hover:bg-sol-violet/10",
-    text: "text-sol-violet",
-    bg: "bg-sol-violet/10",
   },
   {
     id: "close",
@@ -92,8 +81,19 @@ export const PARK_VERBS: TriageVerb[] = [
   },
 ];
 
-/** The two filing verbs: organize without removing. */
+/** The filing verbs: organize without removing. */
 export const FILE_VERBS: TriageVerb[] = [
+  {
+    id: "dim",
+    action: "session.dim",
+    label: "Dim",
+    done: "Dimmed",
+    icon: SunDim,
+    blurb: "Stays where it is, quieted until its next turn.",
+    hover: "hover:text-sol-violet hover:bg-sol-violet/10",
+    text: "text-sol-violet",
+    bg: "bg-sol-violet/10",
+  },
   {
     id: "pin",
     action: "session.pin",

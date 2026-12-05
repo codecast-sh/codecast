@@ -1,4 +1,5 @@
 import { foreignTaskSource } from "@codecast/shared/tasks";
+import { nodeIcon, presenterReturnBody } from "./runnerText";
 import { CONTINUE_BANNER_KINDS, FOREIGN_TEXT_CAPS, capForeignText, escapeForeignControlChars, inlineForeignText, fromConvexAgentType, toConvexAgentType, resolveAgentLaunch, type AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { splitReviewNote } from "./reviewNote";
 import { definitionLaunchFlags } from "../agentLaunch.js";
@@ -28,7 +29,7 @@ import { spawnSync } from "../proc.js";
 import { argvOnLaunchAccount } from "../ccAccounts.js";
 import { deviceId } from "../remote/device.js";
 import { LineProfileError, lineProfileVars, loadLineProfile } from "../lineProfile.js";
-import { deadEndReason, handedBack, profileFailure, quotedTitle, roundsOut, taskStopCard } from "./runFailure.js";
+import { deadEndReason, handedBack, profileFailure, quotedTitle, resumeRefused, roundsOut, taskStopCard } from "./runFailure.js";
 import { claimRun, clearVisits, fanoutOf, readCheckpoint, resumePoint, runnerStamp, withOptionWords, writeCheckpoint, type ResumePoint, type ResumeRow } from "./runResume.js";
 import { buildNodePrompt, expandAgentPrompt, expandPromptVars, presentsDecision, resolveModel, stationBrief } from "./nodePrompt";
 import * as fs from "fs";
@@ -799,7 +800,7 @@ async function waitOnStation(
     const sent = await cliCall(options, "/cli/messages/send", {
       to: presenter,
       ...(options.runSession ? { from: options.runSession } : {}),
-      body: `The run is back at this station, with you. Your brief as it stands now:\n\n${buildNodePrompt(node, graph, context)}`,
+      body: presenterReturnBody(context, buildNodePrompt(node, graph, context)),
       wake: true,
     });
     const since = typeof before?.at === "number" ? before.at : null;
@@ -2408,7 +2409,9 @@ async function driveRun(
     ? resumePoint(graph, options.resume, readCheckpoint(initialContext["run_dir"], options.runId))
     : null;
   if (options.resume && !resumeAt) {
-    console.error(`${c.red}✗ cannot resume: the run stands at ${options.resume.current_node_id ?? "no node"}, which this graph does not have${c.reset}`);
+    const why = `the run stands at ${options.resume.current_node_id ?? "no node"}, which this graph does not have`;
+    console.error(`${c.red}✗ cannot resume: ${why}${c.reset}`);
+    if (options.runId && !options.dryRun) await reportProgress(options, resumeRefused(options.resume.current_node_id, why));
     return "invalid";
   }
 
@@ -2439,7 +2442,9 @@ async function driveRun(
     // The working tree's profile came in above: a direct run checks and lands with the commands its facts saved.
     pinDirectCommands(state.context);
     if (!holdsItsFacts(graph, state.context)) {
-      console.error(`${c.red}✗ cannot resume: this run went its way on facts its checkpoint held, and this machine has no checkpoint of it${c.reset}`);
+      const why = "this run went its way on facts its checkpoint held, and this machine has no checkpoint of it";
+      console.error(`${c.red}✗ cannot resume: ${why}${c.reset}`);
+      if (options.runId && !options.dryRun) await reportProgress(options, resumeRefused(resumeAt.node_id, why));
       return "invalid";
     }
     state.visitCounts = resumeAt.visit_counts;
@@ -2984,17 +2989,4 @@ function resolveHumanGateTarget(
     return graph.nodes.get(target)!;
   }
   return null;
-}
-
-function nodeIcon(node: WorkflowNode): string {
-  switch (node.type) {
-    case "start": return "◆";
-    case "exit": return "■";
-    case "human": return "◇";
-    case "command": return "▶";
-    case "agent": return "◉";
-    case "prompt": return "○";
-    case "call": return "◇";
-    default: return "·";
-  }
 }

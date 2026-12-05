@@ -90,6 +90,16 @@ test("the single answer controls render the rows and a typed answer line, not a 
   unmount();
 });
 
+test("a run's gate takes only its options: no typed answer line, and t opens no box", async () => {
+  const decision: any = { _id: "d-gate", options, kind: "single", status: "pending", blocking: true, workflow_run_id: "run1" };
+  const { container, unmount } = await mount(<DecisionAnswerControls decision={decision} onAnswer={() => {}} keys />);
+  expect(container.querySelectorAll("[data-option]").length).toBe(3);
+  expect(container.textContent).not.toContain("answer in your own words");
+  await act(() => { window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "t", bubbles: true })); });
+  expect(container.querySelector("textarea")).toBeNull();
+  unmount();
+});
+
 test("the queue card and the document page have no option list of their own", () => {
   const web = join(import.meta.dir, "..", "..");
   const card = readFileSync(join(web, "SessionDecisionCard.tsx"), "utf8");
