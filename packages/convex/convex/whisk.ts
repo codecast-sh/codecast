@@ -258,6 +258,7 @@ export const finishConnect = action({
       token_enc: await sealWhiskToken(grant.token, env.secret),
       email: grant.email ?? undefined,
       whisk_user_id: grant.user_id,
+      connection_id: grant.connection_id,
       scopes: grant.scopes,
       mailboxes: (await mailboxesOf(call)).join(","),
     });
@@ -284,6 +285,8 @@ export const storeConnection = internalMutation({
     token_enc: v.string(),
     email: v.optional(v.string()),
     whisk_user_id: v.string(),
+    /** Whisk's id for this app login: the `app_session` its mail events name. */
+    connection_id: v.optional(v.string()),
     scopes: v.array(v.string()),
     mailboxes: v.string(),
   },
@@ -297,7 +300,7 @@ export const storeConnection = internalMutation({
       account_label: args.email,
       account_id: args.whisk_user_id,
       granted_scopes: args.scopes,
-      config: { mailboxes: args.mailboxes },
+      config: { mailboxes: args.mailboxes, ...(args.connection_id ? { connection_id: args.connection_id } : {}) },
       last_error: undefined,
       last_error_kind: undefined,
       updated_at: now,

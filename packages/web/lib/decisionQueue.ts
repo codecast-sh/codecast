@@ -120,12 +120,9 @@ export function queueTier(item: QueueItem): 1 | 2 | 3 {
 // through it first — the rules about which keys it may claim are the actual
 // safety surface. A non-null action means the card claims the key
 // (preventDefault + stopPropagation); null means the key was never ours.
-/** What typed words do to a question: ask the session about it (it stays open) or settle it. */
-export type FreeTextMode = "ask" | "answer";
-
 export type QueueKeyAction =
-  /** `answer`: the words settle the question (⌘ or Ctrl with Enter); otherwise they ask the session about it and the question stays open. */
-  | { kind: "commit-free-text"; answer: boolean }
+  /** The words in the card's own box answer the question (Return, or ⌘/Ctrl with Return). */
+  | { kind: "commit-free-text" }
   | { kind: "close-free-text" }
   | { kind: "answer"; option: number }
   | { kind: "open-session" }
@@ -155,9 +152,9 @@ export function routeQueueKey(
     sheet: "full" | "peek";
   }
 ): QueueKeyAction | null {
-  // ⌘ or Ctrl with Return in the card's own box answers with the words; every other chord is never the card's.
+  // ⌘ or Ctrl with Return in the card's own box sends the words too; every other chord is never the card's.
   const answerChord = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === "Enter" && ctx.editing && ctx.inOwnFreeTextBox && !ctx.modalOpen && !ctx.ownedElsewhere;
-  if (answerChord) return { kind: "commit-free-text", answer: true };
+  if (answerChord) return { kind: "commit-free-text" };
   if (e.metaKey || e.ctrlKey || e.altKey) return null;
   // A modal owns the keyboard entirely; the queue behind it must not answer,
   // skip, or swallow anything (a capture listener eating the compose dialog's
@@ -171,7 +168,7 @@ export function routeQueueKey(
     // input — search, a composer in the thread behind — belongs to that surface.
     if (!ctx.inOwnFreeTextBox) return null;
     if (e.key === "Escape") return { kind: "close-free-text" };
-    if (e.key === "Enter" && !e.shiftKey) return { kind: "commit-free-text", answer: false };
+    if (e.key === "Enter" && !e.shiftKey) return { kind: "commit-free-text" };
     return null;
   }
   // Digits answer a QUESTION. A permission card is never answerable this way:

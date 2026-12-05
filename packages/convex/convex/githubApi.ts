@@ -4,6 +4,8 @@ import { action, internalAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { belongsToSearchRepository, scopedRepoSearch } from "./lib/repoSearch";
 import { extractSessionTrailer } from "@codecast/shared/blame";
+import { isRevokedGithubToken } from "./lib/githubRest";
+import { internalMutation } from "./functions";
 
 const GITHUB_API_BASE = "https://api.github.com";
 
@@ -82,6 +84,8 @@ export const postPRComment = internalAction({
     pr_number: v.number(),
     comment_body: v.string(),
     github_access_token: v.string(),
+    // Whose stored token this is: a token GitHub refuses as revoked is forgotten on their row.
+    user_id: v.optional(v.id("users")),
   },
   handler: async (ctx, args) => {
     const [owner, repo] = args.repository.split("/");
@@ -103,7 +107,12 @@ export const postPRComment = internalAction({
 
     if (!response.ok) {
       const errorText = await response.text();
-      throw new Error(`GitHub API error: ${response.status} ${errorText}`);
+      const error = new Error(`GitHub API error: ${response.status} ${errorText}`);
+      if (args.user_id && isRevokedGithubToken(error)) {
+        await ctx.runMutation(internal.githubApi.forgetRevokedGithubToken, { user_id: args.user_id, token: args.github_access_token });
+        return { success: false, reason: "token_revoked" as const };
+      }
+      throw error;
     }
 
     const data = await response.json();
@@ -1713,5 +1722,20 @@ export const getPull = internalAction({
       if (/returned 404/.test(error?.message ?? "")) return null;
       throw error;
     }
+  },
+});
+
+/**
+ * Drops a person's stored GitHub token after GitHub refused it as revoked (isRevokedGithubToken), so callers stop
+ * trying it and fall back to the App's token or to "connect GitHub". Only the token that failed is dropped: one a
+ * fresh sign-in stored meanwhile stays. Their GitHub identity (id, username) stays too.
+ */
+export const forgetRevokedGithubToken = internalMutation({
+  args: { user_id: v.id("users"), token: v.string() },
+  handler: async (ctx, args): Promise<boolean> => {
+    const user = await ctx.db.get(args.user_id);
+    if (!user || user.github_access_token !== args.token) return false;
+    await ctx.db.patch(args.user_id, { github_access_token: undefined });
+    return true;
   },
 });

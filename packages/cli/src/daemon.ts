@@ -32000,6 +32000,10 @@ async function main(): Promise<void> {
     log: (m) => log(`[DATA-SYNC] ${m}`),
     firstTickMs: 45_000 * bootPacing.fanoutOffsetScale,
   })).catch((err) => log(`[DATA-SYNC] did not start: ${err instanceof Error ? err.message : String(err)}`));
+  // The Messages service (imsg/service.ts): kept up while Messages is on for this Mac; a no-op otherwise.
+  if (process.platform === "darwin") void import("./imsg/service.js").then(({ keepMessagesServiceUp }) => keepMessagesServiceUp({ log, logError, firstTickMs: 20_000 * bootPacing.fanoutOffsetScale }));
+  // New texts in the person's own Messages fire their `imessage` triggers (imsg/watch.ts): an envelope, never a body.
+  if (process.platform === "darwin") void import("./imsg/watch.js").then(({ startDaemonImsgWatch }) => startDaemonImsgWatch({ log, siteUrl: getSiteUrl, token: getAuthToken })).catch((err) => log(`[IMSG] watch did not start: ${(err as Error)?.message ?? err}`));
   // The opt-in SSH agent bridge (cloud/agentBridge.ts), on the same tick.
   setTimeout(() => { maintainAgentBridges().catch(() => {}); }, 66_000 * bootPacing.fanoutOffsetScale);
   setInterval(() => { maintainAgentBridges().catch(() => {}); }, AGENT_BRIDGE_TICK_MS);
