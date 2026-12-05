@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { renderGuidanceFile } from "../../shared/contracts/snippets";
 
 // Agents repeat what the CLI and its guides tell them. Text that sends a
 // person to a terminal ("run this in a terminal there", "their own
@@ -59,5 +60,20 @@ describe("agent-facing text never sends a person to a terminal", () => {
 
   test("every allowlist entry still matches, so a fixed gap leaves the list", () => {
     for (const a of ALLOWED) expect(fs.readFileSync(path.join(ROOT, a.file), "utf8")).toContain(a.text);
+  });
+});
+
+// The guidance's own examples are copied more faithfully than its rules. A
+// pinned `You:` line is what the person must do, shown above their composer
+// and on their inbox card: an example that puts a command there teaches every
+// session to hand the person a command to type instead of asking inline
+// (a decision card, a Yes card that runs it as theirs, a setup card).
+describe("the guidance's example pins hand the person no command", () => {
+  test("no example You: line carries a command", () => {
+    const hits = renderGuidanceFile("full", "test")
+      .split("\n")
+      .filter((line) => /^\s*You:/.test(line) && /`[^`]+`/.test(line))
+      .map((line) => line.trim());
+    expect(hits, "A You: line names the card, link or choice, never a command to type").toEqual([]);
   });
 });
