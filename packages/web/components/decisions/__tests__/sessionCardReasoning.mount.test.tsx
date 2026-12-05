@@ -1,4 +1,4 @@
-import { afterAll, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, expect, mock, test } from "bun:test";
 import { act } from "react";
 import { JSDOM } from "jsdom";
 import { replaceGlobals } from "../../../test-helpers/globals";
@@ -17,7 +17,10 @@ mock.module("../../PublishedPageEmbed", () => ({ PublishedPageEmbed: () => null 
 const RealMarkdown = (await import("../../tools/MarkdownRenderer")).MarkdownRenderer;
 mock.module("../../tools/MarkdownRenderer", () => ({ MarkdownRenderer: (props: any) => <div data-md><RealMarkdown {...props} /></div> }));
 
-import { SessionDecisionCard } from "../../SessionDecisionCard";
+import { SessionDecisionCard, forgetFoldedAsks } from "../../SessionDecisionCard";
+
+// A fold outlives its card (ct-106035), and these tests fold the same keys.
+beforeEach(() => forgetFoldedAsks());
 
 import { closeDomWindow } from "../../../test-helpers/domGlobals";
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true, url: "https://codecast.sh/questions" });

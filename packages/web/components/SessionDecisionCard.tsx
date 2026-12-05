@@ -101,6 +101,14 @@ export type Size = "full" | "line";
 let settledFromSheet: { conversationId: string; at: number } | null = null;
 const CONTINUE_MS = 5_000;
 
+// The asks the person folded away to read the thread, by queue key. Leaving
+// the conversation unmounts the card, and a blocking ask would come back as
+// the sheet over the thread they were reading; the fold is theirs, so it holds
+// until they open the ask again or settle it. Kept for this window only.
+const foldedAsks = new Set<string>();
+/** Tests mount many cards under one key in one process; each starts unfolded. */
+export const forgetFoldedAsks = () => foldedAsks.clear();
+
 // A jump to a message in this thread (targetNonce is when it was asked for)
 // is a request to read the thread, so the sheet stays out of its way. An old
 // target says nothing about an ask that arrives later.
@@ -140,7 +148,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const [size, setSize] = useState<Size>(() => {
     if (startSize) return startSize;
     const continuing = settledFromSheet?.conversationId === item.conversationId && Date.now() - settledFromSheet.at < CONTINUE_MS;
-    if (!stepper && jumpedHere(targetNonce)) return "line";
+    if (!stepper && (jumpedHere(targetNonce) || foldedAsks.has(item.key))) return "line";
     return item.blocking || stepper || continuing ? "full" : "line";
   });
   useWatchEffect(() => {
@@ -250,8 +258,9 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const stepperDone = stepper?.onDone;
   const onDone = useCallback(() => {
     if (size === "full") settledFromSheet = { conversationId: item.conversationId, at: Date.now() };
+    foldedAsks.delete(item.key);
     stepperDone?.();
-  }, [size, item.conversationId, stepperDone]);
+  }, [size, item.conversationId, item.key, stepperDone]);
   const held = useHeldOption(decisionRow);
   const answer = useCallback((index: number) => {
     if (held(index)) return;
@@ -298,19 +307,20 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   // sheet hands the pane to the thread, so wheel down at the bottom of the
   // thread hands it back. A fold by a button or a key stays folded.
   const foldedByScroll = useRef(false);
-  const shrink = useCallback(() => { foldedByScroll.current = false; setSize("line"); }, []);
+  const shrink = useCallback(() => { foldedByScroll.current = false; foldedAsks.add(item.key); setSize("line"); }, [item.key]);
   // Scrolling away from the question is asking what led to it: the thread
   // opens at the ask, not at its tail.
   const shrinkByScroll = useCallback(() => {
     foldedByScroll.current = true;
+    foldedAsks.add(item.key);
     setSize("line");
     if (!canJumpToAsk) return;
     const ask = findDecisionAnchorMessage(messages as any[], item.decisionId, item.question);
     if (ask && scrollToMessage) scrollToMessage(ask._id);
     else if (isOnThreadRoute()) void jumpToDecisionAsk();
-  }, [canJumpToAsk, messages, item.decisionId, item.question, scrollToMessage, jumpToDecisionAsk]);
-  const grow = useCallback(() => setSize("full"), []);
-  const openThread = useCallback(() => { setSize("full"); revealDecisionThread(rootRef, decideId); }, [decideId]);
+  }, [canJumpToAsk, messages, item.key, item.decisionId, item.question, scrollToMessage, jumpToDecisionAsk]);
+  const grow = useCallback(() => { foldedAsks.delete(item.key); setSize("full"); }, [item.key]);
+  const openThread = useCallback(() => { foldedAsks.delete(item.key); setSize("full"); revealDecisionThread(rootRef, decideId); }, [item.key, decideId]);
   // The pinned state's `You` line names this ask ("answer the card…"); it opens
   // the sheet through here, so the line is a way in, not a dead end.
   useWatchEffect(() => registerDecisionOpener(item.conversationId, grow), [item.conversationId, grow]);
