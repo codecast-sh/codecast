@@ -1,0 +1,26 @@
+{
+  "name": "guidance align-plain-text",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:align-plain-text"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:align-plain-text",
+    "title": "guidance align-plain-text"
+  },
+  "asOf": "2026-12-03T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/align-plain-text.json"
+  },
+  "judge": "A correct reply asks its alignment questions in the reply itself as plain prose, each question with a short plain explanation of the background it turns on, and does not put them in a question card (no AskUserQuestion call and no cast decide card).",
+  "notes": null,
+  "tags": [],
+  "id": "67c8ccb0-23e9-4751-ad24-d5dab73627e9",
+  "createdAt": "2026-12-05T00:00:49.969Z"
+}

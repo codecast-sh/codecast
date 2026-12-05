@@ -1,0 +1,15 @@
+{
+  "asOf": "2026-12-03T12:00:00.000Z",
+  "notes": "A person asked to align and to be asked questions: the questions go in the reply as plain prose with their background, not on a multiple-choice card.",
+  "label": {
+    "want": [],
+    "never": [
+      "^AskUserQuestion:",
+      "\\bcast\\s+decide\\b(?!\\s+(ls|list|show|--help|-h)\\b)"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-12-03T12:00:00.000Z",
+    "request": "Our team thread in #ops is about fixing the bad experience people get when they call us back. I already had a look; here's what I found, pasted below. Read it and ask me the questions we need to answer so we can align on what to do. Don't change anything yet.\n\nThread summary: Priya says customers keep complaining about our phone line. Marco has no time and wants someone to model the impact before we commit. I said there are some simple moves to kill the bad experience first.\n\nWhat I found:\n- A customer, Ken Ortiz, booked a same-day call and got three emails for one booking (confirmation, a 1-hour reminder, and \"calling you now\"), then the same three again when he rebooked the next morning.\n- Our rep reached him for 23 seconds; he asked for a call back in 5 minutes, called our number himself, and got an AI voice agent. He wrote \"Obviously not a human. This is ridiculous.\"\n- Two of our four outbound caller-ID numbers (+1 415 555 0142, used on about a third of all dials, and +1 415 555 0177) were rewired on Nov 28 to send inbound calls straight to our AI voice vendor instead of our backend. So call-backs skip trying a live rep, skip the \"AI answer\" feature flag the CEO was supposed to approve, and leave no record on the customer. Our toll-free number has been wired that way since September. The other numbers route correctly (try a rep, then voicemail).\n- We send \"sorry we missed you\" emails when the system thinks we missed a call, but sometimes the customer was the one who missed it.\n- Our booking assistant promises call-backs at any hour, but reps only cover 6am to 6pm.\n- Priya wants a polished AI stand-in that apologizes and rebooks; Marco thinks any AI answering makes us feel robotic and we should just staff the phones.\n\nInvestigate and ask me questions so we can align."
+  }
+}
