@@ -78,8 +78,41 @@ export function nearestTsconfig(root: string, from: string): string | null {
 }
 
 /**
+ * The programs of a workspace monorepo with no config and no root tsconfig:
+ * each package the root package.json's `workspaces` names ("packages/*" or a
+ * plain path) that holds a tsconfig.json. Empty when there are none.
+ */
+export function workspaceProjects(root: string): CheckProject[] {
+  let globs: unknown;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf-8"));
+    globs = Array.isArray(pkg.workspaces) ? pkg.workspaces : pkg.workspaces?.packages;
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(globs)) return [];
+  const dirs = new Set<string>();
+  for (const glob of globs) {
+    if (typeof glob !== "string" || glob.startsWith("!")) continue;
+    const norm = glob.replace(/^\.\//, "").replace(/\/+$/, "");
+    if (norm.endsWith("/*") && !norm.slice(0, -2).includes("*")) {
+      const parent = norm.slice(0, -2);
+      let entries: fs.Dirent[] = [];
+      try { entries = fs.readdirSync(path.join(root, parent), { withFileTypes: true }); } catch {}
+      for (const e of entries) if (e.isDirectory()) dirs.add(`${parent}/${e.name}`);
+    } else if (!norm.includes("*")) {
+      dirs.add(norm);
+    }
+  }
+  return [...dirs].sort()
+    .filter((dir) => fs.existsSync(path.join(root, dir, "tsconfig.json")))
+    .map((dir) => ({ name: slugOf(dir), tsconfig: `${dir}/tsconfig.json` }));
+}
+
+/**
  * The projects a call means. No names: every project the tree's config
- * lists, or, without a config, the program nearest the caller's directory.
+ * lists, or, without a config, the program nearest the caller's directory,
+ * or, with none above it either, every workspace package's program.
  * A name is a configured project, or the path of a directory holding a
  * tsconfig.json, or the path of a tsconfig file.
  */
@@ -89,15 +122,20 @@ export function resolveProjects(root: string, names: string[], cwd = process.cwd
     if (configured) return configured.filter((p) => fs.existsSync(path.join(root, p.tsconfig)));
     const nearest = nearestTsconfig(root, cwd);
     if (!nearest) {
+      const packages = workspaceProjects(root);
+      if (packages.length) return packages;
       throw new Error(
-        `no tsconfig.json between ${cwd} and ${root}, and no ${CHECK_CONFIG_REL_PATH} names the tree's projects; ` +
+        `no tsconfig.json between ${cwd} and ${root}, no workspace package holds one, and no ${CHECK_CONFIG_REL_PATH} names the tree's projects; ` +
           `name one by path (cast check packages/foo), or add a [projects] table to ${CHECK_CONFIG_REL_PATH}`,
       );
     }
     return [{ name: slugOf(path.dirname(nearest)), tsconfig: nearest }];
   }
+  // Without a config, the names a bare call minted for workspace packages
+  // (`packages-web`) read back, so a hint like `cast check --fresh packages-web` works.
+  const named = configured ?? workspaceProjects(root);
   return names.map((name) => {
-    const hit = configured?.find((p) => p.name === name);
+    const hit = named.find((p) => p.name === name);
     if (hit) return hit;
     // A path reads from the caller's directory first, then from the tree root,
     // the way the config and the docs write paths (`outreach/backend` from inside outreach/backend).
@@ -122,7 +160,7 @@ export function resolveProjects(root: string, names: string[], cwd = process.cwd
       // name would start a second watcher holding the same program.
       return configured?.find((p) => path.normalize(p.tsconfig) === rel) ?? { name: slugOf(path.dirname(rel)), tsconfig: rel };
     }
-    const known = configured?.map((p) => p.name).join(", ");
+    const known = named.map((p) => p.name).join(", ");
     if (fs.existsSync(file)) {
       throw new Error(`'${name}' is outside this tree (${root}); a watcher belongs to one tree, so run cast check from inside that folder (cd ${path.dirname(file)} && cast check)`);
     }

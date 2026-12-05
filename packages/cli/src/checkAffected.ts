@@ -8,7 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "./proc.js";
-import { buildInfoPath, gitLines, readBuildInfo, readCheckConfig, resolveProjects, watchDir, type CheckProject } from "./check.js";
+import { buildInfoPath, gitLines, nearestTsconfig, readBuildInfo, readCheckConfig, resolveProjects, watchDir, type CheckProject } from "./check.js";
 
 /**
  * Repo-relative paths in a project's program, lowercased, read from
@@ -183,7 +183,10 @@ export function changedFiles(root: string, base: string): string[] | null {
  */
 export function projectsForAsk(root: string, names: string[], opts: { all?: boolean; cwd?: string } = {}): { projects: CheckProject[]; why: string | null } {
   const listed = resolveProjects(root, names, opts.cwd);
-  if (names.length || opts.all || !readCheckConfig(root)) return { projects: listed, why: null };
+  if (names.length || opts.all) return { projects: listed, why: null };
+  // Without a config the set is the one program nearest the caller, or, in a
+  // monorepo with no root tsconfig, every workspace package: narrow only that.
+  if (!readCheckConfig(root) && nearestTsconfig(root, opts.cwd ?? process.cwd())) return { projects: listed, why: null };
   return affectedProjects(root, listed);
 }
 

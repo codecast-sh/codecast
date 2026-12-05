@@ -260,6 +260,25 @@ describe("which programs a tree carries", () => {
     expect(() => resolveProjects(tree, ["nope"], tree)).toThrow(/one of a, b, gone/);
   });
 
+  test("with no config and no tsconfig above the caller, the workspace packages that hold one", () => {
+    expect(() => resolveProjects(tree, [], tree)).toThrow(/no workspace package holds one/);
+    fs.mkdirSync(path.join(tree, "tools/x"), { recursive: true });
+    fs.writeFileSync(path.join(tree, "tools/x/tsconfig.json"), "{}");
+    fs.mkdirSync(path.join(tree, "packages/no-ts"), { recursive: true });
+    fs.writeFileSync(path.join(tree, "package.json"), JSON.stringify({ workspaces: ["packages/*", "./tools/x"] }));
+    expect(resolveProjects(tree, [], tree)).toEqual([
+      { name: "packages-a", tsconfig: "packages/a/tsconfig.json" },
+      { name: "packages-b", tsconfig: "packages/b/tsconfig.json" },
+      { name: "tools-x", tsconfig: "tools/x/tsconfig.json" },
+    ]);
+    // The names it mints read back, as `cast check --fresh <name>` hints write them.
+    expect(resolveProjects(tree, ["packages-b"], tree)).toEqual([{ name: "packages-b", tsconfig: "packages/b/tsconfig.json" }]);
+    expect(() => resolveProjects(tree, ["nope"], tree)).toThrow(/one of packages-a, packages-b, tools-x/);
+    // The yarn form, { packages: [...] }.
+    fs.writeFileSync(path.join(tree, "package.json"), JSON.stringify({ workspaces: { packages: ["packages/a"] } }));
+    expect(resolveProjects(tree, [], tree)).toEqual([{ name: "packages-a", tsconfig: "packages/a/tsconfig.json" }]);
+  });
+
   test("a path to a configured project's tsconfig is that project, not a second watcher", () => {
     fs.mkdirSync(path.join(tree, ".codecast"));
     fs.writeFileSync(path.join(tree, ".codecast/check.toml"), '[projects]\na = "packages/a/tsconfig.json"\n');
