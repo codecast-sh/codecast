@@ -14,6 +14,7 @@ import {
   isCallTriggerEvent,
   isChatTriggerEvent,
   isIngestTriggerEvent,
+  isMailTriggerEvent,
   isPageTriggerEvent,
   isPrTriggerEvent,
   type TriggerScopeFilter,
@@ -27,7 +28,14 @@ export interface EventFilterFlags {
   channel?: string;
   page?: string;
   collection?: string;
+  from?: string;
+  mailThread?: string;
+  lane?: string;
 }
+
+export const MAIL_FROM_HELP = "With --on mail: only mail from this sender: an address, @domain, or a word of their name or address";
+export const MAIL_THREAD_HELP = "With --on mail: only new mail in this thread (the id `whisk read` and `whisk ls` show)";
+export const MAIL_LANE_HELP = "With --on mail: only mail Whisk files in this lane (primary, newsletters, notifications, receipts, ...)";
 
 function refuse(message: string): never {
   console.error(message);
@@ -79,6 +87,16 @@ export async function buildEventFilter(
     if (collections.length) filter.collections = collections;
   }
 
+  // A mail event is about the caller's own mail; --from, --mail-thread and
+  // --lane narrow it. With none, every new incoming message fires.
+  const mailFlags = { from: opts.from, thread: opts.mailThread, lane: opts.lane };
+  if (Object.values(mailFlags).some((x) => x !== undefined) && !isMailTriggerEvent(eventName)) {
+    refuse(`--from, --mail-thread and --lane only narrow a mail event, and ${eventName} is not one.`);
+  }
+  for (const [key, value] of Object.entries(mailFlags) as Array<[keyof typeof mailFlags, string | undefined]>) {
+    if (value?.trim()) filter[key] = value.trim();
+  }
+
   if (opts.pr !== undefined) {
     if (!isPrTriggerEvent(eventName)) refuse(`--pr only narrows a pull request event, and ${eventName} is not one.`);
     const number = Number(opts.pr);
@@ -88,6 +106,7 @@ export async function buildEventFilter(
 
   if (opts.repo && isChatTriggerEvent(eventName)) refuse(`--repo does not narrow ${eventName}: --channel does.`);
   if (opts.repo && isPageTriggerEvent(eventName)) refuse(`--repo does not narrow ${eventName}: --page does.`);
+  if (opts.repo && isMailTriggerEvent(eventName)) refuse(`--repo does not narrow ${eventName}: --from, --mail-thread and --lane do.`);
   if (opts.repo && isCallTriggerEvent(eventName)) refuse(`--repo does not narrow ${eventName}: it fires for every call you can read.`);
 
   const repository = opts.repo !== undefined ? opts.repo : isPrTriggerEvent(eventName) ? await checkoutRepository() : undefined;
@@ -105,5 +124,5 @@ export function unknownEventMessage(eventName: string): string {
 /** The narrowing flag passed without --on, if any: it would be dropped. */
 export function narrowingWithoutOn(opts: EventFilterFlags & { on?: string }): string | undefined {
   if (opts.on) return undefined;
-  return opts.repo !== undefined ? "--repo" : opts.pr !== undefined ? "--pr" : opts.source !== undefined ? "--source" : opts.channel !== undefined ? "--channel" : opts.page !== undefined ? "--page" : opts.collection !== undefined ? "--collection" : undefined;
+  return opts.repo !== undefined ? "--repo" : opts.pr !== undefined ? "--pr" : opts.source !== undefined ? "--source" : opts.channel !== undefined ? "--channel" : opts.page !== undefined ? "--page" : opts.collection !== undefined ? "--collection" : opts.from !== undefined ? "--from" : opts.mailThread !== undefined ? "--mail-thread" : opts.lane !== undefined ? "--lane" : undefined;
 }

@@ -200,6 +200,7 @@ export async function performReconciliation(
     conversation_id: string;
     message_count: number;
     updated_at: number;
+    refused?: "deleted" | "moved";
   }> = [];
 
   try {
@@ -225,7 +226,12 @@ export async function performReconciliation(
 
     result.checked++;
 
-    if (!backendData) {
+    if (backendData?.refused) {
+      // The server refuses this session for good (deleted by its owner, or
+      // moved to another account). Resetting its position only re-reads the
+      // whole transcript into the same refusal on every pass.
+      continue;
+    } else if (!backendData) {
       // Session not found in backend
       result.discrepancies.push({
         sessionId,

@@ -4,6 +4,7 @@ import { action, internalAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { belongsToSearchRepository, scopedRepoSearch } from "./lib/repoSearch";
 import { extractSessionTrailer } from "@codecast/shared/blame";
+import { isRevokedGithubToken } from "./lib/githubRest";
 
 const GITHUB_API_BASE = "https://api.github.com";
 
@@ -82,6 +83,8 @@ export const postPRComment = internalAction({
     pr_number: v.number(),
     comment_body: v.string(),
     github_access_token: v.string(),
+    // Whose stored token this is: a token GitHub refuses as revoked is forgotten on their row.
+    user_id: v.optional(v.id("users")),
   },
   handler: async (ctx, args) => {
     const [owner, repo] = args.repository.split("/");
@@ -103,7 +106,12 @@ export const postPRComment = internalAction({
 
     if (!response.ok) {
       const errorText = await response.text();
-      throw new Error(`GitHub API error: ${response.status} ${errorText}`);
+      const error = new Error(`GitHub API error: ${response.status} ${errorText}`);
+      if (args.user_id && isRevokedGithubToken(error)) {
+        await ctx.runMutation(internal.users.forgetRevokedGithubToken, { user_id: args.user_id, token: args.github_access_token });
+        return { success: false, reason: "token_revoked" as const };
+      }
+      throw error;
     }
 
     const data = await response.json();

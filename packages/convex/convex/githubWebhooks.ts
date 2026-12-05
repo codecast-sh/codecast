@@ -23,6 +23,7 @@ import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { routingTeamForInstallation } from "./githubApp";
 import { internalMutation, internalAction, internalQuery } from "./functions";
 import { internal, api } from "./_generated/api";
+import { enqueueFromWebhook } from "./ciLeases";
 import { Doc, Id } from "./_generated/dataModel";
 import { recordPRMergedActivity, resolveActorUserIdForTeam } from "./pull_requests";
 import { recordExternalEvent } from "./externalEvents";
@@ -375,13 +376,20 @@ export const storeWebhookEvent = internalMutation({
     // installation that sent the delivery, so these are scoped like the derived
     // events; a repository we have no installation for resolves to nothing and
     // matches as it always did.
+    const teamId = repository ? ((await resolveTeamForRepository(ctx, repository)) ?? undefined) : undefined;
     await scheduleTriggerMatch(ctx, {
       event_type: args.event_type,
       action: args.action,
       repository,
       pr_number: prNumber,
-      team_id: repository ? ((await resolveTeamForRepository(ctx, repository)) ?? undefined) : undefined,
+      team_id: teamId,
     });
+
+    // Our own CI pool's queue (ciLeases.ts): a push to the pool's branch, or a pull request head, waits for a host
+    // here even while every pool host is asleep. One index read for a repository without a pool.
+    if (args.event_type === "push" || args.event_type === "pull_request") {
+      await enqueueFromWebhook(ctx, args.event_type, args.action, payload, teamId ?? null);
+    }
 
     return { success: true, duplicate: false };
   },
@@ -1166,11 +1174,16 @@ async function applyChecksToPR(
   if (!result) return;
   const updated = result.pr;
 
-  // Once the checks have settled either way, ask GitHub to recompute whether the
-  // branch merges. Deliberately gated on the FOLDED state rather than on one
-  // entry: a twenty leg matrix would otherwise queue twenty refreshes, and
-  // every one of them spends two API calls to learn the same thing.
-  if (items.some((i) => i.entry.status === "completed") && updated.checks_state !== "pending") {
+  // When the checks settle, ask GitHub to recompute whether the branch merges.
+  // Deliberately gated on the FOLDED state rather than on one entry, and only
+  // on the moment it settles: the fold leaving pending (or turning from red to
+  // green), or a check this batch saw running that has finished within it.
+  // Another completion on a PR already settled the same way asks nothing new,
+  // and asking on every one spent two API calls per PR per drain: in a CI storm
+  // that was ~7,800 merge state reads an hour, which ran the installation out of
+  // its rate limit and failed PR webhook processing with it (2026-11-30).
+  const settledNow = updated.checks_state !== before || items.some((i) => i.entry.status !== "completed");
+  if (settledNow && items.some((i) => i.entry.status === "completed") && updated.checks_state !== "pending") {
     if (settled) settled.add(updated._id);
     else await scheduleMergeStateRefreshes(ctx, [updated._id], CHECK_MERGE_STATE_DELAY_MS);
   }
@@ -2071,6 +2084,7 @@ export const postPRCommentIfNeeded = internalMutation({
         pr_number: args.pr_number,
         comment_body: commentBody,
         github_access_token: user.github_access_token,
+        user_id: conversation.user_id,
       });
 
       await ctx.db.patch(args.pr_id, {
