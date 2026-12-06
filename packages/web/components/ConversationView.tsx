@@ -1926,6 +1926,8 @@ const ConversationViewInner = (
       const maxScroll = instance.getTotalSize() - (instance.scrollRect?.height ?? 0);
       progress = maxScroll > 0 ? Math.max(0, Math.min(1, (instance.scrollOffset ?? 0) / maxScroll)) : 1;
     }
+    const tailGap = instance.getTotalSize() - (instance.scrollRect?.height ?? 0) - (instance.scrollOffset ?? 0);
+    progress = tailGap <= 2 ? 1 : Math.min(progress, 0.999);
     scrollProgressRef.current.style.height = `${progress * 100}%`;
     navScrollProgress.set(progress);
   }, [navScrollProgress]);
