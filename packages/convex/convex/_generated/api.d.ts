@@ -857,6 +857,7 @@ import type * as redact from "../redact.js";
 import type * as registeredSessions from "../registeredSessions.js";
 import type * as regulatedDeletion from "../regulatedDeletion.js";
 import type * as releaseSweep from "../releaseSweep.js";
+import type * as remoteFiles from "../remoteFiles.js";
 import type * as replayIssues from "../replayIssues.js";
 import type * as replayTallies from "../replayTallies.js";
 import type * as replays from "../replays.js";
@@ -1878,6 +1879,7 @@ declare const fullApi: ApiFromModules<{
   registeredSessions: typeof registeredSessions;
   regulatedDeletion: typeof regulatedDeletion;
   releaseSweep: typeof releaseSweep;
+  remoteFiles: typeof remoteFiles;
   replayIssues: typeof replayIssues;
   replayTallies: typeof replayTallies;
   replays: typeof replays;
