@@ -83,6 +83,27 @@ async function upstreamHadBlob(root: string, range: { from: string; to: string }
   return !!out && out.split("\n").some((l) => l.split(/\s+/)[3] === sha);
 }
 
+/**
+ * The paths HEAD's own commits (merge-base..from) left with content upstream (merge-base..to) never held: none when
+ * every one of them already shipped, whatever sha it shipped under. A file counts as shipped when `to` holds the same
+ * blob, or some upstream commit left it with that blob and later work moved it on (a squash, then newer edits). A
+ * file HEAD's commits deleted counts when upstream deleted it too.
+ */
+export async function unshippedPaths(root: string, from: string, to: string): Promise<string[]> {
+  const base = await gitTry(root, ["merge-base", from, to]);
+  if (!base) return ["(no common history)"];
+  const own = await treeDiff(root, base, from);
+  const atTo = new Map((await treeDiff(root, base, to)).map((e) => [e.path, e.dst] as const));
+  const unshipped: string[] = [];
+  for (const e of own) {
+    const upstreamNow = atTo.has(e.path) ? atTo.get(e.path)! : e.src;
+    if (upstreamNow === e.dst) continue;
+    if (e.dst && (await upstreamHadBlob(root, { from: base, to }, e.path, e.dst))) continue;
+    unshipped.push(e.path);
+  }
+  return unshipped;
+}
+
 /** `git diff-tree -r -z` between two commits, gitlinks dropped. */
 export async function treeDiff(cwd: string, from: string, to: string): Promise<DiffEntry[]> {
   const out = await git(cwd, ["diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", from, to]);
@@ -207,7 +228,12 @@ export async function levelCheckout(cwd: string, target: string, opts: { rewritt
   const branch = await gitTry(root, ["symbolic-ref", "-q", "HEAD"]);
   if (!branch) return { ...empty, ok: false, reason: "HEAD is detached: level moves a branch" };
   if (!opts.rewritten && (await gitTry(root, ["merge-base", "--is-ancestor", from, to])) === null) {
-    return { ...empty, ok: false, reason: `HEAD has commits ${to.slice(0, 9)} lacks: push or replay them first` };
+    // Commits upstream holds under other shas (a squash merge, a rebase, a push from a worktree) are shipped work, not
+    // HEAD's own: levelling past them loses nothing. Only content upstream never had keeps the branch where it is.
+    const unshipped = await unshippedPaths(root, from, to);
+    if (unshipped.length) {
+      return { ...empty, ok: false, conflicts: unshipped, reason: `HEAD has commits ${to.slice(0, 9)} lacks (${unshipped.length} file(s) whose committed content upstream never held): push or replay them first` };
+    }
   }
 
   const entries = await treeDiff(root, from, to);

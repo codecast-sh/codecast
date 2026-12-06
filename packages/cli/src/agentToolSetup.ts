@@ -29,8 +29,9 @@ async function readMessagesGrants(): Promise<NonNullable<Extract<AgentToolSetupS
   if (!messagesEnabled()) return null;
   const { readGrants, readServiceState } = await import("./imsg/service.js");
   const { defaultSocketPath } = await import("@platform/imsg/service");
+  const { imsgDownloaded } = await import("./imsg/fetch.js");
   const grants = await readGrants(readServiceState()?.socketPath ?? defaultSocketPath(), 1_500);
-  return { full_disk_access: grants.fullDiskAccess, automation: grants.automation };
+  return { full_disk_access: grants.fullDiskAccess, automation: grants.automation, download: imsgDownloaded() ? "ready" : "needed" };
 }
 
 /**

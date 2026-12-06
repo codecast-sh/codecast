@@ -4072,10 +4072,24 @@ private enum PermissionKind {
     }
 }
 
-/// The nested imsg, and nothing a caller names. `--messages-service` and the
-/// Automation button both run this one file.
-private func nestedImsgURL() -> URL {
-    Bundle.main.bundleURL.appendingPathComponent(MessagesServicePolicy.nestedImsg)
+/// The downloaded imsg, once its signature passes on disk, and nothing a
+/// caller names (ImsgBinary). `--messages-service` and the Automation button
+/// both run only what this returns, and check the running process again.
+private func verifiedImsgURL() -> Result<URL, ImsgBinaryError> {
+    let root = ImsgBinary.root(environment: ProcessInfo.processInfo.environment, home: homeDirectory())
+    switch ImsgBinary.current(root: root) {
+    case .failure(let why): return .failure(why)
+    case .success(let path):
+        if let why = ImsgBinary.verifyOnDisk(path: path) { return .failure(why) }
+        return .success(URL(fileURLWithPath: path))
+    }
+}
+
+/// Right after a spawn: the process the kernel mapped is codecast's imsg, or it dies now.
+private func killUnlessVerified(_ process: Process) -> ImsgBinaryError? {
+    guard let why = ImsgBinary.verifyRunning(pid: process.processIdentifier) else { return nil }
+    kill(process.processIdentifier, SIGKILL)
+    return why
 }
 
 private func homeDirectory() -> String {
@@ -4107,8 +4121,8 @@ private func messagesAutomationState() -> String {
 ///
 /// The helper is the responsible process for anything it spawns, so imsg
 /// reads chat.db with the helper's Full Disk Access and sends with its
-/// Automation grant. It runs the nested binary only, never a path it is told,
-/// and never while another process already serves the socket (Averil's imsg
+/// Automation grant. It runs only the downloaded imsg whose signature passes
+/// (ImsgBinary), never a path it is told, and never while another process already serves the socket (Averil's imsg
 /// takes the same default path, and two servers would steal it from each
 /// other on every restart).
 /// Every member runs on the main queue, which is the only queue its timers,
@@ -4137,10 +4151,6 @@ private final class MessagesServiceRuntime: @unchecked Sendable {
         guard fd >= 0, flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             fputs("codecast computer: another messages service holds \(lockPath)\n", stderr)
             exit(0)
-        }
-        guard FileManager.default.isExecutableFile(atPath: nestedImsgURL().path) else {
-            fputs("codecast computer: this helper build has no \(MessagesServicePolicy.nestedImsg)\n", stderr)
-            exit(3)
         }
         for sig in [SIGTERM, SIGINT, SIGHUP] {
             signal(sig, SIG_IGN)
@@ -4197,8 +4207,17 @@ private final class MessagesServiceRuntime: @unchecked Sendable {
             return
         }
         waitingOnOther = false
+        let imsg: URL
+        switch verifiedImsgURL() {
+        case .success(let url): imsg = url
+        case .failure(let why):
+            // Not downloaded yet, or not ours: look again later, never run it.
+            log("not starting imsg: \(why)")
+            queue.asyncAfter(deadline: .now() + 30) { [weak self] in self?.start() }
+            return
+        }
         let process = Process()
-        process.executableURL = nestedImsgURL()
+        process.executableURL = imsg
         process.arguments = MessagesServicePolicy.serveArguments(socketPath: socketPath)
         process.environment = MessagesServicePolicy.childEnvironment(parent: ProcessInfo.processInfo.environment)
         // imsg serve exits when its stdin closes, its sign that the parent
@@ -4219,6 +4238,10 @@ private final class MessagesServiceRuntime: @unchecked Sendable {
         }
         child = process
         startedAt = Date()
+        if let why = killUnlessVerified(process) {
+            log("killed imsg right after its start: \(why)")
+            return
+        }
         log("imsg serve started (pid \(process.processIdentifier))")
     }
 
@@ -4369,11 +4392,18 @@ private final class PermissionRuntime: NSObject, NSApplicationDelegate {
     }
 
     /// The one Apple event that raises the Automation prompt, sent by the
-    /// nested imsg as this helper's child, so the prompt and the grant name
+    /// downloaded imsg as this helper's child, so the prompt and the grant name
     /// codecast computer. Only this button runs it.
     @objc private func requestAutomation() {
+        let imsg: URL
+        switch verifiedImsgURL() {
+        case .success(let url): imsg = url
+        case .failure(let why):
+            automationState?.stringValue = "Could not ask: \(why)"
+            return
+        }
         let process = Process()
-        process.executableURL = nestedImsgURL()
+        process.executableURL = imsg
         process.arguments = ["permissions", "--request", "automation", "--client", MessagesServicePolicy.client]
         process.environment = MessagesServicePolicy.childEnvironment(parent: ProcessInfo.processInfo.environment)
         process.standardOutput = FileHandle.nullDevice
@@ -4390,9 +4420,12 @@ private final class PermissionRuntime: NSObject, NSApplicationDelegate {
             automationButton?.isEnabled = false
             automationState?.stringValue = "Answer the prompt from macOS"
             try process.run()
+            if let why = killUnlessVerified(process) {
+                automationState?.stringValue = "Could not ask: \(why)"
+            }
         } catch {
             automationButton?.isEnabled = true
-            automationState?.stringValue = "Could not ask: this helper has no imsg"
+            automationState?.stringValue = "Could not ask: imsg would not start"
         }
     }
 }
