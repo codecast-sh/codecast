@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "sidebar-switch" | "inbox-switch" | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -204,7 +204,7 @@ const { act, Profiler } = React;
 const { createRoot } = await import("react-dom/client");
 const { ConvexProviderWithAuth } = await import("convex/react");
 const { getFunctionName } = await import("convex/server");
-const { MemoryRouter } = await import("react-router");
+const { MemoryRouter, useNavigate } = await import("react-router");
 const { useInboxStore } = await import("../store/inboxStore");
 // The store hydrates from IndexedDB as its module loads and writes
 // draftsHydrated once the first keys land. Let that happen before any world is
@@ -759,7 +759,46 @@ const lent: Lent = {
   skipShadowScan: () => { scanShadowRoots = false; },
 };
 
+// A session switch as the list sees it: the same panel re-rendered with the
+// next active session, its cards carrying trigger strips.
+async function setupInboxSwitch(): Promise<Bench> {
+  const { SessionListPanel } = await import("../components/GlobalSessionPanel");
+  await seedStore(INBOX_SESSIONS);
+  mount();
+  const onSelect = () => {};
+  const show = async (id: string) => { await render(<SessionListPanel activeSessionId={id} onSessionSelect={onSelect} />); await settle(); };
+  await show(convId(3));
+  const drawn = [...host.querySelectorAll("[data-session-id]")].map((e) => e.getAttribute("data-session-id")!);
+  const now0 = Date.now();
+  const tasks = drawn.slice(0, 20).map((conv, i) => ({ _id: `task_perf_${i}`, _creationTime: now0 - i, title: `Trigger ${i}`, status: "paused", schedule_type: "recurring", run_at: now0 + 3_600_000 + i, originating_conversation_id: conv, created_at: now0 - i, updated_at: now0 - i }));
+  await act(async () => { useInboxStore.getState().syncTable("agentTasks", tasks as any); useInboxStore.setState((st: any) => ({ clientState: { ...st.clientState, ui: { ...st.clientState?.ui, card_bars: "strip" } } })); });
+  await settle();
+  const [a, b] = [drawn[2], drawn[5]];
+  let cur = a;
+  await show(a); await show(b); await show(a);
+  return { run: () => measure(async () => { cur = cur === a ? b : a; await show(cur); }), reset: async () => { await settle(); } };
+}
+
+// A session switch as the rail sees it: the URL moves from one conversation to
+// another under a mounted Sidebar.
+async function setupSidebarSwitch(): Promise<Bench> {
+  const { Sidebar } = await import("../components/Sidebar");
+  await seedStore(INBOX_SESSIONS);
+  mount();
+  let go: (p: string) => void = () => {};
+  const Nav = () => { go = useNavigate(); return null; };
+  await render(<><Nav /><Sidebar /></>);
+  await settle();
+  let i = 0;
+  const step = async () => { i++; await act(async () => { go(`/conversation/${convId(i % 2 ? 1 : 2)}`); }); await settle(); };
+  await step(); await step();
+  return { run: () => measure(step), reset: async () => { await settle(); } };
+}
+
+
 const setups: Record<Workload, () => Promise<Bench>> = {
+  "sidebar-switch": setupSidebarSwitch,
+  "inbox-switch": setupInboxSwitch,
   ...(Object.fromEntries(PRIORITIES_WORKLOADS.map((m) => [m, () => setupPriorities(m, lent)])) as Record<PrioritiesWorkload, () => Promise<Bench>>),
   "palette-open": () => setupPalette("open"),
   "palette-type": () => setupPalette("type"),
