@@ -45,7 +45,7 @@ import { useTitlebarHead } from "../hooks/useTitlebarHead";
 import { SidebarDrillStack } from "./sidebar/SidebarDrill";
 import { useSidebarDrill } from "../hooks/useSidebarDrill";
 import { FeedNavRowView, QuestionsNavRowView, SidebarNavView, ThreadsNavRowView, orgRowsActive } from "./sidebar/SidebarNav";
-import { usePoppedOut } from "../hooks/usePoppedOut";
+import { usePoppedOutAt } from "../hooks/usePoppedOut";
 import { useIsModernStyle, useIsModernFocused } from "../hooks/useVisualStyle";
 import { ModernSidebar } from "./sidebar/ModernSidebar";
 import { inActiveWorkspace } from "../lib/workspaceScope";
@@ -375,7 +375,7 @@ const SidebarBody = memo(function SidebarBody({ directoryFilter, isMobileOpen = 
   })), [applyView, deleteSavedView, updateSavedView, activeTeamId, pinned]);
   const taskViewItems = useMemo(() => viewItems(taskViews, activeTaskViewId), [viewItems, taskViews, activeTaskViewId]);
   // Inside Flows its sections nest under the Flows row (flowsRows.tsx).
-  const flowsSectionRows = useFlowsSectionRows(onMobileClose);
+  const flowsSectionRows = useFlowsSectionRows(pathname, onMobileClose);
   const docViewItems = useMemo(() => viewItems(docViews, activeDocViewId), [viewItems, docViews, activeDocViewId]);
   const activeDecisionViewId = isDecisions ? currentViewId(decisionPrefs) ?? activeViewId(decisionViews.map((v: any) => ({ id: v._id, prefs: v.prefs })), decisionPrefs) : undefined;
   const decisionViewItems = useMemo(() => (isDecisions ? viewItems(decisionViews, activeDecisionViewId) : []), [isDecisions, viewItems, decisionViews, activeDecisionViewId]);
@@ -383,8 +383,8 @@ const SidebarBody = memo(function SidebarBody({ directoryFilter, isMobileOpen = 
   // Chat and Tasks are doors in the wide rail: their lists are a
   // level of the sidebar of their own (SidebarDrill). A section living in an
   // app window of its own stays a door to that window instead.
-  const chatAway = usePoppedOut("chat");
-  const workAway = usePoppedOut("work");
+  const chatAway = usePoppedOutAt("chat", pathname);
+  const workAway = usePoppedOutAt("work", pathname);
   const drillOn = !isNarrow;
   const chatDrills = drillOn && chatOn && !chatAway && !peek;
   const tasksDrill = drillOn && !workAway && taskViewItems.length > 0;
