@@ -5,6 +5,9 @@ describe("dissolve close", () => {
   test("the judge was wrong: dropped", () => {
     expect(dissolveClose("judge_defect", "", "Union waited as asked.", null)).toEqual({ outcome: "dropped", note: "Dropped: the judge was wrong. Union waited as asked." });
   });
+  test("quiet for weeks: dropped with the note as written", () => {
+    expect(dissolveClose("quiet", "", "Closed quiet: harm 4, no new finding in 14+ days.", null)).toEqual({ outcome: "dropped", note: "Closed quiet: harm 4, no new finding in 14+ days." });
+  });
   test("another problem holds it: merged into that problem", () => {
     expect(dissolveClose("known_cause", "ct-59434", "same opener", null)).toMatchObject({ outcome: "merged", into: "ct-59434" });
     expect(dissolveClose("known_cause", "", "same", null)).toHaveProperty("error");

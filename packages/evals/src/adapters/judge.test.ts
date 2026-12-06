@@ -3,12 +3,22 @@ import { describe, expect, test } from 'bun:test';
 import type { ConvoMessage, Freeze } from '@platform/evals';
 
 import anchorBrief from '../surfaces/anchorBrief';
-import { criteriaCheck, judgeMomentOf, judgePrompt, judgeRuler, judgeText, PASS_AT, storedReply } from './judge';
+import { anthropicBody } from '../../../convex/convex/lib/anthropic';
+import { criteriaCheck, judgeMomentOf, judgePrompt, judgeRequest, judgeRuler, judgeText, PASS_AT, storedReply } from './judge';
 
 const msg = (n: number, direction: 'in' | 'out', text: string): ConvoMessage => ({ n, id: `m${n}`, at: '2026-09-28T09:00:00.000Z', channel: 'session', isGroup: false, direction, from: direction === 'in' ? 'user' : 'assistant', text });
 const freeze = { id: 'f1', name: 'anchor-brief case', judge: 'the reply keeps the reason to itself' } as Freeze;
 
 describe('judge prompt', () => {
+  test('the API holds the verdict to its shape, reasoning before score, so a prose answer cannot crash the rep', () => {
+    const body = anthropicBody(judgeRequest('grade this')) as { output_config?: { format?: { type: string; schema: { properties: object; required: string[]; additionalProperties: boolean } } } };
+    const format = body.output_config?.format;
+    expect(format?.type).toBe('json_schema');
+    expect(Object.keys(format!.schema.properties)).toEqual(['reasoning', 'score']);
+    expect(format!.schema.required).toEqual(['reasoning', 'score']);
+    expect(format!.schema.additionalProperties).toBe(false);
+  });
+
   test('frames the moment as context and grades against the check alone', () => {
     const p = judgePrompt(freeze, [msg(1, 'in', 'You are Fern.')], [msg(2, 'out', 'Done.')]);
     expect(p).toContain('## The moment, oldest first');

@@ -15,7 +15,7 @@
     },
     "packages/cli": {
       "name": "@codecast/cli",
-      "version": "1.1.216",
+      "version": "1.1.220",
       "bin": {
         "codecast": "./dist/main.js",
         "cast": "./dist/main.js",
