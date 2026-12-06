@@ -32,6 +32,7 @@ import { LineProfileError, lineProfileVars, loadLineProfile } from "../lineProfi
 import { deadEndReason, handedBack, profileFailure, quotedTitle, resumeRefused, roundsOut, taskStopCard } from "./runFailure.js";
 import { claimRun, clearVisits, fanoutOf, readCheckpoint, resumePoint, runnerStamp, withOptionWords, writeCheckpoint, type ResumePoint, type ResumeRow } from "./runResume.js";
 import { buildNodePrompt, expandAgentPrompt, expandPromptVars, presentsDecision, resolveModel, stationBrief, stationSubagents } from "./nodePrompt";
+import { writeSubagentFiles } from "./subagents";
 import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
@@ -1297,8 +1298,7 @@ async function spawnHand(
   worktreeName: string | undefined,
 ): Promise<{ conversationId: string; shortId: string } | null> {
   const prompt = stationBrief(node, graph, context);
-  const subagents = stationSubagents(node, graph, context);
-  writeSubagentFiles(context["run_dir"], subagents);
+  const subagents = writeSubagentFiles(context["run_dir"], stationSubagents(node, graph, context));
   console.log(`${c.dim}  session: ${agent}${model ? `, model ${model}` : ""}${worktreeName ? `, worktree ${worktreeName}` : ""}${c.reset}`);
 
   let gitRoot = cwd;
@@ -1319,7 +1319,6 @@ async function spawnHand(
     // With a definition the server folds its client in unless the node names one.
     ...(node.definition && !node.agent ? {} : { agent_type: agent }),
     ...(node.definition ? { definition: node.definition } : {}),
-    // A station's subagents start as Claude's own (`--agents`); another client reads their files (writeSubagentFiles).
     ...(subagents.length && agent === "claude" ? { subagents } : {}),
     ...(model ? { model } : {}),
     // Every hand runs on the machine running the run: the branch, its worktree and the proof
@@ -1343,14 +1342,6 @@ async function spawnHand(
   }
   if (worktreeName) (await import("../isolatedStart.js")).recordIsolatedStart(spawned.conversation_id, worktreeName);
   return { conversationId: spawned.conversation_id, shortId: spawned.short_id || spawned.conversation_id.slice(0, 7) };
-}
-
-/** Each subagent's instructions as a file in the run's directory: the brief names it for a session that has no such subagent (a resume, another client). */
-function writeSubagentFiles(runDir: string | undefined, subagents: ReadonlyArray<{ name: string; prompt: string }>): void {
-  if (!runDir || !subagents.length) return;
-  const dir = path.join(runDir, "subagents");
-  fs.mkdirSync(dir, { recursive: true });
-  for (const s of subagents) fs.writeFileSync(path.join(dir, `${s.name}.md`), `${s.prompt}\n`);
 }
 
 /**
