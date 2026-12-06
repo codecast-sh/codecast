@@ -1,9 +1,10 @@
 /**
- * Where the computer helper's nested imsg comes from (ct-105992).
+ * Where the release's imsg comes from (ct-105992, ct-106059).
  *
- * The helper bundle carries `Contents/Helpers/imsg`, the one program it runs
- * with the person's Full Disk Access and Messages Automation grants
- * (docs/proposals/personal-integrations-imsg-spike.md). imsg is a bun
+ * imsg is the one program the computer helper runs with the person's Full
+ * Disk Access and Messages Automation grants. The release signs it apart from
+ * the helper and publishes it to R2 (imsg-release.ts), and the helper spawns
+ * the downloaded copy once its signature passes. imsg is a bun
  * `--compile` binary built from github.com/ashot/imsg. Three sources, first
  * match wins:
  *
@@ -133,7 +134,7 @@ function fetchRelease(opts: Required<Pick<ResolveOptions, "stage" | "universal">
 
 /**
  * Find or build imsg. Throws with every source's reason when none works;
- * the caller decides whether a helper without imsg is acceptable.
+ * the caller decides whether a build without imsg is acceptable.
  */
 export function resolveImsgBinary(opts: ResolveOptions): ImsgSource {
   const env = opts.env ?? process.env;
@@ -160,12 +161,12 @@ export function resolveImsgBinary(opts: ResolveOptions): ImsgSource {
       }
     }
   }
-  if (!found) throw new Error(`no imsg for the computer helper:\n  - ${tried.join("\n  - ")}\nSet IMSG_BINARY to a built imsg, or IMSG_SOURCE to a checkout of github.com/ashot/imsg.`);
+  if (!found) throw new Error(`no imsg to build:\n  - ${tried.join("\n  - ")}\nSet IMSG_BINARY to a built imsg, or IMSG_SOURCE to a checkout of github.com/ashot/imsg.`);
 
   if (opts.universal) {
     const archs = sliceArchs(exec, found.binary);
     const lacking = ["arm64", "x86_64"].filter((a) => !archs.includes(a));
-    if (lacking.length) throw new Error(`imsg from ${found.from} lacks ${lacking.join(" and ")}; the helper is universal, so imsg must be too`);
+    if (lacking.length) throw new Error(`imsg from ${found.from} lacks ${lacking.join(" and ")}; a release imsg is universal`);
   } else if (!sliceArchs(exec, found.binary).includes(lipoArch(hostArch()))) {
     throw new Error(`imsg from ${found.from} cannot run on this ${process.arch} Mac`);
   }
