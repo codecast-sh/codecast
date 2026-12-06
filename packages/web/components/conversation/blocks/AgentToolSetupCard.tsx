@@ -65,6 +65,7 @@ export function AgentToolSetupPanel({
   target,
   machineName,
   canAct = true,
+  compact = false,
   className = "",
   afterReady,
 }: {
@@ -72,6 +73,8 @@ export function AgentToolSetupPanel({
   target: AgentSetupTarget;
   machineName: string | null;
   canAct?: boolean;
+  /** One line and the buttons for what is left, for a feature card. */
+  compact?: boolean;
   className?: string;
   afterReady?: (sawMissing: boolean) => React.ReactNode;
 }) {
@@ -110,6 +113,35 @@ export function AgentToolSetupPanel({
     );
   }
 
+  const steps = agentSetupSteps(tool, status);
+  const next = steps.findIndex((st) => !st.done);
+  const action = (st: AgentSetupStep) => st.action && <StepAction action={st.action} waiting={setup.waiting} onStart={() => void setup.start()} />;
+
+  if (compact) {
+    const left = steps.filter((st) => !st.done);
+    return (
+      <div data-cc-agent-setup className={`${className} space-y-1.5`}>
+        <div className="flex items-center gap-1.5 text-meta text-sol-yellow">
+          {setup.checking || setup.waiting ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+          <span>
+            {setup.checking
+              ? "Checking setup…"
+              : setup.waiting
+                ? tool === "computer" ? "Turn on \"codecast computer\" in System Settings" : "Click Pair in Chrome"
+                : `Next: ${left.map((st) => st.next).join(", then ")}`}
+          </span>
+        </div>
+        {!setup.checking && (
+          <div className="flex flex-wrap gap-1.5 text-meta">
+            {/* One button per action: both grants open the same System Settings flow. */}
+            {left.filter((st, i) => st.action && left.findIndex((o) => o.action?.label === st.action!.label) === i).map((st) => <span key={st.label}>{action(st)}</span>)}
+          </div>
+        )}
+        {setup.error && <p className="text-meta text-sol-red/90">{setup.error}</p>}
+      </div>
+    );
+  }
+
   // Until the machine answers, nothing is known: steps drawn as undone would read as "set this up" on a machine that is already set up.
   if (setup.checking) {
     return (
@@ -119,10 +151,6 @@ export function AgentToolSetupPanel({
       </div>
     );
   }
-
-  const steps = agentSetupSteps(tool, status);
-  const next = steps.findIndex((st) => !st.done);
-  const action = (st: AgentSetupStep) => st.action && <StepAction action={st.action} waiting={setup.waiting} onStart={() => void setup.start()} />;
 
   return (
     <div data-cc-agent-setup className={`${className} border-l-2 border-sol-cyan/50 pl-2.5 py-1 space-y-2 max-w-xl`}>
