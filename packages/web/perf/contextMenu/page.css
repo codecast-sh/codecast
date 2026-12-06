@@ -1,0 +1,17 @@
+html, body { margin: 0; height: 100%; font: 14px/1.5 system-ui, sans-serif; }
+#root { height: 100%; }
+.shell { display: flex; height: 100vh; }
+.sidebar { width: 280px; overflow-y: auto; border-right: 1px solid #ccc; }
+.card { padding: 8px 12px; display: flex; gap: 8px; align-items: center; }
+.card:has(.meta:empty) { opacity: .8; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: teal; }
+.transcript { flex: 1; overflow-y: auto; padding: 0 24px; }
+.msg { max-width: 56rem; margin: 12px auto; padding: 8px 12px; border-radius: 8px; }
+.msg:has(pre) { background: #f6f6f6; }
+.msg:has(.tool) .msg-head { font-weight: 600; }
+.msg-head { display: flex; gap: 8px; align-items: center; }
+.avatar { width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center; background: #ddd; }
+pre { overflow-x: auto; background: #eee; padding: 8px; }
+.tool { display: flex; gap: 8px; border: 1px solid #ddd; padding: 4px 8px; border-radius: 6px; }
+[role="menu"] { background: white; border: 1px solid #ccc; padding: 4px; min-width: 200px; }
+[role="menuitem"] { padding: 6px 10px; }
