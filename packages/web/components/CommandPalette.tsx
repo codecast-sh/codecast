@@ -2452,7 +2452,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       const ids = targets.map((t) => t._id);
       // Stash and defer collapse every card out first, as the card's own
       // buttons do, and land as one undo.
-      if (actionKey === "session_stash" || actionKey === "session_stash_hide") void animatedHideSessions(ids, "stash", { hidden: actionKey === "session_stash_hide" });
+      if (actionKey === "session_stash") void animatedHideSessions(ids, "stash");
       else if (actionKey === "session_defer") void animatedMoveSessions(ids, `Deferred ${counted(ids.length, "session")}`, (id) => state.deferSession(id));
       else if (rest) void animatedSetSessionRest(ids, rest);
       // A kill waits on the cards' collapse and records its own entry then
