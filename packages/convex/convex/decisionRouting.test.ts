@@ -249,6 +249,19 @@ describe("ask time: what keeps today's rules", () => {
     expect(row(tables, r.id).addressed).toBe(true);
   });
 
+  test("--to: a person's @handle is their GitHub login, as cast org prints it", async () => {
+    const users = [
+      { _id: HOST, name: "Host" },
+      { _id: SAM, name: "Samvit Ramadurgam", email: "s.ramadurgam@acme.dev", github_username: "Samvit" },
+      { _id: JAS, name: "Jason" },
+      { _id: KIM, name: "Kim" },
+      { _id: BOT, name: "Mr Bot", is_bot: true },
+    ];
+    const { ctx, tables } = seed({ users });
+    const r = await ask(ctx, { task: "ct-1", to: ["@samvit"] });
+    expect(askedOf(tables, r.id)).toEqual([SAM]);
+  });
+
   test("a protected category keeps the chain", async () => {
     const { ctx, tables } = seed();
     const r = await ask(ctx, { task: "ct-1", question: "Deploy the migration to production now?", category: "production" });

@@ -1706,36 +1706,95 @@ export const deliverPendingComments = mutation({
 // CLI-facing list/delete (api_token auth)
 // ---------------------------------------------------------------------------
 
+/** `cast publish ls` shows this many of the newest pages by default. */
+const CLI_LIST_DEFAULT = 200;
+const CLI_LIST_MAX = 500;
+/** A path-suffix lookup scans at most this many of the owner's newest pages.
+ * Each scanned row is one read and a query may make 4096, so a lookup stays
+ * bounded on an account with thousands of pages. */
+const SUFFIX_SCAN_LIMIT = 2000;
+
+async function cliListRow(ctx: { db: QueryCtx["db"] }, row: Doc<"artifacts">) {
+  const stats = await ctx.db
+    .query("artifact_stats")
+    .withIndex("by_artifact", (q) => q.eq("artifact_id", row._id))
+    .first();
+  const comments = await ctx.db
+    .query("artifact_comments")
+    .withIndex("by_artifact", (q) => q.eq("artifact_id", row._id))
+    .take(200);
+  return {
+    ...toCliRow(row),
+    views: stats?.view_count ?? 0,
+    last_viewed_at: stats?.last_viewed_at ?? null,
+    comments_open: comments.filter((c) => c.status === "open").length,
+  };
+}
+
+/** The caller's newest pages (`limit`, default 200), or with `target` only the
+ * pages that slug, exact path or path suffix names (`path` is the CLI's
+ * absolute path for a target that exists on its disk). Every read is bounded:
+ * the whole list of a busy account went over Convex's 4096-read limit. */
 export const listFromCLI = query({
-  args: { api_token: v.string() },
+  args: {
+    api_token: v.string(),
+    target: v.optional(v.string()),
+    path: v.optional(v.string()),
+    limit: v.optional(v.number()),
+  },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
+    if (args.target !== undefined || args.path !== undefined) {
+      const rows = await matchOwnedArtifacts(ctx, auth.userId, args.target ?? args.path!, args.path);
+      const out = [];
+      for (const row of rows) out.push(await cliListRow(ctx, row));
+      return { artifacts: out };
+    }
+    const limit = Math.max(1, Math.min(CLI_LIST_MAX, Math.floor(args.limit ?? CLI_LIST_DEFAULT)));
     const rows = await ctx.db
       .query("artifacts")
-      .withIndex("by_user", (q) => q.eq("user_id", auth.userId))
-      .collect();
-    rows.sort((a, b) => b.updated_at - a.updated_at);
+      .withIndex("by_user_updated", (q) => q.eq("user_id", auth.userId))
+      .order("desc")
+      .take(limit + 1);
     const out = [];
-    for (const row of rows) {
-      const stats = await ctx.db
-        .query("artifact_stats")
-        .withIndex("by_artifact", (q) => q.eq("artifact_id", row._id))
-        .first();
-      const comments = await ctx.db
-        .query("artifact_comments")
-        .withIndex("by_artifact", (q) => q.eq("artifact_id", row._id))
-        .collect();
-      out.push({
-        ...toCliRow(row),
-        views: stats?.view_count ?? 0,
-        last_viewed_at: stats?.last_viewed_at ?? null,
-        comments_open: comments.filter((c) => c.status === "open").length,
-      });
-    }
-    return { artifacts: out };
+    for (const row of rows.slice(0, limit)) out.push(await cliListRow(ctx, row));
+    return { artifacts: out, truncated: rows.length > limit };
   },
 });
+
+/** The caller's pages that `target` names: its slug, an exact source path
+ * (`path` first, the CLI's absolute form), else every page whose path ends in
+ * `/<target>` among the newest SUFFIX_SCAN_LIMIT. */
+async function matchOwnedArtifacts(
+  ctx: { db: QueryCtx["db"] },
+  userId: Id<"users">,
+  target: string,
+  path?: string,
+): Promise<Doc<"artifacts">[]> {
+  const bySlugMatch = await ctx.db
+    .query("artifacts")
+    .withIndex("by_slug", (q) => q.eq("slug", target))
+    .first();
+  if (bySlugMatch && bySlugMatch.user_id === userId) return [bySlugMatch];
+
+  for (const exact of [path, target]) {
+    if (!exact) continue;
+    const rows = await ctx.db
+      .query("artifacts")
+      .withIndex("by_user_path", (q) => q.eq("user_id", userId).eq("source_path", exact))
+      .take(20);
+    if (rows.length) return rows;
+  }
+
+  const suffix = target.startsWith("/") ? target : `/${target}`;
+  const recent = await ctx.db
+    .query("artifacts")
+    .withIndex("by_user_updated", (q) => q.eq("user_id", userId))
+    .order("desc")
+    .take(SUFFIX_SCAN_LIMIT);
+  return recent.filter((a) => a.source_path?.endsWith(suffix));
+}
 
 /** Find one artifact of this user by slug, exact path, or unambiguous path
  * suffix. Returns {match} or {error}. */
@@ -1744,18 +1803,7 @@ async function resolveTarget(
   userId: Id<"users">,
   target: string,
 ): Promise<{ match?: Doc<"artifacts">; error?: string }> {
-  const bySlugMatch = await ctx.db
-    .query("artifacts")
-    .withIndex("by_slug", (q) => q.eq("slug", target))
-    .first();
-  if (bySlugMatch && bySlugMatch.user_id === userId) return { match: bySlugMatch };
-
-  const mine = await ctx.db
-    .query("artifacts")
-    .withIndex("by_user", (q) => q.eq("user_id", userId))
-    .collect();
-  const suffix = target.startsWith("/") ? target : `/${target}`;
-  const candidates = mine.filter((a) => a.source_path === target || a.source_path?.endsWith(suffix));
+  const candidates = await matchOwnedArtifacts(ctx, userId, target);
   if (candidates.length > 1) {
     const listing = candidates.map((a) => `  ${a.slug}  ${a.title}`).join("\n");
     return { error: `"${target}" matches ${candidates.length} artifacts — use a slug:\n${listing}` };

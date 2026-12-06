@@ -2,6 +2,7 @@
 // `cast decide --to`). A leaf under sessionDecisions.
 
 import type { Id } from "../_generated/dataModel";
+import { matchHandle } from "@codecast/shared/chat";
 import { teamVisibleConvTeam } from "../privacy";
 
 // The people a `to` names, inside the session's workspace: a team session
@@ -21,8 +22,12 @@ export async function resolveAskedPeople(ctx: { db: any }, conversation: any, to
   for (const raw of to) {
     const needle = raw.trim().replace(/^@/, "").toLowerCase();
     if (!needle) continue;
-    const hit = candidates.find((u) => String(u._id) === raw.trim() || (u.email ?? "").toLowerCase() === needle || (u.name ?? "").toLowerCase() === needle || (u.email ?? "").toLowerCase().split("@")[0] === needle);
-    if (!hit) return { error: `--to ${raw}: no person by that name or email in this workspace` };
+    // A person's @handle is their GitHub login, else their email's local part
+    // (memberHandle): the same handle `cast org` and chat print for them.
+    const hit = candidates.find((u) => String(u._id) === raw.trim() || (u.email ?? "").toLowerCase() === needle || (u.name ?? "").toLowerCase() === needle)
+      ?? matchHandle(candidates, needle)
+      ?? candidates.find((u) => (u.email ?? "").toLowerCase().split("@")[0] === needle);
+    if (!hit) return { error: `--to ${raw}: no person by that name, email or @handle in this workspace` };
     if (!people.some((id) => String(id) === String(hit._id))) people.push(hit._id);
   }
   if (!people.length) return { error: "--to names nobody" };
