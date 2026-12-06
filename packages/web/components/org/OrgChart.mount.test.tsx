@@ -221,6 +221,32 @@ test("People: a session or a role opens in the drawer beside the chart; a person
   await done();
 });
 
+test("People: a role whose agent waits on the viewer's decision opens that decision, not the role's conversation (ct-106402)", async () => {
+  tree = ORG_FIXTURE;
+  seedStore("people");
+  pushed.length = 0;
+  const prior = (useInboxStore.getState() as any).sessionDecisions;
+  // The Growth role's standing session asked the viewer a blocking `cast decide`: its card says it needs them.
+  useInboxStore.setState({
+    orgTree: tree,
+    sessionDecisions: {
+      "fixture-decision-growth": {
+        _id: "fixture-decision-growth", short_id: "dc-growth", conversation_id: "fixture-growth-conv",
+        status: "pending", blocking: true, question: "May the Salvie design go into the app?",
+        options: [{ label: "Yes" }, { label: "No" }], created_at: 1, asked_user_ids: [ME],
+      },
+    },
+  } as any);
+  const { done } = await mount();
+  await act(async () => { last().onOpenObject({ kind: "role", id: "fixture-role-growth" }); });
+  const opened = pushed.at(-1);
+  // Leave the page as the other tests expect it: the drawer off any role's session.
+  await act(async () => { last().onOpenObject({ kind: "person", id: "nobody" }); });
+  await done();
+  useInboxStore.setState({ sessionDecisions: prior ?? {} } as any);
+  expect(opened).toBe("/decisions/dc-growth");
+});
+
 test("a card opens in place from its toggle, and Expand all opens every card, is saved for the person, and Collapse all closes them", async () => {
   tree = ORG_FIXTURE;
   seedStore("people");
