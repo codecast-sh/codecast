@@ -4,7 +4,7 @@
 // (components/ui/context-menu.tsx) exactly as the sidebar mounts it.
 import * as React from "react";
 import { createRoot } from "react-dom/client";
-import { ContextMenu, CtxItem, CtxSeparator, useContextMenu } from "../../components/ui/context-menu";
+import { ContextMenu, CtxItem, CtxLabel, CtxSeparator, useContextMenu } from "../../components/ui/context-menu";
 
 const ROWS = Number(new URLSearchParams(location.search).get("rows") ?? 1500);
 
@@ -40,6 +40,7 @@ function App() {
       <ContextMenu state={menu}>
         {(id) => (
           <>
+            <CtxLabel>{id}</CtxLabel>
             <CtxItem onSelect={() => setPicked(id)}>Mark done</CtxItem>
             <CtxItem onSelect={() => setPicked(id)}>Pin</CtxItem>
             <CtxSeparator />

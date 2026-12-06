@@ -103,6 +103,30 @@ try {
     results.push({ open, press });
     console.log(`rep ${r + 1}: open ${open.styleLayoutMs} ms style+layout (style ${open.styleMs}, layout ${open.layoutMs}, ${open.layouts} layouts) · press ${press.styleLayoutMs} ms (style ${press.styleMs}, layout ${press.layoutMs}, ${press.layouts} layouts)`);
   }
+  // What the menu must still do without a modal layer: take focus, move with
+  // the arrow keys, close on Esc and on a click away, and hand a right-click
+  // on another card straight to that card's menu.
+  const key = async (k: string, code: string, keyCode: number) => { await send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: keyCode }); await send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: keyCode }); };
+  const at = (n: number) => evaluate(`(() => { const b = document.querySelector('[data-card="${n}"]').getBoundingClientRect(); return { x: b.left + 40, y: b.top + b.height / 2 }; })()`);
+  const rightClick = async (p: { x: number; y: number }) => { await mouse("mousePressed", p.x, p.y, "right"); await mouse("mouseReleased", p.x, p.y, "right"); await settle(); };
+  const isOpen = () => evaluate(`!!document.querySelector('[role="menu"]')`);
+  const behaviour: [string, boolean][] = [];
+  await rightClick(await at(2));
+  behaviour.push(["focus moves into the menu on open", await evaluate(`!!document.activeElement?.closest('[role="menu"]')`)]);
+  await key("ArrowDown", "ArrowDown", 40); await settle();
+  behaviour.push(["ArrowDown highlights an item", await evaluate(`document.activeElement?.getAttribute('role') === 'menuitem'`)]);
+  await key("Escape", "Escape", 27); await settle();
+  behaviour.push(["Esc closes the menu", !(await isOpen())]);
+  await rightClick(await at(2));
+  const away = await evaluate(`(() => { const b = document.querySelector('.msg').getBoundingClientRect(); return { x: b.left + 20, y: b.top + 5 }; })()`);
+  await mouse("mousePressed", away.x, away.y, "left"); await mouse("mouseReleased", away.x, away.y, "left"); await settle();
+  behaviour.push(["a click away closes the menu", !(await isOpen())]);
+  await rightClick(await at(2));
+  await rightClick(await at(12));
+  behaviour.push(["a right-click on another card opens that card's menu", (await evaluate(`document.querySelectorAll('[role="menu"]').length`)) === 1 && (await evaluate(`document.querySelector('[role="menu"]').textContent.includes('session-12')`))]);
+  await key("Escape", "Escape", 27); await settle();
+  for (const [name, ok] of behaviour) { console.log(`${ok ? "pass" : "FAIL"}  ${name}`); if (!ok) exit = 1; }
+
   const okOpen = results.filter((r) => r.open.styleLayoutMs < BUDGET_MS).length;
   const okPress = results.filter((r) => r.press.styleLayoutMs < BUDGET_MS).length;
   const need = REPS - 1;

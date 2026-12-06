@@ -28,7 +28,15 @@ import { cn } from "@/lib/utils";
 //
 // Mechanics: a Radix DropdownMenu whose trigger is a zero-size span parked at
 // the cursor. Radix then owns placement, collision flipping, click-away, Esc,
-// typeahead and submenu behavior. One menu instance serves an entire
+// typeahead and submenu behavior. It is non-modal: a modal menu marks every
+// other node of the document aria-hidden, locks body scroll and sets
+// pointer-events:none on body when it opens, and undoes all three when it
+// closes, and each of those restyles the whole page (about 125 ms to open and
+// 70 ms to close over a long conversation, ct-106293; perf/contextMenu/run.ts
+// holds it under 50). Click-away, Esc and focus into the menu work the same
+// without the modal layer; a click away also reaches what it lands on, and a
+// right-click on another row opens that row's menu directly.
+// One menu instance serves an entire
 // virtualized list — rows only call `open(e, payload)` — so there is no
 // per-row portal cost.
 //
@@ -101,7 +109,7 @@ export function ContextMenu<T>({
   // position:fixed goes ancestor-relative under transform — and drag the menu
   // hundreds of pixels off the cursor.
   return createPortal(
-    <DropdownMenu open onOpenChange={(o) => !o && close()}>
+    <DropdownMenu open modal={false} onOpenChange={(o) => !o && close()}>
       <DropdownMenuTrigger asChild>
         <span
           aria-hidden
