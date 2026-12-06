@@ -8,6 +8,7 @@ import {
   recentProjectPathsFromSessionKeys,
   recentProjectPathsFromSessions,
   recentProjectSessionKey,
+  recentProjectSessionKeys,
 } from "./recentProjectPaths";
 
 describe("recentProjectPathsFromSessions", () => {
@@ -140,5 +141,20 @@ describe("padWithMachineRoots", () => {
   test("returns the list itself when there is nothing to add", () => {
     const ranked = [{ path: "/Users/me/src/codecast", count: 4, lastActive: 9 }];
     expect(padWithMachineRoots(ranked, [{ local_project_roots: ["/Users/me/src/codecast"] }])).toBe(ranked);
+  });
+});
+
+describe("recentProjectSessionKeys", () => {
+  test("returns the same array for the same collection and re-keys only changed rows", () => {
+    const a = { user_id: "me", project_path: "/a", updated_at: 60_000 };
+    const b = { user_id: "me", project_path: "/b", updated_at: 60_000 };
+    const first = { a, b };
+    const keys = recentProjectSessionKeys(first);
+    expect(recentProjectSessionKeys(first)).toBe(keys);
+    const moved = { ...b, project_path: "/c" };
+    const next = recentProjectSessionKeys({ a, b: moved });
+    expect(next).not.toBe(keys);
+    expect(next[0]).toBe(keys[0]);
+    expect(next[1]).toBe(recentProjectSessionKey(moved));
   });
 });
