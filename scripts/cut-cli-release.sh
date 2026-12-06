@@ -29,7 +29,14 @@ already_live() {
   latest=$(curl -fsSL --retry 3 -H 'Cache-Control: no-cache' https://dl.codecast.sh/latest.json || true)
   live_sha=$(jq -r '.sourceCommit // ""' <<<"$latest" 2>/dev/null || true)
   live_version=$(jq -r '.version // ""' <<<"$latest" 2>/dev/null || true)
-  [[ -n "$live_sha" && -n "$live_version" ]] && git merge-base --is-ancestor "$CAST_DEPLOY_SHA" "$live_sha" 2>/dev/null
+  [[ -n "$live_sha" && -n "$live_version" ]] || return 1
+  git merge-base --is-ancestor "$CAST_DEPLOY_SHA" "$live_sha" 2>/dev/null && return 0
+  # The release's own version bump lands on main after the commit it was cut from, and finalize pushes it with the
+  # Actions token, so CI never runs on it: a send asked for at that bump would wait for a verdict that never comes.
+  # A deploy whose only change since the live release is the bump to that release's version already runs.
+  git merge-base --is-ancestor "$live_sha" "$CAST_DEPLOY_SHA" 2>/dev/null || return 1
+  [[ "$(git diff --name-only "$live_sha" "$CAST_DEPLOY_SHA")" == "packages/cli/package.json" ]] || return 1
+  [[ "$(git show "$CAST_DEPLOY_SHA:packages/cli/package.json" | jq -r '.version')" == "$live_version" ]]
 }
 
 green_source() {

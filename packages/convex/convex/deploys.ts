@@ -63,6 +63,8 @@ import {
 /** A line deploy older than this, still waiting for its marker, no longer takes one. */
 const OPEN_DEPLOY_MAX_AGE_MS = DAY;
 export const NOTE_MAX = 2000;
+/** The source a json live reader's marker carries (deployTargets.recordLiveRead): a report of what the target runs. */
+export const LIVE_READER_SOURCE = "live reader";
 /** A role asks for a deploy only once the newest waiting fix has sat this long, so a burst of merges goes out as one deploy. */
 export const DEPLOY_SETTLE_MS = 30 * 60 * 1000;
 const COMMITS_MAX = 200;
@@ -263,9 +265,10 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
       else { patch.status = status; patch.finished_at = now; if (status === "live") patch.live_at = m.at; }
       if (open.superseded_by) patch.superseded_by = undefined;
     }
-    // The deploy path that names its deploy, or a run whose name now names its commit, says what actually went out;
-    // otherwise the first sha stands.
-    const says = (ownNamed && (open.action ?? "deploy") === "deploy") || (m.sha_named && open === ownRun);
+    // The deploy path that names its deploy, a run whose name now names its commit, or a live reader (what the target
+    // reports it runs: a CLI release cut from a newer green commit than the one asked for) says what actually went
+    // out; otherwise the first sha stands.
+    const says = ((ownNamed || m.source === LIVE_READER_SOURCE) && (open.action ?? "deploy") === "deploy") || (m.sha_named && open === ownRun);
     if (m.sha && (!open.sha || (says && !sameSha(open.sha, m.sha)))) patch.sha = m.sha;
     if (m.note && !open.note) patch.note = m.note.slice(-NOTE_MAX);
     if (m.dirty && !open.dirty) patch.dirty = m.dirty;

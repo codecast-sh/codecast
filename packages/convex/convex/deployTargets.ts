@@ -29,7 +29,7 @@ import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
 import { normalizeRepository } from "./lib/gitRefs";
 import { deployTeamFor, deployWorkspaceFor, findDeployTeam } from "./changesDeploy";
 import { resolveTeamForRepository } from "./githubWebhooks";
-import { recordDeployMarker } from "./deploys";
+import { LIVE_READER_SOURCE, recordDeployMarker } from "./deploys";
 import { lineDeployTargets } from "./deployCarries";
 import {
   DEPLOY_TARGET_NAME_RE,
@@ -462,7 +462,7 @@ export const recordLiveRead = internalMutation({
       sha: args.sha,
       ...(args.version ? { version: args.version } : {}),
       repository: t.repository,
-      source: "live reader",
+      source: LIVE_READER_SOURCE,
       ...(t.live.kind === "json" ? { url: t.live.url } : {}),
       at: now,
     });
