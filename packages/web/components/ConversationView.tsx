@@ -4882,7 +4882,6 @@ const ConversationViewInner = (
                     in the menu below, not as bare icons: share and the menu are
                     the row's only plain actions. */}
                 {headerExtra}
-                {!guest && <SessionNotifyIndicator conversation={conversation as any} />}
 
                 {!guest && <SessionNotifyIndicator conversation={conversation as any} />}
 
