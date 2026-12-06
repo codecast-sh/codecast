@@ -111,23 +111,40 @@ function loadRaw(src: string, dir: string | undefined, read: ReadFile, chain: st
     }
     return raw;
   }
-  // A file beside this one, else a flow by name (the repo's, then a shipped one).
-  const asFile = dir ? path.resolve(dir, String(ext)) : null;
+  const found = findBase(String(ext), src, dir, read, chain[chain.length - 1], resolve, here);
+  const key = found.file ?? `flow:${ext}`;
+  if (chain.includes(key)) throw new Error(`${here}: extends="${ext}" comes back to itself`);
+  const base = loadRaw(found.src, found.dir, read, [...chain, key], resolve);
+  return inherit(base, raw, key, here);
+}
+
+/**
+ * The base `extends="<ext>"` names: a file beside the graph, else a flow by name (the repo's, then a shipped one).
+ * `self` is the file whose text `src` is, when the caller knows it.
+ */
+function findBase(ext: string, src: string, dir: string | undefined, read: ReadFile, self: string | undefined, resolve: ResolveFlow, here: string): FlowSource {
+  const asFile = dir ? path.resolve(dir, ext) : null;
   const fileSrc = asFile ? read(asFile) : null;
+  if (fileSrc !== null) return { src: fileSrc, dir: path.dirname(asFile!), file: asFile! };
   // A repo's `change.cast` that extends "change" means the flow it shadows, never itself.
-  const self = chain[chain.length - 1];
-  const bySlug = /^[\w-]+$/.test(String(ext));
+  const bySlug = /^[\w-]+$/.test(ext);
   // Callers that parse a source with only its directory name no file: the file whose text this is, is this file.
   const notSelf: ReadFile = (abs) => {
     const text = read(abs);
     return bySlug && (abs === self || text === src) ? null : text;
   };
-  const found: FlowSource | null = fileSrc !== null ? { src: fileSrc, dir: path.dirname(asFile!), file: asFile! } : resolve(String(ext), dir, notSelf);
-  if (!found) throw new Error(`${here}: extends="${ext}": ${(bySlug && retiredFlowLine(String(ext))) || `no graph at ${asFile ?? ext}, and no flow of that name in the pool`}`);
-  const key = found.file ?? `flow:${ext}`;
-  if (chain.includes(key)) throw new Error(`${here}: extends="${ext}" comes back to itself`);
-  const base = loadRaw(found.src, found.dir, read, [...chain, key], resolve);
-  return inherit(base, raw, key, here);
+  const found = resolve(ext, dir, notSelf);
+  if (!found) throw new Error(`${here}: extends="${ext}": ${(bySlug && retiredFlowLine(ext)) || `no graph at ${asFile ?? ext}, and no flow of that name in the pool`}`);
+  return found;
+}
+
+/** The graph a source's `extends` names, parsed whole, found the way the parser finds it; undefined when it extends none. */
+export function parseWorkflowBase(src: string, dir?: string, file?: string, opts: ParseOptions = {}): WorkflowGraph | undefined {
+  const ext = graphExtends(src);
+  if (ext === undefined) return undefined;
+  const read = opts.read ?? readDisk;
+  const found = findBase(ext, src, dir, read, file, opts.resolveFlow ?? resolveFlowSource, file ?? "graph");
+  return parseWorkflowSource(found.src, found.dir, { ...opts, read }, found.file);
 }
 
 /** `child` written on top of `base` (parseWorkflowSource names the rules). */
