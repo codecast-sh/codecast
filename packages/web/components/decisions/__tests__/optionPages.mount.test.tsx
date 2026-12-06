@@ -98,3 +98,17 @@ test("the row is a grid that stacks on a phone (auto fit columns)", () => {
   const css = readFileSync(join(import.meta.dir, "..", "decisions.css"), "utf8");
   expect(css).toMatch(/\.decision-option-pages\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit, minmax\(13rem, 1fr\)\)/);
 });
+
+test("the page's title opens the page in a pane, like the thumbnail (ct-106290)", async () => {
+  useInboxStore.setState({ artifacts: { "page-a": { slug: "page-a", title: "Before and after", version: 3 } } } as any);
+  const { container, unmount } = await mount(<OptionPages decision={decision} answerable onAnswer={() => {}} />);
+  const card = container.querySelector('[data-option-page="0"]')!;
+  // The element showing the page's title (not the thumbnail, not the pane/full controls).
+  const titleEl = Array.from(card.querySelectorAll("*")).find(
+    (el) => el.children.length === 0 && el.textContent === "Before and after" && !el.closest(".decision-option-page-thumb"),
+  ) as HTMLElement | undefined;
+  expect(titleEl).toBeDefined();
+  await act(() => { titleEl!.click(); });
+  expect(opened).toEqual(["https://convex.test/cli/a/page-a"]);
+  unmount();
+});
