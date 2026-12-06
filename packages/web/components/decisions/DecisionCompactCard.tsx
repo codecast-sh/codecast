@@ -24,7 +24,7 @@ import { PublishedPageEmbed } from "../PublishedPageEmbed";
 import { RunFallbackLine } from "./RunFallbackLine";
 import { ChangeCardHeadline, ChangeCardView, SepRow, cardAnswerIndexes } from "./ChangeCardView";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
-import { hasCanvasFence } from "../HtmlSnippet";
+import { hasCanvasFence } from "../../lib/canvasFence";
 import { plainParagraphs } from "@codecast/shared/contracts/plainText";
 import { decisionWords } from "@codecast/shared/contracts/changeCard";
 import { TOUCH_HEIGHT } from "../../lib/narrowTouch";
