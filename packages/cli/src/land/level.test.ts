@@ -341,6 +341,86 @@ describe("a level that moves the branch last (--ref-last, the personal Ship's La
   });
 });
 
+describe("a checkout whose commits shipped upstream under other shas (cause of the 2026-12-05 leftover deploys)", () => {
+  test("a squash-merged pair of local commits levels, keeping the edits made since", async () => {
+    const { shared, other } = setup({ "a.ts": "a\n", "b.ts": "b\n" });
+    write(shared, "a.ts", "a2\n");
+    sh(shared, "commit", "-qam", "one");
+    write(shared, "b.ts", "b2\n");
+    sh(shared, "commit", "-qam", "two");
+    // The same two commits land upstream as one squash, then newer work moves a.ts on.
+    write(other, "a.ts", "a2\n");
+    write(other, "b.ts", "b2\n");
+    sh(other, "commit", "-qam", "squash of one and two (#467)");
+    write(other, "a.ts", "a3\n");
+    sh(other, "commit", "-qam", "later");
+    sh(other, "push", "-q", "origin", "main");
+    sh(shared, "fetch", "-q");
+    write(shared, "b.ts", "b2\nmidturn\n");
+
+    const r = await levelCheckout(shared, "origin/main");
+    expect(r.ok).toBe(true);
+    expect(sh(shared, "rev-parse", "HEAD")).toBe(sh(shared, "rev-parse", "origin/main"));
+    expect(read(shared, "a.ts")).toBe("a3\n");
+    expect(status(shared)).toBe(" M b.ts");
+  });
+
+  test("a commit whose content upstream never held still refuses, naming its file", async () => {
+    const { shared, upstream } = setup({ "a.ts": "a\n" });
+    write(shared, "a.ts", "only-here\n");
+    sh(shared, "commit", "-qam", "local");
+    upstream({ "a.ts": "a-upstream\n" });
+    const r = await levelCheckout(shared, "origin/main");
+    expect(r.ok).toBe(false);
+    expect(r.conflicts).toEqual(["a.ts"]);
+  });
+});
+
+describe("findLeftovers (cast land leftovers)", () => {
+  test("names a file written before the freeze, passes one written after, and fails a checkout behind upstream", async () => {
+    const { findLeftovers, leftoverFailure } = await import("./leftovers.js");
+    const { shared, upstream } = setup({ "a.ts": "a\n" });
+    write(shared, "old.ts", "left\n");
+    const past = new Date(Date.now() - 3600e3);
+    fs.utimesSync(path.join(shared, "old.ts"), past, past);
+    const freeze = Date.now() - 60e3;
+    write(shared, "new.ts", "typing\n");
+
+    let r = await findLeftovers(shared, freeze, { upstream: "origin/main" });
+    expect(r.left.map((l) => l.path)).toEqual(["old.ts"]);
+    expect(r.newer).toEqual(["new.ts"]);
+    expect(leftoverFailure(r)).toContain("1 file(s)");
+
+    fs.rmSync(path.join(shared, "old.ts"));
+    expect(leftoverFailure(await findLeftovers(shared, freeze, { upstream: "origin/main" }))).toBeNull();
+
+    upstream({ "u.ts": "u\n" });
+    r = await findLeftovers(shared, freeze, { upstream: "origin/main" });
+    expect(leftoverFailure(r)).toContain("1 behind");
+  });
+});
+
+describe("findLeftovers against a recorded freeze", () => {
+  test("a frozen file that never shipped is left over even after a level merges into it; shipped content plus new edits is new work", async () => {
+    const { findLeftovers, recordFreeze } = await import("./leftovers.js");
+    const { shared, upstream } = setup({ "kept.ts": "one\ntwo\nthree\nfour\nfive\n", "shipped.ts": "s\n" });
+    write(shared, "kept.ts", "one\ntwo\nthree\nfour\nFIVE-local\n");
+    write(shared, "shipped.ts", "s-frozen\n");
+    await recordFreeze(shared);
+    write(shared, "later.ts", "after the freeze\n");
+    // The pass ships shipped.ts only; upstream also edits kept.ts elsewhere, so the level merges into it (fresh mtime).
+    upstream({ "shipped.ts": "s-frozen\n", "kept.ts": "ONE\ntwo\nthree\nfour\nfive\n" });
+    write(shared, "shipped.ts", "s-frozen\nmore typing\n");
+    const lv = await levelCheckout(shared, "origin/main");
+    expect(lv.ok).toBe(true);
+    expect(lv.merged).toContain("kept.ts");
+
+    const r = await findLeftovers(shared, null, { upstream: "origin/main" });
+    expect(r.left.map((l) => l.path)).toEqual(["kept.ts"]);
+    expect(r.newer.sort()).toEqual(["later.ts", "shipped.ts"]);
+  });
+});
+
 describe("isAncestor", () => {
   test("a commit is its own ancestor, an older one is, a newer one is not, and git's own failure is never a no", async () => {
     const { shared, upstream } = setup({ "a.txt": "a\n" });

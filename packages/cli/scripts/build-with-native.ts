@@ -3,7 +3,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { computeDaemonBuildId, findRepoRoot } from "../src/daemonBuildIdCompute.js";
-import { IMSG_BUNDLE_IDENTIFIER, resolveImsgBinary } from "./imsg-binary.js";
 
 const args = process.argv.slice(2);
 const target = args.find((arg) => arg.startsWith("--target="))?.split("=")[1];
@@ -108,6 +107,14 @@ const packageVersion = () => JSON.parse(fs.readFileSync(path.join(import.meta.di
  */
 export const daemonBuildIdDefine = (id = computeDaemonBuildId(findRepoRoot()).id) => ["--define", `CODECAST_DAEMON_BUILD_ID=${JSON.stringify(id)}`];
 
+/**
+ * The signed imsg this release published (imsg-release.ts build), as the define
+ * src/imsg/pin.ts reads: the JSON of imsg.json, which build-binaries.sh exports
+ * as CODECAST_IMSG_PIN, or "" when the build has no imsg. Every target gets it,
+ * so `cast imsg enable` accepts only the bytes this release signed.
+ */
+export const imsgPinDefine = (pin = process.env.CODECAST_IMSG_PIN ?? "") => ["--define", `CODECAST_IMSG_PIN=${JSON.stringify(pin)}`];
+
 const signIdentity = () => (process.env.CODECAST_SKIP_SIGN === "1" ? undefined : process.env.CODECAST_SIGN_IDENTITY);
 
 /**
@@ -195,8 +202,9 @@ export function computerHelperInfoPlist(version: string): string {
 }
 
 /** Under the hardened runtime an Apple event to another app is refused unless
- *  the responsible app carries this entitlement; imsg sends through osascript
- *  as the helper's child, so the helper is that app. */
+ *  the responsible app carries this entitlement. imsg is downloaded apart from
+ *  the helper (imsg-release.ts) and sends through osascript as the helper's
+ *  child, so the helper is still the responsible app. */
 export function computerHelperEntitlements(): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -208,16 +216,6 @@ export function computerHelperEntitlements(): string {
 `;
 }
 
-/** Where the nested imsg sits inside the bundle. main.swift spawns this path and no other. */
-export const COMPUTER_HELPER_IMSG_PATH = "Contents/Helpers/imsg";
-
-/**
- * Whether the helper must carry imsg. `required` is the release (a helper
- * without imsg would silently ship no Messages); `optional` is a local build,
- * which says loudly that it left imsg out; `skip` leaves it out on purpose.
- */
-export type HelperImsgMode = "required" | "optional" | "skip";
-
 /**
  * Compile the computer helper, wrap it in the app bundle that owns its TCC
  * grant, and write a tar of that bundle to `output`. A directory cannot be
@@ -228,7 +226,7 @@ export type HelperImsgMode = "required" | "optional" | "skip";
  * Xcode both produce a working CLI that reports the feature unavailable. A
  * swift that is present and fails to compile is a hard error.
  */
-export function buildComputerHelper(options: { stage: string; output: string; universal?: boolean; version?: string; imsg?: HelperImsgMode }): number {
+export function buildComputerHelper(options: { stage: string; output: string; universal?: boolean; version?: string }): number {
   if (spawnSync("/usr/bin/env", ["swift", "--version"], { stdio: "ignore" }).status !== 0) {
     console.error("swift is not on PATH; building without the cast computer helper");
     fs.writeFileSync(options.output, "");
@@ -248,26 +246,6 @@ export function buildComputerHelper(options: { stage: string; output: string; un
   fs.copyFileSync(binary, path.join(bundle, "Contents/MacOS/codecast-computer"));
   fs.chmodSync(path.join(bundle, "Contents/MacOS/codecast-computer"), 0o755);
   fs.writeFileSync(path.join(bundle, "Contents/Info.plist"), computerHelperInfoPlist(options.version ?? packageVersion()));
-
-  // Nested code is signed before the bundle that seals it. imsg signs without
-  // the hardened runtime, like the CLI's own bun binary (build-binaries.sh):
-  // JSC needs to JIT, and the runtime buys a child process nothing, since TCC
-  // charges its checks to the responsible helper either way.
-  const imsgMode = options.imsg ?? "optional";
-  if (imsgMode !== "skip") {
-    try {
-      const imsg = resolveImsgBinary({ stage: path.join(options.stage, "imsg"), universal: options.universal !== false });
-      const nested = path.join(bundle, COMPUTER_HELPER_IMSG_PATH);
-      fs.mkdirSync(path.dirname(nested), { recursive: true });
-      fs.copyFileSync(imsg.binary, nested);
-      fs.chmodSync(nested, 0o755);
-      run("/usr/bin/codesign", codesignArgs({ identity: signIdentity(), identifier: IMSG_BUNDLE_IDENTIFIER, runtime: false, target: nested }));
-      console.error(`cast computer helper: imsg ${imsg.from}, ${fs.statSync(nested).size} bytes`);
-    } catch (error) {
-      if (imsgMode === "required") throw error;
-      console.error(`\n!!! cast computer helper WITHOUT imsg: Messages will not work with this build.\n!!! ${(error as Error).message.replace(/\n/g, "\n!!! ")}\n`);
-    }
-  }
 
   const entitlements = path.join(options.stage, "computer-helper.entitlements");
   fs.writeFileSync(entitlements, computerHelperEntitlements());
@@ -325,7 +303,7 @@ if (import.meta.main) {
       fs.writeFileSync(COMPUTER_HELPER_PAYLOAD, "");
     }
     console.error(`browser extension: ${await packBrowserExtension()} bytes embedded`);
-    run(process.execPath, ["build", ...args, ...workerBuildArgs(path.join(import.meta.dir, "../src")), ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...(args.includes("--compile") ? COMPILED_ENV_ARGS : []), ...EXTERNAL_WS, "--define", `CODECAST_MAC_ICON_HELPER=${JSON.stringify(helper)}`, ...daemonBuildIdDefine()]);
+    run(process.execPath, ["build", ...args, ...workerBuildArgs(path.join(import.meta.dir, "../src")), ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...(args.includes("--compile") ? COMPILED_ENV_ARGS : []), ...EXTERNAL_WS, "--define", `CODECAST_MAC_ICON_HELPER=${JSON.stringify(helper)}`, ...daemonBuildIdDefine(), ...imsgPinDefine()]);
     if (SPLIT_COMPILED_BUILDS) dropChunkSourcemaps();
   } finally {
     // Leave the tracked placeholder empty again: the payload belongs in the

@@ -162,6 +162,27 @@ describe("the cut on codecast's own Mac (vars.CLI_RELEASE_RUNNER == 'codecast')"
     expect(restore.run).toContain('security default-keychain -d user -s "$(cat "$RUNNER_TEMP/default-keychain-before")"');
   });
 
+  test("signs with the Mac's own login keychain and never imports a certificate there", () => {
+    const own = step("Use the signing Mac's login keychain");
+    expect(own.if).toBe("vars.CLI_RELEASE_RUNNER == 'codecast'");
+    expect(own.run).toContain('echo "HOME=$home" >> "$GITHUB_ENV"');
+    expect(own.run).toContain("security find-identity -v -p codesigning");
+    expect(step("Import the signing identity into a throwaway keychain").if).toBe("vars.CLI_RELEASE_RUNNER != 'codecast'");
+    expect(at("Use the signing Mac's login keychain")).toBeLessThan(at("Build and sign the binaries"));
+  });
+
+  test("the release config grants no signing secret and keeps the keychain-swapping test off the person's Mac", async () => {
+    const { parseCiConfig } = await import("../../packages/shared/contracts/ciConfig.ts");
+    const parsed = parseCiConfig(Bun.TOML.parse(await Bun.file(new URL("../../.codecast/release/cut.toml", import.meta.url)).text()));
+    if (!("config" in parsed)) throw new Error(parsed.problems.join("; "));
+    const { config } = parsed;
+    expect(Object.keys(config.secrets).filter((s) => s.startsWith("MACOS_SIGN"))).toEqual([]);
+    const skipped = Object.keys(config.jobs.build!.skip_steps ?? {});
+    expect(skipped).toContain("Verify macOS agent browser branding");
+    // A skip naming a step the workflow no longer has would silently skip nothing.
+    for (const name of skipped) expect(step(name)).toBeDefined();
+  });
+
   test("the driver reads the upload's start time beside the manifest", () => {
     expect(step("Upload the staging objects to R2").run).toContain('echo "$uploaded_after" > "$RUNNER_TEMP/uploaded-after"');
   });
