@@ -476,9 +476,10 @@ PR → (CI ‖ Review) → Verdicts → Merge → Merged → Deploy → Live
 ```
 
 A repository whose default branch says `[ship] mode = "direct"` in
-`.codecast/workspace.toml` and holds no CI workflows (`.github/workflows/*.yml`
-or `*.yaml`) lands straight onto that branch, and the same flow takes another
-path from its start (`shipModeOf`, `workflow/startFacts.ts`):
+`.codecast/workspace.toml`, and either holds no CI workflows (`.github/workflows/*.yml`
+or `*.yaml`) or names its ship command (`[line.commands] ship` in `line.toml`),
+lands straight onto that branch, and the same flow takes another path from its
+start (`shipModeOf`, `workflow/startFacts.ts`):
 
 ```
 Check → Review → Land → Deploy → Live
@@ -488,9 +489,17 @@ Check → Review → Land → Deploy → Live
 
 Both facts are read from the default branch as origin has it, never from a
 working tree or the change's branch, so a change cannot send itself past pull
-request, CI and the person's card. A repository with CI workflows lands by pull
-request on green whatever its mode says (its mode there is how `cast ship
-checkout` pushes). Only a flow whose start routes on the ship mode reads these
+request, CI and the person's card. A repository with CI workflows and no ship
+command lands by pull request on green whatever its mode says (its mode there is
+only how `cast ship checkout` pushes); naming the ship command is how a
+repository with CI says what guards its default branch instead. `cast ship land`
+is that command: the Merge station with no pull request
+(`workflow/mergeStation.ts`). Under the repository's lease it rebases the run's
+checked commit onto the newest default branch, sends the change back to be
+checked again when the default branch's new changes overlap it and a model
+judges they interact (exit 3), runs the before-merge steps from the rebased
+tree, and pushes a fast forward; a push refused because the branch moved is
+another round. CI on the default branch runs again on whatever lands. Only a flow whose start routes on the ship mode reads these
 files, and it reads only `[ship] mode` and `[line.commands]`, past any other
 key a newer cast wrote; when those cannot be read, that flow refuses to start
 rather than guess. A direct run checks and lands with the check and

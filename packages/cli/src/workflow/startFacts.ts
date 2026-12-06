@@ -23,11 +23,13 @@ export class StartFactsError extends Error {
 
 /**
  * How a repository lands a change. Straight to the default branch only when the default branch says
- * `[ship] mode = "direct"` and runs no CI on GitHub: a repository with CI workflows lands by pull request on green
- * whatever its mode says, since its mode there is how `cast ship checkout` pushes, not a promise that nothing checks it.
+ * `[ship] mode = "direct"`, and either runs no CI on GitHub or names the ship command that lands on it
+ * (`[line.commands] ship`, such as `cast ship land`, which runs the lease, the rebase and the before-merge steps). A repository with CI workflows and no ship command
+ * lands by pull request on green whatever its mode says, since its mode there is only how `cast ship checkout`
+ * pushes, not a promise that something checks what lands.
  */
-export function shipModeOf(declared: string | undefined, hasCi: boolean): "pr" | "direct" {
-  return declared === "direct" && !hasCi ? "direct" : "pr";
+export function shipModeOf(declared: string | undefined, hasCi: boolean, shipCommand = ""): "pr" | "direct" {
+  return declared === "direct" && (!hasCi || shipCommand.trim() !== "") ? "direct" : "pr";
 }
 
 function git(cwd: string, args: string[]): string | null {
@@ -86,10 +88,11 @@ export function startFacts(cwd: string): Record<string, string> {
   const ref = defaultRef(cwd);
   if (!ref) return { ship_mode: "pr" };
   const declared = readTable(cwd, ref, ".codecast/workspace.toml", ["ship"], ["mode"], (_k, v) => v === "pr" || v === "direct")?.mode;
+  if (declared !== "direct") return { ship_mode: "pr" };
   const workflows = git(cwd, ["ls-tree", "--name-only", `${ref}:.github/workflows`]) ?? "";
-  const mode = shipModeOf(declared, workflows.split("\n").some((f) => /\.ya?ml$/.test(f.trim())));
-  if (mode === "pr") return { ship_mode: "pr" };
   const commands = readTable(cwd, ref, ".codecast/line.toml", ["line", "commands"], ["check", "ship"]) ?? {};
+  const mode = shipModeOf(declared, workflows.split("\n").some((f) => /\.ya?ml$/.test(f.trim())), commands.ship ?? "");
+  if (mode === "pr") return { ship_mode: "pr" };
   return { ship_mode: "direct", land_check: commands.check?.trim() ?? "", land_ship: commands.ship?.trim() ?? "" };
 }
 

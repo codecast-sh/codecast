@@ -34,6 +34,13 @@
 //           kept in $run_dir for the graph to run the station again
 //   exit 5  handed to the role behind the run: its merge is off, so the role merges the change itself (by design: a
 //           Release Captain's hands leave the merge to the Captain); the last line names the role
+//
+// With no pull request (`cast ship land`, a direct repository's ship command, flows.md FL4) the same station lands
+// the run's checked and reviewed commit straight onto the default branch: no PR, no ci.json, no merge authority (the
+// graph reaches Land only on the check's pass and the reviewer's approve, and the command is the default branch's
+// own). The lease, the rebase onto the newest default branch, the interaction judgement and the before-merge steps are
+// the same; the merge is a fast-forward push of the rebased commit. Exit 3 there means the default branch moved in a
+// way the change must be checked against again (the graph rebases it and checks it).
 
 import * as fs from "node:fs";
 import os from "node:os";
@@ -56,7 +63,10 @@ export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5; line: string };
 export type MergeStationArgs = {
   /** The run's checkout: the repository the scratch tree is made from. */
   cwd: string;
-  pr: number;
+  /** The pull request that merges; null lands `head` straight onto `into` with no pull request. */
+  pr: number | null;
+  /** With no pull request: the commit the run checked and its reviewer passed. */
+  head?: string;
   branch: string;
   runDir: string;
   runId: string;
@@ -145,71 +155,19 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
   const git = (cwd: string, ...a: string[]) => exec("git", a, cwd);
   const refuse = (line: string): MergeStationResult => ({ code: 2, line });
 
-  // What cleared the run to get here, read from the run's directory alone.
-  const ci = readJson(path.join(runDir, "ci.json"));
-  if (!ci) return refuse(`no ci.json in ${runDir}: Merge runs after the CI station`);
-  if (ci.green !== true) return refuse("ci.json says CI is not green, so nothing clears the merge");
-  if (typeof ci.head_sha !== "string" || !ci.head_sha) return refuse("ci.json names no head_sha, so nothing says which head CI tested");
-  const review = readJson(path.join(runDir, "review.json"));
-  if (!review) return refuse(`no review.json in ${runDir}: Merge runs after the review station`);
-  if (review.verdict !== "ship") return refuse(`review.json says ${review.verdict ?? "nothing"}, so nothing clears the merge`);
-  if (typeof review.head_sha !== "string" || !review.head_sha) return refuse("review.json names no head_sha, so nothing says which head the reviewer read");
-
-  const view = exec("gh", ["pr", "view", String(pr), "--json", "state,headRefOid,url"], args.cwd);
-  let info: { state?: string; headRefOid?: string; url?: string };
-  try { info = JSON.parse(view.stdout); } catch { return refuse(`gh pr view ${pr} failed: ${tail(view.stderr || view.stdout)}`); }
-  const url = info.url ?? `#${pr}`;
-  const merged = info.state === "MERGED";
-  if (!merged && (info.state !== "OPEN" || !info.headRefOid)) return refuse(`pull request #${pr} is ${String(info.state ?? "unreadable").toLowerCase()}`);
-  // Only the head CI tested merges, and a run resumed on an older ci.json is never cleared on it.
-  const head: string = ci.head_sha;
-  if (!merged && info.headRefOid !== head) return { code: 3, line: `pull request #${pr} is at ${short(info.headRefOid!)}, but CI tested ${short(head)}; test the new head` };
-  // Only a head the reviewer read merges: the head the server recorded the reviewer reading, or a chain of recorded
-  // rebases of it, each link re-derived here, since a record proves nothing by itself. review.json routes the graph;
-  // it is never what binds the review to a head.
-  let proof: { review: { verdict: string; head_sha: string } | null; rebases: RebaseLink[] };
-  try { proof = await args.post("/cli/workflow-runs/merge-proof", { run_id: args.runId }); } catch (err) { return refuse(message(err)); }
-  if (!proof?.review) return refuse("no reviewer verdict was recorded on the run in this attempt");
-  if (proof.review.verdict !== "ship") return refuse(`the reviewer recorded ${proof.review.verdict} on the run, so nothing clears the merge`);
-  const reviewed = proof.review.head_sha;
-  if (!merged) {
-    const fetch = git(args.cwd, "fetch", "origin", into, branch);
-    if (fetch.status !== 0) return refuse(`git fetch origin ${into} ${branch} failed: ${tail(fetch.stderr)}`);
-    const pushed = git(args.cwd, "rev-parse", `origin/${branch}`).stdout.trim();
-    if (pushed !== head) return { code: 3, line: `origin/${branch} is at ${short(pushed) || "nothing"}, but CI tested ${short(head)}; test the new head` };
-    const regenerated: RegeneratedRebase[] = [];
-    const unbound = verifyRebaseChain(exec, args.cwd, into, proof.rebases ?? [], reviewed, head, regenerated);
-    if (unbound) return refuse(unbound);
-    for (const r of regenerated) {
-      const why = await proveRegenerated(args, exec, r);
-      if (why) return refuse(`the recorded rebase of ${short(r.link.from)} into ${short(r.link.to)} differs from the plain rebase in ${r.files.join(", ")}, but ${why}; it must be reviewed again`);
-    }
-  } else if (reviewed !== head && !chainBetween(proof.rebases ?? [], reviewed, head)) {
-    return refuse(`the reviewer read ${short(reviewed)}, not the head that merged (${short(head)})`);
-  }
-
-  try {
-    await args.post("/cli/workflow-runs/clear", {
-      run_id: args.runId, head_sha: head, ...(ci.ci_changed === true ? { ci_changed: true } : {}),
-      why: `CI green on ${short(head)}${ci.tested_main_sha ? ` against ${short(String(ci.tested_main_sha))}` : ""} and the review said ship`,
-    });
-    const check = await args.post("/cli/line/merge/check", { run_id: args.runId });
-    const role = check?.role?.handle;
-    if (role && check.on === false && mergeOffRole(check.reason) === role) return { code: 5, line: handedWords(role, check.reason) };
-    if (!check?.allowed) return refuse(check?.reason ?? "the server did not allow the merge");
-  } catch (err) {
-    return refuse(message(err));
-  }
-  // The server cleared a CI edit only on a person's Ship: a later round with the same edit asks nobody again. The record
-  // names this run, so a later run on the same task (same run directory) never reads it as its own, and the head the
-  // person saw, so a second card can show what changed since.
-  if (ci.ci_changed === true && typeof ci.ci_edit === "string") {
-    const approval = { run_id: args.runId, ci_edit: ci.ci_edit, ...(ci.ci_edit_files ? { ci_edit_files: ci.ci_edit_files } : {}), head_sha: head };
-    try { fs.writeFileSync(path.join(runDir, CI_APPROVAL_FILE), JSON.stringify(approval) + "\n"); } catch {}
-  }
+  // What cleared the run to get here: a pull request's green CI and recorded review, or, with none, the graph itself.
+  const cleared = pr === null ? clearDirect(args, exec) : await clearPullRequest(args, exec, pr);
+  if ("code" in cleared) return cleared;
+  const { head, url, merged, ci } = cleared;
 
   // A merge an earlier attempt made whose station ended before it said so: what landed, and its deploys again.
   let already: string | null = null;
+  if (merged && pr === null) {
+    // Already on the default branch: an earlier Land pushed it and ended before it said so. Its before-merge steps went
+    // out before that push, from a tree that held it.
+    writeMergeJson(args, url, head);
+    return { code: 0, line: head };
+  }
   if (merged) {
     const landed = landedSha(exec, args.cwd, String(pr), into, args.wait);
     if ("reason" in landed) return refuse(landed.reason);
@@ -219,7 +177,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
   const first = git(args.cwd, "rev-parse", `origin/${into}`).stdout.trim();
   const fork = already ? "" : git(args.cwd, "merge-base", head, first).stdout.trim();
   // What CI tested against. A sha this checkout cannot place on the default branch reads as the fork point.
-  const claimed = typeof ci.tested_main_sha === "string" ? ci.tested_main_sha : "";
+  const claimed = typeof ci?.tested_main_sha === "string" ? ci.tested_main_sha : "";
   const tested = claimed && git(args.cwd, "merge-base", "--is-ancestor", claimed, first).status === 0 ? claimed : fork;
 
   const repo = mainCheckout(args.cwd);
@@ -244,7 +202,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
   let unleased: string | null = null;
   if (!args.repository) unleased = "no GitHub repository is named for this checkout's origin";
   else {
-    holding = holdRepoLease(args.post, { repository: args.repository, holder: leaseHolder(`the merge of PR #${pr} (run ${args.runId})`), runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}) });
+    holding = holdRepoLease(args.post, { repository: args.repository, holder: leaseHolder(`${pr === null ? `the landing of ${short(head)}` : `the merge of PR #${pr}`} (run ${args.runId})`), runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}) });
     try { lease = await holding; }
     catch (err) {
       if (err instanceof LeaseLineWait) {
@@ -344,6 +302,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
     }
 
     let tip = head;
+    let pushedDirect = "";
     rounds: for (let round = 1; ; round++) {
       if (round > ROUNDS) return await fail(2, `${into} kept moving under the before-merge steps for ${ROUNDS} rounds`);
       const onto = latest();
@@ -396,7 +355,9 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
         // from here: it goes back to CI as a recorded rebase of the head, recorded before the push so origin never
         // holds it unrecorded. The reviewer's verdict covers it (rebaseRecord.isRebaseOf accepts a rebase that differs
         // from the plain merge only in files the generated list names), and the next Merge merges it once CI is green.
+        // With no pull request there is no branch to test it on: the run rebases and checks the change again.
         const why = `${branch} conflicted with ${into} only in generated files (${rebased.taken.join(", ")}), regenerated at ${short(tip)}`;
+        if (pr === null) return await fail(3, `${why}; the change goes onto ${into} and is checked again`);
         try { await recordRebase({ post: args.post, runId: args.runId, runDir, from: head, to: tip }); }
         catch (err) { return await fail(2, `${why}, but the rebase could not be recorded: ${message(err)}`); }
         const push = git(at, "push", `--force-with-lease=refs/heads/${branch}:${head}`, "origin", `${tip}:refs/heads/${branch}`);
@@ -412,6 +373,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
           const shared = overlap.map((f) => `:(literal)${f}`);
           const verdict = await diffsInteract(args, { files: overlap, main: git(at, "diff", tested, onto, "--", ...shared).stdout, change: git(at, "diff", onto, tip, "--", ...shared).stdout });
           const said = "error" in verdict ? `the model could not be asked (${verdict.error})` : verdict.interact ? `a model judged they interact: ${verdict.why}` : null;
+          if (said && pr === null) return await fail(3, `${into} changed ${overlap.join(", ")} since the change was checked on ${short(tested)} and ${said}; the change goes onto ${into} and is checked again`);
           if (said) {
             // The review that covers this head covers its rebase: recorded where the server and the PR station read
             // it, before the push that the retest tests.
@@ -451,14 +413,28 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
         log(`${into} moved to ${short(now)} under what the before-merge steps deployed; onto it again`);
         continue;
       }
+      if (pr === null) {
+        // No pull request: the rebased commit itself goes onto the default branch, a fast forward. A push refused
+        // because the default branch moved is another round onto it.
+        if (!(await leaseHeld())) return await fail(2, lostLease("the landing"));
+        if (unleased) log(`warning: landing without the repository's turn: ${unleased}`);
+        const push = exec("git", ["push", "origin", `${tip}:refs/heads/${into}`], at, { CODECAST_SHIP_PUSH: "1" });
+        if (push.status !== 0) {
+          const said = tail(push.stderr || push.stdout);
+          if (/\[rejected\]|non-fast-forward|fetch first|stale info/i.test(said)) { log(`${into} moved before the push (${said}); onto it again`); continue; }
+          return await fail(2, `git push origin ${short(tip)}:${into} failed: ${said}`);
+        }
+        pushedDirect = tip;
+      }
       break;
     }
 
     if (!(await leaseHeld())) return await fail(2, lostLease("the merge"));
-    if (unleased) log(`warning: merging without the repository's turn: ${unleased}`);
-    const landed = mergePullRequest(exec, at, { pr: String(pr), branch, head, into, wait: args.wait });
+    if (unleased && pr !== null) log(`warning: merging without the repository's turn: ${unleased}`);
+    const landed = pr === null ? { sha: pushedDirect } : mergePullRequest(exec, at, { pr: String(pr), branch, head, into, wait: args.wait });
     if ("reason" in landed) return await fail(2, landed.reason);
-    writeMergeJson(args, url, landed.sha);
+    const landedUrl = pr === null ? commitUrl(args.repository, landed.sha) : url;
+    writeMergeJson(args, landedUrl, landed.sha);
     // What the landed commit holds under a step's paths can differ from the tree it deployed (main moved after the
     // last check, or GitHub's squash merged differently from the local rebase): those steps go out again from main.
     const outcomes: Outcome[] = [];
@@ -475,7 +451,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
       for (const o of sent.outcomes) if (!o.ok) log(`merged, but ${o.step.name} failed again from ${short(o.sha)}: production runs it at ${short(again[0].tip)} (${tail(o.output ?? "")})`);
       outcomes.push(...sent.outcomes);
     }
-    return await recordLanded(args, url, landed.sha, outcomes);
+    return await recordLanded(args, landedUrl, landed.sha, outcomes);
   } finally {
     await lease.release();
     offSignals();
@@ -515,6 +491,94 @@ export function stopOnSignal(args: MergeStationArgs, stopping: AbortController, 
   for (const [sig, h] of handlers) signals.on(sig, h);
   return () => { for (const [sig, h] of handlers) signals.off(sig, h); };
 }
+
+type Cleared = { head: string; url: string; merged: boolean; ci: any };
+
+/** A pull request's clearance, read from the run's directory and the server: green CI on the head, the reviewer's
+ *  recorded ship on it (or a chain of recorded rebases of it), and the server's leave to merge. */
+async function clearPullRequest(args: MergeStationArgs, exec: Exec, pr: number): Promise<Cleared | MergeStationResult> {
+  const { branch, into, runDir } = args;
+  const git = (cwd: string, ...a: string[]) => exec("git", a, cwd);
+  const refuse = (line: string): MergeStationResult => ({ code: 2, line });
+  // What cleared the run to get here, read from the run's directory alone.
+  const ci = readJson(path.join(runDir, "ci.json"));
+  if (!ci) return refuse(`no ci.json in ${runDir}: Merge runs after the CI station`);
+  if (ci.green !== true) return refuse("ci.json says CI is not green, so nothing clears the merge");
+  if (typeof ci.head_sha !== "string" || !ci.head_sha) return refuse("ci.json names no head_sha, so nothing says which head CI tested");
+  const review = readJson(path.join(runDir, "review.json"));
+  if (!review) return refuse(`no review.json in ${runDir}: Merge runs after the review station`);
+  if (review.verdict !== "ship") return refuse(`review.json says ${review.verdict ?? "nothing"}, so nothing clears the merge`);
+  if (typeof review.head_sha !== "string" || !review.head_sha) return refuse("review.json names no head_sha, so nothing says which head the reviewer read");
+
+  const view = exec("gh", ["pr", "view", String(pr), "--json", "state,headRefOid,url"], args.cwd);
+  let info: { state?: string; headRefOid?: string; url?: string };
+  try { info = JSON.parse(view.stdout); } catch { return refuse(`gh pr view ${pr} failed: ${tail(view.stderr || view.stdout)}`); }
+  const url = info.url ?? `#${pr}`;
+  const merged = info.state === "MERGED";
+  if (!merged && (info.state !== "OPEN" || !info.headRefOid)) return refuse(`pull request #${pr} is ${String(info.state ?? "unreadable").toLowerCase()}`);
+  // Only the head CI tested merges, and a run resumed on an older ci.json is never cleared on it.
+  const head: string = ci.head_sha;
+  if (!merged && info.headRefOid !== head) return { code: 3, line: `pull request #${pr} is at ${short(info.headRefOid!)}, but CI tested ${short(head)}; test the new head` };
+  // Only a head the reviewer read merges: the head the server recorded the reviewer reading, or a chain of recorded
+  // rebases of it, each link re-derived here, since a record proves nothing by itself. review.json routes the graph;
+  // it is never what binds the review to a head.
+  let proof: { review: { verdict: string; head_sha: string } | null; rebases: RebaseLink[] };
+  try { proof = await args.post("/cli/workflow-runs/merge-proof", { run_id: args.runId }); } catch (err) { return refuse(message(err)); }
+  if (!proof?.review) return refuse("no reviewer verdict was recorded on the run in this attempt");
+  if (proof.review.verdict !== "ship") return refuse(`the reviewer recorded ${proof.review.verdict} on the run, so nothing clears the merge`);
+  const reviewed = proof.review.head_sha;
+  if (!merged) {
+    const fetch = git(args.cwd, "fetch", "origin", into, branch);
+    if (fetch.status !== 0) return refuse(`git fetch origin ${into} ${branch} failed: ${tail(fetch.stderr)}`);
+    const pushed = git(args.cwd, "rev-parse", `origin/${branch}`).stdout.trim();
+    if (pushed !== head) return { code: 3, line: `origin/${branch} is at ${short(pushed) || "nothing"}, but CI tested ${short(head)}; test the new head` };
+    const regenerated: RegeneratedRebase[] = [];
+    const unbound = verifyRebaseChain(exec, args.cwd, into, proof.rebases ?? [], reviewed, head, regenerated);
+    if (unbound) return refuse(unbound);
+    for (const r of regenerated) {
+      const why = await proveRegenerated(args, exec, r);
+      if (why) return refuse(`the recorded rebase of ${short(r.link.from)} into ${short(r.link.to)} differs from the plain rebase in ${r.files.join(", ")}, but ${why}; it must be reviewed again`);
+    }
+  } else if (reviewed !== head && !chainBetween(proof.rebases ?? [], reviewed, head)) {
+    return refuse(`the reviewer read ${short(reviewed)}, not the head that merged (${short(head)})`);
+  }
+
+  try {
+    await args.post("/cli/workflow-runs/clear", {
+      run_id: args.runId, head_sha: head, ...(ci.ci_changed === true ? { ci_changed: true } : {}),
+      why: `CI green on ${short(head)}${ci.tested_main_sha ? ` against ${short(String(ci.tested_main_sha))}` : ""} and the review said ship`,
+    });
+    const check = await args.post("/cli/line/merge/check", { run_id: args.runId });
+    const role = check?.role?.handle;
+    if (role && check.on === false && mergeOffRole(check.reason) === role) return { code: 5, line: handedWords(role, check.reason) };
+    if (!check?.allowed) return refuse(check?.reason ?? "the server did not allow the merge");
+  } catch (err) {
+    return refuse(message(err));
+  }
+  // The server cleared a CI edit only on a person's Ship: a later round with the same edit asks nobody again. The record
+  // names this run, so a later run on the same task (same run directory) never reads it as its own, and the head the
+  // person saw, so a second card can show what changed since.
+  if (ci.ci_changed === true && typeof ci.ci_edit === "string") {
+    const approval = { run_id: args.runId, ci_edit: ci.ci_edit, ...(ci.ci_edit_files ? { ci_edit_files: ci.ci_edit_files } : {}), head_sha: head };
+    try { fs.writeFileSync(path.join(runDir, CI_APPROVAL_FILE), JSON.stringify(approval) + "\n"); } catch {}
+  }
+  return { head, url, merged, ci };
+}
+
+/** With no pull request the graph is the clearance: Land is reached only on the check's pass and the reviewer's
+ *  approve, and its command is the default branch's own (startFacts.ts pinDirectCommands). What lands is `head`, the
+ *  commit the run checked, sitting on the default branch; one origin already holds landed before. */
+function clearDirect(args: MergeStationArgs, exec: Exec): Cleared | MergeStationResult {
+  const head = args.head?.trim() ?? "";
+  if (!/^[0-9a-f]{40}$/.test(head)) return { code: 2, line: `no commit to land: ${head ? `${head} is not a full sha` : "pass the checked commit"}` };
+  const fetch = exec("git", ["fetch", "origin", args.into], args.cwd);
+  if (fetch.status !== 0) return { code: 2, line: `git fetch origin ${args.into} failed: ${tail(fetch.stderr)}` };
+  if (exec("git", ["cat-file", "-e", `${head}^{commit}`], args.cwd).status !== 0) return { code: 2, line: `${short(head)} is not in ${args.cwd}` };
+  const merged = exec("git", ["merge-base", "--is-ancestor", head, `origin/${args.into}`], args.cwd).status === 0;
+  return { head, url: commitUrl(args.repository, head), merged, ci: null };
+}
+
+const commitUrl = (repository: string | null | undefined, sha: string) => (repository ? `https://github.com/${repository}/commit/${sha}` : sha);
 
 /** Rebase the tree's HEAD onto `onto`. A stop whose conflicts are all files `generators` write takes `onto`'s side of
  *  them and goes on (`taken` names them, for their generators to write anew); any other conflict is aborted, leaving
@@ -682,6 +746,30 @@ Answer with JSON only:
     return { error: message(err) };
   }
 }
+
+/** `cast ship land`: a direct repository's ship command (line.toml `[line.commands] ship`), run by the change flow's
+ *  Land in the run's worktree: it lands that worktree's HEAD, which the run checked and its reviewer passed. */
+export async function landCommand(opts: { head?: string; dir?: string; run?: string; cwd: string; post: MergeStationArgs["post"] }): Promise<number> {
+  const say = (r: MergeStationResult) => { console.log(r.line); return r.code; };
+  const runId = opts.run || process.env.run_id || "";
+  const runDir = opts.dir || process.env.run_dir || "";
+  if (!runId || !runDir) return say({ code: 2, line: "no run: cast ship land is a direct repository's ship command, run by a flow's Land (it reads $run_id and $run_dir), or pass --run and --dir" });
+  const at = defaultExec("git", ["rev-parse", opts.head || "HEAD"], opts.cwd);
+  if (at.status !== 0) return say({ code: 2, line: `${opts.head || "HEAD"} does not name a commit in ${opts.cwd}` });
+  const origin = defaultExec("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], opts.cwd);
+  const into = process.env.default_branch || (origin.status === 0 ? origin.stdout.trim().replace(/^origin\//, "") : "main");
+  const branch = process.env.branch || defaultExec("git", ["symbolic-ref", "-q", "--short", "HEAD"], opts.cwd).stdout.trim() || "HEAD";
+  let repository: string | null = null;
+  try { repository = (await import("../prCommand.js")).readLocalGitContext(opts.cwd).repository; } catch {}
+  const r = await runMergeStation({ cwd: opts.cwd, pr: null, head: at.stdout.trim(), branch, runDir, runId, into, repository, post: opts.post, log: (l) => console.error(l) });
+  return say(landExit(r));
+}
+
+/** A ship command's exits the change flow reads (line/ship.sh): 0 landed, 3 rebase and check again, anything else
+ *  not landed. A conflict with the main that moved under Land, and a wait in line for the lease (whose kept place stays
+ *  in $run_dir), both go back round: the rebase meets the conflict and routes it to the session, and the next Land asks
+ *  again in the same place. */
+export const landExit = (r: MergeStationResult): MergeStationResult => (r.code === 1 || r.code === 4 ? { code: 3, line: r.line } : r);
 
 /** `cast flow merge`: the station run from a flow's script, its run named by the run's environment. */
 export async function mergeCommand(opts: { pr: string; branch: string; dir: string; run?: string; cwd: string; post: MergeStationArgs["post"] }): Promise<number> {
