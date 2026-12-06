@@ -315,6 +315,17 @@ describe("recording every way a target goes live (DP11)", () => {
     expect(t.deploys[0]).toMatchObject({ target: "cli", sha: sha(4), version: "1.2.0", source: "live reader" });
   });
 
+  test("a json reader finishing a deploy asked for at an older commit records the commit the release was cut from", async () => {
+    const { t, ctx } = await published();
+    await pushMain(t, ctx, [{ n: 1, files: ["cli/a.ts"] }, { n: 2, files: ["cli/b.ts"] }], NOW - 10_000);
+    const asked = await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "cli", here: true });
+    const row = () => t.deploys.find((d: any) => d.short_id === asked.short_id);
+    row().sha = sha(1); // asked for at sha(1); the release script cut the newer green sha(2)
+    const cli = t.deploy_targets.find((r) => r.name === "cli");
+    expect(await (recordLiveRead as any)._handler(ctx, { target_id: cli._id, sha: sha(2), version: "1.2.0" })).toBe(asked.short_id);
+    expect(row()).toMatchObject({ status: "live", sha: sha(2), version: "1.2.0" });
+  });
+
   test("a mark that names its deploy finishes it with the sha that actually went out", async () => {
     const { t, ctx } = await published();
     await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }], NOW - 10_000);

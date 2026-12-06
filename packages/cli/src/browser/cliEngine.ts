@@ -35,9 +35,8 @@ import {
 } from "./engine.js";
 import { engineBrowserFor, isPaneMode, isRealMode, realModeHint, requireRealBridge, splitTargetFlags, walledOffFromExtension } from "./bridge/real.js";
 import { desktopPaneCtx, DesktopPaneUnavailable, PANE_TAB_NOTE } from "./desktopPane.js";
-import { modelJudge, registerBrowserSubscriptions, type BrowserSubDeps } from "./subscribe.js";
+import { modelJudge, registerBrowserSubscriptions, subscriptionSession, type BrowserSubDeps } from "./subscribe.js";
 import { registerHandoffCommand } from "./handoff.js";
-import { currentSession } from "@platform/cli-kit/subscribe";
 import { bridgeEndpoint, grantTab, requestBrowserProfile } from "./bridge/host.js";
 import { readCdpJson, listTargets, type CdpEndpoint } from "./cdp.js";
 import { BROWSER_START_HELP, prepareRealBrowserStart, registerBridgeCommands, targetFlags } from "./bridge/commands.js";
@@ -1624,7 +1623,7 @@ export function registerEngineCommands(br: Command, deps: PublishDeps): void {
   registerAuditCommand(br, auditOwner);
   registerBridgeCommands(br, { me: auditOwner });
   const subscriptionDeps: BrowserSubDeps & { session: () => string | undefined } = {
-    session: () => currentSession(),
+    session: () => subscriptionSession(deps.detectCurrentSessionId),
     currentTab: () => ctx(),
     tabFor: async (tab) => (isRealSession(tab) ? await engineBrowserFor(tab, await requireRealBridge()) : { session: tab }),
     judge: (session) => modelJudge(

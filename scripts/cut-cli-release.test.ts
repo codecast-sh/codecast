@@ -17,7 +17,7 @@ const git = (cwd: string, ...args: string[]) => {
  * A main whose commits carry the given CLI versions (oldest first), and gh/curl/cast stubs that log what they were
  * asked. `green(poll)` names the commits (by index) CI passed as of that poll of ci.yml.
  */
-function world(opts: { versions: string[]; busyPolls?: number; green?: (poll: number) => number[]; latest?: (shas: string[]) => object }) {
+function world(opts: { versions: string[]; bumps?: number[]; busyPolls?: number; green?: (poll: number) => number[]; latest?: (shas: string[]) => object }) {
   const root = mkdtempSync(join(tmpdir(), "cut-cli-"));
   dirs.push(root);
   const repo = join(root, "repo");
@@ -28,7 +28,7 @@ function world(opts: { versions: string[]; busyPolls?: number; green?: (poll: nu
   const shas: string[] = [];
   opts.versions.forEach((version, i) => {
     writeFileSync(join(repo, "packages/cli/package.json"), JSON.stringify({ name: "cli", version }));
-    writeFileSync(join(repo, "change"), String(i));
+    if (!opts.bumps?.includes(i)) writeFileSync(join(repo, "change"), String(i));
     git(repo, "add", ".");
     git(repo, "commit", "-qm", `c${i}`);
     shas.push(git(repo, "rev-parse", "HEAD"));
@@ -97,6 +97,22 @@ describe("the cli send (ct-102056)", () => {
     expect(r.code).toBe(0);
     expect(r.calls).toContain(`cast ship mark --surface cli --sha ${w.shas[1]} --version 1.0.5 --deploy dp-9`);
     expect(r.calls).not.toContain("gh workflow run");
+  });
+
+  test("a deploy asked for at the live release's own version bump is recorded live at the release, not left waiting for CI", () => {
+    // c1 is the release's source; c2 is finalize's bump to 1.0.1, which CI never runs on.
+    const w = world({ versions: ["1.0.0", "1.0.0", "1.0.1"], bumps: [2], green: () => [0, 1], latest: (shas) => ({ version: "1.0.1", sourceCommit: shas[1] }) });
+    const r = w.run({ CAST_DEPLOY_SHA: w.shas[2], CAST_DEPLOY_ID: "dp-9", CUT_WAIT_SECONDS: "0" });
+    expect(r.code).toBe(0);
+    expect(r.calls).toContain(`cast ship mark --surface cli --sha ${w.shas[1]} --version 1.0.1 --deploy dp-9`);
+    expect(r.calls).not.toContain("gh workflow run");
+  });
+
+  test("a commit after the bump that changes more than the version still waits for a release", () => {
+    const w = world({ versions: ["1.0.0", "1.0.0", "1.0.1", "1.0.1"], bumps: [2], green: () => [0, 1], latest: (shas) => ({ version: "1.0.1", sourceCommit: shas[1] }) });
+    const r = w.run({ CAST_DEPLOY_SHA: w.shas[3], CAST_DEPLOY_ID: "dp-9", CUT_WAIT_SECONDS: "0" });
+    expect(r.code).toBe(1);
+    expect(r.calls).not.toContain("cast ship mark");
   });
 
   test("a release still in flight past the wait fails the send without cutting", () => {
