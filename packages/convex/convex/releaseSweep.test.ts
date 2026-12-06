@@ -132,6 +132,26 @@ describe("cast release sweep's read", () => {
     expect((await w.sweep() as any).late_targets.map((t: any) => [t.target, t.oldest_sha])).toEqual([["web", sha(3)]]);
   });
 
+  test("a release's own version bump for the version live there is never late; a bump to another version, or one carrying other work, is", async () => {
+    const w = await world();
+    await w.target("cli", ["packages/cli/**"]);
+    await w.commit(1, ["packages/cli/src/a.ts"], NOW - 5 * HOUR);
+    await w.live("cli", 1);
+    await w.t.run(async (ctx: any) => {
+      const d = await ctx.db.query("deploys").filter((q: any) => q.eq(q.field("short_id"), "dp-cli-1")).first();
+      await ctx.db.patch(d._id, { version: "1.1.361" });
+    });
+    // The release workflow commits the bump to main after the cut its deploy records.
+    const bump = (n: number, version: string, files: string[], mainAt: number) =>
+      w.insert("commits", { ...w.commitRow(n, files, mainAt), message: `chore(cli): bump version to ${version}` });
+    await bump(2, "1.1.361", ["packages/cli/package.json"], NOW - 4 * HOUR);
+    expect((await w.sweep() as any).late_targets).toEqual([]);
+    await bump(3, "1.1.360", ["packages/cli/package.json"], NOW - 3 * HOUR);
+    await bump(4, "1.1.361", ["packages/cli/package.json", "packages/cli/src/b.ts"], NOW - 2 * HOUR);
+    const late = (await w.sweep() as any).late_targets;
+    expect(late.map((t: any) => [t.target, t.commits, t.oldest_sha])).toEqual([["cli", 2, sha(3)]]);
+  });
+
   test("a busy repository whose commits carry large patches still answers: 200 late commits of 100 KB each, past one query's 16 MiB", async () => {
     const w = await world();
     await w.target("web", ["web/**"]);
