@@ -689,9 +689,22 @@ export function startReplay(options: ReplayOptions): ReplayRecorder {
     domRecording?.stop();
     domRecording = null;
   }
+  // An input only asks for the wake: starting rrweb takes a full snapshot of
+  // the page, hundreds of ms on a big one, and run here it lands inside the
+  // person's pointer move or key (ct-106468). It runs when the page is next
+  // idle, or on the next task where the browser cannot say.
+  let domWakeQueued = false;
   const noteInput = () => {
     lastInputAt = now();
-    if (!domRecording && domStart && visible()) domWake();
+    if (domWakeQueued || domRecording || !domStart || !visible()) return;
+    domWakeQueued = true;
+    const run = () => {
+      domWakeQueued = false;
+      if (visible()) domWake();
+    };
+    const ric = (globalThis as { requestIdleCallback?: (cb: () => void, o: { timeout: number }) => unknown }).requestIdleCallback;
+    if (ric) ric(run, { timeout: 1_000 });
+    else setTimer(run, 0);
   };
 
   // Back to a ring that starts on a fresh snapshot, since events after a gap

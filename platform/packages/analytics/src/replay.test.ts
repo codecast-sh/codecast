@@ -573,6 +573,12 @@ describe("DOM mode runs only while the page is attended", () => {
     idleTimer().fn();
     expect(dom.state.running).toBe(false);
     win.document.dispatchEvent(new win.Event("pointermove") as unknown as Event);
+    // The input only queues the wake: the snapshot never runs inside it.
+    expect(dom.state.starts).toBe(1);
+    win.document.dispatchEvent(new win.Event("pointermove") as unknown as Event);
+    const wakes = timers.filter((t) => t.ms === 0);
+    expect(wakes.length).toBe(1);
+    wakes[0].fn();
     expect(dom.state.starts).toBe(2);
     expect(dom.state.running).toBe(true);
     // The segment before the sleep is still held, and the new one opens on its snapshot.
