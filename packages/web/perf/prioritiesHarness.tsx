@@ -61,6 +61,23 @@ export async function setupInboxPrioritiesPref({ act, useInboxStore, measure, se
   };
 }
 
+// The pinned-state panel folded or unfolded while the inbox is on screen
+// (Modern): ThreadStatePanel writes clientState.ui.thread_state_collapsed,
+// which no part of the inbox panel draws, so the panel commits nothing
+// (ct-106192: a 514 ms click handler, 368 ms of it forced layout).
+export async function setupInboxThreadStateToggle({ act, useInboxStore, measure, settle, inboxPanel }: Lent): Promise<Bench> {
+  const { show } = await inboxPanel(true);
+  await show();
+  return {
+    run: () => measure(async () => {
+      const collapsed = useInboxStore.getState().clientState.ui?.thread_state_collapsed === true;
+      await act(async () => { useInboxStore.getState().updateClientUI({ thread_state_collapsed: !collapsed }); });
+      await settle();
+    }),
+    reset: () => settle(),
+  };
+}
+
 // /priorities on a busy account: 150 priorities in four workspaces (the
 // viewer's own and three teams, each team with the viewer and three of four
 // teammates), four milestones each, two of them linked to a session (300

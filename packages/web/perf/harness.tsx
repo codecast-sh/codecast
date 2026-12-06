@@ -12,14 +12,14 @@
 import { JSDOM } from "jsdom";
 import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 import { freezeCoarseClocks } from "./clocks";
-import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities, type Lent, type PrioritiesWorkload } from "./prioritiesHarness";
+import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupInboxThreadStateToggle, setupPriorities, type Lent, type PrioritiesWorkload } from "./prioritiesHarness";
 
 // The -modern workloads are the same inbox with the Modern style on (its
 // session card, ModernSessionCardView, and section header): the same budgets.
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "inbox-thread-state-toggle" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -774,6 +774,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "inbox-heartbeat-owners": () => setupInboxHeartbeat(false, true),
   "inbox-owners-push": setupInboxOwnersPush,
   "inbox-priorities-pref": () => setupInboxPrioritiesPref(lent),
+  "inbox-thread-state-toggle": () => setupInboxThreadStateToggle(lent),
   diff: setupDiff,
 };
 
