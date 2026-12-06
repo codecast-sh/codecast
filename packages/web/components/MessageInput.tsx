@@ -9,6 +9,9 @@ import { RevealInBandCtx } from "../lib/revealHost";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { isMac, hasOpenModal, altChordDirection } from "../shortcuts";
+import { draftSessionsKey, setSessionAsk } from "../lib/sessionReplyDraft";
+import { parseChatDraftKey } from "../lib/chatDraftKey";
+import { SessionReplyStrip } from "./chat/SessionReplyStrip";
 import { armJointSend, disarmJointSend, jointSendReady, takeJointSend } from "../lib/jointSend";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { createPortal } from "react-dom";
@@ -242,6 +245,22 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   }, []);
   const messageRef = useRef(message);
   messageRef.current = message;
+  const sessionReplies = !!chatMentionMode && !!parseChatDraftKey(conversationId);
+  const replyKey = sessionReplies ? draftSessionsKey(message) : "";
+  const toggleSessionReply = useCallback((id: string, ask: boolean, title: string | null) => {
+    const ta = textareaRef.current;
+    const before = messageRef.current;
+    const next = setSessionAsk(before, id, ask, title);
+    if (next === before) return;
+    const caret = ta?.selectionStart ?? before.length;
+    setMessage(next);
+    const moved = caret >= before.length ? next.length : caret;
+    setTimeout(() => {
+      if (!textareaRef.current) return;
+      textareaRef.current.focus();
+      textareaRef.current.selectionStart = textareaRef.current.selectionEnd = Math.min(moved, next.length);
+    }, 0);
+  }, []);
   const sendingRef = useRef(false);
   const [isFocused, setIsFocused] = useState(false);
   const [composeMode, setComposeMode] = useState(false);
@@ -2393,7 +2412,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       composeMode={composeMode}
       selectionActive={isSelectionActive}
       onSubmit={handleFormSubmit}
-      foot={composerFoot && !composeMode ? <ComposerFoot start={composerFoot} end={<>{rowActions}{sendButton}</>} /> : undefined}
+      foot={composerFoot && !composeMode ? <ComposerFoot start={composerFoot} aside={sessionReplies ? <SessionReplyStrip sessionsKey={replyKey} onToggle={toggleSessionReply} /> : undefined} end={<>{rowActions}{sendButton}</>} /> : undefined}
       before={<>
           <StopConfirm request={stopRequest} onClose={() => { setStopRequest(null); requestAnimationFrame(() => textareaRef.current?.focus()); }} />
           {serverDeleted && !isRestarting && canResume && (
@@ -2676,6 +2695,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       </>}
       tab={branchControl}
       fieldTop={<>
+              {sessionReplies && !composerFoot && <SessionReplyStrip top sessionsKey={replyKey} onToggle={toggleSessionReply} />}
               {isSelectionActive && (
                 <div className="flex items-center gap-2 pb-1.5 mb-1.5 border-b border-sol-cyan/20 text-meta text-sol-cyan">
                   <span className="font-medium">Rewriting message</span>

@@ -112,6 +112,9 @@ export function useComposerAutocomplete({
   onMentionQuery?: (q: string) => void;
 }) {
   const [trigger, setTrigger] = useState<AutocompleteTrigger>(null);
+  // A chat composer offers the choice between asking a session to reply and
+  // only naming it (lib/sessionReplyDraft).
+  const sessionReplies = !!chatMentionMode && !!parseChatDraftKey(conversationId);
   const [index, setIndex] = useState(0);
   const messageRef = useRef(message);
   messageRef.current = message;
@@ -315,7 +318,7 @@ export function useComposerAutocomplete({
     }
   }, [skills, sideQuestions, queryMentions, textareaRef]);
 
-  const apply = useCallback((item: AcItem) => {
+  const apply = useCallback((item: AcItem, opts?: { askReply?: boolean }) => {
     if (!trigger) return;
     const text = messageRef.current;
     const before = text.slice(0, trigger.startPos);
@@ -338,8 +341,10 @@ export function useComposerAutocomplete({
       // anchor's label never did, which is how "@[Anchor] hi" woke nothing.
       // A role is the same shape: `@growth` wakes it, `@[Growth or-3]` is prose.
       inserted = `@${item.handle} `;
-    } else if (chatMentionMode && item.type === "session" && item.shortId) {
-      // Only the bare 7-char short id resolves to a session in chat.
+    } else if (chatMentionMode && item.type === "session" && item.shortId && (!sessionReplies || opts?.askReply)) {
+      // The address form, the one a chat line asks a session to reply with
+      // (lib/sessionReplyDraft). Where the composer offers that choice,
+      // picking a session plainly names it below instead.
       inserted = `@${item.shortId} `;
     } else if (item.type === "file" || item.type === "skill") {
       inserted = `@${item.label} `;
@@ -364,7 +369,7 @@ export function useComposerAutocomplete({
     setTrigger(null);
     setIndex(0);
     textareaRef.current?.focus();
-  }, [trigger, chatMentionMode, setMessage, textareaRef]);
+  }, [trigger, chatMentionMode, sessionReplies, setMessage, textareaRef]);
 
   const close = useCallback(() => setTrigger(null), []);
 
@@ -373,7 +378,8 @@ export function useComposerAutocomplete({
     if (!trigger || items.length === 0) return false;
     if (e.key === "ArrowDown") { e.preventDefault(); setIndex((i) => Math.min(i + 1, items.length - 1)); return true; }
     if (e.key === "ArrowUp") { e.preventDefault(); setIndex((i) => Math.max(i - 1, 0)); return true; }
-    if ((e.key === "Tab" && !e.shiftKey) || e.key === "Enter") { e.preventDefault(); apply(items[selected]); return true; }
+    if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); apply(items[selected]); return true; }
+    if (e.key === "Enter") { e.preventDefault(); apply(items[selected], { askReply: e.shiftKey }); return true; }
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setTrigger(null); return true; }
     return false;
   };
@@ -388,6 +394,7 @@ export function useComposerAutocomplete({
         selectedIndex={selected}
         onHover={setIndex}
         onPick={(i) => apply(items[i])}
+        onAskReply={sessionReplies ? (i) => apply(items[i], { askReply: true }) : undefined}
         query={query}
         loading={trigger!.type === "@" && serverLoading}
         heading={trigger!.type === "/" ? "Commands" : undefined}
