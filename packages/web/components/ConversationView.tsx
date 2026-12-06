@@ -227,11 +227,12 @@ import { pickFeatureMoment, type MomentFeature } from "../lib/featureMoments";
 import { Button } from "./ui/button";
 import { attributeMeasurementsByKey } from "../lib/virtualList/attributeByKey";
 import { createScrollHold, type ScrollHold } from "../lib/virtualList/scrollHold";
-import { VLIST_LEGACY } from "../lib/virtualList/legacyFlags";
+import { VLIST_LEGACY, VLIST_NO_MASK } from "../lib/virtualList/legacyFlags";
 import { useScrollSeek } from "../hooks/useScrollSeek";
 import { adjustScrollForResizeRule } from "../lib/virtualList/resizeAdjust";
 import type { MountedRows } from "../lib/virtualList/coverage";
 import { createScrollSync, type ScrollSync } from "../lib/virtualList/scrollSync";
+import { maskIosCorrections, rowsParent } from "../lib/virtualList/iosMask";
 import { lazyNamed } from "../lib/lazyNamed";
 import { rememberReadingSpot, readingSpotForOpen } from "../lib/transcriptReadingSpot";
 
@@ -1927,6 +1928,7 @@ const ConversationViewInner = (
   const mountedRowsRef = useRef<MountedRows | null>(null);
   const [, commitRows] = useReducer((n: number) => n + 1, 0);
   const scrollSyncRef = useRef<ScrollSync | null>(null);
+  const iosMaskRef = useRef<(() => void) | null>(null);
   const scrollSync = (scrollSyncRef.current ??= createScrollSync({
     seek: () => seekRef.current,
     mounted: () => mountedRowsRef.current,
@@ -1942,6 +1944,8 @@ const ConversationViewInner = (
       updateScrollProgress(instance);
       holdRef.current?.onChange();
       if (!VLIST_LEGACY) scrollSync.changed(instance, sync);
+      // Rows are positioned right here (directDomUpdates), so the mask is too.
+      iosMaskRef.current?.();
     },
     // A measurement re-renders with the next batch, not synchronously inside
     // the ref or resize callback: synchronous re-renders turned the first
@@ -1989,6 +1993,11 @@ const ConversationViewInner = (
   });
   if (!VLIST_LEGACY) attributeMeasurementsByKey(virtualizer);
   holdRef.current ??= createScrollHold(virtualizer, () => containerRef.current);
+  // iOS holds scroll corrections until momentum ends; show them as a translate
+  // meanwhile (lib/virtualList/iosMask). Painted where rows are positioned:
+  // in onChange above, and after each commit.
+  iosMaskRef.current ??= VLIST_NO_MASK ? null : maskIosCorrections(virtualizer, () => rowsParent(containerRef.current));
+  useLayoutEffect(() => { iosMaskRef.current?.(); });
   const seek = useScrollSeek(containerRef, () => virtualizer.getVirtualItems().map((v) => v.key));
   seekRef.current = seek;
   const listDrawn = density !== "story" && density !== "summary";
