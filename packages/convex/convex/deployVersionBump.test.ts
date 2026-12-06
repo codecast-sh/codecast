@@ -66,3 +66,16 @@ describe("desktop's own version bump (8c2272f)", () => {
     expect(t.deploys.find((d) => d.sha === sha(3)).commits.map((c: any) => c.sha)).toEqual([sha(3)]);
   });
 });
+
+describe("a release cut from a newer commit than the deploy asked for", () => {
+  test("the live reader that finishes the deploy records the commit the release was cut from", async () => {
+    const { t, ctx, targetId } = await world();
+    await pushMain(t, ctx, 1, "fix(desktop): updater", ["packages/electron/main.js"], NOW - 10_000);
+    const r = await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "desktop" });
+    t.deploys.find((d) => d.short_id === r.short_id).sha = sha(1); // its send fixed main's head
+    // The release script cut the newer green sha(2), and the release document names it.
+    await pushMain(t, ctx, 2, "fix(desktop): tray icon", ["packages/electron/tray.js"], NOW - 8_000);
+    expect(await (recordLiveRead as any)._handler(ctx, { target_id: targetId, sha: sha(2), version: "1.1.136" })).toBe(r.short_id);
+    expect(t.deploys.find((d) => d.short_id === r.short_id)).toMatchObject({ status: "live", sha: sha(2), version: "1.1.136" });
+  });
+});
