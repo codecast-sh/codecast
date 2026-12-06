@@ -14,6 +14,7 @@ export const MOBILE_SETTINGS_SECTIONS = [
   'plan',
   'mail',
   'voice',
+  'phone',
 ] as const;
 
 export type MobileSettingsSection = (typeof MOBILE_SETTINGS_SECTIONS)[number];

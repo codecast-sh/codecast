@@ -51,6 +51,10 @@ export const CONVERSATION_FIELDS = {
   inbox_dismissed_at: { send: true, dispatch: true, patch: true, triage: true, visibility: true },
   inbox_stashed_at: { send: true, dispatch: true, triage: true, visibility: true },
   inbox_stash_hidden: { send: true, dispatch: true, visibility: true },
+  // Dim (inboxProjection isDimmed): the row stays where it is, quieted until
+  // its next turn or pin. Not a hide, so it is no triage stamp: placement
+  // never moves on it.
+  inbox_dimmed_at: { send: true, dispatch: true, patch: true, visibility: true },
   // A Close (closedSession.ts): written with the dismissed stamp it equals, so a
   // close is a close on any rail (a stub re-key flush, a deferred batch).
   inbox_closed_at: { send: true, dispatch: true, triage: true },

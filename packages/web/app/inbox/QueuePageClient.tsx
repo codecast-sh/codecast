@@ -30,7 +30,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { useFirstRun } from "../../lib/firstRun";
 import { PlanContextPanel } from "../../components/PlanContextPanel";
 import { TriggerContextPanel } from "../../components/TriggerContextPanel";
-import { animatedHideSession } from "../../store/undoActions";
+import { stashAfterSend } from "../../store/undoActions";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
 import { useTitlebarHead } from "../../hooks/useTitlebarHead";
 import { devRenderCount } from "../../lib/devRenderCount";
@@ -646,7 +646,7 @@ export function QueuePageClient() {
   // "Send and stash": the message needs a live agent to process it, so this
   // hides without killing — never the killing dismiss.
   const handleSendAndDismiss = useCallback(() => {
-    if (currentSessionId) animatedHideSession(currentSessionId, "stash");
+    if (currentSessionId) stashAfterSend(currentSessionId);
   }, [currentSessionId]);
 
 

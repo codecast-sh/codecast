@@ -21,11 +21,11 @@ import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { requireUserOrToken } from "./lib/auth";
-import { canAccessProject, resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
+import { resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
 import { normalizeRepository } from "./lib/gitRefs";
-import { resolveWorkspaceProject } from "./lib/projectRef";
+import { personName, readableProjectFor } from "./lib/deployProjects";
 import { deployIsLive } from "@codecast/shared/contracts/causeHistory";
 import { normalizeRoleHandle } from "@codecast/shared/contracts/lineDeploy";
 import { deployAllowance, deployGrantOf, type DeployAllowance } from "./lib/deployAllowance";
@@ -47,6 +47,7 @@ import {
   workspaceDeploys,
   workspaceMerges,
 } from "./deployCarries";
+import { stageTextAlert } from "./lib/textRail";
 import { closeSuperseded, deployByRef, deploysOfRun, finishable, liveOf, MARKER_SCAN, OPEN, urlFields } from "./lib/deployRows";
 import { capNames, deployDropper, NAME_MAX, newNames, noticeDroppedWork, scheduleDroppedWork } from "./lib/droppedWork";
 import {
@@ -384,6 +385,11 @@ export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true):
   if (quiet) return;
   const sha = d.sha ? ` at ${d.sha.slice(0, 7)}` : d.version ? ` ${d.version}` : "";
   const title = d.status === "live" ? `${d.short_id} live on ${d.target}${sha}` : `${d.short_id} to ${d.target}${sha} failed`;
+  // The person who started a failed deploy hears it by text, if they paired a
+  // phone and turned failed deploys on (off by default; lib/textRail).
+  if (d.status === "failed" && d.started_by?.user_id) {
+    await stageTextAlert(ctx, d.started_by.user_id, { kind: "deploy_failed", body: `Deploy ${title}.`, deploy_id: d._id });
+  }
   await scheduleTriggerMatch(ctx, {
     event_type: d.status === "live" ? DEPLOY_LIVE_EVENT : DEPLOY_FAILED_EVENT,
     ...(d.team_id ? { team_id: d.team_id } : {}),
@@ -402,36 +408,6 @@ async function stampEvent(ctx: any, eventId: Id<"external_events"> | undefined, 
 }
 
 // ── the line's deploy stage (DP2) ────────────────────────────────────────────
-
-/** A project by name in any of the caller's workspaces, when a profile names no team; two matches ask for the team. */
-async function projectByNameAnywhere(ctx: any, userId: Id<"users">, name: string): Promise<Doc<"projects"> | null> {
-  const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).take(50);
-  const keys = [`user:${userId}`, ...memberships.map((m: any) => `team:${m.team_id}`)];
-  const found: Doc<"projects">[] = [];
-  for (const k of keys) {
-    // A workspace without the project answers by throwing; only a match counts.
-    const p = await resolveWorkspaceProject(ctx, k, name).catch(() => null);
-    if (p) found.push(p);
-  }
-  if (found.length > 1) throw new Error(`More than one of your workspaces has a project named ${name}; set [line] team in .codecast/line.toml`);
-  return found[0] ?? null;
-}
-
-/** A project by id, short id, or (with the profile's team) its name. */
-async function readableProjectFor(ctx: any, userId: Id<"users">, projectRef: string, teamId?: Id<"teams">): Promise<Doc<"projects">> {
-  const id = ctx.db.normalizeId("projects", projectRef);
-  const project = id
-    ? await ctx.db.get(id)
-    : (await ctx.db.query("projects").withIndex("by_short_id", (q: any) => q.eq("short_id", projectRef)).first())
-      ?? (teamId ? await resolveWorkspaceProject(ctx, `team:${teamId}`, projectRef) : await projectByNameAnywhere(ctx, userId, projectRef));
-  if (!project || !(await canAccessProject(ctx, userId, project))) throw new Error(`No project ${projectRef} you can read`);
-  return project;
-}
-
-async function personName(ctx: any, userId: Id<"users">): Promise<string> {
-  const u = await ctx.db.get(userId);
-  return u?.name ?? u?.github_username ?? u?.email ?? "someone";
-}
 
 /**
  * The deploy stage of a project's line: the shipped fixes waiting to go out,

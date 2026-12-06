@@ -1,6 +1,6 @@
 # Personal integrations: mail, iMessage, and codecast's own number
 
-Status: proposal, 2026-11-27. Nothing here is built yet except where marked.
+Status: building under plan pl-1174. Decisions sd-5120 and sd-5121 are settled.
 
 ## The job
 
@@ -46,11 +46,18 @@ Calendar, contacts and voice follow once these are in place (phase 4).
 
 ### 1. Codecast's number
 
-**One line to start, on codecast's own Linq partner account.** Numbers are
-assigned by a Linq rep and can't be bought through the API (`/v3/phone_numbers`
-lists and updates; there is no purchase endpoint). Linq load-balances across
-lines when the `from` field is left out. So when volume needs a second line,
-we add it to the pool and nothing else changes.
+**One new line on Union's existing Linq partner account** (decision sd-5120).
+Numbers are assigned by a Linq rep and can't be bought through the API
+(`/v3/phone_numbers` lists and updates; there is no purchase endpoint). Union's
+account holds two lines today, both used by Union's outreach, so codecast
+needs a third (ct-105994). Sharing an account sets two rules:
+
+- **Every send pins `from` to codecast's line.** Linq's advice is to leave
+  `from` out so it can load-balance. On a shared account that would let
+  codecast texts go out from Union's lines.
+- **The webhook subscription is filtered to codecast's line** (`phone_numbers`
+  on `POST /v3/webhook-subscriptions`), with its own target URL and signing
+  secret. Codecast never receives Union's events.
 
 **The number belongs to the person, never to strangers.** Linq forbids cold
 outreach and flags a line that opens around 50 new conversations a day. Codecast
@@ -157,8 +164,14 @@ tokens and the Pub/Sub sync. Codecast never touches a Google token.
     The helper runs `imsg serve` as its child, which inherits the grants, on
     `~/.imsg/service.sock`. This is the same trick Averil uses.
   - Setup is one more row on https://codecast.sh/setup/computer.
-  - *To verify first:* that a launchd-started helper keeps FDA across helper
-    updates (the code signature must stay stable).
+  - The spike (`personal-integrations-imsg-spike.md`) confirmed the grants
+    carry across helper updates: the helper's designated requirement is its
+    bundle id plus the Developer ID team, with no binary hash. The helper is
+    launched disclaimed, so it is its own responsible process and `imsg serve`
+    started from it inherits its grants.
+  - Messages is an explicit opt-in on each Mac. Once on, `~/.imsg/service.sock`
+    lets any process of that user read all messages, and Full Disk Access has
+    to be turned on by hand in System Settings.
 - **Relay less than Averil does.** Nothing is mirrored to the server by
   default. Reads are live calls from a session to the daemon on the person's
   Mac:
@@ -180,7 +193,8 @@ are visible to the team by default. Memory records a personal anchor running in
 a team-shared repo whose decisions and transcript reached colleagues. Reading a
 person's texts or mail inside a team-visible session would publish them.
 
-The proposed rule:
+The rule (decision sd-5121), implemented as `personalDataAccess` in
+`convex/lib/personalData.ts`:
 
 - Personal tools (`cast mail`, `cast imsg`, inbound texts) run only in a
   session that is private to the person who owns the data.
@@ -192,9 +206,10 @@ The proposed rule:
 The rule applies per session through `patchConversationVisibility`, so linked
 work items get the right workspace key.
 
-The alternative, redacting tool output in team views, is listed in the
-decision card. It's weaker: summaries and later replies leak what the raw
-output said.
+Besides team visibility, the check refuses a share link, a public profile pin,
+a co-owner, and a team that owns the session. A personal anchor takes its
+privacy from its project path, so the Phone settings screen checks the
+anchor's conversation, and offers to make it private when it isn't.
 
 ### 5. Phones
 
@@ -220,10 +235,8 @@ grant check. P0 lands first, because every later phase obeys the privacy rule.
 
 ## Outside dependencies
 
-- **A Linq line for codecast.** This needs a person to contact Linq, set up a
-  partner account (or add a line to an existing one), and agree pricing. The
-  Codecast workspace has no Linq key today. The only one in the vault is
-  Union's (`sec-272`).
+- **A third line on Union's Linq account** (ct-105994). A person asks the
+  Linq rep. The account key is Union's `sec-272`.
 - **Google user cap** for opening Whisk connect to the public (CASA). Already
   tracked in `codecast-for-everyone.md`.
 - **A Whisk change** (the event webhook) in `~/src/mail`.

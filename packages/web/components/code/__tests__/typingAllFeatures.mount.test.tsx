@@ -12,6 +12,7 @@
 // for normal mode; jsdom has no beforeinput for CodeMirror's DOM observer.
 import { afterAll, expect, mock, test } from "bun:test";
 import { installEditorDom, settle } from "./editorDom";
+import { loadScaledMs } from "../../../../cli/src/machineLoad";
 
 installEditorDom();
 localStorage.setItem("codecast.code.blameGutter", "1");
@@ -150,6 +151,10 @@ const until = async (check: () => boolean, what: string) => {
   if (!check()) throw new Error(`timed out waiting for ${what}`);
 };
 
+// Mounting a 5,000-line buffer with every feature takes about a second alone and
+// several on a loaded machine, past bun's 5 s default; the assertions are counts.
+const MOUNT_ALL_FEATURES_MS = loadScaledMs(15_000);
+
 test("5,000 lines with vim, LSP, git gutter, blame and agent: typing costs React and every store nothing", async () => {
   await act(async () => {
     root.render(
@@ -236,7 +241,7 @@ test("5,000 lines with vim, LSP, git gutter, blame and agent: typing costs React
   // The server hears the typing (incremental sync, on the client's own clock).
   await until(() => lsp.methods().includes("textDocument/didChange"), "didChange");
   await act(async () => root.unmount());
-});
+}, MOUNT_ALL_FEATURES_MS);
 
 test("a warm tab switch shows the other file in the same task; the 5,000-line buffer comes back as it was", async () => {
   useCodeStore.setState({ workspaces: { [VAULT]: openTab(openTab(emptyWorkspace(), "src/small.ts"), "src/big.ts") } });
@@ -267,4 +272,4 @@ test("a warm tab switch shows the other file in the same task; the 5,000-line bu
   expect(view.state.doc.lines).toBe(2);
   expect(EditorView.findFromDOM(host.querySelector(".cm-editor") as HTMLElement)).toBe(view);
   await act(async () => again.unmount());
-});
+}, MOUNT_ALL_FEATURES_MS);
