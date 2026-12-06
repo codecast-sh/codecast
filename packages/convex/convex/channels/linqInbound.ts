@@ -247,7 +247,8 @@ async function handleInbound(ctx: any, e: LinqInbound, now: number): Promise<str
     }
   }
 
-  // sd-5122 is open: a free-form text reaches the anchor unless the line says point to the app.
+  // A free-form text reaches the anchor (sd-5122). The line's switch can point
+  // texts at the app instead, should the free-form path need to close.
   if (line && line.free_form_to_anchor === false) {
     await settle({ status: "ignored", kind: "text" });
     await personReply("pointer", `Open codecast to reach your agents: ${appOrigin()}`);
