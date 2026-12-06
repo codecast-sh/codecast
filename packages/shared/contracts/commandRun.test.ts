@@ -26,6 +26,8 @@ test("$'...' byte escapes decode as UTF-8, the way bash 3.2 and the C locale pri
   expect(parseRunCommand(`cast x $'caf\\303\\251 \\342\\200\\231q\\342\\200\\231 \\xf0\\x9f\\x99\\x82\\n'`)).toEqual({ argv: ["x", "café ’q’ 🙂\n"] });
   expect(parseRunCommand(`cast x $'café 🙂\\u2019'`)).toEqual({ argv: ["x", "café 🙂’"] });
   expect(parseRunCommand(`cast x $'\\ca\\UFFFFFFFF'`)).toEqual({ argv: ["x", "\x01\\UFFFFFFFF"] });
+  expect(parseRunCommand(`cast x $'\\c\\\\' --y z`)).toEqual({ argv: ["x", "\x1c", "--y", "z"] });
+  for (const nul of ["\\0", "\\x00", "\\u0000"]) expect(parseRunCommand(`cast x $'a${nul}b' c`)).toEqual({ argv: ["x", "a", "c"] });
 });
 
 test("anything but one cast command is refused", () => {

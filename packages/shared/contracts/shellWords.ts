@@ -23,10 +23,16 @@ function ansiCQuoted(line: string, start: number): { text: string; end: number }
       put(cp <= 0x10ffff ? String.fromCodePoint(cp) : "\\" + m[0]);
       j += 1 + m[0].length;
     }
-    else if (e === "c" && j + 2 < line.length && line[j + 2] !== "'") { put(String.fromCharCode(line.charCodeAt(j + 2) & 0x1f)); j += 3; }
+    else if (e === "c" && j + 2 < line.length && line[j + 2] !== "'") {
+      // `\c\\` is one escape: the backslash pair is the control character's letter.
+      const pair = line[j + 2] === "\\" && line[j + 3] === "\\";
+      put(String.fromCharCode(line.charCodeAt(j + 2) & 0x1f)); j += pair ? 4 : 3;
+    }
     else { put("\\" + e); j += 2; }
   }
-  return { text: new TextDecoder().decode(new Uint8Array(bytes)), end: j };
+  // bash ends the value at a NUL byte, and an argv holding one could not be spawned.
+  const nul = bytes.indexOf(0);
+  return { text: new TextDecoder().decode(new Uint8Array(nul < 0 ? bytes : bytes.slice(0, nul))), end: j };
 }
 
 /** A shell line's words, quotes resolved ('...', "..." with its escapes, bash's $'...' and $"...", and their concatenations). `|`, `;` and `&` come back as words of their own. */
