@@ -94,7 +94,7 @@ function OptionPageCard({ index, label, slug, picked, decisionId, onAnswer }: { 
         />
       </button>
       <div className="flex items-center gap-2 px-3 py-1.5 text-meta min-w-0">
-        <span className="min-w-0 flex-1 truncate text-sol-text-muted" title={title}>{title}</span>
+        <button type="button" onClick={openPane} className="min-w-0 flex-1 truncate text-left text-sol-text-muted hover:text-sol-blue transition-colors" title={`Open ${title} in a pane`}>{title}</button>
         <button type="button" onClick={openPane} className="flex items-center gap-1 text-sol-text-dim hover:text-sol-blue transition-colors shrink-0" title="Open in a pane">
           <Columns2 className="w-3 h-3" />pane
         </button>
