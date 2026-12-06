@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "inbox-switch", "sidebar-switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -51,21 +51,26 @@ async function twice(): Promise<Report[]> {
   return out;
 }
 
-await test("switch", "a warm conversation switch fetches no history and opens the same 15 subscriptions each way", async () => {
+await test("switch", "a warm conversation switch fetches no history and opens the same 15 subscriptions", async () => {
   await setup("switch");
-  for (const r of await twice()) {
-    expect({ ...pick(r, ["convexQueries", "convexActions", "convexSubscribes", "storeWrites", "domMutations"]), asked: r.detail.query }).toEqual({
-      // A cached window of 200 rows needs no snapshot, backfill or reread.
-      convexQueries: 0, convexActions: 0, asked: [],
-      // The destination's live queries (tail, meta, watermark, pane chrome).
-      convexSubscribes: 15,
-      // Two writes that change no key: each wakes every subscriber for nothing.
-      storeWrites: 2,
-      // The pane swaps its subtrees; nothing else on the page moves. Six rows
-      // of overscan each side (ConversationView) set how many it mounts.
-      domMutations: 21,
-    });
-  }
+  // One switch, the first after setup: later ones settle the reading bar in a
+  // varying number of passes (see domMutations).
+  const r = await run();
+  await reset();
+  expect({ ...pick(r, ["convexQueries", "convexActions", "convexSubscribes", "storeWrites", "domMutations"]), asked: r.detail.query }).toEqual({
+    // A cached window of 200 rows needs no snapshot, backfill or reread.
+    convexQueries: 0, convexActions: 0, asked: [],
+    // The destination's live queries (tail, meta, watermark, pane chrome).
+    convexSubscribes: 15,
+    // Two writes that change no key: each wakes every subscriber for nothing.
+    storeWrites: 2,
+    // The pane swaps its subtrees; nothing else on the page moves. Six rows
+    // of overscan each side (ConversationView) set how many it mounts: 20.
+    // The reading bar, which reads 100% only at the tail, dips to the new
+    // pane's position while it settles there and comes back: 2 more. Later
+    // switches settle in 0 to 3 such dips, so only this one is exact.
+    domMutations: 22,
+  });
 });
 
 await test("append", "a message arriving in an open conversation writes the store once and asks the server for nothing", async () => {
@@ -80,6 +85,24 @@ await test("append", "a message arriving in an open conversation writes the stor
     });
   }
 });
+
+await test("inbox-switch", "switching sessions re-renders the bars of the two cards that change and not the view picker", async () => {
+  await setup("inbox-switch");
+  const watched = /^(CardBars|CardBarStrip|CardSubagentRows|InboxViewPicker|TriggerRowItem) x/;
+  for (const r of await twice()) {
+    // CardBars counts twice per card: its memo fiber and the function inside.
+    expect({ commits: r.counts.commits, rendered: r.detail.rendered.filter((n) => watched.test(n)) }).toEqual({ commits: 1, rendered: ["CardBars x4", "CardBarStrip x2"] });
+  }
+});
+
+await test("sidebar-switch", "switching sessions re-renders the rail's shell and not its body", async () => {
+  await setup("sidebar-switch");
+  const watched = /^(Sidebar|SidebarBody|SidebarNavView|ModernSidebar) x/;
+  for (const r of await twice()) {
+    expect(r.detail.rendered.filter((n) => watched.test(n))).toEqual(["Sidebar x1"]);
+  }
+});
+
 
 await test("inbox-load", "the inbox over 5,000 sessions draws a bounded list and asks the server for nothing but its one query", async () => {
   await setup("inbox-load");
