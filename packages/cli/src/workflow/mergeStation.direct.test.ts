@@ -5,8 +5,7 @@ import { T, setup } from "./mergeStation.testkit";
 
 // `cast ship land`: the Merge station with no pull request, a direct repository's ship command. It lands the commit
 // the run checked as a fast forward of main, rebased onto whatever main gained meanwhile, under the same lease,
-// interaction judgement and before-merge steps as a pull request's merge, and with --ci runs CI on exactly the
-// landing commit before anything deploys or lands.
+// interaction judgement and before-merge steps as a pull request's merge.
 
 describe("cast ship land", () => {
   test("the checked commit lands as a fast forward of main, with no pull request, CI file or review file", async () => {
@@ -86,45 +85,6 @@ describe("cast ship land", () => {
       const r = await s.land(head);
       expect(r).toEqual({ code: 0, line: head });
       expect(s.posts.map((p) => p.path)).not.toContain("/cli/repo-lease");
-    } finally { s.done(); }
-  }, T);
-
-  test("--ci: the workflow runs on exactly the landing commit, then it lands and the landing branch is gone", async () => {
-    const s = setup();
-    try {
-      const head = s.branch("feature.txt", "new\n");
-      s.advanceMain("other.txt", "theirs\n");
-      const r = await s.land(head, { ci: "ci.yml" });
-      expect(r.code).toBe(0);
-      expect(s.gh().ciRuns).toEqual([{ ref: "codecast/land/run_1", sha: r.line }]);
-      expect(s.originMain()).toBe(r.line);
-      expect(s.git(s.root, "--git-dir", s.origin, "branch", "--list", "codecast/land/*")).toBe("");
-    } finally { s.done(); }
-  }, T);
-
-  test("--ci red: exit 7 with a brief naming the failed job and its log, and main stays where it was", async () => {
-    const s = setup();
-    try {
-      const main = s.main();
-      const head = s.branch("feature.txt", "new\n");
-      s.ciEnds("failure");
-      const r = await s.land(head, { ci: "ci.yml" });
-      expect(r.code).toBe(7);
-      expect(r.line).toContain("Failed jobs: test");
-      expect(r.line).toContain("expected 1 to be 2");
-      expect(s.originMain()).toBe(main);
-    } finally { s.done(); }
-  }, T);
-
-  test("--ci before any before-merge step: a red landing commit deploys nothing", async () => {
-    const s = setup();
-    try {
-      s.profile(`touch ${join(s.root, "deployed")}`);
-      const head = s.branch("api/route.ts", "export {}\n");
-      s.ciEnds("failure");
-      const r = await s.land(head, { ci: "ci.yml" });
-      expect(r.code).toBe(7);
-      expect(() => readFileSync(join(s.root, "deployed"))).toThrow();
     } finally { s.done(); }
   }, T);
 

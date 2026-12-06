@@ -24,8 +24,7 @@ export class StartFactsError extends Error {
 /**
  * How a repository lands a change. Straight to the default branch only when the default branch says
  * `[ship] mode = "direct"`, and either runs no CI on GitHub or names the ship command that lands on it
- * (`[line.commands] ship`, such as `cast ship land`, which runs the lease, the rebase and the before-merge steps, and
- * CI on the landing commit when the branch's rules require it). A repository with CI workflows and no ship command
+ * (`[line.commands] ship`, such as `cast ship land`, which runs the lease, the rebase and the before-merge steps). A repository with CI workflows and no ship command
  * lands by pull request on green whatever its mode says, since its mode there is only how `cast ship checkout`
  * pushes, not a promise that something checks what lands.
  */

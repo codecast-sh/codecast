@@ -499,12 +499,7 @@ checked commit onto the newest default branch, sends the change back to be
 checked again when the default branch's new changes overlap it and a model
 judges they interact (exit 3), runs the before-merge steps from the rebased
 tree, and pushes a fast forward; a push refused because the branch moved is
-another round. With `--ci <workflow>`, for a default branch whose rules require
-checks on the pushed commit, it first pushes the landing commit to
-`codecast/land/<run>`, dispatches that workflow there and waits for its run on
-exactly that commit: red is exit 7 with the failed jobs and their log as the
-session's brief, and nothing deploys or lands. CI on the default branch runs
-again on whatever lands. Only a flow whose start routes on the ship mode reads these
+another round. CI on the default branch runs again on whatever lands. Only a flow whose start routes on the ship mode reads these
 files, and it reads only `[ship] mode` and `[line.commands]`, past any other
 key a newer cast wrote; when those cannot be read, that flow refuses to start
 rather than guess. A direct run checks and lands with the check and

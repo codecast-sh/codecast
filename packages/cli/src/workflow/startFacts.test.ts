@@ -44,7 +44,7 @@ describe("shipModeOf: one rule for how a repository lands a change", () => {
   test("direct with no CI on GitHub lands straight to main", () => expect(shipModeOf("direct", false)).toBe("direct"));
   test("direct with CI workflows and no ship command lands by pull request on green", () => expect(shipModeOf("direct", true)).toBe("pr"));
   test("direct with CI workflows and a ship command lands straight to main through that command", () => {
-    expect(shipModeOf("direct", true, "cast ship land --ci ci.yml")).toBe("direct");
+    expect(shipModeOf("direct", true, "cast ship land")).toBe("direct");
     expect(shipModeOf("direct", true, "  ")).toBe("pr");
     expect(shipModeOf("pr", true, "cast ship land")).toBe("pr");
   });

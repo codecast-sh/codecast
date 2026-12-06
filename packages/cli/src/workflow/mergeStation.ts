@@ -39,11 +39,8 @@
 // the run's checked and reviewed commit straight onto the default branch: no PR, no ci.json, no merge authority (the
 // graph reaches Land only on the check's pass and the reviewer's approve, and the command is the default branch's
 // own). The lease, the rebase onto the newest default branch, the interaction judgement and the before-merge steps are
-// the same; the merge is a fast-forward push of the rebased commit. With `ci` (a workflow file) the rebased commit is
-// pushed to a landing branch first and that workflow runs on exactly it before anything deploys or lands, for a
-// default branch whose rules require its checks on the pushed commit:
-//   exit 3  also: the default branch moved in a way the change must be checked against again (the graph rebases)
-//   exit 7  CI ran red on the landing commit: stdout is the brief for the change's session
+// the same; the merge is a fast-forward push of the rebased commit. Exit 3 there means the default branch moved in a
+// way the change must be checked against again (the graph rebases it and checks it).
 
 import * as fs from "node:fs";
 import os from "node:os";
@@ -61,7 +58,7 @@ import { acquiredTree, holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExi
 import { chainBetween, recordRebase, verifyRebaseChain, type RebaseLink, type RegeneratedRebase } from "./rebaseRecord";
 import { GENERATED_FILE, generatorsFor, readGenerators, writtenBy, type Generator } from "./generatedFiles";
 
-export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5 | 7; line: string };
+export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5; line: string };
 
 export type MergeStationArgs = {
   /** The run's checkout: the repository the scratch tree is made from. */
@@ -70,8 +67,6 @@ export type MergeStationArgs = {
   pr: number | null;
   /** With no pull request: the commit the run checked and its reviewer passed. */
   head?: string;
-  /** With no pull request: the CI workflow file that must pass on the landing commit before it deploys or lands. */
-  ci?: string | null;
   branch: string;
   runDir: string;
   runId: string;
@@ -84,10 +79,6 @@ export type MergeStationArgs = {
   runStep?: typeof runShell;
   scratch?: (repo: string, at: string) => Promise<ScratchTree>;
   wait?: Wait;
-  /** An async pause, for the landing CI's polls: the lease renews itself on timers, which a sync wait would starve. */
-  sleep?: (ms: number) => Promise<void>;
-  /** How long the landing CI may take before it counts as no verdict (default LANDING_CI_MS). */
-  landingCiMs?: number;
   /** How long a station that lost its lease after a deploy waits to take it back and restore main (default 15 min). */
   leaseWaitMs?: number;
   /** How long it waits in line for the lease before exit 4 (default LEASE_LINE_MS). */
@@ -111,9 +102,6 @@ type Outcome = { step: ShipDeployStep; ok: boolean; sha: string; output?: string
 const INTERACTION_MODEL = "claude-sonnet-5-5";
 const DIFF_CAP = 40_000;
 const ROUNDS = 3;
-/** How long a landing commit's CI may run, and how often it is read. */
-const LANDING_CI_MS = 50 * 60_000;
-const LANDING_CI_POLL_MS = 20_000;
 /** How many times the station tries to make its worktree, and the pause between tries. */
 const TREE_ATTEMPTS = 3;
 const TREE_RETRY_MS = 10_000;
@@ -277,7 +265,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
     // Any non-zero exit after a step went out: nothing merged, so production must not keep a backend main lacks.
     // Under the lease (taken back if it lapsed), each such step goes out again from main; otherwise the line says
     // exactly what is deployed.
-    const fail = async (code: 1 | 2 | 3 | 7, line: string): Promise<MergeStationResult> => {
+    const fail = async (code: 1 | 2 | 3, line: string): Promise<MergeStationResult> => {
       if (!deployed.size) return { code, line };
       const out = [...deployed.values()];
       const where = out.map((d) => `${d.step.target ?? d.step.name} is deployed at ${short(d.tip)}`).join(", ");
@@ -397,15 +385,6 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
           }
           log(`${into} changed ${overlap.join(", ")} since CI tested ${short(tested)}; a model judged the diffs independent: ${"why" in verdict ? verdict.why : ""}`);
         }
-      }
-
-      // A default branch whose rules want its checks on the pushed commit: CI runs on exactly the commit that lands,
-      // before anything deploys. Main moving meanwhile is another round, and so another CI run.
-      if (pr === null && args.ci) {
-        const verdict = await landingCi(args, exec, at, tip, args.ci, log);
-        if ("red" in verdict) return await fail(7, verdict.red);
-        if ("none" in verdict) return await fail(2, verdict.none);
-        if (latest() !== onto) { log(`${into} moved while CI ran on ${short(tip)}; onto it again`); continue; }
       }
 
       // The before-merge steps the change's files call for, run from the rebased tree: the client lands on the
@@ -601,45 +580,6 @@ function clearDirect(args: MergeStationArgs, exec: Exec): Cleared | MergeStation
 
 const commitUrl = (repository: string | null | undefined, sha: string) => (repository ? `https://github.com/${repository}/commit/${sha}` : sha);
 
-/** The landing commit's CI, for a default branch whose rules want checks on the commit pushed to it: `tip` goes to a
- *  branch of its own (`codecast/land/<run>`), the workflow is dispatched there, and its run on exactly that commit is
- *  read until it ends. Red carries a brief for the change's session; a run that never starts or never ends is no
- *  verdict. The branch is deleted once the run has ended. */
-async function landingCi(args: MergeStationArgs, exec: Exec, at: string, tip: string, workflow: string, log: Log): Promise<{ green: true } | { red: string } | { none: string }> {
-  const ref = `codecast/land/${args.runId || randomUUID().slice(0, 8)}`;
-  const sleep = args.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const push = exec("git", ["push", "-f", "origin", `${tip}:refs/heads/${ref}`], at, { CODECAST_SHIP_PUSH: "1" });
-  if (push.status !== 0) return { none: `the landing commit ${short(tip)} could not be pushed to ${ref} for CI: ${tail(push.stderr || push.stdout)}` };
-  try {
-    const dispatch = exec("gh", ["workflow", "run", workflow, "--ref", ref], at);
-    if (dispatch.status !== 0) return { none: `${workflow} could not be started on ${ref}: ${tail(dispatch.stderr || dispatch.stdout)}` };
-    log(`CI: ${workflow} started on the landing commit ${short(tip)} (${ref})`);
-    const until = Date.now() + (args.landingCiMs ?? LANDING_CI_MS);
-    let seen: { databaseId: number; status: string; conclusion: string; url: string } | null = null;
-    while (Date.now() < until) {
-      await sleep(LANDING_CI_POLL_MS);
-      const list = exec("gh", ["run", "list", "--workflow", workflow, "--branch", ref, "--json", "databaseId,headSha,status,conclusion,url,createdAt", "--limit", "20"], at);
-      let runs: Array<{ databaseId: number; headSha: string; status: string; conclusion: string; url: string; createdAt: string }> = [];
-      try { runs = JSON.parse(list.stdout); } catch { continue; }
-      const mine = runs.filter((r) => r.headSha === tip).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
-      if (!mine) continue;
-      if (!seen) log(`CI: ${mine.url}`);
-      seen = mine;
-      if (mine.status !== "completed") continue;
-      if (mine.conclusion === "success") { log(`CI green on ${short(tip)}: ${mine.url}`); return { green: true }; }
-      const jobs = exec("gh", ["run", "view", String(mine.databaseId), "--json", "jobs"], at);
-      let failed: string[] = [];
-      try { failed = (JSON.parse(jobs.stdout).jobs as Array<{ name: string; conclusion: string }>).filter((j) => j.conclusion && !["success", "skipped", "neutral"].includes(j.conclusion)).map((j) => j.name); } catch {}
-      const logs = exec("gh", ["run", "view", String(mine.databaseId), "--log-failed"], at);
-      const end = lines(logs.stdout).slice(-60).join("\n");
-      return { red: `CI ran ${mine.conclusion} on the landing commit ${short(tip)} (the change rebased onto ${args.into}): ${mine.url}${failed.length ? `\nFailed jobs: ${failed.join(", ")}` : ""}\n\nThe end of the failed jobs' log:\n\n\`\`\`\n${end || "(no log could be read)"}\n\`\`\`\n\nMake these pass in the change, then hand off again; the change lands once CI is green on it.` };
-    }
-    return { none: seen ? `CI on the landing commit ${short(tip)} did not finish within ${Math.round((args.landingCiMs ?? LANDING_CI_MS) / 60_000)} minutes: ${seen.url}` : `${workflow} never started a run on the landing commit ${short(tip)}` };
-  } finally {
-    exec("git", ["push", "origin", "--delete", ref], at, { CODECAST_SHIP_PUSH: "1" });
-  }
-}
-
 /** Rebase the tree's HEAD onto `onto`. A stop whose conflicts are all files `generators` write takes `onto`'s side of
  *  them and goes on (`taken` names them, for their generators to write anew); any other conflict is aborted, leaving
  *  the tree as it was. */
@@ -809,7 +749,7 @@ Answer with JSON only:
 
 /** `cast ship land`: a direct repository's ship command (line.toml `[line.commands] ship`), run by the change flow's
  *  Land in the run's worktree: it lands that worktree's HEAD, which the run checked and its reviewer passed. */
-export async function landCommand(opts: { ci?: string; head?: string; dir?: string; run?: string; cwd: string; post: MergeStationArgs["post"] }): Promise<number> {
+export async function landCommand(opts: { head?: string; dir?: string; run?: string; cwd: string; post: MergeStationArgs["post"] }): Promise<number> {
   const say = (r: MergeStationResult) => { console.log(r.line); return r.code; };
   const runId = opts.run || process.env.run_id || "";
   const runDir = opts.dir || process.env.run_dir || "";
@@ -821,7 +761,7 @@ export async function landCommand(opts: { ci?: string; head?: string; dir?: stri
   const branch = process.env.branch || defaultExec("git", ["symbolic-ref", "-q", "--short", "HEAD"], opts.cwd).stdout.trim() || "HEAD";
   let repository: string | null = null;
   try { repository = (await import("../prCommand.js")).readLocalGitContext(opts.cwd).repository; } catch {}
-  return say(await runMergeStation({ cwd: opts.cwd, pr: null, head: at.stdout.trim(), ci: opts.ci || null, branch, runDir, runId, into, repository, post: opts.post, log: (l) => console.error(l) }));
+  return say(await runMergeStation({ cwd: opts.cwd, pr: null, head: at.stdout.trim(), branch, runDir, runId, into, repository, post: opts.post, log: (l) => console.error(l) }));
 }
 
 /** `cast flow merge`: the station run from a flow's script, its run named by the run's environment. */

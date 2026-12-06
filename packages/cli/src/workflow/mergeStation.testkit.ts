@@ -74,26 +74,6 @@ if (args[0] === "pr" && args[1] === "merge") {
   fs.rmSync(dir, { recursive: true, force: true });
   process.exit(0);
 }
-// A landing commit's CI (cast ship land --ci): a dispatch records the branch's head as the run's commit, and every
-// read finds that run ended with state.ciConclusion (success unless told otherwise).
-if (args[0] === "workflow" && args[1] === "run") {
-  const ref = args[args.indexOf("--ref") + 1];
-  state.ciRuns = state.ciRuns ?? [];
-  state.ciRuns.push({ ref, sha: spawnSync("git", ["--git-dir", origin, "rev-parse", "refs/heads/" + ref], { encoding: "utf-8" }).stdout.trim() });
-  save();
-  process.exit(0);
-}
-if (args[0] === "run" && args[1] === "list") {
-  const ref = args[args.indexOf("--branch") + 1];
-  const runs = (state.ciRuns ?? []).map((r, i) => ({ ...r, i })).filter((r) => r.ref === ref).map((r) => ({ databaseId: r.i + 1, headSha: r.sha, status: "completed", conclusion: state.ciConclusion ?? "success", url: "https://ci/" + (r.i + 1), createdAt: new Date(1000 + r.i).toISOString() }));
-  process.stdout.write(JSON.stringify(runs));
-  process.exit(0);
-}
-if (args[0] === "run" && args[1] === "view") {
-  if (args.includes("--json")) process.stdout.write(JSON.stringify({ jobs: [{ name: "test", conclusion: state.ciConclusion ?? "success" }, { name: "lint", conclusion: "success" }] }));
-  else process.stdout.write("test\tRun tests\texpected 1 to be 2\\n");
-  process.exit(0);
-}
 process.stderr.write("fake gh does not know " + args.join(" ")); process.exit(1);
 `;
 
@@ -159,9 +139,7 @@ export function setup(opts: { lie?: boolean; advance?: { file: string; text: str
   writeFileSync(join(bin, "gh"), `#!/bin/bash\nexec bun ${JSON.stringify(join(root, "fake-gh.js"))} ${JSON.stringify(stateFile)} ${JSON.stringify(origin)} "$@"\n`);
   chmodSync(join(bin, "gh"), 0o755);
   const exec: Exec = (cmd, args, cwd, env) => defaultExec(cmd, args, cwd, { ...env, PATH: `${bin}:${process.env.PATH}` });
-  const gh = () => JSON.parse(readFileSync(stateFile, "utf-8")) as { calls: string[][]; state: string; mergeCommit?: string; ciRuns?: Array<{ ref: string; sha: string }> };
-  /** How the landing commit's CI ends (cast ship land --ci). */
-  const ciEnds = (conclusion: string) => { const st = JSON.parse(readFileSync(stateFile, "utf-8")); st.ciConclusion = conclusion; writeFileSync(stateFile, JSON.stringify(st)); };
+  const gh = () => JSON.parse(readFileSync(stateFile, "utf-8")) as { calls: string[][]; state: string; mergeCommit?: string };
 
   mkdirSync(runDir);
   /** CI's verdict: green on `head`, tested against main as it stands unless told otherwise; the reviewer read `head`
@@ -207,7 +185,7 @@ export function setup(opts: { lie?: boolean; advance?: { file: string; text: str
     ".codecast/deploy.toml": `[[target]]\nname = "backend"\nship = "${name}"\nlive = "marker"\npolicy = "release"\n`,
   });
   /** The station with no pull request: `cast ship land` landing `head` straight onto main. */
-  const land = (head: string, extra: Partial<MergeStationArgs> = {}) => run({ pr: null, head, sleep: async () => {}, ...extra });
-  return { root, work, runDir, origin, git, write, commit, numbered, branch, advanceMain, onMain, profile, ci, proof, answers, posts, logged, run, land, ciEnds, gh, merged, originMain, originBranch, trees, scratch, exec,
+  const land = (head: string, extra: Partial<MergeStationArgs> = {}) => run({ pr: null, head, ...extra });
+  return { root, work, runDir, origin, git, write, commit, numbered, branch, advanceMain, onMain, profile, ci, proof, answers, posts, logged, run, land, gh, merged, originMain, originBranch, trees, scratch, exec,
     main: () => mainSha, done: () => rmSync(root, { recursive: true, force: true }) };
 }
