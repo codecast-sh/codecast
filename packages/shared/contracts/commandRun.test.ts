@@ -12,6 +12,22 @@ test("a pasted command line parses to the argv the machine runs, and prints back
   expect(parseRunCommand(printed)).toEqual(parsed);
 });
 
+test("a value bash's printf %q quoted as $'...' reaches the command with its newlines and quotes", () => {
+  // An agent passed a multi-line charter this way (jx73xst:7016); the stored charter came back as one block with literal $\n marks.
+  const charter = "You are Union's agent.\n\nStart the wake.\tTab \\ back\x1b";
+  const line = `cast role update @market-ma-advisor --charter $'You are Union\\'s agent.\\n\\nStart the wake.\\tTab \\\\ back\\E' --team $"Union"`;
+  expect(parseRunCommand(line)).toEqual({ argv: ["role", "update", "@market-ma-advisor", "--charter", charter, "--team", "Union"] });
+  expect(parseRunCommand(`cast x $'\\101\\x42\\u00e9'c`)).toEqual({ argv: ["x", "ABéc"] });
+  expect(parseRunCommand(`cast x '$\\n'`)).toEqual({ argv: ["x", "$\\n"] });
+});
+
+test("$'...' byte escapes decode as UTF-8, the way bash 3.2 and the C locale print accents, curly quotes and emoji", () => {
+  // printf %q of "café ’q’ 🙂" under LC_ALL=C (and bash 3.2 always).
+  expect(parseRunCommand(`cast x $'caf\\303\\251 \\342\\200\\231q\\342\\200\\231 \\xf0\\x9f\\x99\\x82\\n'`)).toEqual({ argv: ["x", "café ’q’ 🙂\n"] });
+  expect(parseRunCommand(`cast x $'café 🙂\\u2019'`)).toEqual({ argv: ["x", "café 🙂’"] });
+  expect(parseRunCommand(`cast x $'\\ca\\UFFFFFFFF'`)).toEqual({ argv: ["x", "\x01\\UFFFFFFFF"] });
+});
+
 test("anything but one cast command is refused", () => {
   for (const line of ["", "cast", "cast tasks ls | head", "cast a; cast b", "cast a && cast b", "cast a > out.txt", "cast a 2>&1", "cast decide 'q'", "cast role authority @x --grant -"]) {
     expect("error" in parseRunCommand(line)).toBe(true);

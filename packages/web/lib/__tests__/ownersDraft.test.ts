@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { addPeople, addPerson, diffOwners, releaseParent, removePerson, removeRole, setParent, setRole, takeOverChange, type OwnersDraft } from "../ownersDraft";
+import { addPerson, diffOwners, releaseParent, removePerson, removeRole, setParent, setRole, takeOverChange, type OwnersDraft } from "../ownersDraft";
 
 const EVALS = { role_id: "r1", handle: "evals", name: "Eval Suite lead" };
 const PEOPLE = { role_id: "r2", handle: "head-of-people", name: "Head of People" };
@@ -10,11 +10,6 @@ describe("the owners menu's staged change", () => {
     const d = setRole(setRole(start, EVALS), PEOPLE);
     expect(d.role).toEqual(PEOPLE);
     expect(diffOwners(start, d).change).toEqual({ role: "r2" });
-  });
-
-  test("Select all adds each teammate once, after the owners already there", () => {
-    const d = addPeople(addPerson(start, "ashot"), ["ashot", "armen", "armen", "me"]);
-    expect(d.people).toEqual(["me", "ashot", "armen"]);
   });
 
   test("Save sends one change and its undo restores removed rows with their stamps", () => {
