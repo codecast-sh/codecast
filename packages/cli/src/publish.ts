@@ -257,7 +257,7 @@ async function runLs(deps: PublishDeps, json: boolean): Promise<void> {
   }
   const rows: ArtifactLsRow[] = result.artifacts ?? [];
   for (const line of formatArtifactTable(rows)) console.log(line);
-  if (result.truncated) console.log(fmt.muted(`  showing the ${rows.length} most recently updated pages`));
+  if (result.truncated) console.log(fmt.muted(`  showing the ${rows.length} most recently updated pages; any page opens by slug or path with cast publish open`));
 }
 
 async function runRm(deps: PublishDeps, target: string, json: boolean): Promise<void> {
@@ -313,13 +313,18 @@ export async function resolveRow(deps: PublishDeps, target: string): Promise<Art
   const abs = fs.existsSync(target) ? path.resolve(target) : undefined;
   const result = await apiPost(deps, "/cli/artifacts/list", { target, ...(abs ? { path: abs } : {}) }, { read: true });
   const matches: ArtifactLsRow[] = result.artifacts ?? [];
-  if (matches.length > 1) {
-    console.error(fmt.error(`"${target}" matches ${matches.length} published pages — use a slug:`));
+  const total: number = result.matched ?? matches.length;
+  if (total > 1) {
+    console.error(fmt.error(`"${target}" matches ${total} published pages — use a slug:`));
     for (const m of matches) console.error(`  ${m.slug}  ${m.title}`);
+    if (total > matches.length) console.error(fmt.muted(`  … and ${total - matches.length} more`));
     process.exit(1);
   }
   if (!matches.length) {
-    console.error(fmt.error(`No published page matches "${target}" — see cast publish ls`));
+    const why = result.scan_limited
+      ? "only your newest 2000 pages were searched by path suffix; pass the slug or the absolute path"
+      : "see cast publish ls";
+    console.error(fmt.error(`No published page matches "${target}" — ${why}`));
     process.exit(1);
   }
   return matches[0];
