@@ -93,7 +93,26 @@ function TeamChartsContent() {
     }
     return q;
   }, [teamId, members, tzOffset, who]);
-  const fresh = useQueries(punchQueries) as Record<string, PunchRow[] | undefined>;
+  // useQueries hands back an Error object (not a throw) for a key whose query
+  // failed. Split those out so one member's failed punchcard drops that member
+  // from the totals instead of crashing the page on `for (… of Error)`.
+  const rawPunch = useQueries(punchQueries) as Record<string, PunchRow[] | Error | undefined>;
+  const { fresh, failedIds } = useMemo(() => {
+    const ok: Record<string, PunchRow[] | undefined> = {};
+    const failed = new Set<string>();
+    for (const [id, v] of Object.entries(rawPunch)) {
+      if (v instanceof Error || (v !== undefined && !Array.isArray(v))) {
+        failed.add(id);
+        ok[id] = [];
+      } else {
+        ok[id] = v;
+      }
+    }
+    return { fresh: ok, failedIds: failed };
+  }, [rawPunch]);
+  const failedNames = (members ?? [])
+    .filter((m) => failedIds.has(String(m._id)))
+    .map((m) => m.name || m.github_username || "Unnamed");
   const freshLoaded =
     !!members && members.length > 0 && members.every((m) => fresh[String(m._id)] !== undefined);
   // Switching which sessions count re-subscribes every member: keep drawing
@@ -200,6 +219,11 @@ function TeamChartsContent() {
       )}
       {rows && (
         <>
+          {failedNames.length > 0 && (
+            <div className="mb-2 text-[12px] text-sol-orange" title={failedNames.join(", ")}>
+              Not counted: {failedNames.length <= 3 ? failedNames.join(", ") : `${failedNames.length} members`} (activity failed to load)
+            </div>
+          )}
           {heatmapData && heatmapData.length > 0 && <ActivityHeatmap data={heatmapData} />}
           <TimelineCharts punchcard={rows} range={range} onRangeChange={setRange} />
           <MemberBreakdown

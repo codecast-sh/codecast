@@ -20,7 +20,6 @@ import { recordCacheEvent } from "./cacheEvents";
 import { createCacheOwnership } from "./cacheOwnership";
 import { deleteDatabaseWithTimeout, readV2LegacyOutbox } from "./idbV2Salvage";
 import { connectLivenessLane, flushLivenessWrites, holdLiveMeta, holdLivenessRows, holdLivenessSyncMeta, resetLivenessLane } from "./idbLivenessLane";
-import { retryOutboxPut } from "./outboxPutRetry";
 export { flushLivenessWrites, LIVENESS_FLUSH_MS } from "./idbLivenessLane";
 
 export type OutboxEntry = {
@@ -767,8 +766,7 @@ export function enqueueDispatch(entry: OutboxEntry): Promise<void> {
   // Docs shots keep nothing, their outbox included.
   if (!persistenceOwned() || DOCS_SHOTS) return Promise.resolve();
   // The engine hands over the args as the caller passed them; a tab address in them is stored in its safe form (lib/tabSafePath).
-  const row = { ...entry, args: storableActionArgs(entry.action, entry.args) };
-  return retryOutboxPut(() => db.dispatchOutbox.put(row));
+  return db.dispatchOutbox.put({ ...entry, args: storableActionArgs(entry.action, entry.args) }).then(() => {});
 }
 
 export function removeDispatch(id: string): Promise<void> {
