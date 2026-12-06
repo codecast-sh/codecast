@@ -1706,36 +1706,99 @@ export const deliverPendingComments = mutation({
 // CLI-facing list/delete (api_token auth)
 // ---------------------------------------------------------------------------
 
+/** `cast publish ls` shows this many of the newest pages. */
+const CLI_LIST_LIMIT = 200;
+/** A path-suffix lookup scans at most this many of the owner's newest pages.
+ * Each scanned row is one read and a query may make 4096, so a lookup stays
+ * bounded on an account with thousands of pages. */
+const SUFFIX_SCAN_LIMIT = 2000;
+/** An ambiguous target answers with at most this many candidates, bare. */
+const AMBIGUOUS_SHOWN = 20;
+
+async function cliListRow(ctx: { db: QueryCtx["db"] }, row: Doc<"artifacts">) {
+  const stats = await ctx.db
+    .query("artifact_stats")
+    .withIndex("by_artifact", (q) => q.eq("artifact_id", row._id))
+    .first();
+  const comments = await ctx.db
+    .query("artifact_comments")
+    .withIndex("by_artifact", (q) => q.eq("artifact_id", row._id))
+    .take(200);
+  return {
+    ...toCliRow(row),
+    views: stats?.view_count ?? 0,
+    last_viewed_at: stats?.last_viewed_at ?? null,
+    comments_open: comments.filter((c) => c.status === "open").length,
+  };
+}
+
+/** The caller's newest 200 pages, or with `target` only the pages that slug,
+ * exact path or path suffix names (`path` is the CLI's absolute path for a
+ * target that exists on its disk). Every read is bounded: the whole list of a
+ * busy account went over Convex's 4096-read limit. A single match comes
+ * enriched; an ambiguous one comes bare, at most 20, with `matched` counting
+ * them all; `scan_limited` says a suffix search stopped at the newest 2000. */
 export const listFromCLI = query({
-  args: { api_token: v.string() },
+  args: {
+    api_token: v.string(),
+    target: v.optional(v.string()),
+    path: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
+    if (args.target !== undefined || args.path !== undefined) {
+      const { rows, scanLimited } = await matchOwnedArtifacts(ctx, auth.userId, args.target ?? args.path!, args.path);
+      if (rows.length === 1) return { artifacts: [await cliListRow(ctx, rows[0])], matched: 1 };
+      return { artifacts: rows.slice(0, AMBIGUOUS_SHOWN).map(toCliRow), matched: rows.length, scan_limited: scanLimited };
+    }
     const rows = await ctx.db
       .query("artifacts")
-      .withIndex("by_user", (q) => q.eq("user_id", auth.userId))
-      .collect();
-    rows.sort((a, b) => b.updated_at - a.updated_at);
+      .withIndex("by_user_updated", (q) => q.eq("user_id", auth.userId))
+      .order("desc")
+      .take(CLI_LIST_LIMIT + 1);
     const out = [];
-    for (const row of rows) {
-      const stats = await ctx.db
-        .query("artifact_stats")
-        .withIndex("by_artifact", (q) => q.eq("artifact_id", row._id))
-        .first();
-      const comments = await ctx.db
-        .query("artifact_comments")
-        .withIndex("by_artifact", (q) => q.eq("artifact_id", row._id))
-        .collect();
-      out.push({
-        ...toCliRow(row),
-        views: stats?.view_count ?? 0,
-        last_viewed_at: stats?.last_viewed_at ?? null,
-        comments_open: comments.filter((c) => c.status === "open").length,
-      });
-    }
-    return { artifacts: out };
+    for (const row of rows.slice(0, CLI_LIST_LIMIT)) out.push(await cliListRow(ctx, row));
+    return { artifacts: out, truncated: rows.length > CLI_LIST_LIMIT };
   },
 });
+
+/** Said when a suffix search found nothing but stopped short of every page. */
+const SCAN_LIMITED_HINT = `only your newest ${SUFFIX_SCAN_LIMIT} pages were searched by path suffix; pass the slug or the absolute path`;
+
+/** The caller's pages that `target` names: its slug, an exact source path
+ * (`path` first, the CLI's absolute form), else every page whose path ends in
+ * `/<target>` among the newest SUFFIX_SCAN_LIMIT (`scanLimited` when the scan
+ * stopped there). */
+async function matchOwnedArtifacts(
+  ctx: { db: QueryCtx["db"] },
+  userId: Id<"users">,
+  target: string,
+  path?: string,
+): Promise<{ rows: Doc<"artifacts">[]; scanLimited: boolean }> {
+  const bySlugMatch = await ctx.db
+    .query("artifacts")
+    .withIndex("by_slug", (q) => q.eq("slug", target))
+    .first();
+  if (bySlugMatch && bySlugMatch.user_id === userId) return { rows: [bySlugMatch], scanLimited: false };
+
+  for (const exact of [path, target]) {
+    if (!exact) continue;
+    const rows = await ctx.db
+      .query("artifacts")
+      .withIndex("by_user_path", (q) => q.eq("user_id", userId).eq("source_path", exact))
+      .take(20);
+    if (rows.length) return { rows, scanLimited: false };
+  }
+
+  const suffix = target.startsWith("/") ? target : `/${target}`;
+  const recent = await ctx.db
+    .query("artifacts")
+    .withIndex("by_user_updated", (q) => q.eq("user_id", userId))
+    .order("desc")
+    .take(SUFFIX_SCAN_LIMIT);
+  return { rows: recent.filter((a) => a.source_path?.endsWith(suffix)), scanLimited: recent.length === SUFFIX_SCAN_LIMIT };
+}
 
 /** Find one artifact of this user by slug, exact path, or unambiguous path
  * suffix. Returns {match} or {error}. */
@@ -1744,23 +1807,12 @@ async function resolveTarget(
   userId: Id<"users">,
   target: string,
 ): Promise<{ match?: Doc<"artifacts">; error?: string }> {
-  const bySlugMatch = await ctx.db
-    .query("artifacts")
-    .withIndex("by_slug", (q) => q.eq("slug", target))
-    .first();
-  if (bySlugMatch && bySlugMatch.user_id === userId) return { match: bySlugMatch };
-
-  const mine = await ctx.db
-    .query("artifacts")
-    .withIndex("by_user", (q) => q.eq("user_id", userId))
-    .collect();
-  const suffix = target.startsWith("/") ? target : `/${target}`;
-  const candidates = mine.filter((a) => a.source_path === target || a.source_path?.endsWith(suffix));
+  const { rows: candidates, scanLimited } = await matchOwnedArtifacts(ctx, userId, target);
   if (candidates.length > 1) {
-    const listing = candidates.map((a) => `  ${a.slug}  ${a.title}`).join("\n");
+    const listing = candidates.slice(0, AMBIGUOUS_SHOWN).map((a) => `  ${a.slug}  ${a.title}`).join("\n");
     return { error: `"${target}" matches ${candidates.length} artifacts — use a slug:\n${listing}` };
   }
-  if (!candidates.length) return { error: `No page matches "${target}"` };
+  if (!candidates.length) return { error: `No page matches "${target}"${scanLimited ? ` (${SCAN_LIMITED_HINT})` : ""}` };
   return { match: candidates[0] };
 }
 
