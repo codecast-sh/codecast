@@ -737,6 +737,7 @@ jobs:
           src/disclaim.test.ts
           src/fs/findDirs.test.ts
           src/heicImage.test.ts
+          src/imsg/fetch.test.ts
           src/imsg/run.test.ts
           src/imsg/service.test.ts
           src/keychainLock.test.ts
