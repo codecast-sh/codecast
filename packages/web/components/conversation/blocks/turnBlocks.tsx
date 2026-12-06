@@ -981,9 +981,12 @@ const CondensedToolsGroup = memo(function CondensedToolsGroup({ entries, expande
     >
       {modernRow ? <ModernReceiptWords calls={actions} counted={counted} resultFor={resultFor} /> : <ChevronRight className={`w-3 h-3 shrink-0 opacity-60 transition-transform ${expanded ? "rotate-90 text-sol-cyan opacity-100" : ""}`} />}
       {!modernRow && <span className="min-w-0 truncate tracking-tight">{expanded ? counted : summary}</span>}
-      {!expanded && browserTabs.map((tab) => <BrowserTabPill key={`${tab.kind}:${tab.tabId}`} tab={tab} />)}
-      {!expanded && droveCastBrowser && conversationId && <BrowserWatchButton conversationId={conversationId} />}
-      {!expanded && droveSim && conversationId && <SimulatorWatchButton conversationId={conversationId} />}
+      {/* The tab and watch pills sit on the header in both states: the whole
+          header toggles the fold, so a pill that left when it opened would
+          vanish from under a click aimed near it. */}
+      {browserTabs.map((tab) => <BrowserTabPill key={`${tab.kind}:${tab.tabId}`} tab={tab} />)}
+      {droveCastBrowser && conversationId && <BrowserWatchButton conversationId={conversationId} />}
+      {droveSim && conversationId && <SimulatorWatchButton conversationId={conversationId} />}
       {!expanded && screenshots.map(({ id, image }) => <CondensedImageThumb key={id} image={image} />)}
     </div>
   );
