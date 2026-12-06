@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "inbox-switch", "sidebar-switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -80,6 +80,24 @@ await test("append", "a message arriving in an open conversation writes the stor
     });
   }
 });
+
+await test("inbox-switch", "switching sessions re-renders the bars of the two cards that change and not the view picker", async () => {
+  await setup("inbox-switch");
+  const watched = /^(CardBars|CardBarStrip|InboxViewPicker|TriggerRowItem) x/;
+  for (const r of await twice()) {
+    // CardBars counts twice per card: its memo fiber and the function inside.
+    expect({ commits: r.counts.commits, rendered: r.detail.rendered.filter((n) => watched.test(n)) }).toEqual({ commits: 1, rendered: ["CardBars x4", "CardBarStrip x2"] });
+  }
+});
+
+await test("sidebar-switch", "switching sessions re-renders the rail's shell and not its body", async () => {
+  await setup("sidebar-switch");
+  const watched = /^(Sidebar|SidebarBody|SidebarNavView|ModernSidebar) x/;
+  for (const r of await twice()) {
+    expect(r.detail.rendered.filter((n) => watched.test(n))).toEqual(["Sidebar x1"]);
+  }
+});
+
 
 await test("inbox-load", "the inbox over 5,000 sessions draws a bounded list and asks the server for nothing but its one query", async () => {
   await setup("inbox-load");
