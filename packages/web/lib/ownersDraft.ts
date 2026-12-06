@@ -21,12 +21,6 @@ export function addPerson(d: OwnersDraft, id: string): OwnersDraft {
   return d.people.includes(id) ? d : { ...d, people: [...d.people, id] };
 }
 
-/** "Select all teammates": each one not yet an owner, as a + on each would. */
-export function addPeople(d: OwnersDraft, ids: readonly string[]): OwnersDraft {
-  const fresh = ids.filter((id, i) => !d.people.includes(id) && ids.indexOf(id) === i);
-  return fresh.length ? { ...d, people: [...d.people, ...fresh] } : d;
-}
-
 export function removePerson(d: OwnersDraft, id: string): OwnersDraft {
   return d.people.includes(id) ? { ...d, people: d.people.filter((x) => x !== id) } : d;
 }

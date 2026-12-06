@@ -9,8 +9,8 @@
  * The segment draws every owner's face in order: people as added, the role's
  * tile, the parent session's mark. No face is ringed.
  *
- * The menu stages every change (× on an owner, + on a candidate, Select all
- * teammates) and applies nothing until Save, which sends the whole change in
+ * The menu stages every change (× on an owner, + on a candidate, Everyone on
+ * the team) and applies nothing until Save, which sends the whole change in
  * one store action (applySessionOwners) with the change that puts it back, so
  * its toast offers Undo. Arrows walk the owners then the candidates, Enter
  * adds, ⌘↵ saves, Escape closes. A staged change survives a stray tap outside.
@@ -18,7 +18,9 @@
  */
 
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronDown, ChevronRight, Plus, Search, Users, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus, Search, UserCheck, Users, X } from "lucide-react";
+import { toast } from "sonner";
+import { humanizeConvexError } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
 import { teamMembersOf } from "../lib/activeTeam";
 import { identityRowOf, identitySig } from "../lib/sessionIdentity";
@@ -75,6 +77,15 @@ export function OwnerFace({ person, role, size }: { person?: OwnerPerson; role?:
   return <AssigneeFace info={{ name: person!.name, image: person!.image }} size={size} hover={false} />;
 }
 
+/** The team's face: everyone on it owns a team session. */
+export function TeamFace({ size }: { size: number }) {
+  return (
+    <span className="inline-flex shrink-0 items-center justify-center rounded-full bg-sol-violet/15 text-sol-violet" style={{ width: size, height: size }} data-owner-team>
+      <Users className="w-3 h-3" />
+    </span>
+  );
+}
+
 /** "Owners: You, Ashot Petrosian, Eval Suite lead, <session>". */
 /** Every owner's face, in order: people, the role, the parent session (unless
  *  it is the role's own standing session, which the role's face stands for). */
@@ -95,12 +106,14 @@ export function OwnersSegment({ conversationId }: { conversationId: string }) {
   const view = useSessionOwners(conversationId);
   const [open, setOpen] = useState(false);
   const [dirty, setDirty] = useState(false);
+  // A team session: the team owns it, so the segment shows the team.
+  const teamSession = useInboxStore((s: any) => !!(s.sessions?.[s.resolveLiveSessionId(conversationId)] ?? s.conversations?.[conversationId])?.team_session);
   if (!view.on) return null;
   return (
     <Popover open={open} onOpenChange={(o) => { setOpen(o); if (!o) setDirty(false); }}>
       <PopoverTrigger asChild>
-        <button type="button" data-owners-seg={conversationId} aria-haspopup="dialog" title={ownersTitle(view)} className={`inline-flex items-center gap-1 py-0.5 pl-1 pr-1.5 text-meta font-medium text-sol-text-dim hover:text-sol-text ${open ? "is-open" : ""}`}>
-          <OwnerFaces view={view} />
+        <button type="button" data-owners-seg={conversationId} aria-haspopup="dialog" title={teamSession ? "Owners: everyone on the team" : ownersTitle(view)} className={`inline-flex items-center gap-1 py-0.5 pl-1 pr-1.5 text-meta font-medium text-sol-text-dim hover:text-sol-text ${open ? "is-open" : ""}`}>
+          {teamSession ? <><TeamFace size={16} /><span className="text-sol-violet">Team</span></> : <OwnerFaces view={view} />}
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" sideOffset={6} className="w-[23rem] max-w-[calc(100vw-2rem)] p-1" onOpenAutoFocus={(e) => e.preventDefault()} onInteractOutside={(e) => { if (dirty) e.preventDefault(); }}>
@@ -182,7 +195,17 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
 
   const save = () => {
     const label = m.chips.map((c) => (c.label === "You leave" ? "You left" : c.gone ? `${c.label} removed` : `${c.label.replace(/^\+ /, "")} added`)).join(" · ");
-    if (m.save((change, inverse) => applyOwnersWithToast(conversationId, change, inverse, label))) onClose();
+    const sendTeam = () => {
+      m.setTeamOwned(true).then(
+        () => toast.success(`Team session: everyone on ${m.teamName} has it`),
+        (e) => toast.error(humanizeConvexError(e, "Could not make it a team session")),
+      );
+    };
+    if (m.save((change, inverse) => applyOwnersWithToast(conversationId, change, inverse, label), sendTeam)) onClose();
+  };
+  const takeFromTeam = () => {
+    m.setTeamOwned(false).then(() => toast.success("It's yours now"), (e) => toast.error(humanizeConvexError(e, "Could not take ownership")));
+    onClose();
   };
   const addMe = () => {
     if (!m.meId) return;
@@ -198,12 +221,12 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
 
   const ownerRow = (r: OwnerMenuRow, i: number) => (
     <div key={r.key} className={ROW} data-owner-row={r.key} {...highlight(i)} onPointerEnter={hover(i)}>
-      {r.kind === "session" ? <ParentSessionFace sessionId={r.key.slice(2)} title={r.name} size={20} /> : <OwnerFace person={r.person} role={r.role} size={20} />}
+      {r.kind === "team" ? <TeamFace size={20} /> : r.kind === "session" ? <ParentSessionFace sessionId={r.key.slice(2)} title={r.name} size={20} /> : <OwnerFace person={r.person} role={r.role} size={20} />}
       <span className="flex min-w-0 flex-1 flex-col leading-tight">
         <span className="truncate">{r.name}</span>
         <span className="truncate text-meta text-sol-text-dim">{r.sub}</span>
       </span>
-      {!m.readOnly && (
+      {!m.readOnly && !(r.kind === "team" && !r.onRemove) && (
         <button type="button" disabled={!r.onRemove} onClick={r.onRemove ?? undefined} title={r.removeLabel} aria-label={r.removeLabel} className={`${ICON_BTN} own-x ${r.onRemove ? "hover:text-sol-red hover:bg-sol-red/10" : "opacity-30"}`}>
           <X className="w-3.5 h-3.5" />
         </button>
@@ -231,7 +254,15 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
           <input disabled placeholder="Add owners once it starts" aria-label="Add owners once it starts" data-owners-pending className="min-w-0 flex-1 bg-transparent text-ui placeholder:text-sol-text-dim outline-none" />
         </label>
       </>}
-      {m.readOnly ? (
+      {m.teamSession && !m.readOnly && m.meId && (
+        <>
+          <div className={SEP} />
+          <button type="button" data-owners-take className={`${ROW} w-full text-sol-cyan`} onClick={takeFromTeam}>
+            <UserCheck className="w-3.5 h-3.5" /> Take ownership
+          </button>
+        </>
+      )}
+      {m.teamSession ? null : m.readOnly ? (
         !view.mine && m.meId && (
           <>
             <div className={SEP} />
@@ -241,12 +272,25 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
           </>
         )
       ) : <>
-        <div className={SEP} />
-        <label className="flex h-8 items-center gap-2 px-2 text-sol-text-dim">
+        {/* A staged team session takes nobody else: no field to add with. */}
+        {!m.teamStaged && <div className={SEP} />}
+        {!m.teamStaged && <label className="flex h-8 items-center gap-2 px-2 text-sol-text-dim">
           <Search className="w-3.5 h-3.5" />
           <input ref={searchRef} autoFocus={autoFocusSearch} value={m.query} onChange={(e) => m.setQuery(e.target.value)} placeholder={m.isStandingThread ? "Add a teammate" : "Add a role or teammate"} aria-label="Add a role or teammate" autoComplete="off" className="min-w-0 flex-1 bg-transparent text-ui text-sol-text placeholder:text-sol-text-dim outline-none" />
-        </label>
+        </label>}
         <div className="max-h-[320px] overflow-y-auto" data-owner-candidates>
+          {m.offerTeam && (
+            <div role="menuitem" className={`${ROW} own-cand`} data-owners-team onClick={m.stageTeam}>
+              <TeamFace size={20} />
+              <span className="flex min-w-0 flex-1 flex-col leading-tight">
+                <span className="truncate">Everyone on {m.teamName}</span>
+                <span className="truncate text-meta text-sol-text-dim">Team session · in everyone's inbox</span>
+              </span>
+              <button type="button" className={`${ICON_BTN} hover:text-sol-text own-plus`} title="Make it a team session" aria-label="Make it a team session" onClick={(e) => { e.stopPropagation(); m.stageTeam(); }}>
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {candidates.map((c, i) => {
             const isRole = c.kind === "role";
             const name = c.kind === "role" ? c.role.name : c.kind === "session" ? c.title : c.person.name;
@@ -261,17 +305,7 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
               <div key={c.key}>
                 {firstOrigin && <div className={LABEL}>Where it came from</div>}
                 {firstRole && <div className={LABEL}>{q || m.moreRoles ? "Roles" : "Suggested roles"}</div>}
-                {firstTeammate && (
-                  <>
-                    <div className={LABEL}>Teammates</div>
-                    {!q && m.unselected.length > 1 && (
-                      <button type="button" data-select-all-teammates className={`${ROW} w-full text-sol-text-muted`} onClick={m.selectAllTeammates}>
-                        <Users className="w-3.5 h-3.5" /> <span className="flex-1 text-left">Select all teammates</span>
-                        <span className="text-meta tabular-nums text-sol-text-dim">{m.unselected.length}</span>
-                      </button>
-                    )}
-                  </>
-                )}
+                {firstTeammate && <div className={LABEL}>Teammates</div>}
                 <div
                   role="menuitemcheckbox"
                   aria-checked={false}
@@ -302,14 +336,14 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
             );
           })}
           {moreRolesRow}
-          {candidates.length === 0 && <div className="px-2 py-2 text-meta text-sol-text-dim">{q ? `Nobody called “${m.query.trim()}”` : "Nobody else to add"}</div>}
+          {candidates.length === 0 && !m.offerTeam && !m.teamStaged && <div className="px-2 py-2 text-meta text-sol-text-dim">{q ? `Nobody called “${m.query.trim()}”` : "Nobody else to add"}</div>}
         </div>
         <div className={SEP} />
         <div className="flex items-center gap-2 px-1 py-1" data-owners-foot>
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
             {m.chips.length ? m.chips.map((c) => (
               <span key={c.key} className={`own-chip ${c.gone ? "line-through decoration-sol-text-dim" : ""}`}>
-                {c.face.session ? null : <OwnerFace person={c.face.person} role={c.face.role} size={14} />}
+                {c.face.team ? <TeamFace size={14} /> : c.face.session ? null : <OwnerFace person={c.face.person} role={c.face.role} size={14} />}
                 <span data-chip-label>{c.label}</span>
               </span>
             )) : <span className="px-1 text-meta text-sol-text-dim">No changes</span>}
