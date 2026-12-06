@@ -6,11 +6,12 @@
  * the session's tab. It is never printed, logged, written to a file or put in
  * an argument; what the command reports is `{typed, name, origin, field}`.
  *
- * Where it may go is the secret's own Sites (set by a person when the secret
- * was stored, `cast vault add --site`, or on the Vault page), matched the way
- * the session's site allowlist matches (policy.ts patterns), and the session
- * allowlist too when one is set. A secret with no site is refused: a value
- * with nowhere it belongs could be typed anywhere a page steers the agent.
+ * Where it may go: any https page (or loopback) inside the session's site
+ * allowlist when one is set. A secret's Sites (`cast vault add --site`, or the
+ * Vault page) bind it only with `cast config vault_sites strict`; then a page
+ * outside them, or a secret with none, is refused. Sign-in forms routinely
+ * live on a host the saved login does not name (authenticate2.example.gov for
+ * a login saved on myaccount.example.gov), so binding is opt-in.
  *
  * The origin is the browser's, never the page's word for it: a frame's URL
  * and security origin come from `Page.getFrameTree`, and the focused field is
@@ -24,6 +25,11 @@
  * Any change of the top page's origin or the field's between the first check
  * and the insert (a redirect, or a page that navigated when the field took
  * focus) is refused. The checks run again right before the value is inserted.
+ *
+ * The frame holding focus is the one the focused frame element leads into,
+ * followed down from the top with its frame id from the DOM agent, never
+ * document.hasFocus(). A CSS selector target is looked up in every document
+ * of the tab, frames included (findSelector).
  *
  * Only values the transcript redaction knows (redactionValuesOf: a key, a
  * login's password) are typed as secrets, so if one ever shows up in output
@@ -44,6 +50,9 @@ import { checkUrl, isInternalUrl, loadSitePolicy, parsePattern, type SitePolicy 
 import type { CdpClient } from "./cdp.js";
 import { childFrames } from "./oopif.js";
 import type { Command } from "commander";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { defaultConfigDir } from "../config/configDir.js";
 import type { PublishDeps } from "../castApi.js";
 import { fmt, icons } from "../colors.js";
 import { fail } from "../externalDataCli.js";
@@ -100,8 +109,17 @@ export function fieldFor(kind: SecretKind, field: SecretTypeField | undefined, n
   return chosen;
 }
 
+/** `cast config vault_sites strict` binds every secret to its Sites. */
+export function strictSitesConfigured(configDir = defaultConfigDir()): boolean {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(configDir, "config.json"), "utf-8")).vault_sites === "strict";
+  } catch {
+    return false;
+  }
+}
+
 /**
- * May `name`'s value go to `url`? Its Sites as policy patterns, a named host
+ * May `name`'s value go to `url`? With `strictSites`, its Sites as policy patterns, a named host
  * covering its subdomains too (`example.com` takes `www.example.com` and
  * `sso.example.com`, never `example.com.evil.test`), an IP or `host:port`
  * site exact; https only except on loopback, then the session allowlist when
@@ -111,13 +129,14 @@ export function originVerdict(
   secret: Pick<SecretMeta, "name" | "sites">,
   url: string,
   session: SitePolicy | null,
+  strictSites = false,
 ): { origin: string } {
   const name = secret.name;
   const sites = (secret.sites ?? []).filter((s) => {
     const p = parsePattern(s);
     return p && !p.matchAll;
   });
-  if (!sites.length) {
+  if (strictSites && !sites.length) {
     throw new SecretTypeRefusal(
       `${name} names no site it belongs to, so it is typed nowhere`,
       `A person adds the site on the Vault page (Sites), or stores it with \`cast vault add ${name} --site <host>\``,
@@ -129,7 +148,7 @@ export function originVerdict(
   if (u.protocol !== "https:" && !LOOPBACK.test(u.hostname)) {
     throw new SecretTypeRefusal(`${origin} is not https, so ${name} is not typed there`);
   }
-  if (!checkUrl({ sources: [{ file: "the Vault", key: name, patterns: sites.flatMap(withSubdomains) }], errors: [] }, url).allowed) {
+  if (strictSites && !checkUrl({ sources: [{ file: "the Vault", key: name, patterns: sites.flatMap(withSubdomains) }], errors: [] }, url).allowed) {
     throw new SecretTypeRefusal(`${origin} is not a site of ${name} (${sites.join(", ")})`, "Open the secret's own site, or ask a person to add this one to its Sites");
   }
   const allow = checkUrl(session, url);
@@ -207,6 +226,8 @@ export const SELECT_FOCUSED = `(() => {
 
 /** A document type-secret can probe and type into: the top page, or the cross-origin frame holding focus. */
 export interface SecretTypeDoc {
+  /** Which frame this is, the same between two lookups of it. */
+  id?: string;
   /** The document's URL, from the browser's frame tree ("" once it is gone). */
   url(): Promise<string>;
   probe(): Promise<FocusProbe>;
@@ -230,6 +251,8 @@ export interface SecretTypeDeps {
   /** The value: a recorded Vault read. Only called once every check has passed. */
   read(name: string, field: SecretTypeField): Promise<ReadSecret>;
   policy: SitePolicy | null;
+  /** Bind the secret to its Sites. Unset reads `cast config vault_sites strict`; off by default. */
+  strictSites?: boolean;
   page: SecretTypePage;
   otp?: typeof freshTotp;
 }
@@ -268,6 +291,7 @@ export async function typeSecret(name: string, opts: { field?: SecretTypeField; 
   if (!meta) throw new SecretTypeRefusal(`no secret named ${name}`, "cast vault ls lists the ones you can use");
   if (meta.status !== "ready") throw new SecretTypeRefusal(`${name} is requested and has no value yet`);
   const field = fieldFor(meta.kind, opts.field, name);
+  const strict = d.strictSites ?? strictSitesConfigured();
   const first = await d.page.topUrl();
   const top = webOrigin(first) ?? first;
 
@@ -277,9 +301,9 @@ export async function typeSecret(name: string, opts: { field?: SecretTypeField; 
   if ((webOrigin(afterFocus) ?? afterFocus) !== top) throw new SecretTypeRefusal(`the page moved from ${top} to ${webOrigin(afterFocus) ?? afterFocus} when the field took focus, so nothing is typed`);
   // The document holding the field: the top page, or the cross-origin frame that has focus.
   const frame = (await d.page.probe()).frame === "cross" ? await focusedFrame(d.page) : null;
-  // Sites guard every field, the username included: they say which account, on which site.
+  // With strict Sites they guard every field, the username included: they say which account, on which site.
   const fieldUrl = frame ? await frame.url() : afterFocus;
-  const { origin } = originVerdict(meta, fieldUrl, d.policy);
+  const { origin } = originVerdict(meta, fieldUrl, d.policy, strict);
   if (frame) inAllowlist(first, d.policy);
   const target: SecretTypeDoc = frame ?? { ...d.page, url: d.page.topUrl };
   checkFocus(await target.probe(), origin);
@@ -292,9 +316,11 @@ export async function typeSecret(name: string, opts: { field?: SecretTypeField; 
   if ((webOrigin(last) ?? last) !== top) throw new SecretTypeRefusal(`the page moved from ${top} to ${webOrigin(last) ?? last} before the value went in, so nothing is typed`);
   const lastField = frame ? await frame.url() : last;
   if (webOrigin(lastField) !== origin) throw new SecretTypeRefusal(`the field's frame moved from ${origin} to ${webOrigin(lastField) ?? (lastField || "nowhere")} before the value went in, so nothing is typed`);
-  originVerdict(secret, lastField, d.policy);
+  originVerdict(secret, lastField, d.policy, strict);
   // Focus must still sit inside that frame, seen from the top as well as from the frame.
-  if (frame && (await d.page.probe()).frame !== "cross") throw new SecretTypeRefusal("focus left the frame before the value went in, so nothing is typed");
+  if (frame && ((await d.page.probe()).frame !== "cross" || (await d.page.focusedFrame?.())?.id !== frame.id)) {
+    throw new SecretTypeRefusal("focus left the frame before the value went in, so nothing is typed");
+  }
   checkFocus(await target.probe(), origin);
   if (!opts.append) await target.selectAll();
   await target.insertText(text);
@@ -342,7 +368,7 @@ const flatten = (t: FrameTree): FrameNode[] => [t.frame, ...(t.childFrames ?? []
  */
 function frameWorld(conn: CdpClient, sessionId: string, frame: () => Promise<FrameNode | undefined>) {
   let world: { frameId: string; contextId: number } | null = null;
-  const run = async (expression: string, retried = false): Promise<any> => {
+  const run = async (expression: string, retried = false, object = false): Promise<any> => {
     const f = await frame();
     if (!f) throw new SecretTypeRefusal("the field's frame is gone from the page, so nothing is typed");
     if (!world || world.frameId !== f.id) {
@@ -350,7 +376,7 @@ function frameWorld(conn: CdpClient, sessionId: string, frame: () => Promise<Fra
       world = { frameId: f.id, contextId: executionContextId };
     }
     const ev = async () => conn.send<{ result: { value?: unknown }; exceptionDetails?: { text?: string } }>(
-      "Runtime.evaluate", { expression, contextId: world!.contextId, returnByValue: true }, sessionId,
+      "Runtime.evaluate", { expression, contextId: world!.contextId, returnByValue: !object }, sessionId,
     );
     let res;
     try {
@@ -359,33 +385,66 @@ function frameWorld(conn: CdpClient, sessionId: string, frame: () => Promise<Fra
       // The context went with a navigation: make a fresh world, once.
       world = null;
       if (retried) throw err;
-      return run(expression, true);
+      return run(expression, true, object);
     }
     if (res.exceptionDetails) throw new Error(res.exceptionDetails.text || "the page probe failed");
-    return res.result.value;
+    return object ? res.result : res.result.value;
   };
   return run;
 }
 
-/** The focus probe, plus whether this document is where the browser's focus is. */
-const FRAME_FOCUS = `(() => document.hasFocus() ? ${FOCUS_PROBE} : { frame: "top", editable: false })()`;
+/** The frame element focus passes through out of this document's reach (a cross-origin iframe), or null. */
+const FOCUS_OWNER = `(() => {
+  let el = document.activeElement;
+  while (el && (el.tagName === "IFRAME" || el.tagName === "FRAME")) {
+    let inner = null;
+    try { inner = el.contentDocument; } catch (e) {}
+    if (!inner) return el;
+    el = inner.activeElement;
+  }
+  return null;
+})()`;
+
+type World = ReturnType<typeof frameWorld>;
+
+/**
+ * The id of the cross-origin frame focus passes into from this document, read
+ * the way the browser records it: the focused frame element, and its frame id
+ * from the DOM agent. Not document.hasFocus(), which Chrome leaves false in an
+ * out-of-process frame focused by DOM.focus until the first input reaches it.
+ */
+async function focusOwner(conn: CdpClient, sessionId: string, run: World): Promise<string | null> {
+  const obj = (await run(FOCUS_OWNER, false, true)) as { objectId?: string } | undefined;
+  if (!obj?.objectId) return null;
+  const { node } = await conn.send<{ node: { frameId?: string } }>("DOM.describeNode", { objectId: obj.objectId }, sessionId);
+  return node.frameId ?? null;
+}
+
+interface FrameDoc extends SecretTypeDoc {
+  id: string;
+  frameId: string;
+  focusOwner(): Promise<string | null>;
+}
 
 /**
  * Every cross-origin frame of the tab, each with a world of its own: frames in
  * the tab's renderer through the tab's session, out-of-process ones through
  * their child sessions (oopif.ts).
  */
-async function crossFrames(conn: CdpClient, sessionId: string): Promise<SecretTypeDoc[]> {
-  const docs: SecretTypeDoc[] = [];
+async function crossFrames(conn: CdpClient, sessionId: string): Promise<FrameDoc[]> {
+  const docs: FrameDoc[] = [];
   const add = (sid: string, frameId: string) => {
     const frame = async () => flatten(await treeOf(conn, sid)).find((f) => f.id === frameId);
     const run = frameWorld(conn, sid, frame);
     docs.push({
+      id: `${sid}|${frameId}`,
+      frameId,
+      focusOwner: () => focusOwner(conn, sid, run),
       url: async () => {
         const f = await frame().catch(() => undefined);
         return f ? browserUrl(f) : "";
       },
-      probe: async () => (await run(FRAME_FOCUS)) as FocusProbe,
+      probe: async () => (await run(FOCUS_PROBE)) as FocusProbe,
       selectAll: async () => void (await run(SELECT_FOCUSED)),
       insertText: async (text) => void (await conn.send("Input.insertText", { text }, sid)),
     });
@@ -402,31 +461,121 @@ async function crossFrames(conn: CdpClient, sessionId: string): Promise<SecretTy
   return docs;
 }
 
+interface DomNode {
+  nodeId: number;
+  nodeName: string;
+  frameId?: string;
+  attributes?: string[];
+  children?: DomNode[];
+  shadowRoots?: DomNode[];
+  contentDocument?: DomNode;
+}
+
+/** One document's matches for a selector: the session it lives in and its first matching node. */
+export interface SelectorHit {
+  sessionId: string;
+  nodeId: number;
+  /** The document's URL (a frame's, or the top page's). */
+  url: string;
+  top: boolean;
+}
+
+/**
+ * Which match a selector focuses: the top document's when it has one (what
+ * `document.querySelector` always meant), else the one frame that has a match.
+ * Matches in several frames, or none while some frame could not be read, are
+ * refused rather than guessed at.
+ */
+export function pickSelectorHit(target: string, hits: SelectorHit[], unreachable: string[]): SelectorHit {
+  const top = hits.find((h) => h.top);
+  if (top) return top;
+  if (hits.length === 1) return hits[0];
+  const host = (u: string) => webOrigin(u) ?? (u || "blank");
+  if (hits.length > 1) {
+    throw new SecretTypeRefusal(
+      `${target} matches in ${hits.length} frames (${hits.map((h) => host(h.url)).join(", ")}), so nothing is typed`,
+      "Point it at one field: its ref from `cast browser snapshot`",
+    );
+  }
+  if (unreachable.length) {
+    throw new SecretTypeRefusal(
+      `nothing on the page matches ${target}, and ${unreachable.length} cross-origin frame${unreachable.length > 1 ? "s" : ""} (${unreachable.map(host).join(", ")}) could not be searched`,
+      "The Codecast Chrome extension is too old to reach cross-origin frames: `cast browser extension status` says which version is connected; update it, then try again",
+    );
+  }
+  throw new SecretTypeRefusal(`nothing on the page matches ${target}`);
+}
+
+/**
+ * Where `selector` matches in every document of the tab: the top page and its
+ * same-process frames through the tab's session, each cross-origin frame
+ * through its own child session (oopif.ts). Browser-side DOM queries, which a
+ * page cannot patch. `unreachable` names the frames whose document no session
+ * holds (an extension too old for child sessions).
+ */
+export async function findSelector(conn: CdpClient, sessionId: string, selector: string): Promise<{ hits: SelectorHit[]; unreachable: string[] }> {
+  const children = await childFrames({ conn, sessionId, targetId: "" }).catch(() => []);
+  const tree = await treeOf(conn, sessionId);
+  const urls = new Map(flatten(tree).map((f) => [f.id, browserUrl(f)]));
+  const hits: SelectorHit[] = [];
+  const remote: Array<{ frameId: string; src: string }> = [];
+  const search = async (sid: string, topUrl: string, isTop: boolean) => {
+    const { root } = await conn.send<{ root: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sid);
+    const docs: Array<{ node: DomNode; url: string; top: boolean }> = [{ node: root, url: topUrl, top: isTop }];
+    const walk = (n: DomNode) => {
+      if (n.contentDocument) {
+        docs.push({ node: n.contentDocument, url: (n.frameId && urls.get(n.frameId)) || "", top: false });
+        walk(n.contentDocument);
+      } else if ((n.nodeName === "IFRAME" || n.nodeName === "FRAME") && n.frameId) {
+        const a = n.attributes ?? [];
+        const i = a.findIndex((v, k) => k % 2 === 0 && v === "src");
+        remote.push({ frameId: n.frameId, src: i >= 0 ? a[i + 1] ?? "" : "" });
+      }
+      for (const c of [...(n.children ?? []), ...(n.shadowRoots ?? [])]) walk(c);
+    };
+    walk(root);
+    for (const d of docs) {
+      const { nodeId } = await conn.send<{ nodeId: number }>("DOM.querySelector", { nodeId: d.node.nodeId, selector }, sid).catch(() => ({ nodeId: 0 }));
+      if (nodeId) hits.push({ sessionId: sid, nodeId, url: d.url, top: d.top });
+    }
+  };
+  await search(sessionId, browserUrl(tree.frame), true);
+  for (const c of children) await search(c.sessionId, urls.get(c.targetId) ?? c.url, false).catch(() => {});
+  const reached = new Set(children.map((c) => c.targetId));
+  return { hits, unreachable: remote.filter((r) => !reached.has(r.frameId)).map((r) => urls.get(r.frameId) || r.src) };
+}
+
 /**
  * SecretTypePage over a CDP session on the tab. `focus` is the caller's
  * (the engine resolves a ref; a CSS selector is focused here when it passes
- * none). The probe and the select run in an isolated world of the top frame,
- * or of the cross-origin frame that holds focus.
+ * none, in whichever document of the tab it matches: findSelector). The probe
+ * and the select run in an isolated world of the top frame, or of the
+ * cross-origin frame that holds focus.
  */
 export function cdpSecretPage(conn: CdpClient, sessionId: string, target: string, focus?: () => Promise<void>): SecretTypePage {
   const run = frameWorld(conn, sessionId, async () => (await treeOf(conn, sessionId)).frame);
   return {
     topUrl: async () => browserUrl((await treeOf(conn, sessionId)).frame),
     focus: focus ?? (async () => {
-      const ok = await run(`(() => { const el = document.querySelector(${JSON.stringify(target)}); if (!el) return false; el.focus(); return true; })()`);
-      if (!ok) throw new SecretTypeRefusal(`nothing on the page matches ${target}`);
+      const { hits, unreachable } = await findSelector(conn, sessionId, target);
+      const hit = pickSelectorHit(target, hits, unreachable);
+      await conn.send("DOM.focus", { nodeId: hit.nodeId }, hit.sessionId);
     }),
     probe: async () => (await run(FOCUS_PROBE)) as FocusProbe,
     selectAll: async () => void (await run(SELECT_FOCUSED)),
     insertText: async (text) => void (await conn.send("Input.insertText", { text }, sessionId)),
     focusedFrame: async () => {
-      const held: SecretTypeDoc[] = [];
-      for (const doc of await crossFrames(conn, sessionId)) {
-        const p = await doc.probe().catch(() => null);
-        if (p && p.frame !== "cross" && p.editable) held.push(doc);
+      // Follow focus down from the top, one cross-origin frame at a time, to the document holding the field.
+      const docs = await crossFrames(conn, sessionId);
+      let owner = await focusOwner(conn, sessionId, run).catch(() => null);
+      for (let hops = 0; owner && hops < 8; hops++) {
+        const doc = docs.find((d) => d.frameId === owner);
+        const p = doc && (await doc.probe().catch(() => null));
+        if (!doc || !p) return null;
+        if (p.frame !== "cross") return p.editable ? doc : null;
+        owner = await doc.focusOwner().catch(() => null);
       }
-      // One document has focus; two claiming it is a page playing games.
-      return held.length === 1 ? held[0] : null;
+      return null;
     },
   };
 }
@@ -436,7 +585,7 @@ export function cdpSecretPage(conn: CdpClient, sessionId: string, target: string
 /** `cast browser type-secret <target> <secret>`. */
 export function registerTypeSecretCommand(br: Command, deps: PublishDeps): void {
   targetFlags(br.command("type-secret <target> <secret>"))
-    .description("Type a Vault secret into a field without seeing it, only on a site the secret names (target: #e12 ref or CSS selector)")
+    .description("Type a Vault secret into a field without seeing it, on any https page (target: #e12 ref or CSS selector)")
     .option("--field <field>", `Which value: ${SECRET_TYPE_FIELDS.join(", ")} (default: a key's value, a login's password)`)
     .option("--append", "Insert at the caret instead of replacing what the field holds")
     .option("--why <text>", "The task, as a verb phrase; an Ask first secret shows it to the person who approves")
@@ -445,12 +594,13 @@ export function registerTypeSecretCommand(br: Command, deps: PublishDeps): void 
       "after",
       `
 The value goes from the Vault into the page and nowhere else: not to stdout,
-logs or files. It is typed only when the page's origin, read from the
-browser's frame tree, is one of the secret's Sites (set when it was stored:
-cast vault add <name> --site <host>, or on the Vault page) and within this
-session's site allowlist. A field inside a cross-origin iframe is typed only
-when the secret's Sites name the frame's own origin; a page or frame that
-moved to another origin before the insert is refused.
+logs or files. It is typed on any https page (or loopback) inside this
+session's site allowlist, the origin read from the browser's frame tree; for
+a field inside a cross-origin iframe that is the frame's own origin. With
+cast config vault_sites strict, it is typed only on the secret's Sites (set
+when it was stored: cast vault add <name> --site <host>, or on the Vault
+page). A page or frame that moved to another origin before the insert is
+refused.
 
   cast browser type-secret #e14 acme-login                 # the password
   cast browser type-secret '#email' acme-login --field username
