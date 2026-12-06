@@ -33,11 +33,13 @@ describe("the computer helper's Messages build", () => {
     expect(xml.match(/<key>/g)?.length).toBe(1);
   });
 
-  test("the bundle signs with the runtime and its entitlements; imsg without the runtime", () => {
+  test("the bundle signs with the runtime and its entitlements; ad hoc drops the timestamp", () => {
     expect(codesignArgs({ identity: "Dev", identifier: "sh.codecast.computer", runtime: true, entitlements: "/e.plist", target: "/a.app" })).toEqual([
       "--force", "--sign", "Dev", "--identifier", "sh.codecast.computer", "--options", "runtime", "--entitlements", "/e.plist", "--timestamp", "/a.app",
     ]);
-    expect(codesignArgs({ identifier: "sh.codecast.imsg", runtime: false, target: "/imsg" })).toEqual(["--force", "--sign", "-", "--identifier", "sh.codecast.imsg", "/imsg"]);
+    expect(codesignArgs({ identifier: "sh.codecast.imsg", runtime: true, entitlements: "/e.plist", target: "/imsg" })).toEqual([
+      "--force", "--sign", "-", "--identifier", "sh.codecast.imsg", "--options", "runtime", "--entitlements", "/e.plist", "/imsg",
+    ]);
   });
 
   test("signAndVerify takes entitlements only when given, so the browser icon helper is unchanged", () => {

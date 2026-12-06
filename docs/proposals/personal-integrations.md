@@ -1,6 +1,6 @@
 # Personal integrations: mail, iMessage, and codecast's own number
 
-Status: building under plan pl-1174. Decisions sd-5120 and sd-5121 are settled.
+Status: building under plan pl-1174. Decisions sd-5120, sd-5121 and sd-5122 are settled.
 
 ## The job
 
@@ -163,6 +163,13 @@ tokens and the Pub/Sub sync. Codecast never touches a Google token.
     `sh.codecast.computer`. It already holds Accessibility and Screen Recording.
     The helper runs `imsg serve` as its child, which inherits the grants, on
     `~/.imsg/service.sock`. This is the same trick Averil uses.
+  - imsg (about 189 MB) ships in neither the CLI nor the helper. Each CLI
+    release signs it once and publishes it to R2 at
+    `https://dl.codecast.sh/imsg/<sha256>/imsg`, and bakes that sha256 into the
+    CLI. `cast imsg enable` downloads it and checks the hash. The helper spawns
+    only that downloaded imsg, and only after it passes the designated
+    requirement `anchor apple generic and identifier "sh.codecast.imsg" and
+    certificate leaf[subject.OU] = "WRG9THCK9Q"`.
   - Setup is one more row on https://codecast.sh/setup/computer.
   - The spike (`personal-integrations-imsg-spike.md`) confirmed the grants
     carry across helper updates: the helper's designated requirement is its

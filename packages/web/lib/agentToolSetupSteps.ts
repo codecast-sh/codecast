@@ -68,6 +68,15 @@ function computerSteps(s: ComputerStatus | undefined): AgentSetupStep[] {
     // link and the button that asks macOS for Automation.
     ...(s?.messages
       ? [
+          // imsg is not inside cast: the Messages service downloads it once.
+          ...(s.messages.download === "needed"
+            ? [{
+                label: "Messages download",
+                next: "wait for Messages to download",
+                hint: "Turning Messages on downloads it once to this Mac. The service starts when it lands.",
+                done: false,
+              }]
+            : []),
           {
             label: "Full Disk Access",
             next: "turn on Full Disk Access for Messages",
