@@ -55,6 +55,7 @@ const CLASSIFIED: Record<string, Kind> = {
   "components/activity/useActivityItems.ts:decisionsSig": { ignores: "a re-render signature; useActivityItems leaves cards out (a chokepoint below)" },
   "components/conversation/HostedApprovalCard.tsx:HostedApprovalCard": { ignores: "a hosted session's permission ask, never a decide row" },
   "components/conversation/PermissionAsk.tsx:PermissionAskCard": { ignores: "a session's permission ask, never a decide row" },
+  "components/conversation/PermissionAsk.tsx:useRunMachine": { ignores: "names the machine a permission ask's run goes to; a priority card has no run" },
   "components/conversation/blocks/castBlocks.tsx:CastDecideBlock": { ignores: "a `cast decide` the session ran itself; a pass's card is never asked from a transcript" },
   "components/decisions/DecisionAnswering.tsx:useDecisionAnswering": { ignores: "answers the decision on screen; for a card that is the card's own answer" },
   "components/decisions/DecisionQueueList.tsx:DecisionQueueList": { ignores: "decide rows group through groupDecisions (decisionScopeKey files a card under Priorities); its conversationId list is terminal asks" },
