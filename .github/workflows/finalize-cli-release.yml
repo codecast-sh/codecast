@@ -1,5 +1,13 @@
 name: Finalize pre-uploaded CLI release
 
+# Also run by codecast's own machines (`cast ci run --workflow`, started by
+# scripts/cut-cli-release.sh with vars.CLI_RELEASE_RUNNER=codecast,
+# .codecast/release/finalize.toml). There the CI gate is codecast's own verdict
+# on the source commit (commit_ci, kind runner), which the driver reads and
+# hands in as ci_verdict, instead of GitHub's verify job. A dry run checks the
+# identity, rebuilds the non-macOS binaries against the builder's manifest and
+# checks the verdict, and writes nothing anywhere.
+
 on:
   workflow_dispatch:
     inputs:
@@ -27,6 +35,16 @@ on:
         description: Maximum time to wait for the background upload
         required: true
         default: "180"
+        type: string
+      dry_run:
+        description: Validate, rebuild and check CI only; stage, tag and publish nothing
+        required: false
+        default: false
+        type: boolean
+      ci_verdict:
+        description: codecast's CI verdict on the source commit (JSON, when codecast runs the release)
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -110,7 +128,7 @@ jobs:
           fi
           git merge-base --is-ancestor "$SOURCE_COMMIT" HEAD
 
-          printf '%s' "$EXPECTED_ARTIFACTS_JSON" | jq -S . > /tmp/release-expected.json
+          printf '%s' "$EXPECTED_ARTIFACTS_JSON" | jq -S . > $RUNNER_TEMP/release-expected.json
           jq -e \
             --arg version "$RELEASE_VERSION" \
             --arg source "$SOURCE_COMMIT" \
@@ -118,8 +136,8 @@ jobs:
              .source_commit == $source and
              (.built | type == "string" and length > 0) and
              (.artifacts | type == "object")' \
-            /tmp/release-expected.json >/dev/null
-          if [[ "$(jq -r '.artifacts | keys | length' /tmp/release-expected.json)" != "5" ]]; then
+            $RUNNER_TEMP/release-expected.json >/dev/null
+          if [[ "$(jq -r '.artifacts | keys | length' $RUNNER_TEMP/release-expected.json)" != "5" ]]; then
             echo "::error::artifact manifest must contain exactly five entries"
             exit 1
           fi
@@ -128,12 +146,12 @@ jobs:
               --arg artifact "$artifact" \
               '.artifacts[$artifact].sha256 |
                type == "string" and test("^[0-9a-f]{64}$")' \
-              /tmp/release-expected.json >/dev/null
+              $RUNNER_TEMP/release-expected.json >/dev/null
             jq -e \
               --arg artifact "$artifact" \
               '.artifacts[$artifact].size |
                type == "number" and . > 1000000 and floor == .' \
-              /tmp/release-expected.json >/dev/null
+              $RUNNER_TEMP/release-expected.json >/dev/null
             # The cast computer helper is a separately signed app bundle inside
             # the darwin binaries, so it is part of what a darwin artifact IS.
             # A darwin entry without it means the builder shipped a macOS CLI
@@ -145,13 +163,13 @@ jobs:
                   --arg artifact "$artifact" \
                   '.artifacts[$artifact].computer_helper_sha256 |
                    type == "string" and test("^[0-9a-f]{64}$")' \
-                  /tmp/release-expected.json >/dev/null
+                  $RUNNER_TEMP/release-expected.json >/dev/null
                 ;;
               *)
                 jq -e \
                   --arg artifact "$artifact" \
                   '.artifacts[$artifact] | has("computer_helper_sha256") | not' \
-                  /tmp/release-expected.json >/dev/null
+                  $RUNNER_TEMP/release-expected.json >/dev/null
                 ;;
             esac
           done
@@ -160,11 +178,11 @@ jobs:
           # mean two different helpers went out under one version.
           if ! jq -e '.artifacts["codecast-darwin-arm64"].computer_helper_sha256 ==
                       .artifacts["codecast-darwin-x64"].computer_helper_sha256' \
-                 /tmp/release-expected.json >/dev/null; then
+                 $RUNNER_TEMP/release-expected.json >/dev/null; then
             echo "::error::the two darwin artifacts carry different cast computer helpers"
             exit 1
           fi
-          expected_keys=$(jq -r '.artifacts | keys[]' /tmp/release-expected.json)
+          expected_keys=$(jq -r '.artifacts | keys[]' $RUNNER_TEMP/release-expected.json)
           actual_keys=$(printf '%s\n' "${artifacts[@]}" | sort)
           if [[ "$(sort <<<"$expected_keys")" != "$actual_keys" ]]; then
             echo "::error::artifact manifest contains an unexpected filename"
@@ -202,12 +220,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          build_root=/tmp/cli-fallback-build
-          output_root=/tmp/cli-fallback
+          build_root=$RUNNER_TEMP/cli-fallback-build
+          output_root=$RUNNER_TEMP/cli-fallback
           git worktree add --detach "$build_root" "$SOURCE_COMMIT"
           jq --arg version "$RELEASE_VERSION" '.version = $version' \
-            "$build_root/packages/cli/package.json" > /tmp/fallback-cli-package.json
-          mv /tmp/fallback-cli-package.json "$build_root/packages/cli/package.json"
+            "$build_root/packages/cli/package.json" > $RUNNER_TEMP/fallback-cli-package.json
+          mv $RUNNER_TEMP/fallback-cli-package.json "$build_root/packages/cli/package.json"
           (
             cd "$build_root"
             bun install --frozen-lockfile
@@ -232,7 +250,7 @@ jobs:
             done
           )
 
-          : > /tmp/cli-fallback-ready
+          : > $RUNNER_TEMP/cli-fallback-ready
           for artifact in \
             codecast-linux-arm64 \
             codecast-linux-x64 \
@@ -240,22 +258,39 @@ jobs:
             expected_sha=$(jq -r \
               --arg artifact "$artifact" \
               '.artifacts[$artifact].sha256' \
-              /tmp/release-expected.json)
+              $RUNNER_TEMP/release-expected.json)
             expected_bytes=$(jq -r \
               --arg artifact "$artifact" \
               '.artifacts[$artifact].size' \
-              /tmp/release-expected.json)
+              $RUNNER_TEMP/release-expected.json)
             actual_sha=$(sha256sum "$output_root/$artifact" | awk '{print $1}')
             actual_bytes=$(stat -c %s "$output_root/$artifact")
             if [[ "$actual_sha" == "$expected_sha" && "$actual_bytes" == "$expected_bytes" ]]; then
-              echo "$artifact" >> /tmp/cli-fallback-ready
+              echo "$artifact" >> $RUNNER_TEMP/cli-fallback-ready
               echo "$artifact reproduced byte-for-byte on the release runner"
             else
               echo "::warning::$artifact was not byte-identical; waiting for the builder upload"
             fi
           done
 
+      # A dry run uploads nothing. Whether the non-macOS binaries rebuild here
+      # byte-for-byte is reported, not required: a release ships the builder's
+      # bytes, checked against its manifest, whenever they do not.
+      - name: Report the non-macOS rebuilds
+        if: ${{ inputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for artifact in codecast-linux-arm64 codecast-linux-x64 codecast-windows-x64.exe; do
+            if grep -Fxq "$artifact" $RUNNER_TEMP/cli-fallback-ready; then
+              echo "$artifact: rebuilt byte-for-byte; a release would take these bytes"
+            else
+              echo "::notice::$artifact: not byte-identical here; a release would ship the builder's upload"
+            fi
+          done
+
       - name: Wait for all five mutable staging objects
+        if: ${{ !inputs.dry_run }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -282,20 +317,20 @@ jobs:
 
           while true; do
             all_ready=true
-            : > /tmp/cli-object-state.txt
-            : > /tmp/cli-object-snapshot.tsv
+            : > $RUNNER_TEMP/cli-object-state.txt
+            : > $RUNNER_TEMP/cli-object-snapshot.tsv
             for artifact in "${artifacts[@]}"; do
-              if grep -Fxq "$artifact" /tmp/cli-fallback-ready; then
+              if grep -Fxq "$artifact" $RUNNER_TEMP/cli-fallback-ready; then
                 expected_bytes=$(jq -r \
                   --arg artifact "$artifact" \
                   '.artifacts[$artifact].size' \
-                  /tmp/release-expected.json)
+                  $RUNNER_TEMP/release-expected.json)
                 printf '%s ready from byte-identical runner build bytes=%s\n' \
                   "$artifact" "$expected_bytes" \
-                  >> /tmp/cli-object-state.txt
+                  >> $RUNNER_TEMP/cli-object-state.txt
                 printf '%s\tfallback\tfallback\tfallback\t%s\n' \
                   "$artifact" "$expected_bytes" \
-                  >> /tmp/cli-object-snapshot.tsv
+                  >> $RUNNER_TEMP/cli-object-snapshot.tsv
                 continue
               fi
               metadata=$(aws s3api head-object \
@@ -308,23 +343,23 @@ jobs:
               expected_bytes=$(jq -r \
                 --arg artifact "$artifact" \
                 '.artifacts[$artifact].size' \
-                /tmp/release-expected.json)
+                $RUNNER_TEMP/release-expected.json)
               modified_epoch=$(date -u -d "$modified" +%s)
               if (( modified_epoch <= cutoff_epoch )) || [[ "$bytes" != "$expected_bytes" ]]; then
                 printf '%s waiting modified=%s bytes=%s expected=%s\n' \
                   "$artifact" "$modified" "$bytes" "$expected_bytes" \
-                  >> /tmp/cli-object-state.txt
+                  >> $RUNNER_TEMP/cli-object-state.txt
                 all_ready=false
               else
                 printf '%s ready modified=%s bytes=%s\n' \
                   "$artifact" "$modified" "$bytes" \
-                  >> /tmp/cli-object-state.txt
+                  >> $RUNNER_TEMP/cli-object-state.txt
               fi
               printf '%s\tstaging\t%s\t%s\t%s\n' \
                 "$artifact" "$etag" "$modified" "$bytes" \
-                >> /tmp/cli-object-snapshot.tsv
+                >> $RUNNER_TEMP/cli-object-snapshot.tsv
             done
-            cat /tmp/cli-object-state.txt
+            cat $RUNNER_TEMP/cli-object-state.txt
             if [[ "$all_ready" == true ]]; then
               break
             fi
@@ -336,6 +371,7 @@ jobs:
           done
 
       - name: Download and validate the builder artifacts
+        if: ${{ !inputs.dry_run }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -351,25 +387,25 @@ jobs:
             codecast-linux-x64
             codecast-windows-x64.exe
           )
-          mkdir -p /tmp/cli-release
+          mkdir -p $RUNNER_TEMP/cli-release
           for artifact in "${artifacts[@]}"; do
-            if grep -Fxq "$artifact" /tmp/cli-fallback-ready; then
-              cp "/tmp/cli-fallback/$artifact" "/tmp/cli-release/$artifact"
+            if grep -Fxq "$artifact" $RUNNER_TEMP/cli-fallback-ready; then
+              cp "$RUNNER_TEMP/cli-fallback/$artifact" "$RUNNER_TEMP/cli-release/$artifact"
             else
-              aws s3 cp "s3://$R2_BUCKET/$artifact" "/tmp/cli-release/$artifact" \
+              aws s3 cp "s3://$R2_BUCKET/$artifact" "$RUNNER_TEMP/cli-release/$artifact" \
                 --endpoint-url "$R2_ENDPOINT" \
                 --no-progress
             fi
             expected_sha=$(jq -r \
               --arg artifact "$artifact" \
               '.artifacts[$artifact].sha256' \
-              /tmp/release-expected.json)
+              $RUNNER_TEMP/release-expected.json)
             expected_bytes=$(jq -r \
               --arg artifact "$artifact" \
               '.artifacts[$artifact].size' \
-              /tmp/release-expected.json)
-            actual_sha=$(sha256sum "/tmp/cli-release/$artifact" | awk '{print $1}')
-            actual_bytes=$(stat -c %s "/tmp/cli-release/$artifact")
+              $RUNNER_TEMP/release-expected.json)
+            actual_sha=$(sha256sum "$RUNNER_TEMP/cli-release/$artifact" | awk '{print $1}')
+            actual_bytes=$(stat -c %s "$RUNNER_TEMP/cli-release/$artifact")
             if [[ "$actual_sha" != "$expected_sha" || "$actual_bytes" != "$expected_bytes" ]]; then
               echo "::error::$artifact does not match the builder manifest"
               exit 1
@@ -381,7 +417,7 @@ jobs:
             local format=$2
             local architecture=$3
             local descriptor
-            descriptor=$(file -b "/tmp/cli-release/$artifact")
+            descriptor=$(file -b "$RUNNER_TEMP/cli-release/$artifact")
             if [[ "$descriptor" != *"$format"* ||
               "$descriptor" != *executable* ]]; then
               echo "::error::$artifact has unexpected file descriptor: $descriptor"
@@ -406,8 +442,8 @@ jobs:
           assert_binary_kind codecast-linux-arm64 'ELF 64-bit' arm64
           assert_binary_kind codecast-linux-x64 'ELF 64-bit' x64
           assert_binary_kind codecast-windows-x64.exe 'PE32+' x64
-          chmod +x /tmp/cli-release/codecast-linux-x64
-          actual_version=$(/tmp/cli-release/codecast-linux-x64 --version | tr -d '[:space:]')
+          chmod +x $RUNNER_TEMP/cli-release/codecast-linux-x64
+          actual_version=$($RUNNER_TEMP/cli-release/codecast-linux-x64 --version | tr -d '[:space:]')
           if [[ "$actual_version" != "$RELEASE_VERSION" ]]; then
             echo "::error::linux-x64 reports version $actual_version, expected $RELEASE_VERSION"
             exit 1
@@ -428,7 +464,7 @@ jobs:
               echo "::error::$artifact changed while the release snapshot was downloading"
               exit 1
             fi
-          done < /tmp/cli-object-snapshot.tsv
+          done < $RUNNER_TEMP/cli-object-snapshot.tsv
 
       # The CI gate for a release (deploy.toml's cli target leaves it here): the
       # cut builds and signs while CI runs on the same commit, and nothing is
@@ -440,6 +476,7 @@ jobs:
       # that holds the source commit: green on any of them passes, and red on the
       # newest of them fails.
       - name: Wait for CI on the source commit
+        if: ${{ vars.CLI_RELEASE_RUNNER != 'codecast' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -498,7 +535,24 @@ jobs:
           echo "::error::CI reached no verdict on $SOURCE_COMMIT in 90 minutes"
           exit 1
 
+      # The CI gate when codecast runs the release: codecast's own verdict on the
+      # source commit, or on a later main commit holding it, must be green before
+      # anything public is written. The driver read it from commit_ci when it
+      # started this job; this step refuses one that does not pass for this commit.
+      - name: Check codecast's CI verdict on the source commit
+        if: ${{ vars.CLI_RELEASE_RUNNER == 'codecast' }}
+        shell: bash
+        env:
+          CI_VERDICT: ${{ inputs.ci_verdict }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(check --source "$SOURCE_COMMIT")
+          [[ "$DRY_RUN" == "true" ]] && args+=(--dry-run)
+          printf '%s' "$CI_VERDICT" | bun scripts/ci/release-ci-verdict.ts "${args[@]}"
+
       - name: Stage immutable release objects
+        if: ${{ !inputs.dry_run }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -515,18 +569,18 @@ jobs:
             codecast-windows-x64.exe
           )
           prefix="cli/releases/v$RELEASE_VERSION/$SOURCE_COMMIT"
-          echo "$prefix" > /tmp/cli-release-prefix
-          cp /tmp/release-expected.json /tmp/cli-release/release.json
+          echo "$prefix" > $RUNNER_TEMP/cli-release-prefix
+          cp $RUNNER_TEMP/release-expected.json $RUNNER_TEMP/cli-release/release.json
 
           for artifact in "${artifacts[@]}" release.json; do
-            local_file="/tmp/cli-release/$artifact"
+            local_file="$RUNNER_TEMP/cli-release/$artifact"
             expected_sha=$(sha256sum "$local_file" | awk '{print $1}')
             expected_bytes=$(stat -c %s "$local_file")
             key="$prefix/$artifact"
             if metadata=$(aws s3api head-object \
               --bucket "$R2_BUCKET" \
               --key "$key" \
-              --endpoint-url "$R2_ENDPOINT" 2>/tmp/immutable-head-error); then
+              --endpoint-url "$R2_ENDPOINT" 2>$RUNNER_TEMP/immutable-head-error); then
               actual_sha=$(jq -r '.Metadata.sha256 // ""' <<<"$metadata")
               actual_source=$(jq -r '.Metadata["source-sha"] // ""' <<<"$metadata")
               actual_bytes=$(jq -r '.ContentLength' <<<"$metadata")
@@ -538,8 +592,8 @@ jobs:
               fi
               continue
             fi
-            if ! grep -Eq '(404|Not Found|NoSuchKey)' /tmp/immutable-head-error; then
-              cat /tmp/immutable-head-error >&2
+            if ! grep -Eq '(404|Not Found|NoSuchKey)' $RUNNER_TEMP/immutable-head-error; then
+              cat $RUNNER_TEMP/immutable-head-error >&2
               echo "::error::could not safely determine whether immutable object exists: $key"
               exit 1
             fi
@@ -552,6 +606,7 @@ jobs:
           done
 
       - name: Verify immutable public release bytes
+        if: ${{ !inputs.dry_run }}
         shell: bash
         run: |
           set -euo pipefail
@@ -563,14 +618,14 @@ jobs:
             codecast-windows-x64.exe
             release.json
           )
-          prefix=$(cat /tmp/cli-release-prefix)
-          mkdir -p /tmp/cli-public
+          prefix=$(cat $RUNNER_TEMP/cli-release-prefix)
+          mkdir -p $RUNNER_TEMP/cli-public
           # All six at once. A stalled transfer (under 100 kB/s for 30s) is
           # dropped and retried rather than held to the 15 minute cap, which
           # one release spent waiting on a single download.
           verify_one() {
             local artifact="$1" expected actual
-            expected=$(sha256sum "/tmp/cli-release/$artifact" | awk '{print $1}')
+            expected=$(sha256sum "$RUNNER_TEMP/cli-release/$artifact" | awk '{print $1}')
             for attempt in $(seq 1 10); do
               if curl -fsSL \
                 --retry 3 --retry-all-errors \
@@ -578,8 +633,8 @@ jobs:
                 --speed-limit 100000 --speed-time 30 \
                 -H 'Cache-Control: no-cache' \
                 "https://dl.codecast.sh/$prefix/$artifact" \
-                -o "/tmp/cli-public/$artifact"; then
-                actual=$(sha256sum "/tmp/cli-public/$artifact" | awk '{print $1}')
+                -o "$RUNNER_TEMP/cli-public/$artifact"; then
+                actual=$(sha256sum "$RUNNER_TEMP/cli-public/$artifact" | awk '{print $1}')
                 [[ "$actual" == "$expected" ]] && return 0
               fi
               sleep 15
@@ -596,6 +651,7 @@ jobs:
           exit "$failed"
 
       - name: Revalidate main and atomically publish version commit and tag
+        if: ${{ !inputs.dry_run }}
         id: version_commit
         shell: bash
         run: |
@@ -628,7 +684,7 @@ jobs:
             blob=$(git show "$SOURCE_COMMIT:packages/cli/package.json" |
               jq --arg version "$RELEASE_VERSION" '.version = $version' |
               git hash-object -w --stdin)
-            export GIT_INDEX_FILE=/tmp/release-index
+            export GIT_INDEX_FILE=$RUNNER_TEMP/release-index
             git read-tree "$SOURCE_COMMIT"
             git update-index --cacheinfo "$mode,$blob,packages/cli/package.json"
             tree=$(git write-tree)
@@ -643,8 +699,8 @@ jobs:
           refs=()
           if [[ "$current" == "$PREVIOUS_VERSION" ]]; then
             jq --arg version "$RELEASE_VERSION" '.version = $version' \
-              packages/cli/package.json > /tmp/cli-package.json
-            mv /tmp/cli-package.json packages/cli/package.json
+              packages/cli/package.json > $RUNNER_TEMP/cli-package.json
+            mv $RUNNER_TEMP/cli-package.json packages/cli/package.json
             git add packages/cli/package.json
             git commit -m "chore(cli): bump version to $RELEASE_VERSION"
             refs+=(HEAD:main)
@@ -663,6 +719,7 @@ jobs:
           echo "Release commit: \`$release_sha\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create or verify GitHub release
+        if: ${{ !inputs.dry_run }}
         id: github_release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -687,7 +744,7 @@ jobs:
           if ! gh release view "$tag" >/dev/null 2>&1; then
             files=()
             for artifact in "${artifacts[@]}"; do
-              files+=("/tmp/cli-release/$artifact")
+              files+=("$RUNNER_TEMP/cli-release/$artifact")
             done
             gh release create "$tag" "${files[@]}" \
               --draft \
@@ -698,12 +755,12 @@ jobs:
           echo "created_draft=$created_draft" >> "$GITHUB_OUTPUT"
 
           for artifact in "${artifacts[@]}"; do
-            expected_sha=$(sha256sum "/tmp/cli-release/$artifact" | awk '{print $1}')
+            expected_sha=$(sha256sum "$RUNNER_TEMP/cli-release/$artifact" | awk '{print $1}')
             expected_digest="sha256:$expected_sha"
             asset_name=$(gh release view "$tag" --json assets --jq \
               ".assets[] | select(.name == \"$artifact\") | .name")
             if [[ -z "$asset_name" ]]; then
-              gh release upload "$tag" "/tmp/cli-release/$artifact"
+              gh release upload "$tag" "$RUNNER_TEMP/cli-release/$artifact"
             fi
 
             digest=""
@@ -714,7 +771,7 @@ jobs:
               sleep 3
             done
             if [[ -z "$digest" ]]; then
-              verify_dir="/tmp/cli-github/$artifact"
+              verify_dir="$RUNNER_TEMP/cli-github/$artifact"
               mkdir -p "$verify_dir"
               gh release download "$tag" \
                 --pattern "$artifact" \
@@ -739,6 +796,7 @@ jobs:
           fi
 
       - name: Verify the release is still a draft
+        if: ${{ !inputs.dry_run }}
         # Why: this workflow owns the one draft -> published transition. If the
         # release it created is already public, something else published it and
         # the bytes behind it were never checked (ct-49566).
@@ -769,6 +827,7 @@ jobs:
           fi
 
       - name: Verify every required release asset is present
+        if: ${{ !inputs.dry_run }}
         # Why: publishing a release that is missing a platform points clients at
         # a download that does not exist (ct-49566).
         env:
@@ -777,6 +836,7 @@ jobs:
         run: bun scripts/ci/verify-release-required-assets.ts "v$RELEASE_VERSION"
 
       - name: Publish the GitHub release
+        if: ${{ !inputs.dry_run }}
         # Why: the only draft -> published transition, and it runs after both
         # checks above, before latest.json points anyone at these bytes.
         env:
@@ -800,6 +860,7 @@ jobs:
           fi
 
       - name: Publish latest.json last
+        if: ${{ !inputs.dry_run }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -808,8 +869,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          prefix=$(cat /tmp/cli-release-prefix)
-          aws s3 cp "s3://$R2_BUCKET/latest.json" /tmp/current-r2-latest.json \
+          prefix=$(cat $RUNNER_TEMP/cli-release-prefix)
+          aws s3 cp "s3://$R2_BUCKET/latest.json" $RUNNER_TEMP/current-r2-latest.json \
             --endpoint-url "$R2_ENDPOINT" \
             --no-progress
           current_public=$(curl -fsSL \
@@ -817,7 +878,7 @@ jobs:
             --connect-timeout 20 --max-time 120 \
             -H 'Cache-Control: no-cache' \
             "https://dl.codecast.sh/latest.json")
-          current_r2_version=$(jq -r '.version' /tmp/current-r2-latest.json)
+          current_r2_version=$(jq -r '.version' $RUNNER_TEMP/current-r2-latest.json)
           current_public_version=$(jq -r '.version' <<<"$current_public")
           if [[ "$current_public_version" != "$current_r2_version" ]]; then
             echo "::error::public and authoritative latest.json versions disagree"
@@ -825,7 +886,7 @@ jobs:
           fi
           current_version="$current_r2_version"
           if [[ "$current_version" == "$RELEASE_VERSION" ]]; then
-            released=$(jq -r '.released' /tmp/current-r2-latest.json)
+            released=$(jq -r '.released' $RUNNER_TEMP/current-r2-latest.json)
           elif [[ "$current_version" == "$PREVIOUS_VERSION" ]]; then
             released=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           else
@@ -838,7 +899,7 @@ jobs:
             --arg released "$released" \
             --arg source "$SOURCE_COMMIT" \
             --arg prefix "https://dl.codecast.sh/$prefix" \
-            --slurpfile expected /tmp/release-expected.json \
+            --slurpfile expected $RUNNER_TEMP/release-expected.json \
             '{
               version: $version,
               released: $released,
@@ -865,14 +926,14 @@ jobs:
                   sha256: $expected[0].artifacts["codecast-windows-x64.exe"].sha256
                 }
               }
-            }' > /tmp/cli-release/latest.json
+            }' > $RUNNER_TEMP/cli-release/latest.json
 
           # The previous signature goes first, so the only gap a client can
           # see is "unsigned" (refused for one poll, retried on the next),
           # never a signature over other bytes. The sign step below uploads
           # the new signature.
           aws s3 rm "s3://$R2_BUCKET/latest.json.sig" --endpoint-url "$R2_ENDPOINT" --only-show-errors || true
-          aws s3 cp /tmp/cli-release/latest.json "s3://$R2_BUCKET/latest.json" \
+          aws s3 cp $RUNNER_TEMP/cli-release/latest.json "s3://$R2_BUCKET/latest.json" \
             --endpoint-url "$R2_ENDPOINT" \
             --content-type application/json \
             --cache-control "no-cache, no-store, must-revalidate" \
@@ -883,6 +944,7 @@ jobs:
       # refuse a latest.json that no pinned key signed
       # (docs/architecture/release-signing.md), so a missing key fails the run.
       - name: Sign latest.json
+        if: ${{ !inputs.dry_run }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -898,10 +960,10 @@ jobs:
             exit 1
           fi
           bun platform/packages/cli-kit/release/sign-manifest.ts \
-            --manifest /tmp/cli-release/latest.json \
+            --manifest $RUNNER_TEMP/cli-release/latest.json \
             --key-id "$RELEASE_MANIFEST_KEY_ID" \
-            --out /tmp/cli-release/latest.json.sig
-          aws s3 cp /tmp/cli-release/latest.json.sig "s3://$R2_BUCKET/latest.json.sig" \
+            --out $RUNNER_TEMP/cli-release/latest.json.sig
+          aws s3 cp $RUNNER_TEMP/cli-release/latest.json.sig "s3://$R2_BUCKET/latest.json.sig" \
             --endpoint-url "$R2_ENDPOINT" \
             --content-type application/json \
             --cache-control "no-cache, no-store, must-revalidate" \
@@ -909,10 +971,11 @@ jobs:
             --no-progress
 
       - name: Verify the exact public manifest and referenced bytes
+        if: ${{ !inputs.dry_run }}
         shell: bash
         run: |
           set -euo pipefail
-          expected_manifest_sha=$(sha256sum /tmp/cli-release/latest.json | awk '{print $1}')
+          expected_manifest_sha=$(sha256sum $RUNNER_TEMP/cli-release/latest.json | awk '{print $1}')
           matched=false
           for attempt in $(seq 1 20); do
             if curl -fsSL \
@@ -920,8 +983,8 @@ jobs:
               --connect-timeout 20 --max-time 120 \
               -H 'Cache-Control: no-cache' \
               "https://dl.codecast.sh/latest.json" \
-              -o /tmp/cli-public/latest.json; then
-              actual_manifest_sha=$(sha256sum /tmp/cli-public/latest.json | awk '{print $1}')
+              -o $RUNNER_TEMP/cli-public/latest.json; then
+              actual_manifest_sha=$(sha256sum $RUNNER_TEMP/cli-public/latest.json | awk '{print $1}')
               if [[ "$actual_manifest_sha" == "$expected_manifest_sha" ]]; then
                 matched=true
                 break
@@ -936,11 +999,11 @@ jobs:
 
           for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 windows-x64; do
             url=$(jq -r --arg platform "$platform" '.binaries[$platform].url' \
-              /tmp/cli-public/latest.json)
+              $RUNNER_TEMP/cli-public/latest.json)
             expected=$(jq -r --arg platform "$platform" '.binaries[$platform].sha256' \
-              /tmp/cli-public/latest.json)
+              $RUNNER_TEMP/cli-public/latest.json)
             filename=$(basename "$url")
-            actual=$(sha256sum "/tmp/cli-public/$filename" | awk '{print $1}')
+            actual=$(sha256sum "$RUNNER_TEMP/cli-public/$filename" | awk '{print $1}')
             if [[ "$actual" != "$expected" ]]; then
               echo "::error::$platform referenced checksum does not match verified public bytes"
               exit 1
@@ -957,6 +1020,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Refresh legacy stable aliases
+        if: ${{ !inputs.dry_run }}
         continue-on-error: true
         timeout-minutes: 3
         env:
@@ -974,9 +1038,9 @@ jobs:
             codecast-linux-x64
             codecast-windows-x64.exe
           )
-          prefix=$(cat /tmp/cli-release-prefix)
+          prefix=$(cat $RUNNER_TEMP/cli-release-prefix)
           for artifact in "${artifacts[@]}"; do
-            expected=$(sha256sum "/tmp/cli-release/$artifact" | awk '{print $1}')
+            expected=$(sha256sum "$RUNNER_TEMP/cli-release/$artifact" | awk '{print $1}')
             aws s3api copy-object \
               --bucket "$R2_BUCKET" \
               --key "$artifact" \

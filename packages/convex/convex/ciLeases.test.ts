@@ -1,0 +1,187 @@
+// The CI pool's leases under convex-test: one host wins a sha, a dead holder's lease is taken over once its heartbeat
+// is older than LEASE_TTL_MS, the old holder's heartbeat then says it lost the sha, and a finished sha is not run again
+// unless asked. Synthetic data only.
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { allModules } from "./testModules.testkit";
+import { LEASE_TTL_MS } from "./ciLeases";
+
+setDefaultTimeout(120_000);
+
+const REPO = "acme/app";
+const SHA = "ab".repeat(20);
+const SHA2 = "cd".repeat(20);
+
+async function setup() {
+  const t = convexTest(schema, allModules);
+  const ids = await t.run(async (ctx) => {
+    const host = await ctx.db.insert("users", { name: "CI host", email: "ci@acme.dev" } as any);
+    const outsider = await ctx.db.insert("users", { name: "Oz", email: "oz@other.dev" } as any);
+    const team = await ctx.db.insert("teams", { name: "Acme", invite_code: "ACME1234", created_at: 1 } as any);
+    const other = await ctx.db.insert("teams", { name: "Other", invite_code: "OTHER123", created_at: 1 } as any);
+    await ctx.db.insert("team_memberships", { user_id: host, team_id: team, role: "member", joined_at: 1 } as any);
+    await ctx.db.insert("team_memberships", { user_id: outsider, team_id: other, role: "member", joined_at: 1 } as any);
+    // The GitHub App on acme's account routes acme/app to the team.
+    await ctx.db.insert("github_app_installations", { installation_id: 1, account_login: "acme", account_type: "Organization", team_id: team } as any);
+    return { host, outsider, team };
+  });
+  const as = (user: Id<"users">) => t.withIdentity({ subject: `${user}|session` });
+  return { t, ...ids, as };
+}
+
+const key = { repository: REPO, sha: SHA, lane: "linux" as const };
+
+describe("claiming a commit's CI", () => {
+  test("of two hosts asking for one sha, the first wins and the second is told who holds it", async () => {
+    const { as, host } = await setup();
+    const a = await as(host).mutation(api.ciLeases.claim, { ...key, host: "codecast-ci-1", run_id: "run-a" });
+    const b = await as(host).mutation(api.ciLeases.claim, { ...key, host: "codecast-ci-2", run_id: "run-b" });
+    expect(a).toMatchObject({ claimed: true, lease: { host: "codecast-ci-1", status: "running", attempts: 1 } });
+    expect(b).toMatchObject({ claimed: false, reason: "held", lease: { host: "codecast-ci-1" } });
+    // The holder asking again (a retried request) still holds it.
+    expect(await as(host).mutation(api.ciLeases.claim, { ...key, host: "codecast-ci-1", run_id: "run-a" })).toMatchObject({ claimed: true });
+  });
+
+  test("a holder that stops heartbeating loses the sha to the next host, and its own heartbeat then says so", async () => {
+    const { t, as, host } = await setup();
+    await as(host).mutation(api.ciLeases.claim, { ...key, host: "codecast-ci-1", run_id: "run-a" });
+    expect(await as(host).mutation(api.ciLeases.heartbeat, { ...key, host: "codecast-ci-1", run_id: "run-a" })).toEqual({ held: true, holder: "codecast-ci-1" });
+    // codecast-ci-1 dies: its last heartbeat ages past the TTL.
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query("ci_leases").collect())[0]!;
+      await ctx.db.patch(row._id, { heartbeat_at: Date.now() - LEASE_TTL_MS - 1000 });
+    });
+    const pending = await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" });
+    expect(pending.leases).toMatchObject([{ sha: SHA, expired: true, host: "codecast-ci-1" }]);
+    const b = await as(host).mutation(api.ciLeases.claim, { ...key, host: "codecast-ci-2", run_id: "run-b" });
+    expect(b).toMatchObject({ claimed: true, took_over: "codecast-ci-1", lease: { host: "codecast-ci-2", attempts: 2, taken_from: { host: "codecast-ci-1", run_id: "run-a" } } });
+    expect(await as(host).mutation(api.ciLeases.heartbeat, { ...key, host: "codecast-ci-1", run_id: "run-a" })).toEqual({ held: false, holder: "codecast-ci-2" });
+    expect(await as(host).mutation(api.ciLeases.finish, { ...key, host: "codecast-ci-1", run_id: "run-a", conclusion: "success" })).toMatchObject({ finished: false });
+  });
+
+  test("a finished sha is not claimed again unless asked; a released one goes back on the queue", async () => {
+    const { as, host } = await setup();
+    await as(host).mutation(api.ciLeases.claim, { ...key, host: "codecast-ci-1", run_id: "run-a" });
+    expect(await as(host).mutation(api.ciLeases.finish, { ...key, host: "codecast-ci-1", run_id: "run-a", conclusion: "failure" })).toMatchObject({ finished: true });
+    expect(await as(host).mutation(api.ciLeases.claim, { ...key, host: "codecast-ci-2", run_id: "run-b" })).toMatchObject({ claimed: false, reason: "done", lease: { conclusion: "failure" } });
+    expect(await as(host).mutation(api.ciLeases.claim, { ...key, host: "codecast-ci-2", run_id: "run-b", again: true })).toMatchObject({ claimed: true, lease: { attempts: 2, conclusion: null } });
+    expect(await as(host).mutation(api.ciLeases.release, { ...key, host: "codecast-ci-2", run_id: "run-b" })).toEqual({ released: true });
+    expect((await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" })).leases).toMatchObject([{ sha: SHA, status: "queued", host: null }]);
+  });
+
+  test("enqueue is idempotent and pending lists the queue oldest first, per lane", async () => {
+    const { as, host } = await setup();
+    expect(await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: SHA }, { sha: SHA2, before: SHA }] })).toEqual({ added: 2 });
+    expect(await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: SHA }] })).toEqual({ added: 0 });
+    const p = await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" });
+    expect(p.leases.map((l) => [l.sha, l.before])).toEqual([[SHA, null], [SHA2, SHA]]);
+    expect((await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "darwin" })).leases).toEqual([]);
+  });
+
+  test("a sha whose run died three times ends as infra instead of being taken over again", async () => {
+    const { t, as, host } = await setup();
+    const age = () => t.run(async (ctx) => {
+      const row = (await ctx.db.query("ci_leases").collect())[0]!;
+      await ctx.db.patch(row._id, { heartbeat_at: Date.now() - LEASE_TTL_MS - 1000 });
+    });
+    for (const n of [1, 2, 3]) {
+      expect(await as(host).mutation(api.ciLeases.claim, { ...key, host: `codecast-ci-${n}`, run_id: `run-${n}` })).toMatchObject({ claimed: true, lease: { attempts: n } });
+      await age();
+    }
+    expect(await as(host).mutation(api.ciLeases.claim, { ...key, host: "codecast-ci-4", run_id: "run-4" })).toMatchObject({ claimed: false, reason: "abandoned", lease: { status: "done", conclusion: "infra" } });
+    expect((await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" })).leases).toEqual([]);
+  });
+
+  test("only the repository's team claims its shas", async () => {
+    const { as, outsider } = await setup();
+    await expect(as(outsider).mutation(api.ciLeases.claim, { ...key, host: "evil", run_id: "x" })).rejects.toThrow("belongs to a team you are not a member of");
+  });
+  test("a member's key cannot queue or claim a pull request run: only GitHub's webhook queues one, and it refuses forks", async () => {
+    const { as, host } = await setup();
+    await expect(as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: SHA }], event: "pull_request" })).rejects.toThrow("Only GitHub's webhook queues a pull request head");
+    expect(await as(host).mutation(api.ciLeases.claim, { ...key, event: "pull_request", host: "codecast-ci-1", run_id: "run-a" })).toEqual({ claimed: false, reason: "not_queued", lease: null });
+    // A push needs no queue row first: a host may claim the commit it saw land.
+    expect(await as(host).mutation(api.ciLeases.claim, { ...key, host: "codecast-ci-1", run_id: "run-a" })).toMatchObject({ claimed: true });
+  });
+});
+
+describe("queueing from GitHub's webhooks, while every pool host sleeps", () => {
+  const C1 = "11".repeat(20), C2 = "22".repeat(20), C3 = "33".repeat(20), PRHEAD = "44".repeat(20);
+  async function pooled() {
+    const w = await setup();
+    let n = 0;
+    const deliver = (event_type: string, payload: Record<string, unknown>, action?: string) =>
+      w.t.mutation(internal.githubWebhooks.storeWebhookEvent, { delivery_id: `d-${++n}`, event_type, ...(action ? { action } : {}), payload: JSON.stringify({ repository: { full_name: REPO, default_branch: "main" }, sender: { login: "ana" }, ...payload }) });
+    const leases = () => w.t.run(async (ctx) => (await ctx.db.query("ci_leases").collect()).map((r) => [r.sha, r.lane, r.event, r.status, r.before ?? null, r.landing ?? null]));
+    return { ...w, deliver, leases };
+  }
+  const push = (before: string, commits: string[], extra: Record<string, unknown> = {}) => ({ ref: "refs/heads/main", before, after: commits[commits.length - 1], commits: commits.map((id) => ({ id, message: id.slice(0, 4), distinct: true })), ...extra });
+
+  test("provisioning registers a pool that never woke, and the next push queues for it", async () => {
+    const w = await pooled();
+    expect(await w.t.mutation(internal.ciLeases.registerPoolInternal, { repository: "Acme/App", lanes: ["linux"], host: "codecast-ci-1" })).toEqual({ registered: true, lanes: ["linux"] });
+    await w.deliver("push", push(SHA, [C1]));
+    expect(await w.leases()).toEqual([[C1, "linux", "push", "queued", SHA, null]]);
+    // A later host registration adds its lane to the same row.
+    await w.as(w.host).mutation(api.ciLeases.registerPool, { repository: REPO, branch: "main", lanes: ["darwin"], host: "codecast-mac-1" });
+    expect(await w.t.run(async (ctx) => (await ctx.db.query("ci_pools").collect()).map((p) => [p.repository, p.lanes]))).toEqual([[REPO, ["darwin", "linux"]]]);
+    await expect(w.t.mutation(internal.ciLeases.registerPoolInternal, { repository: "nobody/app", lanes: ["linux"], host: "h" })).rejects.toThrow("No codecast team has the GitHub App");
+    const other = await w.t.run((ctx) => ctx.db.insert("teams", { name: "Elsewhere", invite_code: "ELSE1234", created_at: 1 } as any));
+    await expect(w.t.mutation(internal.ciLeases.registerPoolInternal, { repository: REPO, lanes: ["linux"], host: "h", team_id: other })).rejects.toThrow("routed to another team");
+  });
+
+  test("a repository without a pool queues nothing", async () => {
+    const w = await pooled();
+    await w.deliver("push", push(SHA, [C1]));
+    expect(await w.leases()).toEqual([]);
+  });
+
+  test("a push to the pool's branch queues each commit on each lane; the tick's later enqueue of the same commits adds none", async () => {
+    const w = await pooled();
+    await w.as(w.host).mutation(api.ciLeases.registerPool, { repository: REPO, branch: "main", lanes: ["linux", "darwin"], host: "codecast-ci-1" });
+    await w.deliver("push", push(SHA, [C1, C2]));
+    expect((await w.leases()).sort()).toEqual([
+      [C1, "darwin", "push", "queued", SHA, null], [C1, "linux", "push", "queued", SHA, null],
+      [C2, "darwin", "push", "queued", C1, null], [C2, "linux", "push", "queued", C1, null],
+    ]);
+    expect(await w.as(w.host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: C1, before: SHA }, { sha: C2, before: C1 }] })).toEqual({ added: 0 });
+    // A redelivery of the same push is stored once and queues nothing new either.
+    await w.deliver("push", push(SHA, [C1, C2]));
+    expect(await w.leases()).toHaveLength(4);
+  });
+
+  test("another branch, a tag, a deletion queue nothing; a forced push queues its head with no base", async () => {
+    const w = await pooled();
+    await w.as(w.host).mutation(api.ciLeases.registerPool, { repository: REPO, branch: "main", lanes: ["linux"], host: "codecast-ci-1" });
+    await w.deliver("push", { ...push(SHA, [C1]), ref: "refs/heads/feature" });
+    await w.deliver("push", { ...push(SHA, [C1]), ref: "refs/tags/v1" });
+    await w.deliver("push", { ref: "refs/heads/main", before: SHA, after: "0".repeat(40), deleted: true, commits: [] });
+    expect(await w.leases()).toEqual([]);
+    await w.deliver("push", push(SHA, [C2, C3], { forced: true }));
+    expect(await w.leases()).toEqual([[C3, "linux", "push", "queued", null, null]]);
+  });
+
+  test("a pull request's head is queued as its own run (opened, synchronize), never a fork's, and the demand counts it", async () => {
+    const w = await pooled();
+    await w.as(w.host).mutation(api.ciLeases.registerPool, { repository: REPO, branch: "main", lanes: ["linux"], host: "codecast-ci-1" });
+    const pr = (sha: string, headRepo = REPO) => ({ pull_request: { number: 7, base: { ref: "main" }, head: { sha, ref: "ana/feature", repo: { full_name: headRepo } } } });
+    await w.deliver("pull_request", pr(PRHEAD), "opened");
+    await w.deliver("pull_request", pr(C1, "mallory/app"), "opened");
+    await w.deliver("pull_request", pr(PRHEAD), "labeled");
+    // The same sha pushed to main later is a separate run.
+    await w.deliver("pull_request", pr(C3), "synchronize");
+    await w.deliver("push", push(SHA, [C3]));
+    expect(await w.leases()).toEqual([
+      [PRHEAD, "linux", "pull_request", "queued", null, "ana/feature"],
+      [C3, "linux", "pull_request", "queued", null, "ana/feature"],
+      [C3, "linux", "push", "queued", SHA, null],
+    ]);
+    const claim = await w.as(w.host).mutation(api.ciLeases.claim, { repository: REPO, sha: C3, lane: "linux", event: "pull_request", host: "codecast-ci-1", run_id: "r1" });
+    expect(claim).toMatchObject({ claimed: true, lease: { event: "pull_request", landing: "ana/feature" } });
+    const demand = await w.t.query(internal.ciLeases.demand, {});
+    expect(demand).toEqual([{ repository: REPO, team_id: w.team, lane: "linux", waiting: 2, running: 1, oldest_queued_at: expect.any(Number), busy_hosts: ["codecast-ci-1"] }]);
+  });
+});

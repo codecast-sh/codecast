@@ -219,14 +219,19 @@ describe("typecheck", () => {
   const checkToml = Bun.TOML.parse(
     readFileSync(new URL("../../.codecast/check.toml", import.meta.url), "utf8"),
   ) as { projects: Record<string, string> };
-  const groups: Array<{ key: string; programs: string }> = jobs.typecheck.strategy.matrix.include;
+  // The matrix is one fromJSON expression: a push's groups, then a pull request's.
+  const matrixSets: Array<Array<{ key: string; programs: string }>> = [
+    ...String(jobs.typecheck.strategy.matrix.include).matchAll(/'(\[[^']*\])'/g),
+  ].map((m) => JSON.parse(m[1]));
   const run: string = jobs.typecheck.steps.find((step: any) => step.name === "Typecheck").run;
 
-  test("covers every program in .codecast/check.toml exactly once", () => {
-    const programs = groups.flatMap((g) => g.programs.split(" ")).sort();
+  test("covers every program in .codecast/check.toml exactly once, on a push and on a pull request", () => {
+    expect(matrixSets).toHaveLength(2);
     const expected = Object.keys(checkToml.projects).filter((p) => !NOT_IN_TYPECHECK_JOB.includes(p)).sort();
-    expect(programs).toEqual(expected);
-    expect(new Set(groups.map((g) => g.key)).size).toBe(groups.length);
+    for (const groups of matrixSets) {
+      expect(groups.flatMap((g) => g.programs.split(" ")).sort()).toEqual(expected);
+      expect(new Set(groups.map((g) => g.key)).size).toBe(groups.length);
+    }
   });
 
   test("checks each program against the tsconfig check.toml names, incrementally", () => {
@@ -239,7 +244,7 @@ describe("typecheck", () => {
   test("restores build info on every run and saves it only from a push", () => {
     const restore = jobs.typecheck.steps.find((step: any) => String(step.uses ?? "").startsWith("actions/cache/restore@"));
     const save = jobs.typecheck.steps.find((step: any) => String(step.uses ?? "").startsWith("actions/cache/save@"));
-    expect(restore.with["restore-keys"]).toBe("tsbuildinfo-${{ matrix.key }}-");
+    expect(restore.with["restore-keys"].trim().split("\n")).toEqual(["tsbuildinfo-all-", "tsbuildinfo-${{ matrix.key }}-"]);
     expect(save.if).toBe("github.event_name == 'push' && success()");
     expect(save.with.key).toBe(restore.with.key);
   });
@@ -250,7 +255,7 @@ describe("typecheck", () => {
 describe("test shards", () => {
   test("test-web and test-cli run the files test-shards.ts gives their shard", () => {
     const web = jobs["test-web"].steps.find((step: any) => step.name === "Unit tests (web package)").run;
-    expect(web).toContain("scripts/ci/test-shards.ts packages/web ${{ matrix.shard }}/");
+    expect(web).toContain("scripts/ci/test-shards.ts packages/web ${{ matrix.shard }})");
     expect(web).toContain("$files");
     const cli = jobs["test-cli"].steps.find((step: any) => step.name === "Unit tests (cli package)").run;
     expect(cli).toContain("scripts/ci/test-shards.ts packages/cli ${{ matrix.part }}");

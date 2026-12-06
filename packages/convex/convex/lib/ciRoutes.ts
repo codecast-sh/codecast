@@ -1,0 +1,14 @@
+// The CLI routes for our own CI runner (ciVerdicts.ts, ciLeases.ts), kept out of http.ts, which may not grow.
+import type { HttpRouter } from "convex/server";
+import { api } from "../_generated/api";
+import { registerCliRoute } from "./cliRoute";
+
+export function registerCiRoutes(http: HttpRouter): void {
+  // Our own CI runner's verdict per commit (ciVerdicts.ts): logs upload through /cli/images/upload-url first.
+  registerCliRoute(http, "/cli/ci/record", async (ctx, body) => ctx.runMutation(api.ciVerdicts.record, body));
+  for (const r of ["show", "log"] as const) registerCliRoute(http, `/cli/ci/${r}`, async (ctx, body) => ctx.runQuery(api.ciVerdicts[r], body));
+  // Which pool host runs a commit's CI (ciLeases.ts): enqueue what landed on main, claim one sha, heartbeat, finish.
+  for (const r of ["enqueue", "claim", "heartbeat", "finish", "release"] as const) registerCliRoute(http, `/cli/ci/lease/${r}`, async (ctx, body) => ctx.runMutation(api.ciLeases[r], body));
+  registerCliRoute(http, "/cli/ci/lease/register-pool", async (ctx, body) => ctx.runMutation(api.ciLeases.registerPool, body));
+  registerCliRoute(http, "/cli/ci/lease/pending", async (ctx, body) => ctx.runQuery(api.ciLeases.pending, body));
+}

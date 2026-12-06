@@ -197,16 +197,21 @@ jobs:
     if: needs.code_paths.outputs.run_typecheck == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # The programs in .codecast/check.toml over three jobs of about equal
-    # cold time (web alone, ~200s; the others pair up below it). mobile is
-    # left out: `cast check mobile` is its only check (see the contract test).
+    # The programs in .codecast/check.toml. A push to main checks them all in
+    # one job: its build info is never more than a push old, so the job takes
+    # about a minute. A pull request may start further from main, so it spreads
+    # them over three jobs of about equal cold time (web alone, ~200s). The
+    # free plan runs 20 jobs at once for the whole repository, and a wide
+    # matrix on every push to main left whole runs queued behind each other.
+    # A runner with no such cap sets the repository variable CI_WIDE to true
+    # (codecast's own pool, in .codecast/ci.toml [vars]) and runs the wide set
+    # on a push as well; every matrix below follows the same rule.
+    # mobile is left out: `cast check mobile` is its only check (see the
+    # contract test).
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { key: web, programs: web }
-          - { key: cli-evals, programs: cli evals }
-          - { key: convex-sim-playground, programs: convex sim playground }
+        include: ${{ fromJSON(github.event_name == 'push' && vars.CI_WIDE != 'true' && '[{"key":"all","programs":"web cli evals convex sim playground"}]' || '[{"key":"web","programs":"web"},{"key":"cli-evals","programs":"cli evals"},{"key":"convex-sim-playground","programs":"convex sim playground"}]') }}
     name: typecheck (${{ matrix.programs }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -223,13 +228,18 @@ jobs:
         with:
           path: ${{ runner.temp }}/tsbuildinfo
           key: tsbuildinfo-${{ matrix.key }}-${{ github.sha }}
-          restore-keys: tsbuildinfo-${{ matrix.key }}-
+          # main saves the whole set under "all"; a pull request's group starts from it.
+          restore-keys: |
+            tsbuildinfo-all-
+            tsbuildinfo-${{ matrix.key }}-
 
       - name: Typecheck
         # web's program outgrew V8's default ~4 GB heap: on 2026-11-08 its tsc
-        # died in GC at 4029 MB (exit 134).
+        # died in GC at 4029 MB (exit 134). A 64 MB young generation (V8's
+        # default is 16) scavenges less: web's cold check 176s -> 164s on a
+        # pool runner's four cores.
         env:
-          NODE_OPTIONS: --max-old-space-size=6144
+          NODE_OPTIONS: --max-old-space-size=6144 --max-semi-space-size=64
         # Each program's tsconfig is the one .codecast/check.toml names for it.
         run: |
           status=0
@@ -285,6 +295,13 @@ jobs:
     if: needs.code_paths.outputs.run_test_convex == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # One process for the whole suite on GitHub; a runner with no job cap
+    # (CI_WIDE, see typecheck) splits it by recorded time.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(vars.CI_WIDE == 'true' && '["1/3","2/3","3/3"]' || '["1/1"]') }}
+    name: test-convex (${{ matrix.shard }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -292,7 +309,21 @@ jobs:
 
       - name: Unit tests (convex package)
         working-directory: packages/convex
-        run: bun test convex/ scripts/
+        # Each shard is one serial process, as the whole suite was: under
+        # --parallel a test that depended on its neighbours' order failed.
+        run: |
+          files="$(bun ../../scripts/ci/test-shards.ts packages/convex ${{ matrix.shard }})"
+          # shellcheck disable=SC2086 # one argument per file
+          bun test --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+
+      - name: Upload test timings
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: junit-convex-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
 
   test-web:
     needs: [code_paths]
@@ -306,8 +337,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
-    name: test-web (${{ matrix.shard }}/4)
+        # Two shards on a push to main, four on a pull request (see typecheck).
+        shard: ${{ fromJSON(github.event_name == 'push' && vars.CI_WIDE != 'true' && '["1/2","2/2"]' || '["1/4","2/4","3/4","4/4"]') }}
+    name: test-web (${{ matrix.shard }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -325,14 +357,14 @@ jobs:
         env:
           SIM_OUT: ${{ runner.temp }}/sim
         run: |
-          files="$(bun ../../scripts/ci/test-shards.ts packages/web ${{ matrix.shard }}/4)"
+          files="$(bun ../../scripts/ci/test-shards.ts packages/web ${{ matrix.shard }})"
           # shellcheck disable=SC2086 # one argument per file
           bun test --parallel --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       # The exact counts behind the perf benches (packages/web/perf/README.md).
       # Plain bun, not bun test: the test preload stands in for the diff viewer.
       - name: Perf budgets (web)
-        if: matrix.shard == 1
+        if: startsWith(matrix.shard, '1/')
         working-directory: packages/web
         run: scripts/perf-budgets.sh
 
@@ -340,7 +372,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: junit-web-${{ matrix.shard }}
+          name: junit-web-${{ strategy.job-index }}
           path: ${{ runner.temp }}/junit.xml
           if-no-files-found: ignore
           retention-days: 7
@@ -349,7 +381,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: sim-artifacts-${{ matrix.shard }}
+          name: sim-artifacts-${{ strategy.job-index }}
           path: ${{ runner.temp }}/sim
           if-no-files-found: ignore
           retention-days: 14
@@ -364,7 +396,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ["1/3", "2/3", "3/3", "e2e"]
+        # Fewer unit shards on a push to main than on a pull request (see
+        # typecheck), and more on a runner with no job cap (CI_WIDE).
+        part: ${{ fromJSON(vars.CI_WIDE == 'true' && '["1/4","2/4","3/4","4/4","e2e"]' || github.event_name == 'push' && '["1/2","2/2","e2e"]' || '["1/3","2/3","3/3","e2e"]') }}
     name: test-cli (${{ matrix.part }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
