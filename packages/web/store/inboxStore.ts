@@ -15256,7 +15256,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     Object.assign(row, cleanSecretEdit(fields));
   }),
   removeSecret: action(function (this: Draft, id: string, _only?: "requested") {
-    delete (this.secrets as any)[id];
+    if (_only && (this.secrets as any)[id]?.renewal) (this.secrets as any)[id].renewal = undefined; else delete (this.secrets as any)[id];
   }),
   // Off rides the dispatch with the Touch ID `grant` string the server's gate spends.
   setSecretAskFirst: action(function (this: Draft, id: string, askFirst: boolean, _grant?: string) {

@@ -723,12 +723,13 @@ function requestAction(deps: PublishDeps) {
     if (envProblem) fail(envProblem);
     const where = await writeWhere(deps, o.personal ? "personal" : o.team);
     // Every workspace you can read, not only the one the request would land in: a name that already works anywhere needs no ask.
+    // With a why, a ready one stopped working: the server asks a person for a new value of it.
     const before: SecretMeta[] = await apiPost(deps, "/cli/vault/list", {}, { read: true });
     const ready = before.filter((r) => r.name === name && r.status === "ready");
-    if (ready.length) {
+    if (ready.length && !o.why) {
       const scope = await scopeNamer(deps, ready);
       const use = ready[0]!.kind === "signin" ? "cast browser open loads it" : `cast vault run ${name} -- <cmd>`;
-      const message = `${name} already exists in ${ready.map((r) => `${scope(r)} (${r.short_id})`).join(" and ")}: ${use}`;
+      const message = `${name} already exists in ${ready.map((r) => `${scope(r)} (${r.short_id})`).join(" and ")}: ${use}. If it stopped working, ask for a new value: cast vault request ${name} --why "<what failed>"`;
       return emit(o.json, { exists: true, short_id: ready[0]!.short_id, name, message }, () => message);
     }
     const convo = conversationOf(deps);
@@ -744,7 +745,9 @@ function requestAction(deps: PublishDeps) {
     const again = before.some((r) => r.short_id === res.short_id);
     emit(o.json, again ? { ...res, asked_again: true } : res, () => {
       if (res.exists) return res.message;
-      const lines = [again
+      const lines = [res.renewal
+        ? `${fmt.warning("asked for a new value")} ${fmt.id(res.short_id)} ${res.name} in ${where.label}: the current one keeps working until a person replaces it`
+        : again
         ? `${fmt.warning("already requested")} (${fmt.id(res.short_id)}) ${res.name} in ${where.label}, asked again`
         : `${fmt.warning("requested")} ${fmt.id(res.short_id)} ${res.name} in ${where.label}`];
       if (!convo.conversation) lines.push("No session detected, so no conversation will be told: a person fills it on the Vault page");

@@ -8,9 +8,9 @@
 // from the store; values never do. An agent's tab sees the sample Vault
 // (sampleVault.ts) instead of the person's.
 
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Check, ChevronDown, ChevronLeft, FileUp, Globe, Plus, Search, ShieldCheck, UserRound, X } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, FileUp, Globe, Plus, Search, ShieldCheck, UserRound, X } from "lucide-react";
 import { type SecretKind, type SecretMeta } from "@codecast/shared/contracts/secrets";
 import { useLinkedSecret, useSecrets, useSecretsLoaded, useVaultScope } from "../../hooks/useSyncSecrets";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
@@ -29,10 +29,10 @@ import { AddSecretDialog, type AddMode } from "./AddSecretDialog";
 import { SaveSigninDialog, SigninAutofill } from "./SaveSignin";
 import { SecretDetail } from "./SecretDetail";
 import { DeclineRequest, ValueEditor } from "./ValueForm";
-import { CommandDisclosure, KindGlyph, RequestHead, ScopeMark } from "./parts";
+import { CommandDisclosure, KindGlyph, LinkedText, RequestHead, ScopeMark } from "./parts";
 import { KIND } from "../../lib/secretLook";
 import { Button } from "../ui/button";
-import { HEALTH, envPairLabel, filterSecrets, formatIn, isStub, secretHealth, whereUsed, type Scope } from "./vaultModel";
+import { HEALTH, envPairLabel, filterSecrets, formatIn, isOlderAsk, isOpenAsk, isStub, secretHealth, whereUsed, type Scope } from "./vaultModel";
 import { useSampleVault } from "./sampleVault";
 import { VaultSource } from "./VaultSource";
 import { modernChip, modernTab } from "../ui/modernLook";
@@ -164,7 +164,7 @@ function RequestCard({ row, active, compact, filled, arrives, onOpen, onStart, o
           </button>
         }
       />
-      {row.request_why ? <div className="mt-1 pl-[34px] text-[12.5px] leading-snug text-sol-text">{row.request_why}</div> : null}
+      {row.renewal?.why ?? row.request_why ? <div className="mt-1 pl-[34px] text-[12.5px] leading-snug text-sol-text"><LinkedText text={row.renewal?.why ?? row.request_why ?? ""} /></div> : null}
       <div className="mt-2 pl-[34px]">
         {sent ? (
           <div className="flex h-[30px] min-w-0 items-center gap-1.5 text-[12.5px]" data-vault-request-sent>
@@ -192,6 +192,18 @@ function RequestCard({ row, active, compact, filled, arrives, onOpen, onStart, o
       </div>
     </div>
     </Grow>
+  );
+}
+
+/** The fold over asks nobody repeated in a week: their count, and a press to show or hide them. */
+function OlderToggle({ open, count, onToggle }: { open: boolean; count: number; onToggle: () => void }) {
+  return (
+    <li>
+      <button type="button" onClick={onToggle} className="flex w-full items-center gap-1.5 rounded-md px-1 py-1 text-left text-[12px] text-sol-text-muted hover:bg-sol-bg-alt/60 hover:text-sol-text" data-vault-older={open ? "open" : "closed"}>
+        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        Older than a week <span className="tabular-nums text-sol-text-dim">{count}</span>
+      </button>
+    </li>
   );
 }
 
@@ -497,11 +509,16 @@ function VaultBody({ fit }: { fit: Fit }) {
   const held = (r: SecretMeta) => r._id === filled?.id;
   // The requests on screen when the pointer came over the rows: one that arrives meanwhile waits until it leaves, so no row moves under a click.
   const [pointerSaw, setPointerSaw] = useState<Set<string> | null>(null);
-  const requests = shown.filter((r) => (r.status === "requested" && (!pointerSaw || pointerSaw.has(r._id))) || held(r));
+  const asks = shown.filter((r) => (isOpenAsk(r) && (!pointerSaw || pointerSaw.has(r._id))) || held(r));
+  // Asks nobody repeated in a week fold into one row, so the ones an agent is waiting on now stay on top.
+  const [olderOpen, setOlderOpen] = useState(false);
+  const older = asks.filter((r) => !held(r) && isOlderAsk(r, now));
+  const recent = asks.filter((r) => !older.includes(r));
+  const requests = olderOpen ? [...recent, ...older] : recent;
   // The requests the page opened with appear in place; any after them grow in.
   const openedWith = useRef<Set<string> | null>(null);
-  if (!openedWith.current && (loaded || rows.length)) openedWith.current = new Set(rows.filter((r) => r.status === "requested").map((r) => r._id));
-  const ready = shown.filter((r) => r.status === "ready" && !held(r));
+  if (!openedWith.current && (loaded || rows.length)) openedWith.current = new Set(rows.filter(isOpenAsk).map((r) => r._id));
+  const ready = shown.filter((r) => r.status === "ready" && !held(r) && !asks.includes(r));
   const order = [...requests, ...ready];
   const mixedScopes = new Set(ready.map((r) => r.workspace)).size > 1;
   // Counts are of stored secrets; open requests count under Asked for.
@@ -699,15 +716,17 @@ function VaultBody({ fit }: { fit: Fit }) {
               onMouseEnter={() => setPointerSaw(new Set(requests.map((r) => r._id)))}
               onMouseLeave={() => setPointerSaw(null)}
             >
-              {requests.length > 0 && (
-                <Grow arrives={requests.some((r) => !openedWith.current?.has(r._id))}>
+              {asks.length > 0 && (
+                <Grow arrives={asks.some((r) => !openedWith.current?.has(r._id))}>
                 <section className="px-5 pb-1 pt-3" data-vault-requests>
                   <h2 className="mb-1.5 flex items-center gap-2 text-[12px] font-medium text-sol-magenta">
                     <span className="size-1.5 rounded-full bg-sol-magenta" />
-                    Asked for <span className="tabular-nums">{requests.length}</span>
+                    Asked for <span className="tabular-nums">{asks.length}</span>
                   </h2>
                   <ul className="flex flex-col gap-2">
                     {requests.map((r, i) => (
+                      <Fragment key={r._id}>
+                      {i === recent.length && <OlderToggle open={olderOpen} count={older.length} onToggle={() => setOlderOpen(false)} />}
                       <RequestCard
                         key={r._id}
                         row={r}
@@ -719,7 +738,9 @@ function VaultBody({ fit }: { fit: Fit }) {
                         onStart={() => setFilled({ id: r._id })}
                         onSent={(delivered) => setFilled({ id: r._id, sent: { delivered } })}
                       />
+                      </Fragment>
                     ))}
+                    {!olderOpen && older.length > 0 && <OlderToggle open={false} count={older.length} onToggle={() => setOlderOpen(true)} />}
                   </ul>
                 </section>
                 </Grow>

@@ -62,6 +62,16 @@ An agent that needs something the Vault lacks asks for it in the conversation. T
 
 The request also appears under **Asked for** at the top of the Vault page and in your notifications, so you can fill it without opening the conversation. On the phone, open **Settings**, then **Vault**: open requests are at the top there too.
 
+If the request names where the key lives (`expo.dev`, a dashboard link), that part of the card is a link: it opens the page in a new tab. Requests nobody has repeated for a week fold into one **Older than a week** row at the end of **Asked for**, so the ones an agent is waiting on now stay on top; click it to see them.
+
+When a stored secret stops working for an agent (a revoked token, an expired key), the agent asks for a new value of that secret instead of a new one. It shows under **Asked for** with **new value** beside its name and what failed. Paste the new value and press **Save**: it replaces the old one in place, the old value stays restorable for 7 days, and every agent that asked continues. **Decline** keeps the secret as it is.
+
+When you paste a value the Vault already holds under another name, the field says **Already saved as** that name, with a link to it, before you save a second copy.
+
+## Finding a secret from anywhere
+
+Press `kbd:⌘` `kbd:K` and type a secret's name, its env var or its site. Enter opens it on the Vault page; the rows under it copy its value, a login's password or its current 2FA code without opening the page. A secret with Touch ID on asks for it first, as revealing it on the page does.
+
 ## Pasting a key into a message
 
 If a message you are about to send holds something that looks like a credential (an API key, a private key, a `PASSWORD=…` line), it doesn't go out yet. A bar above the message box shows the key's first and last few characters and suggests a name. Choose whether the team or only you can use it, then **Save to Vault and send**: the key goes to the Vault, and the message goes out naming the secret in place of the value, so the agent can use it without ever seeing it. **Send as is** sends the message unchanged, and **Esc** goes back to editing. The check runs when you send, never while you type.

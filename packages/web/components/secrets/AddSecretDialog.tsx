@@ -19,6 +19,7 @@ import { Button } from "../ui/button";
 import { useFileDrop } from "../../hooks/useFileDrop";
 import { useCreate } from "../../hooks/useCreateSecret";
 import { ValueFields } from "./ValueForm";
+import { SameValueLine, useSameValue } from "../../hooks/useSameValue";
 import { EMPTY_DRAFT, checkedPayload, loginEnv, nameIssue, namesIn, readEnvText, readTypedName, slugify, splitList, suggestName, type ValueDraft } from "./vaultModel";
 import { modernButton, modernTab } from "../ui/modernLook";
 
@@ -167,6 +168,7 @@ function SinglePane({
   const envProblem = env.map(envNameIssue).find(Boolean) ?? null;
   const checked = checkedPayload(kind, draft);
   const valueReady = "payload" in checked;
+  const sameAs = useSameValue(kind, valueReady ? checked.payload : null, where === "team" && scope.team ? { team_id: scope.team.id } : { personal: true });
   const siteMissing = !!loginSitesProblem(kind, sites);
   const canSave = valueReady && !nameProblem && !envProblem && !siteMissing;
   // Save stays pressable while only the name or a login's site is missing: the press says so by taking the person to it.
@@ -245,10 +247,12 @@ function SinglePane({
           <>
             <ValueFields kind={kind} draft={draft} onChange={setDraft} onImport={onImport} onIssuer={setIssuer} autoFocus rows />
             {draft.totp_seed.trim() ? <AuthenticatorReadBack seed={draft.totp_seed} /> : null}
+            <SameValueLine holder={sameAs} />
           </>
         ) : (
           <Row label={kind === "file" ? "File" : "Value"} align="input">
             <ValueFields kind={kind} draft={draft} onChange={setDraft} onEnvLine={(v) => setEnvText(v)} onImport={onImport} autoFocus />
+            <SameValueLine holder={sameAs} />
             {kind === "key" && (
               <button type="button" onClick={() => onImport("")} className="mt-1 text-meta text-sol-text-dim hover:text-sol-text">
                 Many keys? Import a .env

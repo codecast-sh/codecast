@@ -1,0 +1,11 @@
+// Fields of the `secrets` table kept out of schema.ts (docs/architecture/vault.md).
+import { v } from "convex/values";
+
+export const secretExtraFields = {
+  // Asked again for a new value: an agent's copy stopped working (`cast vault
+  // request <name> --why` on a ready secret). The value stays in use until a
+  // rotate or fill answers it, which wakes every session in `from`.
+  renewal: v.optional(v.object({ why: v.string(), by: v.id("users"), at: v.number(), from: v.array(v.id("conversations")) })),
+  // A keyed hash of the value (lib/secretDigest.ts), so the same value under another name is found without decrypting.
+  value_digest: v.optional(v.string()),
+};

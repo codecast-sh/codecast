@@ -310,15 +310,24 @@ export const vaultFailure = (err: unknown) => ({ error: humanizeConvexError(err)
  * goes only to `fulfill`, and a refusal puts the row back. The surface holds
  * its card (and the typed draft) until the answer arrives.
  */
+/** A row that waits on a person: a request with no value yet, or a stored one an agent asked to have replaced. */
+export const isOpenAsk = (r: Pick<SecretMeta, "status" | "renewal">) => r.status === "requested" || !!r.renewal;
+
+/** An ask nobody repeated for this long folds under Older on the Vault page: its asker has most likely moved on. */
+export const OLDER_ASK_MS = 7 * DAY_MS;
+export const isOlderAsk = (r: Pick<SecretMeta, "updated_at" | "renewal">, now: number) => now - (r.renewal?.at ?? r.updated_at) > OLDER_ASK_MS;
+
 export async function fillRequest(
   row: SecretMeta,
   payload: SecretPayload,
   io: { stage: (row: SecretMeta, hold: readonly (keyof SecretMeta)[]) => void; fulfill: (args: { ref: string; payload: SecretPayload }) => Promise<any> },
 ): Promise<{ error: string } | { delivered: boolean }> {
-  io.stage({ ...row, status: "ready", updated_at: Date.now() }, ["status"]);
+  // A renewal's fill replaces the value in place: what changes on the row is the ask going away.
+  const field = row.renewal ? "renewal" : "status";
+  io.stage({ ...row, status: "ready", renewal: undefined, updated_at: Date.now() }, [field]);
   const res: any = await io.fulfill({ ref: row._id, payload }).catch(vaultFailure);
   if (res?.error) {
-    io.stage(row, ["status"]);
+    io.stage(row, [field]);
     return { error: String(res.error) };
   }
   return { delivered: !!res?.delivered };
@@ -347,4 +356,24 @@ export async function saveRemaining<T>(items: readonly T[], saved: ReadonlySet<n
     done.add(i);
   }
   return { saved: done };
+}
+
+/** How many secrets one query lists: a name is specific, so the first few are the ones meant. */
+const SECRET_MATCH_CAP = 3;
+
+/** The ready secrets a query names by name, short id, env var or site, best first: a name that starts with it before one that only holds it. */
+export function matchPaletteSecrets(rows: readonly SecretMeta[], query: string, cap = SECRET_MATCH_CAP): SecretMeta[] {
+  const q = query.trim().toLowerCase();
+  if (q.length < 2) return [];
+  const rank = (r: SecretMeta) => {
+    const name = r.name.toLowerCase();
+    if (name === q || r.short_id === q) return 0;
+    if (name.startsWith(q)) return 1;
+    if (name.includes(q)) return 2;
+    return [...(r.env ?? []), ...(r.sites ?? [])].some((w) => w.toLowerCase().includes(q)) ? 3 : 4;
+  };
+  return rows
+    .filter((r) => r.status === "ready" && rank(r) < 4)
+    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+    .slice(0, cap);
 }

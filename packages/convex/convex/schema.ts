@@ -10,6 +10,7 @@ import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { AGENT_STATUSES, DAEMON_COMMANDS, TEAM_FEATURE_KEYS, type TeamFeatureKey } from "@codecast/shared/contracts";
 import { SECRET_EVENT_KINDS } from "@codecast/shared/contracts/secrets";
+import { secretExtraFields } from "./lib/secretFields";
 import { cloudAutoscaleValidator, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
 import { openTaskValidator } from "./lib/openTasksValidator";
 import { changeGuideStepValidator, changeGuideValidator } from "./lib/changeGuideValidator";
@@ -7034,9 +7035,8 @@ export default defineSchema({
     last_used_at: v.optional(v.number()),
     last_used_by_conversation: v.optional(v.id("conversations")),
     use_count: v.optional(v.number()),
-    // A request (`cast vault request`): who asked first, from which session,
-    // and why. Every later session that asks for the same name is added to
-    // also_requested_from, and the fill wakes them all.
+    // A request (`cast vault request`): who asked first, from which session, and why. Every
+    // later session asking for the same name joins also_requested_from; the fill wakes them all.
     requested_by: v.optional(v.id("users")),
     requested_from_conversation: v.optional(v.id("conversations")),
     also_requested_from: v.optional(v.array(v.id("conversations"))),
@@ -7049,6 +7049,7 @@ export default defineSchema({
     touch_id: v.optional(v.boolean()),
     // How many previous values secret_versions holds for it, kept by every write that moves one.
     version_count: v.optional(v.number()),
+    ...secretExtraFields,
   })
     .index("by_workspace", ["workspace"])
     .index("by_workspace_name", ["workspace", "name"])

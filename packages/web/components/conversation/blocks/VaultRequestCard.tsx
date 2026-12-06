@@ -17,7 +17,7 @@ import { stripAnsiCodes } from "../../../lib/ansi";
 import { entityRoute } from "../../../lib/entityLinks";
 import { formatFullTimestamp, useRelativeTime } from "../../../lib/conversationFormat";
 import { vaultShortIdIn } from "../../castCommand";
-import { RequestHead } from "../../secrets/parts";
+import { LinkedText, RequestHead } from "../../secrets/parts";
 import { DeclineRequest, ValueEditor } from "../../secrets/ValueForm";
 import { useIsModernStyle } from "../../../hooks/useVisualStyle";
 import { Button, buttonVariants } from "../../ui/button";
@@ -42,18 +42,18 @@ export function VaultRequestCard({ name, kind, why, output, isError }: { name: s
 
   if (declined) return <GoneLine name={row?.name ?? name} state="Declined" />;
   if (shortId && !row && loaded) return <GoneLine name={name} state="Gone from Vault" />;
-  if (row?.status === "ready") return <ReadyLine row={row} href={href} />;
+  if (row?.status === "ready" && !row.renewal) return <ReadyLine row={row} href={href} />;
 
   const k = row?.kind ?? asKind(kind);
-  const reason = row?.request_why ?? why;
+  const reason = row?.renewal?.why ?? row?.request_why ?? why;
   const failed = isError && !row;
   // Modern: the loud card every ask is (ModernAsk), the value field and Decline as its answers.
   if (modern) return (
     <ModernAskCard
       edge={failed ? "error" : "needs_you"}
       kicker={<span className="truncate">Vault · {k}</span>}
-      question={<>A value for <Link href={href} className="font-mono hover:underline underline-offset-2">{row?.name ?? name}</Link></>}
-      detail={reason}
+      question={<>{row?.renewal ? "A new value for" : "A value for"} <Link href={href} className="font-mono hover:underline underline-offset-2">{row?.name ?? name}</Link></>}
+      detail={reason ? <LinkedText text={reason} /> : undefined}
       data-vault-request-card={name}
       data-vault-request-state={failed ? "failed" : "open"}
     >
@@ -82,7 +82,7 @@ export function VaultRequestCard({ name, kind, why, output, isError }: { name: s
           </span>
         }
       />
-      {reason ? <div className="mt-1 pl-[34px] text-[12.5px] leading-snug text-sol-text">{reason}</div> : null}
+      {reason ? <div className="mt-1 pl-[34px] text-[12.5px] leading-snug text-sol-text"><LinkedText text={reason} /></div> : null}
       <div className="mt-2 pl-[34px]">
         {failed ? (
           <pre className="whitespace-pre-wrap font-mono text-meta text-sol-red">{stripAnsiCodes(output).trim() || "The request failed"}</pre>

@@ -290,11 +290,19 @@ describe("cast vault on the wire", () => {
     expect(h.out()).toContain("already requested (sec-9) github-bot in Acme, asked again");
   });
 
-  test("request of a name ready in any workspace you can read asks for nothing, even when it would land in another", async () => {
+  test("request of a name ready in any workspace you can read asks for nothing without a why, even when it would land in another", async () => {
     h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/list" ? [meta({ short_id: "sec-119", name: "zz-key", workspace: "user:u1", team_id: undefined })] : { error: "unexpected" });
-    await h.run("request", "zz-key", "--why", "x");
-    expect(h.out()).toContain("zz-key already exists in personal (sec-119): cast vault run zz-key -- <cmd>");
+    await h.run("request", "zz-key");
+    expect(h.out()).toContain("zz-key already exists in personal (sec-119): cast vault run zz-key -- <cmd>. If it stopped working, ask for a new value");
     expect(h.calls.map((c) => c.path)).not.toContain("/cli/vault/request");
+  });
+
+  test("request with a why of a ready name asks for a new value of it", async () => {
+    h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/list" ? [meta({ short_id: "sec-119", name: "zz-key" })]
+      : p === "/cli/vault/request" ? { short_id: "sec-119", name: "zz-key", requested: true, renewal: true } : { error: "unexpected" });
+    await h.run("request", "zz-key", "--why", "401 from the API");
+    expect(h.calls.find((c) => c.path === "/cli/vault/request")?.body).toMatchObject({ name: "zz-key", why: "401 from the API" });
+    expect(h.out()).toContain("asked for a new value sec-119 zz-key");
   });
 
   test("rm names the workspace, and needs --yes off a terminal", async () => {

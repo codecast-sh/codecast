@@ -234,6 +234,7 @@
     "./contracts/teamHosts": "./contracts/teamHosts.ts",
     "./contracts/secretRules": "./contracts/secretRules.ts",
     "./contracts/secretShapes": "./contracts/secretShapes.ts",
+    "./contracts/textLinks": "./contracts/textLinks.ts",
     "./contracts/theme": "./contracts/theme.ts",
     "./mods/inspect": "./mods/inspect.ts"
   },

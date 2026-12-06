@@ -45,11 +45,15 @@ function signin(host: string, expiresAt: number, account: string): SigninPayload
 function seeds(now: number): Seed[] {
   return [
     {
-      meta: { name: "openai-staging", kind: "key", status: "requested", env: ["OPENAI_API_KEY"], created_at: now - 20 * 60_000, requested_by_name: AGENT, requested_from_conversation: SESSIONS[1].id, request_why: "Run the staging eval suite" },
+      meta: { name: "openai-staging", kind: "key", status: "requested", env: ["OPENAI_API_KEY"], created_at: now - 20 * 60_000, requested_by_name: AGENT, requested_from_conversation: SESSIONS[1].id, request_why: "Run the staging eval suite: platform.openai.com > API keys" },
       events: [["requested", 20 * 60_000, 1]],
     },
     {
-      meta: { name: "stripe-test", kind: "key", status: "ready", env: ["STRIPE_SECRET_KEY"], note: "Test mode, checkout tests", created_at: now - 40 * DAY_MS, last_used_at: now - 2 * HOUR, last_used_by_conversation: SESSIONS[0].id, use_count: 41 },
+      meta: { name: "sendgrid", kind: "key", status: "requested", env: ["SENDGRID_API_KEY"], created_at: now - 30 * DAY_MS, requested_by_name: AGENT, request_why: "Warm email sends: app.sendgrid.com > Settings > API Keys" },
+      events: [["requested", 30 * DAY_MS]],
+    },
+    {
+      meta: { name: "stripe-test", kind: "key", status: "ready", env: ["STRIPE_SECRET_KEY"], note: "Test mode, checkout tests", renewal: { why: "401 from Stripe: the test key was rolled (dashboard.stripe.com/test/apikeys)", at: now - 35 * 60_000, by_name: AGENT }, created_at: now - 40 * DAY_MS, last_used_at: now - 2 * HOUR, last_used_by_conversation: SESSIONS[0].id, use_count: 41 },
       payload: { value: "sample-stripe-test-not-a-real-key" },
       events: [["injected", 2 * HOUR, 0, "cast vault run"], ["read", 26 * HOUR, 2, "cast vault get"], ["rotated", 3 * DAY_MS], ["revealed", 3 * DAY_MS + HOUR], ["created", 40 * DAY_MS]],
       versions: 2,
@@ -210,7 +214,7 @@ export function createSampleVault(now = Date.now()) {
 
     fill(row: SecretMeta, payload: SecretPayload): { delivered: boolean } {
       const at = Date.now();
-      putRow({ ...row, status: "ready", updated_at: at, value_updated_at: at, ...valueFields(row.kind, payload) });
+      putRow({ ...row, status: "ready", renewal: undefined, updated_at: at, value_updated_at: at, ...valueFields(row.kind, payload) });
       state.payloads[row._id] = payload;
       logEvent(row._id, "fulfilled");
       changed();
@@ -262,6 +266,7 @@ export function createSampleVault(now = Date.now()) {
     /** `only: "requested"` keeps a row filled since, as secrets.remove does. */
     remove(id: string, only?: "requested") {
       const row = state.rows[id];
+      if (only && row?.renewal) return (putRow({ ...row, renewal: undefined }), changed());
       if (!row || (only === "requested" && row.status !== "requested")) return;
       const { [id]: _gone, ...rest } = state.rows;
       state.rows = rest;

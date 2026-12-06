@@ -32,6 +32,8 @@ import { emitNotification } from "./notificationRouter";
 import { peopleFor, withdrawCore } from "./sessionDecisions";
 import { approvalHolds, askFirstGate } from "./lib/secretAskFirst";
 import { bumpRedaction, recordSecretEvent, redactionCounter, refreshApprovalDecision } from "./lib/secretApprovals";
+import { renewalOf } from "./lib/secretRenewal";
+import { valueDigest } from "./lib/secretDigest";
 import { consumePresence } from "./lib/presence";
 import { displayName } from "./lib/displayNames";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -82,6 +84,7 @@ const MAX_LIST = 32;
 const EVENTS_SHOWN = 50;
 
 const deploymentKey = () => connectionKey("Vault");
+export const secretDigestOf = (kind: SecretKind, payload: SecretPayload) => valueDigest(kind, payload, deploymentKey());
 
 export async function encryptSecret(payload: SecretPayload, workspace: string): Promise<string> {
   return encryptRefreshToken(JSON.stringify(payload), deploymentKey(), HKDF_PREFIX + workspace);
@@ -264,7 +267,7 @@ export const ciphertexts = internalQuery({
 const CIPHER_BATCH = 8;
 
 /** The ciphertexts refs point at, in order (null for one that is gone), read a batch per query. */
-async function loadCiphertexts(ctx: any, refs: ValueRef[]): Promise<(string | null)[]> {
+export async function loadCiphertexts(ctx: any, refs: ValueRef[]): Promise<(string | null)[]> {
   const out = refs.map((r) => (r.value_id ? null : r.value_enc ?? null));
   const ids = refs.flatMap((r, i) => (r.value_id ? [[i, r.value_id] as const] : []));
   for (let i = 0; i < ids.length; i += CIPHER_BATCH) {
@@ -360,6 +363,7 @@ function valueFields(kind: SecretKind, payload: SecretPayload) {
 
 const valueFieldValidators = {
   fingerprint: v.optional(v.string()),
+  value_digest: v.optional(v.string()),
   signin_expires_at: v.optional(v.number()),
   has_otp: v.optional(v.boolean()),
 };
@@ -398,6 +402,7 @@ function metaOf(row: SecretRow, names: Map<string, string>): SecretMeta {
     requested_by_name: row.requested_by ? names.get(String(row.requested_by)) : undefined,
     requested_from_conversation: row.requested_from_conversation ? String(row.requested_from_conversation) : undefined,
     request_why: row.request_why,
+    renewal: row.renewal ? { why: row.renewal.why, at: row.renewal.at, by_name: names.get(String(row.renewal.by)) } : undefined,
     updated_by_name: row.updated_by ? names.get(String(row.updated_by)) : undefined,
     has_otp: row.has_otp,
     ask_first: row.ask_first,
@@ -406,7 +411,7 @@ function metaOf(row: SecretRow, names: Map<string, string>): SecretMeta {
   };
 }
 
-const peopleOf = (r: SecretRow) => [r.created_by, r.requested_by, r.updated_by];
+const peopleOf = (r: SecretRow) => [r.created_by, r.requested_by, r.updated_by, r.renewal?.by];
 
 // ── Reads (metadata) ─────────────────────────────────────────────────────────
 
@@ -571,6 +576,7 @@ export const create = action({
       kind: args.kind,
       value_enc: await encryptSecret(checked.payload, where.workspace),
       ...valueFields(args.kind, checked.payload),
+      value_digest: await secretDigestOf(args.kind, checked.payload),
       env,
       sites,
       note,
@@ -588,10 +594,11 @@ export const valueTarget = internalQuery({
     // A fill means the request: of one name in two workspaces, the requested row.
     const row = await findSecret(ctx, args.user_id, args.ref, args.want === "requested" ? { status: "requested" } : {});
     if ("error" in row) return row;
-    if (row.status !== args.want) {
+    const renew = args.want === "requested" && row.status === "ready" && !!row.renewal;
+    if (row.status !== args.want && !renew) {
       return { error: args.want === "ready" ? `${row.name} has no value yet (${row.short_id} is a request): fill it with cast vault fulfill ${row.name}` : alreadyFilled(row) };
     }
-    return { id: row._id, workspace: row.workspace, kind: row.kind, name: row.name, sites: row.sites, value_updated_at: valueVersion(row), ...valueRefOf(row) };
+    return { renew, id: row._id, workspace: row.workspace, kind: row.kind, name: row.name, sites: row.sites, value_updated_at: valueVersion(row), ...valueRefOf(row) };
   },
 });
 
@@ -655,18 +662,20 @@ export const storeValue = internalMutation({
       value_enc: undefined,
       status: "ready",
       fingerprint: args.fingerprint,
+      value_digest: args.value_digest,
       signin_expires_at: args.signin_expires_at,
       has_otp: args.has_otp,
       updated_by: args.user_id,
       updated_at: now,
       value_updated_at: version,
-      ...(args.event === "rotated" ? { rotated_at: now } : {}),
+      ...(args.event === "rotated" ? { rotated_at: now, renewal: undefined } : {}),
       // New cookies under the row's sites: whoever wrote them answers for them, as at create.
       ...(row.kind === "signin" && args.event !== "refreshed" ? { sites_by_token: await scopedBy(ctx, args.user_id, args.person, row.sites) } : {}),
     });
     await recordSecretEvent(ctx, row, args.event, { actor: args.user_id });
     await bumpRedaction(ctx, row.workspace);
-    const delivered = wasRequest && args.event === "fulfilled" ? await deliverReady(ctx, { ...row, status: "ready" }, args.user_id, !!args.has_otp) : false;
+    const delivered = wasRequest && args.event === "fulfilled" ? await deliverReady(ctx, { ...row, status: "ready" }, args.user_id, !!args.has_otp)
+      : args.event === "rotated" && row.renewal ? await deliverReady(ctx, row, args.user_id, !!args.has_otp, row.renewal.from) : false;
     return { id: String(row._id), short_id: row.short_id, name: row.name, delivered, value_updated_at: version };
   },
 });
@@ -693,9 +702,9 @@ const askersOf = (row: SecretRow): Id<"conversations">[] =>
 
 // A line from a person into every session that asked, waking each like a
 // decision answer does. A hosted conversation takes input from its owner alone.
-async function tellAskers(ctx: any, row: SecretRow, from: Id<"users">, content: string, clientId: string): Promise<boolean> {
+async function tellAskers(ctx: any, askers: Id<"conversations">[], from: Id<"users">, content: string, clientId: string): Promise<boolean> {
   let delivered = false;
-  for (const id of askersOf(row)) {
+  for (const id of askers) {
     const conversation: any = await ctx.db.get(id);
     if (!conversation) continue;
     if (isHostedAgentType(conversation.agent_type) && String(from) !== String(conversation.user_id)) continue;
@@ -705,8 +714,8 @@ async function tellAskers(ctx: any, row: SecretRow, from: Id<"users">, content: 
   return delivered;
 }
 
-const deliverReady = (ctx: any, row: SecretRow, fulfiller: Id<"users">, hasOtp: boolean) =>
-  tellAskers(ctx, row, fulfiller, formatVaultReady({ short_id: row.short_id, name: row.name, kind: row.kind, vars: envFor(row).map((b) => b.var), sites: row.sites, has_otp: hasOtp }), `vault-ready:${String(row._id)}`);
+const deliverReady = (ctx: any, row: SecretRow, fulfiller: Id<"users">, hasOtp: boolean, askers = askersOf(row)) =>
+  tellAskers(ctx, askers, fulfiller, formatVaultReady({ short_id: row.short_id, name: row.name, kind: row.kind, vars: envFor(row).map((b) => b.var), sites: row.sites, has_otp: hasOtp }), `vault-ready:${String(row._id)}`);
 
 const LOGIN_FIELDS = ["username", "password", "totp_seed", "url"] as const;
 
@@ -732,6 +741,8 @@ async function writeValue(
   for (let attempt = 1; ; attempt++) {
     const target = await ctx.runQuery(internal.secrets.valueTarget, { user_id: userId, ref: args.ref, want });
     if ("error" in target) return target;
+    // Filling a renewal replaces the value in use, so it is a rotate: the old value stays restorable.
+    if (target.renew) event = "rotated";
     // A refresh keeps no version, so it is only ever a sign-in's cookie upkeep; a new value for anything else is a rotate.
     if (event === "refreshed" && target.kind !== "signin") {
       return { error: `${target.name} is a ${target.kind}, and refresh only writes a saved sign-in's cookies back: replace its value with cast vault rotate ${target.name}, which keeps the old one for 7 days` };
@@ -760,6 +771,7 @@ async function writeValue(
       workspace: target.workspace,
       value_enc: await encryptSecret(checked.payload, target.workspace),
       ...valueFields(target.kind, checked.payload),
+      value_digest: await secretDigestOf(target.kind as SecretKind, checked.payload),
       event,
       person: await isPerson(ctx),
       expected_updated_at: expected,
@@ -856,11 +868,17 @@ export const remove = mutation({
     const userId = await requireCaller(ctx, args.api_token);
     const row = await findSecret(ctx, userId, args.ref);
     if ("error" in row) return row;
+    if (args.only && row.renewal) {
+      // Declining a renewal keeps the secret and its value: only the ask goes.
+      await ctx.db.patch(row._id, { renewal: undefined });
+      await tellAskers(ctx, row.renewal.from, userId, formatVaultDeclined(row.name), `vault-declined:${String(row._id)}:${row.renewal.at}`);
+      return { removed: false, declined: true, short_id: row.short_id, name: row.name, status: row.status };
+    }
     if (args.only && row.status !== args.only) return { removed: false, short_id: row.short_id, name: row.name, status: row.status };
     // Deleting frees the name for a twin holding a value the agent chose; a request holds no value, so declining one stays open.
     const held = row.status === "ready" ? askFirstRefusal(row, await isPerson(ctx), "deletes it") : null;
     if (held) return { error: held };
-    if (row.status === "requested") await tellAskers(ctx, row, userId, formatVaultDeclined(row.name), `vault-declined:${String(row._id)}`);
+    if (row.status === "requested") await tellAskers(ctx, askersOf(row), userId, formatVaultDeclined(row.name), `vault-declined:${String(row._id)}`);
     await recordSecretEvent(ctx, row, "deleted", { actor: userId });
     for (const r of await ctx.db.query("secret_versions").withIndex("by_secret", (q) => q.eq("secret_id", row._id)).collect()) await ctx.db.delete(r._id);
     for (const r of await ctx.db.query("secret_values").withIndex("by_secret", (q) => q.eq("secret_id", row._id)).collect()) await ctx.db.delete(r._id);
@@ -974,6 +992,7 @@ export const restoreVersion = internalMutation({
       value_enc: undefined,
       version_count: row.version_count ?? 1,
       fingerprint: ver.fingerprint,
+      value_digest: undefined,
       signin_expires_at: ver.signin_expires_at,
       has_otp: ver.has_otp,
       updated_by: args.user_id,
@@ -1015,6 +1034,22 @@ export const purgeExpiredVersions = internalMutation({
   },
 });
 
+/** The people an asking session answers to hear that it waits on the Vault. */
+async function notifyAsked(ctx: any, row: SecretRow, conversation: any, message: string) {
+  await emitNotification(ctx as any, {
+    event_type: "permission_request",
+    // No actor: the asker is usually the person's own agent, and the
+    // router skips the actor, which would skip the one person to tell.
+    actor_name: conversation.title || "An agent",
+    entity_type: "conversation",
+    entity_id: String(conversation._id),
+    conversation_id: conversation._id,
+    message,
+    link: `/vault?s=${row.short_id}`,
+    recipient_ids: await peopleFor(ctx, conversation),
+  });
+}
+
 /**
  * An agent (or a person) asks for a secret that does not exist yet: a row
  * with no value, pinned at the top of the Vault page with a field to fill,
@@ -1047,7 +1082,11 @@ export const request = mutation({
     const now = Date.now();
     let row = await byName(ctx, where.workspace, name);
     if (row?.status === "ready") {
-      return { exists: true, id: String(row._id), short_id: row.short_id, name, message: `${name} already exists (${row.short_id}): read it with cast vault get ${name}` };
+      if (!why) return { exists: true, id: String(row._id), short_id: row.short_id, name, message: `${name} already exists (${row.short_id}): read it with cast vault get ${name}. If it stopped working, ask for a new value: cast vault request ${name} --why "<what failed>"` };
+      await ctx.db.patch(row._id, { renewal: renewalOf(row, userId, conversation?._id, why, now) });
+      await recordSecretEvent(ctx, row, "requested", { actor: userId, conversation_id: conversation?._id });
+      if (conversation) await notifyAsked(ctx, row, conversation, `needs a new ${name}: ${why}`);
+      return { id: String(row._id), short_id: row.short_id, name, requested: true, renewal: true };
     }
     // The first asker's kind decides the form the person fills: a later ask
     // naming another kind is refused rather than turning a login into a key.
@@ -1101,21 +1140,7 @@ export const request = mutation({
     }
     await recordSecretEvent(ctx, row, "requested", { actor: userId, conversation_id: conversation?._id });
     if (kind === "signin") await ctx.scheduler.runAfter(0, internal.signinAutofill.asked, { workspace: row.workspace });
-    if (conversation) {
-      const people = await peopleFor(ctx, conversation);
-      await emitNotification(ctx as any, {
-        event_type: "permission_request",
-        // No actor: the asker is usually the person's own agent, and the
-        // router skips the actor, which would skip the one person to tell.
-        actor_name: conversation.title || "An agent",
-        entity_type: "conversation",
-        entity_id: String(conversation._id),
-        conversation_id: conversation._id,
-        message: `needs ${name} from the Vault${why ? `: ${why}` : ""}`,
-        link: `/vault?s=${row.short_id}`,
-        recipient_ids: people,
-      });
-    }
+    if (conversation) await notifyAsked(ctx, row, conversation, `needs ${name} from the Vault${why ? `: ${why}` : ""}`);
     return { id: String(row._id), short_id: row.short_id, name, requested: true };
   },
 });

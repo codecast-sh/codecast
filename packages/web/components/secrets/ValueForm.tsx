@@ -17,6 +17,7 @@ import { useFileDrop } from "../../hooks/useFileDrop";
 import { SigninRequestFill } from "./SaveSignin";
 import { EMPTY_DRAFT, checkedPayload, classifyPaste, type ValueDraft } from "./vaultModel";
 import { modernButton } from "../ui/modernLook";
+import { SameValueLine, useSameValue } from "../../hooks/useSameValue";
 
 const KEEP = "Keep current";
 
@@ -168,6 +169,8 @@ function TypedValueEditor({ row, mode, review, onStart, onDone, onCancel, autoFo
   const [error, setError] = useState<string | null>(null);
   const checked = checkedPayload(row.kind, draft);
   const ready = "payload" in checked;
+  // A fill or replace with a value the workspace already holds under another name says so before it is saved.
+  const sameAs = useSameValue(row.kind, ready ? checked.payload : null, row.team_id ? { team_id: row.team_id } : { personal: true }, row._id);
   // Replacing a login lays its lines out in the panel's label column, each blank one keeping its current value.
   const loginReplace = mode === "rotate" && row.kind === "login";
   const save = async () => {
@@ -229,6 +232,7 @@ function TypedValueEditor({ row, mode, review, onStart, onDone, onCancel, autoFo
           {actions}
         </div>
       )}
+      <SameValueLine holder={sameAs} />
       {error ? <div className="text-meta text-sol-red">{error}</div> : null}
     </form>
     {reviewing && review && <SwitchReview ledger={review} onClose={() => setReviewing(false)} onConfirm={() => void save()} />}

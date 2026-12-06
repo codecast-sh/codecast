@@ -234,6 +234,18 @@ item; no path reads `team_id` for access.
   lands before the action answers cannot put the old one back; the server's
   matching row retires it, and a refusal re-stages the old row. Delete is an
   ordinary local-first action.
+- **Asks by age.** Requests and renewals nobody repeated in a week
+  (`isOlderAsk`, `vaultModel.ts`) fold under one "Older than a week N" row at
+  the end of the Asked for section, so the ones an agent waits on now stay on
+  top; a press opens them in place. A request's why shows the pages it names
+  (a host like `expo.dev`, a URL) as links (`splitLinks`,
+  `shared/contracts/textLinks.ts`), on the web, the transcript card and the
+  phone.
+- **Cmd+K.** A secret's name, env var, site or short id finds it in the
+  palette (`components/secrets/PaletteSecrets.tsx`, `matchPaletteSecrets`):
+  Enter opens it in the Vault, and Copy value, Copy password and Copy 2FA
+  code copy without opening the page, through the same `secrets.reveal` (and
+  Touch ID) as the panel. A tab an agent drives gets no copy rows.
 - **Mobile.** Settings, then Vault: the list with open requests on top, each
   fillable in place. A vault-ready message renders as a compact system line,
   as on web.
@@ -530,6 +542,38 @@ undone the same way. Web: "Previous values" in the detail panel, shown when
 `version_count > 0`, Restore through the confirm. CLI: `cast vault restore
 <name>` lists them, `cast vault restore <name> <n> --yes` restores (a
 positional, because the root program owns `--version`).
+
+## Renewals
+
+A stored value stops working for an agent (a 401, a revoked token). Asking
+again under a new name (`fly-electric-token` beside `fly-token`) leaves the
+dead value in place and a second name for the same thing, so the ask rides on
+the secret itself: `cast vault request <name> --why "<what failed>"` on a
+ready secret sets `renewal` (`lib/secretFields.ts`, built by
+`lib/secretRenewal.ts`: the newest why and asker, when it was first asked, and
+every session waiting on it). Without a why, the request still answers that
+the name exists, now naming this way to ask. The value stays in use meanwhile.
+A renewal pins to the top of the Vault page and the phone's list like a
+request, marked "new value", and the transcript card asks for "A new value
+for". Filling it (the card, `cast vault fill`) is a rotate (`valueTarget`
+answers `renew`), so the old value is kept for restore, the renewal clears,
+and every waiting session gets the vault-ready line. Declining it
+(`remove` with `only: "requested"`) keeps the secret and its value and tells
+them no.
+
+## Same value
+
+Every value write stores `value_digest` beside the ciphertext: an HMAC of the
+value under the deployment key (`lib/secretDigest.ts`; a key's value, a
+login's username and password, a file's content; a sign-in has none, its
+cookies change with every use). `secretDigests.sameValue` answers which ready
+secret in the workspace a write would land in already holds a value, without
+decrypting anything, and the Add dialog and every value editor show
+"Already saved as <name>" under the field once the typed value is complete
+(`hooks/useSameValue.tsx`). The value goes only to that action, which stores
+and records nothing; a restored old value clears the digest. Values stored
+before digests existed get one from `packages/convex/run.sh
+secretDigests:run '{"dry":false,"auto":true}'` (dry by default, idempotent).
 
 ## Composer catch
 

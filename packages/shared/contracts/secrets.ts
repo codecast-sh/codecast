@@ -739,6 +739,8 @@ export type SecretMeta = {
   requested_by_name?: string;
   requested_from_conversation?: string;
   request_why?: string;
+  /** Asked again for a new value: the stored one stopped working for an agent (`cast vault request <name> --why`). */
+  renewal?: { why: string; at: number; by_name?: string };
   updated_by_name?: string;
   /** A login with a 2FA seed (`cast vault otp` works). */
   has_otp?: boolean;
