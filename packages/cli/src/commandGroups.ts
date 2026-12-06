@@ -561,6 +561,7 @@ Subcommands:
   cast ship run --task ct-42 --dry-run  Print what Ship would do, start nothing
   cast ship checkout --dry-run          Plan shipping everything uncommitted in this shared checkout, by session
   cast ship checkout --plan             Ship that plan: commit, replay onto upstream, level, check, deploy, push
+  cast ship land                        Land a flow run's checked commit on main with no pull request (a direct repository's ship command)
   cast ship mark --surface backend      Mark HEAD of this checkout as deployed
   cast ship mark --surface web --sha <sha> --version 1.2.3`,
     load: () => import("./shipCommand.js").then((m) => m.registerShipCommand),
