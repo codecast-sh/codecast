@@ -1,5 +1,5 @@
-import { Link as RRLink, useNavigate } from "react-router";
-import { forwardRef, useCallback, type AnchorHTMLAttributes, type ReactNode } from "react";
+import { Link as RRLink, useLocation, useNavigate } from "react-router";
+import { forwardRef, useCallback, useEffect, useState, type AnchorHTMLAttributes, type CSSProperties, type ReactNode } from "react";
 import { interceptSettingsNav, shouldUseTabRouting, tabNavigate } from "./tabRouting";
 import { divertNavigation } from "@/lib/openIntent";
 
@@ -12,8 +12,15 @@ interface LinkProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"
 }
 
 const Link = forwardRef<HTMLAnchorElement, LinkProps>(
-  ({ href, prefetch, replace, scroll, onClick, ...props }, ref) => {
+  ({ href, prefetch, replace, scroll, onClick, style, ...props }, ref) => {
     const navigate = useNavigate();
+    // React Router navigates inside a transition, so while a lazy route's code
+    // loads the old screen stays up and the route fallback never shows (ct-106252).
+    // The link marks itself pending from the click until the location moves,
+    // so the click visibly registered.
+    const locationKey = useLocation().key;
+    const [pending, setPending] = useState(false);
+    useEffect(() => setPending(false), [locationKey]);
     const handleClick = useCallback((e: React.MouseEvent<HTMLAnchorElement>) => {
       if (onClick) onClick(e);
       if (e.defaultPrevented) return;
@@ -39,15 +46,31 @@ const Link = forwardRef<HTMLAnchorElement, LinkProps>(
       if (shouldUseTabRouting(href)) {
         e.preventDefault();
         tabNavigate(href, replace ? "replace" : "push");
+        return;
       }
-    }, [href, onClick, replace, navigate]);
+      if (!props.target || props.target === "_self") setPending(true);
+    }, [href, onClick, replace, navigate, props.target]);
 
     if (href.startsWith("http") || href.startsWith("mailto:") || href.startsWith("#")) {
-      return <a href={href} ref={ref} onClick={onClick} {...props} />;
+      return <a href={href} ref={ref} onClick={onClick} style={style} {...props} />;
     }
-    return <RRLink to={href} replace={replace} ref={ref} onClick={handleClick} {...props} />;
+    return (
+      <RRLink
+        to={href}
+        replace={replace}
+        ref={ref}
+        onClick={handleClick}
+        aria-busy={pending || undefined}
+        data-pending={pending || undefined}
+        style={pending ? { ...style, ...PENDING_STYLE } : style}
+        {...props}
+      />
+    );
   }
 );
+
+// The dim waits 120ms, so a route whose code is already loaded never flickers.
+const PENDING_STYLE: CSSProperties = { cursor: "progress", opacity: 0.55, transition: "opacity 150ms ease 120ms" };
 
 Link.displayName = "Link";
 
