@@ -2,7 +2,7 @@ import { describe, test, expect } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
-import { parseWorkflowSource, parseWorkflowFile, validateWorkflow } from "./parser.js";
+import { parseWorkflowSource, parseWorkflowFile, parseWorkflowBase, validateWorkflow } from "./parser.js";
 import { graphNodesPayload } from "./graphPayload.js";
 
 // ── Parser tests ──────────────────────────────────────────────────────────────
@@ -306,5 +306,30 @@ describe("workflow/parser resume=", () => {
     expect(validateWorkflow(g(`resume="s", stop="red"`))).toEqual([]);
     expect(validateWorkflow(g(`resume="nowhere", stop="red"`))).toEqual([`x [resume="nowhere"] names no station of this flow`]);
     expect(validateWorkflow(g(`resume="s"`))).toEqual([`x [resume="s"]: only a stop exit (stop=) says where a run stopped there resumes`]);
+  });
+});
+
+describe("parseWorkflowBase", () => {
+  // cast workflow validate .codecast/flows/change.cast read extends="change" as a file and failed with "No workflow file".
+  test("a repo flow that extends a library flow by its own name reads the library's, never itself", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-wf-base-"));
+    const file = path.join(dir, ".codecast", "flows", "change.cast");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const src = `digraph change {\n  graph [extends="change"]\n  extra [label="Extra", before="land", shape=parallelogram, script="true"]\n}\n`;
+    fs.writeFileSync(file, src);
+    const base = parseWorkflowBase(src, path.dirname(file), file)!;
+    expect(base.name).toBe("change");
+    expect(base.nodes.has("land")).toBe(true);
+    expect(base.nodes.has("extra")).toBe(false);
+    // Without the file's path, the source text alone still keeps it from reading itself.
+    expect(parseWorkflowBase(src, path.dirname(file))!.nodes.has("extra")).toBe(false);
+  });
+
+  test("a base named as a file beside the graph, and none when it extends nothing", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-wf-base-"));
+    fs.writeFileSync(path.join(dir, "base.cast"), `digraph base {\n  start [shape=Mdiamond]\n  done [shape=Msquare]\n  start -> done\n}\n`);
+    const src = `digraph v {\n  graph [extends="base.cast"]\n}\n`;
+    expect(parseWorkflowBase(src, dir)!.name).toBe("base");
+    expect(parseWorkflowBase(`digraph v {\n  start [shape=Mdiamond]\n}\n`, dir)).toBeUndefined();
   });
 });

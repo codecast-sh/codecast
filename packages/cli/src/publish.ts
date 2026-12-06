@@ -257,6 +257,7 @@ async function runLs(deps: PublishDeps, json: boolean): Promise<void> {
   }
   const rows: ArtifactLsRow[] = result.artifacts ?? [];
   for (const line of formatArtifactTable(rows)) console.log(line);
+  if (result.truncated) console.log(fmt.muted(`  showing the ${rows.length} most recently updated pages; any page opens by slug or path with cast publish open`));
 }
 
 async function runRm(deps: PublishDeps, target: string, json: boolean): Promise<void> {
@@ -287,17 +288,7 @@ async function runRollback(deps: PublishDeps, target: string, versionArg: string
 }
 
 async function runOpen(deps: PublishDeps, target: string, json: boolean): Promise<void> {
-  const result = await apiPost(deps, "/cli/artifacts/list", {}, { read: true });
-  const rows: ArtifactLsRow[] = result.artifacts ?? [];
-  const abs = fs.existsSync(target) ? path.resolve(target) : null;
-  const suffix = target.startsWith("/") ? target : `/${target}`;
-  const row = rows.find(
-    (r: any) => r.slug === target || r.source_path === abs || r.source_path === target || r.source_path?.endsWith(suffix),
-  );
-  if (!row) {
-    console.error(fmt.error(`No published page matches "${target}" — see cast publish ls`));
-    process.exit(1);
-  }
+  const row = await resolveRow(deps, target);
   if (json) {
     console.log(JSON.stringify(row, null, 2));
     return;
@@ -317,20 +308,23 @@ async function runOpen(deps: PublishDeps, target: string, json: boolean): Promis
 
 /** Find one of the caller's artifacts by slug, absolute path, or path suffix. */
 export async function resolveRow(deps: PublishDeps, target: string): Promise<ArtifactLsRow> {
-  const result = await apiPost(deps, "/cli/artifacts/list", {}, { read: true });
-  const rows: ArtifactLsRow[] = result.artifacts ?? [];
-  const abs = fs.existsSync(target) ? path.resolve(target) : null;
-  const suffix = target.startsWith("/") ? target : `/${target}`;
-  const matches = rows.filter(
-    (r: any) => r.slug === target || r.source_path === abs || r.source_path === target || r.source_path?.endsWith(suffix),
-  );
-  if (matches.length > 1) {
-    console.error(fmt.error(`"${target}" matches ${matches.length} published pages — use a slug:`));
+  // The server resolves the target itself: fetching the whole list to filter
+  // here went over Convex's read limit on accounts with thousands of pages.
+  const abs = fs.existsSync(target) ? path.resolve(target) : undefined;
+  const result = await apiPost(deps, "/cli/artifacts/list", { target, ...(abs ? { path: abs } : {}) }, { read: true });
+  const matches: ArtifactLsRow[] = result.artifacts ?? [];
+  const total: number = result.matched ?? matches.length;
+  if (total > 1) {
+    console.error(fmt.error(`"${target}" matches ${total} published pages — use a slug:`));
     for (const m of matches) console.error(`  ${m.slug}  ${m.title}`);
+    if (total > matches.length) console.error(fmt.muted(`  … and ${total - matches.length} more`));
     process.exit(1);
   }
   if (!matches.length) {
-    console.error(fmt.error(`No published page matches "${target}" — see cast publish ls`));
+    const why = result.scan_limited
+      ? "only your newest 2000 pages were searched by path suffix; pass the slug or the absolute path"
+      : "see cast publish ls";
+    console.error(fmt.error(`No published page matches "${target}" — ${why}`));
     process.exit(1);
   }
   return matches[0];
