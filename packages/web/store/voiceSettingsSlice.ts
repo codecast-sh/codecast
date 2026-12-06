@@ -7,6 +7,9 @@ import { asyncAction } from "./mutativeMiddleware";
 /** voiceprints.myVoiceprint, as the store holds it. */
 export type MyVoiceprint = { count: number; seconds: number; last_added_at: number | null };
 
+/** The store slot this slice writes: the viewer's voice samples, counts only. */
+export type VoiceSettingsSliceState = { myVoiceprint: MyVoiceprint | null };
+
 export type VoiceSettingsSliceActions = {
   /** The viewer's voice recognition switch, `currentUser.voice_id_enabled`
    *  (voiceprints.setVoiceIdEnabled). Off deletes every sample, so the

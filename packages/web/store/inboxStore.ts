@@ -101,7 +101,7 @@ import { broadcastGesture, BRIDGED_FIELDS, type BridgedField, type GestureMessag
 // backend and the CLI daemon. See packages/shared/contracts/agentStatus.ts.
 import { ECHO_SKEW_MS } from "../lib/pendingBanner";
 import { adoptedByClose, cascadeTakesDownRow, closeAdoptionWindow, closeLeavesStanding } from "@codecast/shared/contracts/closeCascade";
-import { type AgentStatus, ACTIVE_AGENT_STATUSES, isClosedSession, CONVERSATION_FIELD_TWINS, cloudAgentProviderOfConversation, childAskingAt, deriveLiveAt, type LiveFacts, type UserRest, modelOptionKey, formatDecisionAnswer, parseDecisionAnswer, decisionAnswerLabel, answerOpenToChange, hasThreadState, answeredThreadStateFields, isInboxRowField, settingsAfterSnippet, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, formatCapabilitySlug, DEFAULT_TEAM_FEATURES } from "@codecast/shared/contracts";
+import { type AgentStatus, ACTIVE_AGENT_STATUSES, isClosedSession, isDimmed, CONVERSATION_FIELD_TWINS, cloudAgentProviderOfConversation, childAskingAt, deriveLiveAt, type LiveFacts, type UserRest, modelOptionKey, formatDecisionAnswer, parseDecisionAnswer, decisionAnswerLabel, answerOpenToChange, hasThreadState, answeredThreadStateFields, isInboxRowField, settingsAfterSnippet, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, formatCapabilitySlug, DEFAULT_TEAM_FEATURES } from "@codecast/shared/contracts";
 import {
   rowLiveDeadlines,
   projectInbox,
@@ -380,7 +380,8 @@ import { writeAsServerShape } from "./serverShape";
 import { replaceContents } from "./simSlot";
 import { attachProjectStubDraft, createInitiativeSlice, detachProjectStubDraft, moveProjectInGoals, moveProjectInLocks, rekeyInitiativeProjectDraft, type InitiativeSliceActions } from "./initiativeSlice";
 import { createProjectUpdatesSlice, type ProjectUpdatesSliceActions } from "./projectUpdatesSlice";
-import { createVoiceSettingsSlice, type MyVoiceprint, type VoiceSettingsSliceActions } from "./voiceSettingsSlice";
+import { createVoiceSettingsSlice, type VoiceSettingsSliceActions, type VoiceSettingsSliceState } from "./voiceSettingsSlice";
+import { createPhoneSettingsSlice, type PhoneSettingsSliceActions, type PhoneSettingsSliceState } from "./phoneSettingsSlice";
 import { createLineWorkflowSlice, type LineWorkflowSliceActions } from "./lineWorkflowSlice";
 import { createLineSlice, type LineSliceActions } from "./lineSlice";
 import { createPrioritiesSlice, type PrioritiesSliceActions } from "./prioritiesSlice";
@@ -814,10 +815,9 @@ export type InboxSession = ToolBlockerRow & {
   // running. Same absolute-flag semantics as dismiss; a dismiss clears it.
   inbox_stashed_at?: number | null;
   inbox_snoozed_until?: number | null;
-  // "Stash and hide": the stash survives trigger wakes (a plain stash pops
-  // back on one). Honored only while inbox_stashed_at is set — see the shared
-  // isStashHidden. Every stash write sets it, true or null.
+  // The stash survives trigger wakes (shared isStashHidden); Dim quiets the row in place (isDimmed).
   inbox_stash_hidden?: boolean | null;
+  inbox_dimmed_at?: number | null;
   // The RETIRED marker — the user tore this session down. Set by every kill
   // surface (`cast kill`, the web killSession command, applyHideTransition's
   // kill branch) and outranks every other state signal: a killed row is never
@@ -1218,6 +1218,7 @@ export type ForkChild = {
   inbox_stashed_at?: number | null;
   inbox_snoozed_until?: number | null;
   inbox_stash_hidden?: boolean | null;
+  inbox_dimmed_at?: number | null;
   inbox_killed_at?: number | null;
   inbox_pinned_at?: number | null;
   inbox_adopted_at?: number | null;
@@ -1262,6 +1263,7 @@ export type SessionSummary = {
   inbox_stashed_at?: number | null;
   inbox_snoozed_until?: number | null;
   inbox_stash_hidden?: boolean | null;
+  inbox_dimmed_at?: number | null;
   inbox_killed_at?: number | null;
   inbox_pinned_at?: number | null;
   inbox_adopted_at?: number | null;
@@ -1287,6 +1289,7 @@ export const TRIAGE_STAMP_KEYS = [
   "inbox_stashed_at",
   "inbox_snoozed_until",
   "inbox_stash_hidden",
+  "inbox_dimmed_at",
   "inbox_killed_at",
   "inbox_pinned_at",
   "inbox_adopted_at",
@@ -3657,7 +3660,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     sessionSortRank(s).join(","),
     isSessionHidden(s) ? 1 : 0,
     isSessionDismissed(s) ? 1 : 0,
-    s.inbox_stashed_at ? 1 : 0,
+    s.inbox_stashed_at ? 1 : 0, isDimmed(s) ? 1 : 0, // a Dim repaints the row in place (phone list)
     isSessionKilled(s) ? 1 : 0,
     s.inbox_snoozed_until ?? 0,
     // Deferred rows order by defer time, so a re-defer must re-sort.
@@ -3960,6 +3963,7 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     // The Close marker (shared isClosedRow): an open ask holds a close in view.
     inbox_closed_at: s.inbox_closed_at ?? null,
     inbox_stash_hidden: s.inbox_stash_hidden ?? null,
+    inbox_dimmed_at: s.inbox_dimmed_at ?? null,
     owner_session_id: s.owner_session_id ?? null,
     wait_up_count: s.wait_up_count ?? null,
     wait_up_person: s.wait_up_person ?? null,
@@ -6538,7 +6542,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -6881,7 +6885,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   lastDispatchFailure: { action: string; args: unknown; message: string; at: number } | null;
 
   // -- Wrapped actions (middleware creates aliases from do_* -> *) --
-  stashSession: (id: string, opts?: { hidden?: boolean }) => void;
+  stashSession: (id: string) => void;
+  dimSession: (id: string) => void;
   killSession: (id: string) => void;
   deleteSession: (id: string) => void;
   killSessions: (ids: string[]) => void;
@@ -7392,8 +7397,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   workQueuePlaces: Record<string, number> | null;
   /** The work queue as /resources draws it (workQueue.list); null until the page first syncs it. */
   workQueue: { rows: import("@codecast/convex/convex/workQueue").QueueRow[]; machines: import("@codecast/convex/convex/workQueue").QueueMachine[] } | null;
-  /** The viewer's voice samples (voiceprints.myVoiceprint): counts only. */
-  myVoiceprint: MyVoiceprint | null;
   // Aggregate fleet CPU/memory samples over the last 2h.
   sessionMetricsAggregate: Array<{ collected_at: number; cpu: number; memory: number; pid_count: number }> | null;
   migrationCandidates: import("../lib/migrationPlan").MigrationCandidate[] | null;
@@ -9639,23 +9642,19 @@ type HideResult = {
   ts: number;
 };
 
-// `stashHidden` is the stash's mode ("Stash and hide": survives trigger wakes).
-// Every stash writes inbox_stash_hidden explicitly — true or null — so a
-// re-stash never inherits the previous gesture's mode; a kill clears it with
-// the stash stamp.
+// Every stash writes inbox_stash_hidden: true (isStashHidden); a kill clears it.
 function hideSessionInDraft(
   draft: any,
   id: string,
   mode: "stash" | "kill",
   now: number = Date.now(),
-  stashHidden = false,
   // A close: the cascade takes only the children the server's would
   // (shared cascadeTakesDownRow), so an already-closed or killed child is
   // neither re-stamped nor torn down again.
   close = false,
 ): HideResult {
   const field = mode === "kill" ? "inbox_dismissed_at" : "inbox_stashed_at";
-  const stashHiddenValue = mode === "stash" && stashHidden ? true : null;
+  const stashHiddenValue = mode === "stash" ? true : null;
   // A kill (or a fresh close) stamps the lead anew, ending any earlier close.
   if (mode === "kill") releaseCloseAdoptionsInDraft(draft, id);
   const sessionValues = Object.values(draft.sessions) as InboxSession[];
@@ -10155,16 +10154,13 @@ function closeInDraft(draft: any, ids: string[]): { aside: string[] } {
   const merge = (mode: "stash" | "kill", list: string[]) => {
     const merged: HideResult = { hidden: [], forgotten: [], writes: {}, ts: now };
     for (const id of list) {
-      const r = hideSessionInDraft(draft, id, mode, now, false, mode === "kill");
+      const r = hideSessionInDraft(draft, id, mode, now, mode === "kill");
       merged.hidden.push(...r.hidden);
       merged.forgotten.push(...r.forgotten);
       Object.assign(merged.writes, r.writes);
-      // Both are the close: the stamp a set-aside shares with its stash is what
-      // lets a done pin bring it back (isClosedHidden), as the server writes it.
-      // A set-aside is a hidden stash, so its machine wakes leave it out (as
-      // dispatch applyPatches writes it); only the row closed, while its
-      // cascade is stashed plainly, as the server stashes it.
-      const aside = mode === "stash" ? { inbox_closed_at: now, inbox_stash_hidden: true } : { inbox_closed_at: now };
+      // Both are the close: the stamp a set-aside shares with its stash lets a
+      // done pin bring it back (isClosedHidden); only the row is closed.
+      const aside = { inbox_closed_at: now };
       for (const sid of mode === "kill" ? r.hidden : [id]) {
         if (draft.sessions[sid]) Object.assign(draft.sessions[sid], aside);
         if (draft.conversations[sid]) Object.assign(draft.conversations[sid], aside);
@@ -10185,14 +10181,13 @@ function announceHide(
   draft: any,
   mode: "stash" | "kill",
   result: HideResult,
-  stashHidden = false,
 ) {
   if (result.hidden.length === 0 && result.forgotten.length === 0) return;
   broadcastGesture(
     {
       kind: "hide",
       mode,
-      ...(stashHidden ? { hidden: true } : {}),
+      ...(mode === "stash" ? { hidden: true } : {}),
       ids: result.hidden,
       ...(result.forgotten.length ? { forget: result.forgotten } : {}),
       writes: result.writes,
@@ -10389,8 +10384,7 @@ function applyGestureInDraft(draft: any, msg: GestureMessage) {
         shared: {
           [field]: msg.ts,
           ...(msg.mode === "kill" ? { inbox_stashed_at: null } : {}),
-          // The stash mode rides with the stamp (hideSessionInDraft): a kill
-          // clears it, a stash sets it to exactly what the sender chose.
+          // The stash flag rides with the stamp: a kill clears it, a stash sets what the sender wrote.
           inbox_stash_hidden: msg.mode === "stash" && msg.hidden ? true : null,
           inbox_pinned_at: null,
         },
@@ -11160,6 +11154,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   workQueuePlaces: null,
   workQueue: null,
   myVoiceprint: null,
+  myPhone: null,
   sessionMetricsAggregate: null,
   migrationCandidates: null,
   migrationBatches: null,
@@ -11786,14 +11781,17 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // ACTIONS (wrapped by middleware: mutative draft + server dispatch)
   // =====================
 
-  // Stash = set aside WITHOUT killing (Stashed bucket, agent keeps running).
-  // `hidden` = "Stash and hide": the stash survives trigger wakes; a plain
-  // stash pops back into the inbox on the next one (server rule in
-  // pendingMessages.enqueuePendingMessage, predicate isStashHidden).
-  stashSession: action(function (this: Draft, id: string, opts?: { hidden?: boolean }) {
+  // Stash = set aside WITHOUT killing. Survives trigger wakes; an ask or a person's
+  // send brings it back (pendingMessages.enqueuePendingMessage, isStashHidden).
+  stashSession: action(function (this: Draft, id: string) {
     soundDismiss();
-    const hidden = !!opts?.hidden;
-    announceHide(this, "stash", hideSessionInDraft(this, id, "stash", Date.now(), hidden), hidden);
+    announceHide(this, "stash", hideSessionInDraft(this, id, "stash", Date.now()));
+  }),
+
+  // Dim = quiet the row in place until its next turn or pin (isDimmed); a toggle.
+  dimSession: action(function (this: Draft, id: string) {
+    const row = this.sessions[id] ?? this.conversations[id], next = row && isDimmed(row as any) ? null : Date.now();
+    for (const t of [this.sessions[id], this.conversations[id]] as any[]) if (t) t.inbox_dimmed_at = next;
   }),
 
   // Kill = done with it. The server tears the agent down on the hide data
@@ -16964,8 +16962,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
     }
     return { transcriptId, seq, key };
   }),
-  // Settings › Voice (voiceSettingsSlice).
+  // Settings › Voice and Settings › Phone (voiceSettingsSlice, phoneSettingsSlice).
   ...createVoiceSettingsSlice(),
+  ...createPhoneSettingsSlice(),
 
   // =====================
   // SELECTORS

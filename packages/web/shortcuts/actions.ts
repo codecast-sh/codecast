@@ -250,17 +250,17 @@ export function useGlobalShortcutActions() {
   }, [runVerb]));
 
   useShortcutAction('session.stash', useCallback(() => {
-    runVerb(true, (id, advance) => triage.hide(id, "stash", "key", undefined, advance),
+    runVerb(true, (id, advance) => triage.hide(id, "stash", "key", advance),
       (ids) => { const own = menuVerb("stash"); if (own) own(ids); else void animatedHideSessions(ids, "stash"); });
   }, [runVerb, triage]));
 
-  useShortcutAction('session.stashHide', useCallback(() => {
-    runVerb(true, (id, advance) => triage.hide(id, "stash", "key", { hidden: true }, advance),
-      (ids) => { void animatedHideSessions(ids, "stash", { hidden: true }); });
+  useShortcutAction('session.dim', useCallback(() => {
+    const dimAll = (ids: string[]) => { for (const id of ids) triage.dim(id); };
+    runVerb(false, (id) => triage.dim(id), dimAll);
   }, [runVerb, triage]));
 
   useShortcutAction('session.close', useCallback(() => {
-    runVerb(true, (id, advance) => triage.hide(id, "close", "key", undefined, advance),
+    runVerb(true, (id, advance) => triage.hide(id, "close", "key", advance),
       (ids) => { const own = menuVerb("close"); if (own) own(ids); else void animatedCloseSessions(ids); });
   }, [runVerb, triage]));
 
