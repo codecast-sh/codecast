@@ -223,6 +223,7 @@ test("the same budget holds in a chat box whose draft names a session", async ()
 });
 
 test("with dictation on, a keystroke keeps the same budget and does not draw the mic again", async () => {
+  const { textarea, measure } = session;
   useInboxStore.setState({ currentUser: { _id: "user_type_budget", name: "Typist", dictation_enabled: true } } as any);
   await settle();
   const mic = textarea.ownerDocument.querySelector('button[aria-label="Dictate"]');
@@ -234,7 +235,7 @@ test("with dictation on, a keystroke keeps the same budget and does not draw the
   const outside = new Set<string>();
   const reads = new Set<string>();
   for (const ch of " and a few more words to dictate".slice(0, KEYS)) {
-    const t = await measure(() => typeChar(ch));
+    const t = await measure(() => typeChar(textarea, ch));
     worstCommits = Math.max(worstCommits, t.commits);
     storeWrites += t.storeWrites;
     for (const m of t.outsideMutations) outside.add(m);
