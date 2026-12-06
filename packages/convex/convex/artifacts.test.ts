@@ -48,11 +48,7 @@ function makeCtx(rows: Array<Record<string, any>>, opts: { tokenUser?: string } 
         };
         cb(q);
         filtered = filtered.filter((r) => Object.entries(eqs).every(([k, v]) => r[k] === v));
-        const reads = {
-          first: async () => filtered[0] ?? null,
-          take: async (n: number) => filtered.slice(0, n),
-          collect: async () => filtered,
-        };
+        const reads = { first: async () => filtered[0] ?? null, take: async (n: number) => filtered.slice(0, n), collect: async () => filtered };
         return { ...reads, order: () => reads };
       },
     };
