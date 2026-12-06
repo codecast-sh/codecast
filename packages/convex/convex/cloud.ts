@@ -341,41 +341,67 @@ export const placementTarget = query({
  * and the workspace mode ride along so the host list can show what each
  * worktree — or the main checkout — is for.
  */
+/** One roster row of cloud:hostSessions / hostSessionsPage. */
+function hostSessionRow(c: any) {
+  return {
+    conversation_id: c._id,
+    short_id: c.short_id ?? c._id.toString().slice(0, 7),
+    title: c.title ?? null,
+    status: c.status ?? null,
+    work_state: c.work_state ?? null,
+    project_path: c.project_path ?? null,
+    worktree_name: c.worktree_name ?? null,
+    worktree_branch: c.worktree_branch ?? null,
+    cloud_workspace: c.cloud_workspace ?? null,
+    cloud_placement: c.cloud_placement ?? null,
+    cloud_checkout_path: c.cloud_checkout_path ?? null,
+    // A boolean, never the text: the occupancy rule only asks whether a
+    // pending shared row failed, and the message may quote paths.
+    session_error: !!c.session_error,
+    cloud_seed: c.cloud_seed
+      ? { source: c.cloud_seed.source, base: c.cloud_seed.base, branch: c.cloud_seed.branch ?? null, dirty: c.cloud_seed.dirty ?? null, device_id: c.cloud_seed.device_id ?? null, reason: c.cloud_seed.reason ?? null }
+      : null,
+    updated_at: c.updated_at ?? null,
+  };
+}
+
+const activeOnDevice = (ctx: any, userId: any, deviceId: string) =>
+  ctx.db
+    .query("conversations")
+    .withIndex("by_owner_device_status", (q: any) => q.eq("user_id", userId).eq("owner_device_id", deviceId).eq("status", "active"));
+
+/**
+ * Every active row in one read: a device with a long history holds more
+ * active rows than fit in the 64 MB a query may use. Kept for CLIs that
+ * predate hostSessionsPage; current ones page through that instead.
+ */
 export const hostSessions = query({
   args: { api_token: v.optional(v.string()), device_id: v.string() },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return [];
-    // Only the device's active rows: reading every row it ever owned and
-    // dropping the completed ones in JS hit the 64 MB read cap on hosts with a
-    // long history (`cast land scan --hosts`, `cast hosts ls`).
-    const owned = await ctx.db
-      .query("conversations")
-      .withIndex("by_owner_device_status", (q: any) => q.eq("user_id", userId).eq("owner_device_id", args.device_id).eq("status", "active"))
-      .collect();
+    const owned = await activeOnDevice(ctx, userId, args.device_id).collect();
     return owned
       .filter((c: any) => !c.inbox_killed_at)
-      .map((c: any) => ({
-        conversation_id: c._id,
-        short_id: c.short_id ?? c._id.toString().slice(0, 7),
-        title: c.title ?? null,
-        status: c.status ?? null,
-        work_state: c.work_state ?? null,
-        project_path: c.project_path ?? null,
-        worktree_name: c.worktree_name ?? null,
-        worktree_branch: c.worktree_branch ?? null,
-        cloud_workspace: c.cloud_workspace ?? null,
-        cloud_placement: c.cloud_placement ?? null,
-        cloud_checkout_path: c.cloud_checkout_path ?? null,
-        // A boolean, never the text: the occupancy rule only asks whether a
-        // pending shared row failed, and the message may quote paths.
-        session_error: !!c.session_error,
-        cloud_seed: c.cloud_seed
-          ? { source: c.cloud_seed.source, base: c.cloud_seed.base, branch: c.cloud_seed.branch ?? null, dirty: c.cloud_seed.dirty ?? null, device_id: c.cloud_seed.device_id ?? null, reason: c.cloud_seed.reason ?? null }
-          : null,
-        updated_at: c.updated_at ?? null,
-      }))
+      .map(hostSessionRow)
       .sort((a: any, b: any) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
+  },
+});
+
+const HOST_SESSIONS_PAGE = 50;
+
+/** The device's active rows a page at a time; the CLI walks it (cloud/hostSessions.ts). */
+export const hostSessionsPage = query({
+  args: { api_token: v.optional(v.string()), device_id: v.string(), cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) return { rows: [], cursor: null, done: true };
+    const page = await activeOnDevice(ctx, userId, args.device_id).paginate({ cursor: args.cursor ?? null, numItems: HOST_SESSIONS_PAGE });
+    return {
+      rows: page.page.filter((c: any) => !c.inbox_killed_at).map(hostSessionRow),
+      cursor: page.continueCursor,
+      done: page.isDone,
+    };
   },
 });
 

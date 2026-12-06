@@ -42,6 +42,7 @@ const MAX_TOOL_RESULT_SIZE = 50_000;
 // that triggered isolate OOM/timeouts in the 2026-05-13 stuck-sync incident).
 const MAX_BATCH_BYTES = 900_000;
 import { MAX_IMAGE_SIZE } from "./imageDownscale.js";
+import { fetchHostSessions } from "./cloud/hostSessions.js";
 export { MAX_IMAGE_SIZE };
 
 // Markdown image/link whose target is an absolute (or ~/) local path with a
@@ -1941,14 +1942,9 @@ export class SyncService {
     });
   }
 
-  /** The live sessions this device runs (cloud:hostSessions); throws rather than answer with an empty roster it did not get. */
+  /** The live sessions this device runs (cloud:hostSessionsPage); throws rather than answer with an empty roster it did not get. */
   async liveSessionsOnThisDevice(): Promise<Array<{ conversation_id: string; project_path: string | null; cloud_checkout_path: string | null }>> {
-    const rows = await this.client.query("cloud:hostSessions" as any, {
-      api_token: this.apiToken,
-      device_id: deviceId(),
-    });
-    if (!Array.isArray(rows)) throw new Error("Worktree ownership query returned no roster");
-    return rows;
+    return fetchHostSessions((name, args) => this.client.query(name as any, args as any), this.apiToken, deviceId());
   }
 
   async isWorktreeShared(conversationId: string, worktreePath: string): Promise<boolean> {

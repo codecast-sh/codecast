@@ -50,10 +50,10 @@ function allRepoRoots(): string[] {
 }
 
 /**
- * The sessions this device runs. cloud:hostSessions reads every row the
- * device ever owned, which times out on a laptop with a long history; then
- * the inbox listing (`cast sessions`) stands in. It omits subagent rows, whose
- * trees are still caught by a running process or recent edits.
+ * The sessions this device runs, paged from cloud:hostSessionsPage. When
+ * that read fails the inbox listing (`cast sessions`) stands in. It omits
+ * subagent rows, whose trees are still caught by a running process or
+ * recent edits.
  */
 export async function readRoster(): Promise<{ rows: RosterRow[] | null; status: string }> {
   // The Convex client logs (slow-query warnings) to stdout, which would corrupt --json.
@@ -64,8 +64,9 @@ export async function readRoster(): Promise<{ rows: RosterRow[] | null; status: 
     const { convexClient } = await import("../remote/convexClient.js");
     const { deviceId } = await import("../remote/device.js");
     const convex = await convexClient({ timeoutMs: 30_000 });
-    const rows = await convex.client.query(convex.api.cloud.hostSessions, { api_token: convex.token, device_id: deviceId() });
-    return { rows: (rows ?? []) as RosterRow[], status: "ok" };
+    const { fetchHostSessions } = await import("../cloud/hostSessions.js");
+    const rows = await fetchHostSessions<RosterRow>((name, args) => convex.client.query(name as any, args as any), convex.token, deviceId());
+    return { rows, status: "ok" };
   } catch (err) {
     first = String((err as Error)?.message ?? err).split("\n").filter(Boolean).pop() ?? "failed";
   } finally {
