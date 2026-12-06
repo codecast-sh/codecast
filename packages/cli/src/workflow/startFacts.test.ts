@@ -42,7 +42,12 @@ const change = () => parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.change);
 
 describe("shipModeOf: one rule for how a repository lands a change", () => {
   test("direct with no CI on GitHub lands straight to main", () => expect(shipModeOf("direct", false)).toBe("direct"));
-  test("direct with CI workflows lands by pull request on green", () => expect(shipModeOf("direct", true)).toBe("pr"));
+  test("direct with CI workflows and no ship command lands by pull request on green", () => expect(shipModeOf("direct", true)).toBe("pr"));
+  test("direct with CI workflows and a ship command lands straight to main through that command", () => {
+    expect(shipModeOf("direct", true, "cast ship land --ci ci.yml")).toBe("direct");
+    expect(shipModeOf("direct", true, "  ")).toBe("pr");
+    expect(shipModeOf("pr", true, "cast ship land")).toBe("pr");
+  });
   test("pr, or nothing said, lands by pull request", () => {
     expect(shipModeOf("pr", false)).toBe("pr");
     expect(shipModeOf(undefined, false)).toBe("pr");
@@ -55,9 +60,14 @@ describe("startFacts reads the default branch", () => {
     expect(startFacts(root)).toEqual({ ship_mode: "direct", land_check: "make check", land_ship: "scripts/ship.sh" });
   });
 
-  test("a repository with CI workflows on its default branch is a pull request one, whatever its mode says", () => {
-    onMain({ ...DIRECT, ".github/workflows/ci.yml": "on: push\n" });
+  test("a repository with CI workflows and no ship command on its default branch is a pull request one, whatever its mode says", () => {
+    onMain({ ...DIRECT, ".codecast/line.toml": `[line.commands]\ncheck = "make check"\n`, ".github/workflows/ci.yml": "on: push\n" });
     expect(startFacts(root)).toEqual({ ship_mode: "pr" });
+  });
+
+  test("a repository with CI workflows whose default branch names its ship command lands straight to main", () => {
+    onMain({ ...DIRECT, ".github/workflows/ci.yml": "on: push\n" });
+    expect(startFacts(root)).toEqual({ ship_mode: "direct", land_check: "make check", land_ship: "scripts/ship.sh" });
   });
 
   test("a working tree's edits never pick the path: uncommitted, or committed on the change's branch", () => {
@@ -238,8 +248,11 @@ describe("the picker's report", () => {
     const ids = flow.nodes.map((n) => n.id);
     expect(ids).toContain("land__shipped");
     expect(ids).not.toContain("pr");
-    // The same read as a run: a working tree that says direct, on a default branch with CI, reports nothing.
+    // The same read as a run: CI on the default branch keeps the direct path while its line profile names the ship
+    // command, and reports nothing once it names none.
     onMain({ ".github/workflows/ci.yaml": "on: push\n" });
+    expect(repoFlowsReport(root, REMOTE)!.flows.map((f) => f.slug)).toEqual(["change"]);
+    onMain({ ".codecast/line.toml": `[line.commands]\ncheck = "make check"\n` });
     expect(repoFlowsReport(root, REMOTE)!.flows).toEqual([]);
   });
 });
