@@ -22,6 +22,7 @@ import { KeyCap } from "./KeyCap";
 import { isMac } from "../shortcuts";
 import { useJointComposer } from "../hooks/useJointComposer";
 import { useComposerAutocomplete, useComposerMentionScope, useExpandMentions } from "../hooks/useComposerAutocomplete";
+import { FIELD_SIZING_STYLE, FIELD_SIZING_SUPPORTED } from "./composerLayout";
 import { armJointSend, composeJointTurn } from "../lib/jointSend";
 import { parseSideQuestion } from "../lib/builtinCommands";
 import { toast } from "sonner";
