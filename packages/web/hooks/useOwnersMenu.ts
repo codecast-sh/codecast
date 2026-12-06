@@ -22,8 +22,9 @@ import { useInboxStore } from "../store/inboxStore";
 import { useOwnerCandidates, pickRoster } from "./useOwners";
 import { useSessionRoleFacts } from "./useOwnersStoreEnv";
 import { isPerson } from "@codecast/shared/team/memberKind";
-import { teamMembersOf } from "../lib/activeTeam";
-import { addPeople, addPerson, diffOwners, releaseParent, removePerson, removeRole, setParent, setRole, type OwnersDraft } from "../lib/ownersDraft";
+import { activeTeamIdOf, teamMembersOf } from "../lib/activeTeam";
+import { teamHasFeature } from "../lib/teamFeatureRule";
+import { addPerson, diffOwners, releaseParent, removePerson, removeRole, setParent, setRole, type OwnersDraft } from "../lib/ownersDraft";
 import { mayHandToIn, ownersChangeRefusalIn, seatRoleOf, type OwnerRestoreRow, type SessionOwnersChange } from "../store/sessionOwnersSlice";
 import { memberName, roleOwnerOf, type OwnerPerson, type OwnerRoleFace, type SessionOwnersView } from "./useSessionOwners";
 import type { OrgRole } from "../components/org/orgTypes";
@@ -39,7 +40,7 @@ export type OwnerCandidate =
 /** One owner row as the menu lists it. */
 export type OwnerMenuRow = {
   key: string;
-  kind: "person" | "role" | "session";
+  kind: "person" | "role" | "session" | "team";
   person?: OwnerPerson;
   role?: OwnerRoleFace;
   name: string;
@@ -58,9 +59,16 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   const { liveRoles, isStandingThread } = useSessionRoleFacts(conversationId);
   const sessionWork = useInboxStore((s: any) => {
     const row = s.sessions?.[s.resolveLiveSessionId(conversationId)] ?? s.conversations?.[conversationId];
-    return `${row?.project_id ?? ""}|${row?.active_plan?._id ?? ""}|${row?.active_plan?.title ?? ""}`;
+    return `${row?.project_id ?? ""}|${row?.active_plan?._id ?? ""}|${row?.active_plan?.title ?? ""}|${row?.team_session ? 1 : ""}|${row?.team_id ?? ""}`;
   });
-  const [projectId, planId, planTitleRaw] = sessionWork.split("|");
+  const [projectId, planId, planTitleRaw, teamSessionMark, sessionTeamId] = sessionWork.split("|");
+  // A team session: the team owns it and no person does (the row's
+  // team_session stamp), so it sits in every member's inbox. Offered where the
+  // session's team (else the active one) has team sessions on.
+  const teamSession = !!teamSessionMark;
+  const teamOf = (s: any) => sessionTeamId || activeTeamIdOf(s);
+  const teamSessionsOn = useInboxStore((s: any) => teamHasFeature(s.teams, teamOf(s), "team_sessions"));
+  const teamName = useInboxStore((s: any) => ((s.teams as any[]) ?? []).find((t) => String(t?._id) === String(teamOf(s)))?.name as string | undefined) ?? "the team";
   const projectTitle = useInboxStore((s: any) => (projectId ? ((s.projects?.[projectId]?.title as string | undefined) ?? null) : null));
   // Where it came from (the owners read): the parent a person released it
   // from, the session that spawned it, the role a change took off it.
@@ -79,6 +87,9 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   const [hi, setHi] = useState(-1);
   const [moreRoles, setMoreRoles] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // Making it a team session replaces every owner, so it is staged alone: the
+  // team row stands in for the owners until Save or ×.
+  const [teamStaged, setTeamStaged] = useState(false);
   const meId = view.meId;
   const readOnly = !view.canEdit;
 
@@ -123,15 +134,15 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   const suggested = (fits.length ? fits : otherRoles).slice(0, Math.max(0, SUGGESTED_ROLES - originRoles.length));
   const restRoles = otherRoles.filter((r) => !suggested.includes(r));
   const shownRoles = q || moreRoles ? [...suggested, ...restRoles] : suggested;
-  // While you are staged to leave you are not a candidate: listing you (and
-  // Select all taking you) would quietly undo the leave. Remove the × instead.
+  // While you are staged to leave you are not a candidate: listing you would
+  // quietly undo the leave. Remove the × instead.
   const leaving = !!meId && initial.people.includes(meId) && !draft.people.includes(meId);
   const unselected = people.filter((m) => !draft.people.includes(String(m._id)) && !(leaving && String(m._id) === meId));
   const teammates = unselected.filter((m) => matches(memberName(m), m.email));
   // Where it came from first: handing it back is why a person comes here
   // after taking it over. Then teammates: sharing with a person is the usual
   // move, a role the rarer one.
-  const candidates: OwnerCandidate[] = readOnly ? [] : [
+  const candidates: OwnerCandidate[] = readOnly || teamStaged || teamSession ? [] : [
     ...(originSession ? [originSession] : []),
     ...originRoles.map((r) => ({ key: `r:${r._id}`, kind: "role" as const, role: r, origin: originRoleReasons.get(r._id)! })),
     ...teammates.map((m) => ({ key: `p:${m._id}`, kind: "person" as const, person: personOf(String(m._id)), member: m })),
@@ -149,7 +160,14 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
       : c.kind === "role" ? { ...setRole(d, roleOwnerOf(c.role)), ...(seatBack || (d.parent && d.parent !== initial.parent && d.parent !== releasedParent?.conversation_id) ? { parent: initial.parent } : {}) }
         : addPerson(d, c.person._id)));
   };
-  const selectAllTeammates = () => setDraft((d) => addPeople(d, unselected.map((m) => String(m._id))));
+  /** Offered: the team may own it, and does not yet. */
+  const offerTeam = !readOnly && !teamSession && !teamStaged && teamSessionsOn && !q;
+  const stageTeam = () => { setNotice(null); setTeamStaged(true); };
+  /** The team takes it (everyone), or you take it back from the team. */
+  const setTeamOwned = (owned: boolean) => {
+    if (!owned && !meId) return Promise.resolve();
+    return useInboxStore.getState().reparentOrgSession(conversationId, { kind: "user", owners: owned ? ["everyone"] : [meId!], mode: "set" });
+  };
 
   // Only the people who hold an owner row (people_ids); people_info is detail.
   const snapshots: OwnerRestoreRow[] = (view.read?.people_ids ?? []).map((id) => view.read!.people_info[id])
@@ -164,7 +182,7 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   // The only owner left cannot go: the session must keep one.
   const ownerCount = draft.people.length + (draft.role ? 1 : 0) + (draft.parent && !parentIsRole ? 1 : 0);
   const solo = ownerCount <= 1;
-  const rows: OwnerMenuRow[] = draft.people.map((id) => {
+  const rows: OwnerMenuRow[] = teamStaged || teamSession ? [] : draft.people.map((id) => {
     const mine = id === meId;
     const p = personOf(id);
     const fresh = diff.added.includes(id);
@@ -175,7 +193,15 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
       removeLabel: solo ? "The only owner" : mine ? "Leave" : `Remove ${p.name}`,
     };
   });
-  if (draft.role) {
+  if (teamSession || teamStaged) {
+    rows.unshift({
+      key: "team", kind: "team", name: `Everyone on ${teamName}`,
+      sub: teamStaged ? "Team session · new" : "Team session", mine: false,
+      onRemove: teamStaged ? () => setTeamStaged(false) : null,
+      removeLabel: teamStaged ? "Keep the owners it has" : "Take ownership to change it",
+    });
+  }
+  if (draft.role && !teamStaged && !teamSession) {
     const r = draft.role as OwnerRoleFace;
     rows.push({
       key: `r:${r.role_id}`, kind: "role", role: r, name: r.name,
@@ -184,7 +210,7 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
       removeLabel: solo ? "The only owner" : `Remove ${r.name}`,
     });
   }
-  if (draft.parent && !parentIsRole) {
+  if (draft.parent && !parentIsRole && !teamStaged && !teamSession) {
     rows.push({
       key: `s:${draft.parent}`, kind: "session", name: sessionTitleOf(draft.parent),
       sub: diff.parentRestored || diff.parentAdopted ? "Session it works for · new" : "Session it works for", mine: false,
@@ -193,7 +219,7 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   }
 
   const short = (id: string) => (id === meId ? "You" : personOf(id).name.split(/\s+/)[0]);
-  const chips: Array<{ key: string; label: string; face: { person?: OwnerPerson; role?: OwnerRoleFace; session?: boolean }; gone?: boolean }> = [
+  const chips: Array<{ key: string; label: string; face: { person?: OwnerPerson; role?: OwnerRoleFace; session?: boolean; team?: boolean }; gone?: boolean }> = teamStaged ? [{ key: "+team", label: `+ Everyone on ${teamName}`, face: { team: true } }] : [
     ...diff.added.map((id) => ({ key: `+${id}`, label: `+ ${short(id)}`, face: { person: personOf(id) } })),
     ...(diff.roleAdded ? [{ key: "+role", label: `+ ${diff.roleAdded.name}`, face: { role: diff.roleAdded as OwnerRoleFace } }] : []),
     ...(draft.parent && (diff.parentRestored || diff.parentAdopted) ? [{ key: "+parent", label: `+ ${sessionTitleOf(draft.parent)}`, face: { session: true } }] : []),
@@ -203,8 +229,10 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   ];
 
   /** Save: true when it sent something (the menu then closes). A change the
-   *  shared rule refuses stays staged, with the reason. */
-  const save = (send: (change: SessionOwnersChange, inverse: SessionOwnersChange | null) => void) => {
+   *  shared rule refuses stays staged, with the reason. A staged team session
+   *  goes through `sendTeam`, since it replaces the owners wholesale. */
+  const save = (send: (change: SessionOwnersChange, inverse: SessionOwnersChange | null) => void, sendTeam: () => void) => {
+    if (teamStaged) { sendTeam(); return true; }
     if (!diff.dirty) return false;
     const refusal = ownersChangeRefusalIn(useInboxStore.getState() as never, conversationId, diff.change);
     if (refusal) { setNotice(refusal); return false; }
@@ -231,9 +259,10 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   };
 
   return {
-    meId, readOnly, rows, candidates, shownRoles, restRoles, teammates, unselected, moreRoles, setMoreRoles,
-    query, setQuery, q, reasonOf, add, selectAllTeammates, highlighted, setHighlighted: setHi, move, activate,
-    diff, dirty: diff.dirty, chips, notice, save, isStandingThread,
+    meId, readOnly, rows, candidates, shownRoles, restRoles, teammates, moreRoles, setMoreRoles,
+    query, setQuery, q, reasonOf, add, highlighted, setHighlighted: setHi, move, activate,
+    diff, dirty: diff.dirty || teamStaged, chips, notice, save, isStandingThread,
+    teamSession, teamStaged, teamName, offerTeam, stageTeam, setTeamOwned,
   };
 }
 
