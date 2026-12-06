@@ -35,52 +35,53 @@ let requests: Array<{ range: string | null }> = [];
 let server: ReturnType<typeof Bun.serve>;
 let root: string;
 
-beforeAll(() => {
-  good = signedCopy("sh.codecast.imsg", "good");
-  other = signedCopy("com.example.other", "other");
-  server = Bun.serve({
-    port: 0,
-    fetch(req) {
-      const range = req.headers.get("range");
-      requests.push({ range });
-      const mode = plan.shift() ?? {};
-      if (mode.status) return new Response("no", { status: mode.status });
-      let start = 0;
-      const m = /^bytes=(\d+)-$/.exec(range ?? "");
-      if (m && !mode.ignoreRange) start = Number(m[1]);
-      const body = serving.subarray(start, mode.dropAfter !== undefined ? start + mode.dropAfter : undefined);
-      if (mode.dropAfter !== undefined) {
-        // Half the bytes, then the connection breaks.
-        const stream = new ReadableStream({
-          start(c) {
-            c.enqueue(body);
-            // Let the bytes reach the client before the break.
-            setTimeout(() => c.error(new Error("connection reset")), 100);
-          },
-        });
-        return new Response(stream, { status: start ? 206 : 200 });
-      }
-      return new Response(new Uint8Array(body), { status: start ? 206 : 200 });
-    },
-  });
-});
-afterAll(() => {
-  server.stop(true);
-  fs.rmSync(work, { recursive: true, force: true });
-});
-beforeEach(() => {
-  root = fs.mkdtempSync(path.join(work, "root-"));
-  plan = [];
-  requests = [];
-  serving = good.bytes;
-});
-
 const url = () => `http://127.0.0.1:${server.port}/imsg`;
 const run = (pin: ImsgPin, extra: Record<string, unknown> = {}) =>
   ensureImsgBinary({ pin, root, url: url(), requirement: TEST_REQUIREMENT, sleep: async () => {}, ...extra });
 const current = () => fs.readFileSync(path.join(root, "current"), "utf8").trim();
 
+// The hooks sign with codesign, so they live inside the darwin-only block.
 describe.if(process.platform === "darwin")("ensureImsgBinary", () => {
+  beforeAll(() => {
+    good = signedCopy("sh.codecast.imsg", "good");
+    other = signedCopy("com.example.other", "other");
+    server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const range = req.headers.get("range");
+        requests.push({ range });
+        const mode = plan.shift() ?? {};
+        if (mode.status) return new Response("no", { status: mode.status });
+        let start = 0;
+        const m = /^bytes=(\d+)-$/.exec(range ?? "");
+        if (m && !mode.ignoreRange) start = Number(m[1]);
+        const body = serving.subarray(start, mode.dropAfter !== undefined ? start + mode.dropAfter : undefined);
+        if (mode.dropAfter !== undefined) {
+          // Half the bytes, then the connection breaks.
+          const stream = new ReadableStream({
+            start(c) {
+              c.enqueue(body);
+              // Let the bytes reach the client before the break.
+              setTimeout(() => c.error(new Error("connection reset")), 100);
+            },
+          });
+          return new Response(stream, { status: start ? 206 : 200 });
+        }
+        return new Response(new Uint8Array(body), { status: start ? 206 : 200 });
+      },
+    });
+  });
+  afterAll(() => {
+    server.stop(true);
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(work, "root-"));
+    plan = [];
+    requests = [];
+    serving = good.bytes;
+  });
+
   test("downloads, checks hash and signature, and names it current; a second call downloads nothing", async () => {
     const first = await run(good.pin);
     expect(first).toEqual({ ok: true, path: path.join(root, imsgDirName(good.pin), "imsg"), downloaded: true });
