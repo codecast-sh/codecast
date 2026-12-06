@@ -64,7 +64,7 @@ level = true
 # Before-merge steps (stage = "before_push"): Land runs each one whose
 # paths the change touches, from the change rebased onto main, before it merges.
 # The composer typing budget (packages/web/scripts/typing-guard.sh): a change
-# that makes typing slow again stops at Merge, before anything deploys.
+# that makes typing slow again stops at Land, before anything deploys.
 [[ship.deploy]]
 name = "typing-guard"
 when = ["packages/web/**", "packages/shared/**", "platform/**"]

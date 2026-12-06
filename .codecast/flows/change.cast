@@ -8,4 +8,13 @@ digraph change {
   local_ci [before="direct_review", label="Local CI", shape=parallelogram, script="@change/local_ci.sh", timeout=1800, fix="local_ci_fix", machine_slot="local_ci", no_slot="direct_review"]
   local_ci_fix [label="Fix Local CI", backend=subject, max_visits=3, prompt="@change/local_ci_fix.md"]
   local_ci_fix -> local_ci
+  // A change to CI goes to a person before it lands (decision qd74qyp): edits_ci.sh says whether the change touches the
+  // workflows, .codecast or [line] ci_paths, and Decide asks; a question typed on the card goes to the reviewer. Decide's
+  // approval comes back through Edits CI? on its way to Land, which lets it pass.
+  edits_ci [before="land", label="Edits CI?", shape=parallelogram, script="@change/edits_ci.sh", timeout=120, fix="ci_decide"]
+  ci_decide [flow="decide", answerer="review", asks_if="it edits CI", question="$edits_ci.output"]
+  ci_dropped [shape=Msquare, label="Dropped", stop="$stop_reason"]
+  ci_decide -> land
+  ci_decide -> direct_revise [condition="outcome = failure and ci_decide.exit = revise", label="revise"]
+  ci_decide -> ci_dropped [condition="outcome = failure and ci_decide.exit = dropped", label="dropped"]
 }
