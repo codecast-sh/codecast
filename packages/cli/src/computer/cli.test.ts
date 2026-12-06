@@ -587,21 +587,21 @@ describe("registration cost", () => {
     // Two modules are exceptions, and both are free for the same reason:
     // index.ts imports each of them itself, and index.ts is what loads this
     // file (through the group's `load()`), so both are already in the module
-    // registry before this one can be evaluated. commandGroups.js holds this
-    // group's description, the single copy the registration below reads back
-    // (ct-49848); commandSuggestion.js is the guarded suggester that gives a
+    // registry before this one can be evaluated. commandGroupLookup.js reads
+    // this group's description from commandGroups.js, the single copy the
+    // registration below reads back (ct-49848); commandSuggestion.js is the guarded suggester that gives a
     // typo under `cast computer` a next step (ct-49879).
     //
     // The second assertion is what keeps that reasoning true instead of
     // remembered: drop either import from index.ts and this fails here, where
     // the carve-out is claimed, rather than quietly costing every verb.
-    const free = ["../commandGroups.js", "../commandSuggestion.js"];
+    const free = ["../commandGroupLookup.js", "../commandSuggestion.js"];
     expect(staticImports(path.join(import.meta.dir, "cli.ts"))).toEqual(free);
     const startup = staticImports(path.resolve(import.meta.dir, "..", "index.ts"));
-    // index.ts reaches commandGroups.js through commandGroupActivation.js (its
-    // own import of it is type-only), which loads it just as early.
+    // index.ts reaches commandGroupLookup.js through commandGroupActivation.js,
+    // which loads it just as early.
     expect(startup).toContain("./commandGroupActivation.js");
-    expect(staticImports(path.resolve(import.meta.dir, "..", "commandGroupActivation.ts"))).toContain("./commandGroups.js");
+    expect(staticImports(path.resolve(import.meta.dir, "..", "commandGroupActivation.ts"))).toContain("./commandGroupLookup.js");
     expect(startup).toContain("./commandSuggestion.js");
   });
 
