@@ -12,7 +12,7 @@ digraph change {
   // workflows, .codecast or [line] ci_paths, and Decide asks; a question typed on the card goes to the reviewer. Decide's
   // approval comes back through Edits CI? on its way to Land, which lets it pass.
   edits_ci [before="land", label="Edits CI?", shape=parallelogram, script="@change/edits_ci.sh", timeout=120, fix="ci_decide"]
-  ci_decide [flow="decide", answerer="review", asks_if="it edits CI", question="$edits_ci.output"]
+  ci_decide [flow="decide", answerer="direct_review", asks_if="it edits CI", question="$edits_ci.output"]
   ci_dropped [shape=Msquare, label="Dropped", stop="$stop_reason"]
   ci_decide -> land
   ci_decide -> direct_revise [condition="outcome = failure and ci_decide.exit = revise", label="revise"]
