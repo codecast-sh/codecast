@@ -4,21 +4,29 @@
 
 const ANSI_C_ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
 
-/** The body of a bash `$'...'` word starting just past its opening quote: the decoded text and the index of its closing quote. bash's `printf %q` writes any value holding a newline or tab this way. */
+/** The body of a bash `$'...'` word starting just past its opening quote: the decoded text and the index of its closing quote. bash's `printf %q` writes any value holding a newline or tab this way. `\nnn` and `\xHH` are bytes, as in bash: printf %q under the C locale, and bash 3.2 always, writes a multibyte character as its UTF-8 bytes, so the body is decoded as UTF-8 once whole. */
 function ansiCQuoted(line: string, start: number): { text: string; end: number } {
-  let text = "";
+  const utf8 = new TextEncoder();
+  const bytes: number[] = [];
+  const put = (s: string) => { for (const b of utf8.encode(s)) bytes.push(b); };
   let j = start;
   while (j < line.length && line[j] !== "'") {
-    if (line[j] !== "\\") { text += line[j++]; continue; }
+    if (line[j] !== "\\") { const c = String.fromCodePoint(line.codePointAt(j)!); put(c); j += c.length; continue; }
     const e = line[j + 1] ?? "";
+    const rest = line.slice(j + 1);
     let m: RegExpMatchArray | null;
-    if (e in ANSI_C_ESCAPES) { text += ANSI_C_ESCAPES[e]; j += 2; }
-    else if ((m = line.slice(j + 1).match(/^[0-7]{1,3}/))) { text += String.fromCharCode(parseInt(m[0], 8)); j += 1 + m[0].length; }
-    else if ((m = line.slice(j + 1).match(/^x([0-9a-fA-F]{1,2})/))) { text += String.fromCharCode(parseInt(m[1], 16)); j += 1 + m[0].length; }
-    else if ((m = line.slice(j + 1).match(/^u([0-9a-fA-F]{1,4})|^U([0-9a-fA-F]{1,8})/))) { text += String.fromCodePoint(parseInt(m[1] ?? m[2], 16)); j += 1 + m[0].length; }
-    else { text += "\\" + e; j += 2; }
+    if (e in ANSI_C_ESCAPES) { put(ANSI_C_ESCAPES[e]); j += 2; }
+    else if ((m = rest.match(/^[0-7]{1,3}/))) { bytes.push(parseInt(m[0], 8) & 0xff); j += 1 + m[0].length; }
+    else if ((m = rest.match(/^x([0-9a-fA-F]{1,2})/))) { bytes.push(parseInt(m[1], 16)); j += 1 + m[0].length; }
+    else if ((m = rest.match(/^u([0-9a-fA-F]{1,4})|^U([0-9a-fA-F]{1,8})/))) {
+      const cp = parseInt(m[1] ?? m[2], 16);
+      put(cp <= 0x10ffff ? String.fromCodePoint(cp) : "\\" + m[0]);
+      j += 1 + m[0].length;
+    }
+    else if (e === "c" && j + 2 < line.length && line[j + 2] !== "'") { put(String.fromCharCode(line.charCodeAt(j + 2) & 0x1f)); j += 3; }
+    else { put("\\" + e); j += 2; }
   }
-  return { text, end: j };
+  return { text: new TextDecoder().decode(new Uint8Array(bytes)), end: j };
 }
 
 /** A shell line's words, quotes resolved ('...', "..." with its escapes, bash's $'...' and $"...", and their concatenations). `|`, `;` and `&` come back as words of their own. */

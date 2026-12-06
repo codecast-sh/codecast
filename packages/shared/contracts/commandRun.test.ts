@@ -21,6 +21,13 @@ test("a value bash's printf %q quoted as $'...' reaches the command with its new
   expect(parseRunCommand(`cast x '$\\n'`)).toEqual({ argv: ["x", "$\\n"] });
 });
 
+test("$'...' byte escapes decode as UTF-8, the way bash 3.2 and the C locale print accents, curly quotes and emoji", () => {
+  // printf %q of "café ’q’ 🙂" under LC_ALL=C (and bash 3.2 always).
+  expect(parseRunCommand(`cast x $'caf\\303\\251 \\342\\200\\231q\\342\\200\\231 \\xf0\\x9f\\x99\\x82\\n'`)).toEqual({ argv: ["x", "café ’q’ 🙂\n"] });
+  expect(parseRunCommand(`cast x $'café 🙂\\u2019'`)).toEqual({ argv: ["x", "café 🙂’"] });
+  expect(parseRunCommand(`cast x $'\\ca\\UFFFFFFFF'`)).toEqual({ argv: ["x", "\x01\\UFFFFFFFF"] });
+});
+
 test("anything but one cast command is refused", () => {
   for (const line of ["", "cast", "cast tasks ls | head", "cast a; cast b", "cast a && cast b", "cast a > out.txt", "cast a 2>&1", "cast decide 'q'", "cast role authority @x --grant -"]) {
     expect("error" in parseRunCommand(line)).toBe(true);
