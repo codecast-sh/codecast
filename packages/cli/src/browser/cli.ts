@@ -816,15 +816,17 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
   targetFlags(br.command("snapshot"))
     .alias("snap")
     .description("Print the page as an accessibility tree with #eNN refs to act on")
-    .option("--interactive", "Only clickable/typable elements — much cheaper")
+    .option("-i, --interactive", "Only clickable/typable elements — much cheaper")
+    .option("-s, --selector <sel>", "Only this element's subtree (CSS selector, main frame)")
     .option("--max-chars <n>", "Truncate beyond this many characters", "40000")
     .option("--no-frames", "Skip child frames")
     .option("--json", "Print {url, refs, text} instead of the human layout")
     .option("--tab <id>", "Act on a specific tab")
-    .action(async (o: { interactive?: boolean; maxChars: string; frames: boolean; json?: boolean; tab?: string }) => {
+    .action(async (o: { interactive?: boolean; selector?: string; maxChars: string; frames: boolean; json?: boolean; tab?: string }) => {
       await act(o, async (page) => {
         const snap = await snapshotPage(page, {
           interactiveOnly: o.interactive,
+          selector: o.selector,
           maxChars: parseInt(o.maxChars, 10),
           frames: o.frames,
         });

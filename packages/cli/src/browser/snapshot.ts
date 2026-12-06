@@ -127,6 +127,29 @@ export interface SnapshotOptions {
   interactiveOnly?: boolean;
   /** Descend into child frames. Default true. */
   frames?: boolean;
+  /** CSS selector: only that element's subtree, main frame only. The same
+   *  `-s <sel>` the engine's snapshot takes, so one command works on both. */
+  selector?: string;
+}
+
+/** The backend node id of the element `selector` names, or a thrown error an
+ *  agent can act on: an invalid selector and one that matches nothing differ. */
+async function resolveScope(page: PageSession, selector: string): Promise<number> {
+  const { conn, sessionId } = page;
+  const res = await conn.send<any>(
+    "Runtime.evaluate",
+    { expression: `document.querySelector(${JSON.stringify(selector)})`, objectGroup: "cast-scope" },
+    sessionId,
+  );
+  if (res.exceptionDetails) throw new Error(`'${selector}' is not a valid CSS selector`);
+  const objectId = res.result?.objectId;
+  if (!objectId) throw new Error(`Selector '${selector}' did not match any element`);
+  try {
+    const d = await conn.send<any>("DOM.describeNode", { objectId }, sessionId);
+    return d.node.backendNodeId as number;
+  } finally {
+    await conn.send("Runtime.releaseObjectGroup", { objectGroup: "cast-scope" }, sessionId).catch(() => {});
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -165,9 +188,10 @@ const HOSTED_SELECTOR = ["a", "button", "input", "select", "textarea", "option",
  * Main frame only. Child frames each need their own execution context, and
  * the AX walk already covers what they expose with real roles.
  */
-async function scanClickables(page: PageSession, taken: Set<number>): Promise<SnapshotRef[]> {
+async function scanClickables(page: PageSession, taken: Set<number>, selector?: string): Promise<SnapshotRef[]> {
   const { conn, sessionId } = page;
   const expression = `(() => {
+    const ROOT = ${selector ? `document.querySelector(${JSON.stringify(selector)}) || document` : "document"};
     const HOSTED = ${JSON.stringify(HOSTED_SELECTOR)};
     const editable = (el) => {
       const ce = el.getAttribute("contenteditable");
@@ -199,14 +223,14 @@ async function scanClickables(page: PageSession, taken: Set<number>): Promise<Sn
       hits.push({ el, name, edit });
     };
 
-    for (const el of document.querySelectorAll("[contenteditable]")) {
+    for (const el of ROOT.querySelectorAll("[contenteditable]")) {
       if (editable(el)) consider(el, true);
     }
-    for (const el of document.querySelectorAll('[onclick],[tabindex]:not([tabindex="-1"])')) {
+    for (const el of ROOT.querySelectorAll('[onclick],[tabindex]:not([tabindex="-1"])')) {
       consider(el, false);
     }
     let scanned = 0;
-    for (const el of document.querySelectorAll("div,span,li,td,img,svg,label,p,section")) {
+    for (const el of ROOT.querySelectorAll("div,span,li,td,img,svg,label,p,section")) {
       if (++scanned > ${CLICKABLE_SCAN_CAP}) break;
       try { if (getComputedStyle(el).cursor === "pointer") consider(el, false); } catch {}
     }
@@ -305,11 +329,14 @@ export async function snapshotPage(page: PageSession, opts: SnapshotOptions = {}
     .then((r) => JSON.parse(r.result.value) as [string, string])
     .catch(() => ["", ""] as [string, string]);
 
+  const scope = opts.selector ? await resolveScope(page, opts.selector) : undefined;
+  const frames = opts.frames !== false && scope === undefined;
+
   // Frame list: the main frame plus any child frames sharing this session,
   // then each cross-origin frame through its own child session (oopif.ts),
   // whose refs carry the frame's key.
   let frameIds: (string | undefined)[] = [undefined];
-  if (opts.frames !== false) {
+  if (frames) {
     try {
       const tree = await conn.send<any>("Page.getFrameTree", {}, sessionId);
       const collect = (n: any): string[] => [n.frame.id, ...(n.childFrames ?? []).flatMap(collect)];
@@ -333,7 +360,7 @@ export async function snapshotPage(page: PageSession, opts: SnapshotOptions = {}
     label: frameId ? `frame ${frameId.slice(0, 8)}` : undefined,
     key: 0,
   }));
-  if (opts.frames !== false) {
+  if (frames) {
     for (const f of await childFrames(page).catch(() => [])) {
       sources.push({ sessionId: f.sessionId, label: `frame ${frameLabel(f.url)} (cross-origin)`, key: f.key });
     }
@@ -356,7 +383,10 @@ export async function snapshotPage(page: PageSession, opts: SnapshotOptions = {}
     rawNodes += nodes.length;
 
     const byId = new Map(nodes.map((n) => [n.nodeId, n]));
-    const root = nodes.find((n) => !n.parentId) ?? nodes[0];
+    const root = scope !== undefined
+      ? nodes.find((n) => n.backendDOMNodeId === scope)
+      : (nodes.find((n) => !n.parentId) ?? nodes[0]);
+    if (!root) throw new Error(`'${opts.selector}' matched an element the accessibility tree leaves out; pick its container`);
     const baseDepth = source.label ? 1 : 0;
     if (source.label) {
       const line = source.label;
@@ -428,7 +458,7 @@ export async function snapshotPage(page: PageSession, opts: SnapshotOptions = {}
   // url and title, and must not pay for a DOM sweep they will not print.
   if (!truncated && chars + 24 <= maxChars) {
     const taken = new Set(refs.map((r) => r.ref));
-    for (const c of await scanClickables(page, taken)) {
+    for (const c of await scanClickables(page, taken, opts.selector)) {
       const bits = ["clickable"];
       if (c.name) bits.push(JSON.stringify(c.name));
       if (c.editable) bits.push("[editable]");
