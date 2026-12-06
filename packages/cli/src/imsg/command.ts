@@ -160,6 +160,8 @@ export function registerImsgCommand(program: Command, deps: PublishDeps): void {
     .description("On your Mac: share your Messages with your private codecast sessions, and walk the two grants it needs")
     .option(...JSON_OPTION)
     .action(async (o: { json?: boolean }) => {
+      // A cloud host reaches the person's Mac over the link; it never downloads or runs imsg itself.
+      if (isRemoteDevice()) fail("Messages turns on on your own Mac, not on a cloud host: run cast imsg enable there, then cast imsg remote grant");
       const { enableMessages } = await import("./service.js");
       const status = await enableMessages(o.json ? { print: () => {} } : {});
       if (o.json) console.log(JSON.stringify(status, null, 2));

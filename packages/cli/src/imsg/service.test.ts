@@ -30,12 +30,9 @@ describe("the Messages service", () => {
     process.env.IMSG_SOCKET = path.join("/tmp", `imsg-svc-${process.pid}.sock`);
     settingsFile = path.join(root, "codecast", "imsg.json");
 
-    // A helper bundle whose executable is the fake service and whose nested
-    // imsg exists, the two things ensureMessagesService looks at.
+    // A helper bundle whose executable is the fake service.
     app = path.join(root, "codecast computer.app");
     fs.mkdirSync(path.join(app, "Contents/MacOS"), { recursive: true });
-    fs.mkdirSync(path.join(app, "Contents/Helpers"), { recursive: true });
-    fs.writeFileSync(path.join(app, "Contents/Helpers/imsg"), "#!/bin/sh\n", { mode: 0o755 });
     const exe = path.join(app, "Contents/MacOS/codecast-computer");
     fs.writeFileSync(exe, `#!/bin/bash\nexec "${process.execPath}" "${path.join(import.meta.dir, "__fixtures__/fakeMessagesHelper.ts")}" "$@"\n`, { mode: 0o755 });
   });
@@ -47,17 +44,21 @@ describe("the Messages service", () => {
   });
 
   const helper = () => ({ appPath: app, executablePath: path.join(app, "Contents/MacOS/codecast-computer") });
+  // The downloaded imsg, as fetch.ts reports it (fetch.test.ts covers the download itself).
+  const imsg = async () => ({ ok: true as const, path: "/downloaded/imsg", downloaded: false });
 
-  test("does nothing while Messages is off on this Mac", async () => {
-    const result = await ensureMessagesService({ settingsFile, helper, route: "direct" });
+  test("does nothing while Messages is off on this Mac, and downloads nothing", async () => {
+    let fetched = 0;
+    const result = await ensureMessagesService({ settingsFile, helper, imsg: async () => (fetched++, imsg()), route: "direct" });
     expect(result).toMatchObject({ ok: false, off: true });
+    expect(fetched).toBe(0);
     expect(readServiceState()).toBeNull();
   });
 
   test.skipIf(process.platform !== "darwin")("enable writes the setting, starts the service, opens setup and reports the grants from the service", async () => {
     const lines: string[] = [];
     const opened: string[] = [];
-    const status = await enableMessages({ settingsFile, helper, route: "direct", version: "1.0.0", print: (l) => lines.push(l), openWindow: (p) => void opened.push(p) });
+    const status = await enableMessages({ settingsFile, helper, imsg, route: "direct", version: "1.0.0", print: (l) => lines.push(l), openWindow: (p) => void opened.push(p) });
 
     expect(readImsgSettings(settingsFile).enabled).toBe(true);
     expect(status.service).toMatchObject({ ok: true, started: true, socketPath: process.env.IMSG_SOCKET });
@@ -74,13 +75,13 @@ describe("the Messages service", () => {
     expect(isPidAlive(state.pid)).toBe(true);
 
     // A second call finds the live one.
-    const again = await ensureMessagesService({ settingsFile, helper, route: "direct", version: "1.0.0" });
+    const again = await ensureMessagesService({ settingsFile, helper, imsg, route: "direct", version: "1.0.0" });
     expect(again).toMatchObject({ ok: true, started: false, pid: state.pid });
   }, 30_000);
 
   test.skipIf(process.platform !== "darwin")("a service from another release is replaced", async () => {
     const before = readServiceState()!;
-    const result = await ensureMessagesService({ settingsFile, helper, route: "direct", version: "1.0.1", stopWaitMs: 3_000 });
+    const result = await ensureMessagesService({ settingsFile, helper, imsg, route: "direct", version: "1.0.1", stopWaitMs: 3_000 });
     expect(result).toMatchObject({ ok: true, started: true });
     expect(isPidAlive(before.pid)).toBe(false);
     expect(readServiceState()!.version).toBe("1.0.1");
@@ -97,13 +98,17 @@ describe("the Messages service", () => {
     expect(lines[0]).toContain("Messages is off on this Mac");
   }, 30_000);
 
-  test.skipIf(process.platform !== "darwin")("a helper without imsg is refused, never started", async () => {
-    const bare = path.join(root, "bare.app");
-    fs.mkdirSync(path.join(bare, "Contents/MacOS"), { recursive: true });
+  test.skipIf(process.platform !== "darwin")("no verified imsg download: refused, and the helper is never started", async () => {
     fs.writeFileSync(path.join(root, "codecast", "imsg.json"), JSON.stringify({ enabled: true }));
-    const result = await ensureMessagesService({ settingsFile, helper: () => ({ appPath: bare, executablePath: path.join(bare, "Contents/MacOS/x") }), route: "direct" });
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.reason).toContain("no imsg");
+    let materialized = 0;
+    const result = await ensureMessagesService({
+      settingsFile, route: "direct",
+      helper: () => (materialized++, helper()),
+      imsg: async () => ({ ok: false, reason: "the downloaded imsg hashed to x, not the y this cast pins; refusing it" }),
+    });
+    expect(result).toEqual({ ok: false, reason: "the downloaded imsg hashed to x, not the y this cast pins; refusing it" });
+    expect(materialized).toBe(0);
+    expect(readServiceState()).toBeNull();
     fs.writeFileSync(path.join(root, "codecast", "imsg.json"), JSON.stringify({ enabled: false }));
   });
 });

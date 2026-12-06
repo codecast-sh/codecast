@@ -39,6 +39,15 @@ describe("agentSetupSteps", () => {
     expect(steps[2].done).toBe(true);
     expect(steps[3]).toMatchObject({ done: false, action: { start: true } });
   });
+
+  test("computer: until imsg is downloaded, a row says Messages is downloading", () => {
+    const base = { tool: "computer" as const, ready: true, accessibility: true, screen_recording: true, supported: true };
+    const waiting = agentSetupSteps("computer", { ...base, messages: { full_disk_access: "unknown", automation: "unknown", download: "needed" } });
+    expect(waiting.map((s) => s.label)).toEqual(["Accessibility", "Screen Recording", "Messages download", "Full Disk Access", "Automation for Messages"]);
+    expect(waiting[2]).toMatchObject({ done: false, hint: expect.stringContaining("downloads it once") });
+    const ready = agentSetupSteps("computer", { ...base, messages: { full_disk_access: "unknown", automation: "unknown", download: "ready" } });
+    expect(ready.map((s) => s.label)).not.toContain("Messages download");
+  });
 });
 
 describe("the setup page in one Chrome profile", () => {
