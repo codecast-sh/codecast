@@ -287,7 +287,9 @@ export function OrgChart() {
   const panelWidth = panelOpen && size.w ? orgPanelWidth(size.w, resize.width) : 0;
 
   useEventListener("keydown", (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || inBand || !panelOpen || hasOpenModal() || isEditableTarget(e.target)) return;
+    // A key another layer already took (the decision page's Esc, whose
+    // navigation mounts this page mid-press) is not this drawer's.
+    if (e.key !== "Escape" || e.defaultPrevented || inBand || !panelOpen || hasOpenModal() || isEditableTarget(e.target)) return;
     if (target.kind !== "home") goPanel({ kind: "home" });
     else closePanel();
   });
