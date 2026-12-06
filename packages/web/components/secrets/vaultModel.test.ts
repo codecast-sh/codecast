@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { SECRET_VERSION_TTL_MS, type SecretMeta } from "@codecast/shared/contracts/secrets";
 import { findSecrets } from "@codecast/shared/contracts/secretShapes";
-import { classifyPaste, fillRequest, filterSecrets, formatIn, isStub, loginEnv, nameIssue, parseEnvText, readTypedName, readEnvText, payloadOf, isStaged, saveRemaining, secretHealth, stagedSwap, withPendingAskFirst, siteName, slugify, suggestName, whereUsed, withVaultReferences, envPairLabel } from "./vaultModel";
+import { classifyPaste, fillRequest, filterSecrets, isOlderAsk, isOpenAsk, matchPaletteSecrets, OLDER_ASK_MS, formatIn, isStub, loginEnv, nameIssue, parseEnvText, readTypedName, readEnvText, payloadOf, isStaged, saveRemaining, secretHealth, stagedSwap, withPendingAskFirst, siteName, slugify, suggestName, whereUsed, withVaultReferences, envPairLabel } from "./vaultModel";
 
 describe("parseEnvText", () => {
   test("reads assignments and skips everything else", () => {
@@ -328,10 +328,52 @@ describe("fillRequest", () => {
     expect(staged[1]).toBe(row);
   });
 
+  test("a renewal's fill keeps the row ready and clears the ask, held on renewal", async () => {
+    const renewal = { ...row, status: "ready", renewal: { why: "401", at: 1 } } as SecretMeta;
+    const staged: { r: SecretMeta; hold: readonly string[] }[] = [];
+    await fillRequest(renewal, payload, { stage: (r, hold) => staged.push({ r, hold }), fulfill: async () => ({ delivered: true }) });
+    expect(staged[0]!.r).toMatchObject({ status: "ready", renewal: undefined });
+    expect(staged[0]!.hold).toEqual(["renewal"]);
+  });
+
   test("a thrown action is a refusal too", async () => {
     const staged: SecretMeta[] = [];
     const res = await fillRequest(row, payload, { stage: (r) => staged.push(r), fulfill: async () => { throw new Error("offline"); } });
     expect(res).toEqual({ error: "offline" });
     expect(staged.at(-1)).toBe(row);
+  });
+});
+
+describe("open asks", () => {
+  const now = 100 * OLDER_ASK_MS;
+  test("a request and a renewal wait on a person; a plain ready secret does not", () => {
+    expect(isOpenAsk({ status: "requested" })).toBe(true);
+    expect(isOpenAsk({ status: "ready", renewal: { why: "401", at: 1 } })).toBe(true);
+    expect(isOpenAsk({ status: "ready" })).toBe(false);
+  });
+  test("an ask nobody repeated in a week is older; a renewal counts from its own ask", () => {
+    expect(isOlderAsk({ updated_at: now - OLDER_ASK_MS - 1 }, now)).toBe(true);
+    expect(isOlderAsk({ updated_at: now - 1000 }, now)).toBe(false);
+    expect(isOlderAsk({ updated_at: now - 2 * OLDER_ASK_MS, renewal: { why: "401", at: now - 1000 } }, now)).toBe(false);
+  });
+});
+
+describe("matchPaletteSecrets", () => {
+  const rows = [
+    { _id: "1", short_id: "sec-1", name: "stripe-test", kind: "key", status: "ready", env: ["STRIPE_SECRET_KEY"] },
+    { _id: "2", short_id: "sec-2", name: "stripe-live", kind: "key", status: "ready" },
+    { _id: "3", short_id: "sec-3", name: "github-bot", kind: "login", status: "ready", sites: ["github.com"] },
+    { _id: "4", short_id: "sec-4", name: "stripe-asked", kind: "key", status: "requested" },
+    { _id: "5", short_id: "sec-5", name: "old-stripe", kind: "key", status: "ready" },
+  ] as SecretMeta[];
+  test("a name that starts with the query comes before one that only holds it; requests and short queries list nothing", () => {
+    expect(matchPaletteSecrets(rows, "stripe").map((r) => r.name)).toEqual(["stripe-live", "stripe-test", "old-stripe"]);
+    expect(matchPaletteSecrets(rows, "stripe-test").map((r) => r.name)).toEqual(["stripe-test"]);
+    expect(matchPaletteSecrets(rows, "s")).toEqual([]);
+  });
+  test("an env var, a site or a short id finds a secret too", () => {
+    expect(matchPaletteSecrets(rows, "STRIPE_SECRET").map((r) => r.name)).toEqual(["stripe-test"]);
+    expect(matchPaletteSecrets(rows, "github.com").map((r) => r.name)).toEqual(["github-bot"]);
+    expect(matchPaletteSecrets(rows, "sec-3").map((r) => r.name)).toEqual(["github-bot"]);
   });
 });

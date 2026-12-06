@@ -859,6 +859,7 @@ cast vault get <name> [--field username]         # one raw value (a login's pass
 cast vault otp <name>                            # a login's current 2FA code
 cast browser fill <field> --vault <name>[/username|/otp]   # sign in to a page with a login, never seeing it
 cast vault request <name> --env VAR --why "…"    # ask a person; --kind login|file|signin
+cast vault request <name> --why "401 from …"     # one you hold stopped working: a person replaces its value in place
 cast vault save-signin <site>                    # the agent browser's sign-in, for every agent
 cast vault show <name>                           # details and recent use by session; never the value
 cast vault env [names…]                          # export lines for eval; leaves file secrets out

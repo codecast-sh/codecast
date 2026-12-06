@@ -43,6 +43,7 @@ import { deviceDisplayName, deviceWakesOnUse, rosterDeviceOf, type Device } from
 import { useBulkMoveSessions, useMoveTargets } from "../hooks/useBulkMoveSessions";
 import { useInboxSelection } from "../lib/inboxSelection";
 import { useVaultStore } from "../store/vaultStore";
+import { PaletteSecrets } from "./secrets/PaletteSecrets";
 import { filesHref, isFilesPath } from "../lib/vault/vaultHref";
 import { openFiles } from "../lib/filesPane";
 import { rankPaletteFiles } from "../lib/paletteFiles";
@@ -3454,6 +3455,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             ))}
           </CommandPrimitive.Group>
         )}
+
+        {!picking && <PaletteSecrets query={rankQuery} groupClass={groupClass} itemClass={itemClass} onOpen={navigate} onClose={closePalette} />}
 
         {!picking && projectMatches.length > 0 && (
           <CommandPrimitive.Group heading={t("Projects")} className={groupClass}>
