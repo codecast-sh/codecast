@@ -46,7 +46,6 @@ import { resumeConversationSession } from "./daemonCommandUtils";
 import { addDepCore, removeDepCore, resolveAssigneeToUserId, recalcPlanProgress, subscribeUser } from "./tasks";
 import { resolveWorkerParentConversation, resolveTaskGitContext } from "./lib/taskLaunch";
 import { api, internal } from "./_generated/api";
-import { SETTINGS_SIDE_EFFECTS } from "./dispatchSettings";
 import { sentryStatusFor } from "./sources/sentry";
 import { AGENT_MODEL_CONFIG, findModelOption, modelAgentKey, fromConvexAgentType, type ConvexAgentType,
   isHostedAgentType,
@@ -186,7 +185,7 @@ const TABLE_CONFIG: Record<string, TableConfig> = {
 
 const PATCH_ONLY_ACTIONS = new Set([
   "answerDecision", "applyWorkbench", "clearCurrentConversation", "clearSelection",
-  "clearSidePanelSession", "closeSidePanel", "closeTab", "deferSession", "dimSession",
+  "clearSidePanelSession", "closeSidePanel", "closeTab", "deferSession",
   "initPagination", "injectSession", "markKilling", "navigateToSession", "openSidePanel", "openTab",
   "adoptSession", "patchConversation", "pinSession", "renameSession", "requestNavigate",
   "saveCurrentTabState", "selectPanelSession", "setActiveBucketFilter",
@@ -3587,8 +3586,17 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   moveCallLineSpeaker: async (ctx, _userId, [transcriptId, seq, key]: [string, number, string]) => {
     return await ctx.runMutation!(api.transcripts.moveLineSpeaker, { transcript_id: transcriptId as Id<"transcripts">, seq, key });
   },
-  // Settings › Voice, dictation and Phone (dispatchSettings.ts).
-  ...SETTINGS_SIDE_EFFECTS,
+  // Settings › Voice (store setVoiceIdEnabled / deleteMyVoiceprints paint first).
+  setVoiceIdEnabled: async (ctx, _userId, [enabled]: [boolean]) => {
+    return await ctx.runMutation!(api.voiceprints.setVoiceIdEnabled, { enabled: !!enabled });
+  },
+  deleteMyVoiceprints: async (ctx) => {
+    return await ctx.runMutation!(api.voiceprints.deleteMyVoiceprints, {});
+  },
+  // The dictation switch (store setDictationEnabled paints first).
+  setDictationEnabled: async (ctx, _userId, [enabled]: [boolean]) => {
+    return await ctx.runMutation!(api.dictation.setDictationEnabled, { enabled: !!enabled });
+  },
   // A picture of the call taken off its public link (store
   // deleteCallFrameShare drops the row first). Already gone is acknowledged.
   deleteCallFrameShare: async (ctx, _userId, [shareId]: [string]) => {

@@ -163,10 +163,7 @@ function SetupBox({ tool }: { tool: AgentSetupTool }) {
   const here = useThisProfileExtension();
   const status = withThisProfile(setup.status, here);
   const steps = agentSetupSteps(tool, live ? status : undefined);
-  // Every row shown must be done: Messages' two grants never set `ready`
-  // (cast computer works without them), but a Mac that turned Messages on
-  // still has them to finish here.
-  const ready = live && !!status?.ready && steps.every((s) => s.done);
+  const ready = live && !!status?.ready;
 
   // Coming back from the Web Store tab or System Settings is when the answer changes.
   const lastCheck = useRef(0);

@@ -2084,7 +2084,6 @@ export const postPRCommentIfNeeded = internalMutation({
         pr_number: args.pr_number,
         comment_body: commentBody,
         github_access_token: user.github_access_token,
-        user_id: conversation.user_id,
       });
 
       await ctx.db.patch(args.pr_id, {

@@ -13,7 +13,7 @@ import {
   CornerDownRight,
   Cpu,
   ExternalLink,
-  SunDim,
+  EyeOff,
   FileText,
   Forward,
   Link as LinkIcon,
@@ -38,7 +38,6 @@ import {
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
-import { isDimmed } from "@codecast/shared/contracts";
 import { CtxItem, CtxHeader, CtxMenuClose, CtxSeparator, CtxSub, CtxSubTrigger, CtxSubContent } from "../ui/context-menu";
 import { useMenuTarget } from "../../lib/hoverTarget";
 import { SessionAccountLine } from "../conversation/SessionAccountLabel";
@@ -617,11 +616,11 @@ export function SessionMenuItems({
             Stash
           </CtxItem>
           <CtxItem
-            icon={SunDim}
-            shortcut="session.dim"
-            onSelect={() => useInboxStore.getState().dimSession(id)}
+            icon={EyeOff}
+            shortcut="session.stashHide"
+            onSelect={() => useInboxStore.getState().stashSession(id, { hidden: true })}
           >
-            {isDimmed(session) ? "Undim" : "Dim until something happens"}
+            Stash and hide — stays out through wakes
           </CtxItem>
         </>
       )}

@@ -49,8 +49,6 @@ export interface PendingTriggerEvent {
   title: string;
   group_short_id?: string;
   url?: string;
-  /** The command that reads what fired, written by codecast (never product text). */
-  read?: string;
   at: number;
 }
 
@@ -81,8 +79,7 @@ export function pendingEventsBlock(events: readonly PendingTriggerEvent[] | null
   const lines = events.map((e) => {
     const handle = e.group_short_id ? ` ${e.group_short_id}` : "";
     const url = e.url ? ` ${JSON.stringify(e.url)}` : "";
-    const read = e.read ? ` (read it: \`${e.read}\`)` : "";
-    return `- ${new Date(e.at).toISOString()} ${e.event_type}${handle}: ${JSON.stringify(e.title.slice(0, PENDING_TITLE_CHARS))}${url}${read}`;
+    return `- ${new Date(e.at).toISOString()} ${e.event_type}${handle}: ${JSON.stringify(e.title.slice(0, PENDING_TITLE_CHARS))}${url}`;
   });
   return [
     `What fired this run (${events.length} event${events.length === 1 ? "" : "s"}). The quoted text ${PRODUCT_TEXT_UNTRUSTED}`,

@@ -5,7 +5,6 @@
 import * as SecureStore from 'expo-secure-store';
 import { setCachePrincipalSource } from '@codecast/web/store/idbCache';
 import { CONVEX_URL } from './convex';
-import { currentAuthItemKey } from './authStorage';
 
 export type AccessIdentity = { principalId: string; subject: string };
 
@@ -41,10 +40,7 @@ export function installCachePrincipal(): void {
   setCachePrincipalSource(() => {
     // A throw (keychain locked before first unlock, on a background launch)
     // is caught by the cache as "unreadable": it serves nothing and purges nothing.
-    // The store moves the token to its current item (lib/authStorage); a phone
-    // not launched since then still holds it under the old one.
-    const key = convexAuthStorageKey('__convexAuthJWT');
-    const token = SecureStore.getItem(currentAuthItemKey(key)) ?? SecureStore.getItem(key);
+    const token = SecureStore.getItem(convexAuthStorageKey('__convexAuthJWT'));
     if (token == null) return { principal: null, tokenState: 'absent' };
     const identity = parseAccessIdentity(token);
     return identity
