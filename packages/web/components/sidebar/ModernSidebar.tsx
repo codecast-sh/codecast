@@ -203,7 +203,7 @@ export function ModernSidebar({
   const sectionOpen = (key: string, fallback: boolean) => viewSectionOverride[key] ?? fallback;
   const toggleSection = (key: string, fallback: boolean) => setViewSectionOverride((o) => ({ ...o, [key]: !(o[key] ?? fallback) }));
   const row = { isNarrow, onMobileClose };
-  const flowsSectionRows = useFlowsSectionRows(onMobileClose);
+  const flowsSectionRows = useFlowsSectionRows(pathname, onMobileClose);
 
   const nav = (
     <ModernNavView

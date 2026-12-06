@@ -1252,7 +1252,16 @@ function RetryStoppedButton({ rows }: { rows: InboxSession[] }) {
   );
 }
 
-function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity, now, onOpen, onOpenSchedule }: {
+// A switch hands every card a new activeSessionId and a fresh rows array;
+// neither changes a card's bars unless the card turns active or its rows differ.
+function sameCardBars<P extends { session: InboxSession; activeSessionId?: string | null; scheduleRows: TriggerRow[] }>(a: P, b: P) {
+  const keys = Object.keys(a) as (keyof P)[];
+  return keys.length === Object.keys(b).length && keys.every((k) =>
+    k === "activeSessionId" ? (a.session._id === a.activeSessionId) === (b.session._id === b.activeSessionId)
+    : k === "scheduleRows" ? a.scheduleRows.length === b.scheduleRows.length && a.scheduleRows.every((r, i) => r.task === b.scheduleRows[i].task && r.unread === b.scheduleRows[i].unread && r.openId === b.scheduleRows[i].openId)
+    : a[k] === b[k]);
+}
+const CardBars = memo(function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity, now, onOpen, onOpenSchedule }: {
   session: InboxSession;
   mode: CardBarsMode;
   scheduleRows: TriggerRow[];
@@ -1298,7 +1307,7 @@ function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity
       {dormantRow}
     </>
   );
-}
+}, sameCardBars);
 
 // The TRIGGERS section. Expanded: one TriggerRowItem per armed schedule.
 // Collapsed: the header itself is the briefing — count, soonest next fire, and
@@ -2546,10 +2555,11 @@ function SessionListPanelImpl({
 
   // The groupings offered as tabs, published so Ctrl+, cycles exactly these.
   const showViewTabs = !favoritesView;
-  const viewModes = useMemo(
+  const viewModesNow = useMemo(
     () => inboxViewModes({ hasPriorities: prioritiesOn, hasLabels: visibleBuckets.length > 0, hasPlans: hasPlanSessions, orgLenses, hasTriggers: scheduleRowsView.length > 0, hasMachines: namedMachineCounts.length > 1, hasBrowser: browserTabsByConv.size > 0 || viewMode === "browser" }),
     [prioritiesOn, visibleBuckets.length, hasPlanSessions, orgLenses, scheduleRowsView.length, namedMachineCounts.length, browserTabsByConv.size > 0 || viewMode === "browser"],
   );
+  const viewModes = useMemo(() => viewModesNow, [viewModesNow.join(",")]);
   const viewModesKey = showViewTabs ? viewModes.join(",") : "";
   useWatchEffect(() => {
     if (!viewModesKey) return;
