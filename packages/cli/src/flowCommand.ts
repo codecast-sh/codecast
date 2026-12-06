@@ -26,7 +26,7 @@ import { registerFlowAwaitDeployCommand } from "./flowAwaitDeployCommand.js";
 import { registerFlowRunsCommand } from "./flowRunsCommand.js";
 import { baseOf, graphOf, printVariantChanges } from "./flowBase.js";
 import { subagentName } from "./workflow/subagents.js";
-import { findFlow, flowAsDefaultHasIt, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
+import { fetchPool, findFlow, flowAsDefaultHasIt, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
 import { flowRunSubjects, personalHandoff, personalShipOf, personalTaskRefusal, workflowRunArgs } from "./flowPersonal.js";
 import { boundOpenTask, callingSubject, sessionTitleOf, spawnerArgs, taskChange } from "./flowRunSubject.js";
 import { acquireFailureLine, castResult } from "./flowAcquire.js";
@@ -291,10 +291,12 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         process.exit(1);
       }
       if (found.errors.length) { for (const e of found.errors) console.error(`✗ ${e}`); process.exit(1); }
+      const pool = await fetchPool(deps, poolWorkspace(deps, opts.team)).then((p) => p.flows, () => []);
       const r = await cast(["workflow", "push", found.file, "--publish", ...(opts.team ? ["--team", opts.team] : [])], deps.realCwd());
       if (r.code !== 0) { console.error((r.err || r.out).trim()); process.exit(1); }
       const { flowPathWords } = await import("@codecast/shared/contracts/flowPool");
       console.log(`✓ ${found.label} published: ${flowPathWords(found).path}`);
+      for (const line of (await import("./workflow/segmentDrift.js")).segmentDriftWords(found.file, found.slug, pool, deps.realCwd())) console.error(line);
     });
 
   flow

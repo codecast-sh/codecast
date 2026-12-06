@@ -39,6 +39,8 @@ export type PushedPoolRow = {
   workspace?: string | null;
   by?: string | null;
   mine?: boolean;
+  /** workflows.updated_at: of two published under one name, the newer is the one a save pins (segmentDrift.ts). */
+  updated_at?: number;
   /** workflows.runs_from (ct-70169). */
   runs_from?: "library" | "repo" | null;
   /** Each station's text as pushed (its own file's text, includes taken in). */

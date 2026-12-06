@@ -8,6 +8,7 @@ import type { Command } from "commander";
 import * as path from "node:path";
 import { notFoundLine } from "./argChecks.js";
 import type { Workspace } from "./resolveWorkspace.js";
+import type { PushedPoolRow } from "./workflow/flowPool.js";
 
 type Post = (urlPath: string, body: Record<string, any>, opts?: { timeoutMs?: number; throwOnError?: boolean }) => Promise<any>;
 
@@ -26,12 +27,18 @@ type Deps = { cliPost: Post; realCwd: () => string; readWorkspace?: (team?: stri
 
 const TEAM_OPTION = ["--team <name>", "The team whose flow it is (default: yours, else the workspace this directory reads)"] as const;
 
-/** A flow's id in a workspace's library, which names it to the server whoever pushed it; null when that library has no such slug. */
-async function libraryFlowId(deps: Deps, slug: string, team?: string): Promise<{ id: string | null; where: string }> {
+/** A workspace's published flows (/cli/workflows/pool): --team names it, else yours, else the one this directory reads. */
+async function poolOf(deps: Deps, team?: string): Promise<{ flows: PushedPoolRow[]; where: string }> {
   const ws = await deps.readWorkspace!(team);
   const r = await deps.cliPost("/cli/workflows/pool", ws.kind === "team" ? { team_id: ws.teamId } : {}, { throwOnError: true });
-  const hit = (r?.flows ?? []).find((f: { slug: string }) => f.slug === slug.replace(/\.cast$/, ""));
-  return { id: hit ? String(hit._id) : null, where: ws.kind === "team" ? (ws.name ?? team ?? ws.teamId) : "your personal workspace" };
+  return { flows: r?.flows ?? [], where: ws.kind === "team" ? (ws.name ?? team ?? ws.teamId) : "your personal workspace" };
+}
+
+/** A flow's id in a workspace's library, which names it to the server whoever pushed it; null when that library has no such slug. */
+async function libraryFlowId(deps: Deps, slug: string, team?: string): Promise<{ id: string | null; where: string }> {
+  const { flows, where } = await poolOf(deps, team);
+  const hit = flows.find((f) => f.slug === slug.replace(/\.cast$/, ""));
+  return { id: hit ? String(hit._id) : null, where };
 }
 
 /**
@@ -82,13 +89,18 @@ export function registerFlowVersionCommands(flow: Command, deps: Deps): void {
       try {
         const { filePushBody } = await import("./workflow/filePush.js");
         const { deviceId } = await import("./remote/device.js");
+        const { segmentDriftWords } = await import("./workflow/segmentDrift.js");
         for (const file of files) {
-          const { slug, graph, body } = await filePushBody(path.resolve(deps.realCwd(), file), deviceId());
+          const abs = path.resolve(deps.realCwd(), file);
+          const { slug, graph, body } = await filePushBody(abs, deviceId());
+          // The pool as the save finds it: the segment copies this version pins.
+          const pool = deps.readWorkspace ? await poolOf(deps).then((p) => p.flows, () => []) : [];
           const r = await deps.cliPost("/cli/workflows/upsert", { ...body, save: true, library: true }, { throwOnError: true });
           if (r?.error) throw new Error(`${file}: ${r.error}`);
           const { versions: vs } = await versions(deps, slug);
           const current = vs.find((v) => v.current);
           console.log(`${slug}  v${current?.n ?? vs[0]?.n ?? 1}  ${graph.nodes.size} stations  library`);
+          for (const line of segmentDriftWords(abs, slug, pool, deps.realCwd())) console.error(line);
         }
       } catch (err) { fail(err); }
     });
