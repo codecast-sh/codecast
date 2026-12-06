@@ -1,6 +1,6 @@
 /**
  * The Messages service on this Mac: the computer helper in `--messages-service`
- * mode, which runs its nested imsg as `imsg serve` on ~/.imsg/service.sock with
+ * mode, which runs the downloaded imsg (fetch.ts) as `imsg serve` on ~/.imsg/service.sock with
  * the helper's Full Disk Access and Automation grants (ct-105992,
  * docs/proposals/personal-integrations-imsg-spike.md).
  *
@@ -33,13 +33,12 @@ import { spawnObserved } from "../computer/launchObserver.js";
 import { stampComputerRaise } from "../computer/instance.js";
 import { closePermissionSettings } from "../computer/permissions.js";
 import { ensureImsgWriteToken, imsgWriteTokenPath } from "./writeToken.js";
+import { ensureImsgBinary, type ImsgFetchResult } from "./fetch.js";
 import { messagesEnabled, readImsgSettings, writeImsgSettings, imsgSettingsPath } from "./settings.js";
 
 /** The bundle id TCC knows the helper by; the service's health() names it as its client. */
 export const MESSAGES_SERVICE_CLIENT = "sh.codecast.computer";
 export const MESSAGES_SERVICE_FLAG = "--messages-service";
-/** Inside the helper bundle (build-with-native.ts COMPUTER_HELPER_IMSG_PATH). */
-const NESTED_IMSG = path.join("Contents", "Helpers", "imsg");
 /** A log that grows past this is started over at the next launch. */
 const LOG_LIMIT_BYTES = 1024 * 1024;
 
@@ -70,6 +69,8 @@ export interface ServiceDeps {
   isService?: (pid: number) => boolean;
   /** How long to wait for a stopped service to exit. */
   stopWaitMs?: number;
+  /** The downloaded imsg the helper will run; the default fetches the pinned build (fetch.ts). */
+  imsg?: () => Promise<ImsgFetchResult>;
 }
 
 export const messagesServiceStatePath = (): string => path.join(computerHome(), "messages-service.json");
@@ -155,6 +156,10 @@ export async function ensureMessagesService(deps: ServiceDeps = {}): Promise<Ens
   if (noDesktop) return { ok: false, reason: noDesktop };
   const version = deps.version ?? getVersion();
   const isService = deps.isService ?? isMessagesServicePid;
+  // Before the start lock: a first download takes a while, and only here, with
+  // Messages on, on this Mac's desktop, is imsg ever fetched.
+  const imsg = await (deps.imsg ?? (() => ensureImsgBinary()))();
+  if (!imsg.ok) return { ok: false, reason: imsg.reason };
 
   const release = await acquireFileLock(path.join(computerHome(), "messages-start.lock"), { waitMs: 30_000, describe: "the Messages service" });
   try {
@@ -169,9 +174,6 @@ export async function ensureMessagesService(deps: ServiceDeps = {}): Promise<Ens
       helper = deps.helper ? deps.helper() : await withPrepareLock(() => defaultHelper(version));
     } catch (error) {
       return { ok: false, reason: `the computer helper is not available: ${(error as Error).message}` };
-    }
-    if (!fs.existsSync(path.join(helper.appPath, NESTED_IMSG))) {
-      return { ok: false, reason: "this computer helper has no imsg inside it; update cast to a release that carries Messages" };
     }
 
     const socketPath = defaultSocketPath();
@@ -199,7 +201,7 @@ export async function ensureMessagesService(deps: ServiceDeps = {}): Promise<Ens
           ? [helper.executablePath, [MESSAGES_SERVICE_FLAG]]
           : [cast.cmd, [...cast.prefixArgs, "_disclaimed", "--", helper.executablePath, MESSAGES_SERVICE_FLAG]];
       const launch = spawnObserved(cmd, args, logFile, { IMSG_WRITE_TOKEN_FILE: tokenFile });
-      // The helper exits at once when its lock is held or it has no imsg; a
+      // The helper exits at once when its lock is held; a
       // second is long enough to tell that from a service that runs.
       await new Promise((r) => setTimeout(r, 1_000));
       const died = launch.exitReason();

@@ -1,6 +1,6 @@
 # Personal integrations: mail, iMessage, and codecast's own number
 
-Status: building under plan pl-1174. Decisions sd-5120 and sd-5121 are settled.
+Status: building under plan pl-1174. Decisions sd-5120, sd-5121 and sd-5122 are settled.
 
 ## The job
 

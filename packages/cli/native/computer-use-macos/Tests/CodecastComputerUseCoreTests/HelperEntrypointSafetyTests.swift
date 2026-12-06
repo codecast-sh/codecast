@@ -12,14 +12,17 @@ final class HelperEntrypointSafetyTests: XCTestCase {
     }
 
     /// The helper holds Full Disk Access once Messages is on, and everything it
-    /// spawns inherits that. So it spawns one thing: the nested imsg, by a path
-    /// built from its own bundle, never from its arguments or environment.
-    func testTheHelperExecsOnlyItsNestedImsg() throws {
+    /// spawns inherits that. So it spawns one thing: the downloaded imsg, only
+    /// after its signature passes on disk, and checks the running process again.
+    func testTheHelperExecsOnlyAVerifiedImsg() throws {
         let source = try helperSource()
         XCTAssertEqual(source.components(separatedBy: ".executableURL =").count - 1, 2)
-        XCTAssertEqual(source.components(separatedBy: ".executableURL = nestedImsgURL()").count - 1, 2)
-        XCTAssertTrue(compact(try region(of: "private func nestedImsgURL()", until: "private func homeDirectory()"))
-            .contains("Bundle.main.bundleURL.appendingPathComponent(MessagesServicePolicy.nestedImsg)"))
+        XCTAssertEqual(source.components(separatedBy: ".executableURL = imsg").count - 1, 2)
+        XCTAssertEqual(source.components(separatedBy: "switch verifiedImsgURL()").count - 1, 2)
+        XCTAssertEqual(source.components(separatedBy: "killUnlessVerified(process)").count - 1, 2)
+        let resolve = compact(try region(of: "private func verifiedImsgURL()", until: "private func killUnlessVerified("))
+        XCTAssertTrue(resolve.contains("ImsgBinary.verifyOnDisk(path: path)"))
+        XCTAssertFalse(resolve.contains("requirement:"))
         XCTAssertFalse(source.contains("posix_spawn"))
         XCTAssertFalse(source.contains("execv"))
         XCTAssertFalse(source.contains("launchPath"))

@@ -116,7 +116,24 @@ jobs:
         shell: bash
         run: bun install --frozen-lockfile
 
+      # Codecast's release signs on Ashot's Main Mac, whose login keychain holds
+      # the Developer ID identity; the certificate is never exported. The runner
+      # gives each job a temp HOME, where `security` sees no keychains at all, so
+      # the job takes the account's real home for the rest of its steps.
+      - name: Use the signing Mac's login keychain
+        if: vars.CLI_RELEASE_RUNNER == 'codecast'
+        shell: bash
+        run: |
+          set -euo pipefail
+          home=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory | awk '{print $2}')
+          if ! HOME="$home" security find-identity -v -p codesigning | grep -qF "$CODECAST_SIGN_IDENTITY"; then
+            echo "::error::this Mac's login keychain does not hold: $CODECAST_SIGN_IDENTITY"
+            exit 1
+          fi
+          echo "HOME=$home" >> "$GITHUB_ENV"
+
       - name: Import the signing identity into a throwaway keychain
+        if: vars.CLI_RELEASE_RUNNER != 'codecast'
         env:
           CERT_P12_BASE64: ${{ secrets.MACOS_SIGN_CERT_P12 }}
           CERT_PASSPHRASE: ${{ secrets.MACOS_SIGN_CERT_PASSPHRASE }}
@@ -212,6 +229,21 @@ jobs:
             --identity "$CODECAST_SIGN_IDENTITY" \
             --team "$SIGN_TEAM_ID" \
             --version "$RELEASE_VERSION"
+          # The signed imsg published beside the CLI, whose sha256 the binaries
+          # carry as CODECAST_IMSG_PIN: hardened runtime, sh.codecast.imsg, this
+          # release's certificate and team, and the bytes imsg.json names.
+          # (ct-106059) The runner has no imsg source until one is provided
+          # (IMSG_SOURCE, IMSG_BINARY, or a newer pinned release in
+          # scripts/imsg-binary.ts); until then the release ships without imsg
+          # and says so here, rather than failing every CLI release.
+          if [[ -f ../web/binaries/imsg.json ]]; then
+            bun scripts/imsg-release.ts verify ../web/binaries \
+              --identity "$CODECAST_SIGN_IDENTITY" \
+              --team "$SIGN_TEAM_ID"
+          else
+            echo "::warning::no imsg in this release: its CLI cannot turn Messages on"
+            echo "- **No imsg in this release**: \`cast imsg enable\` has nothing to download." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Verify macOS agent browser branding
         timeout-minutes: 5
@@ -330,7 +362,9 @@ jobs:
             --arg source "$SOURCE_COMMIT" \
             --arg built "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --argjson artifacts "$manifest" \
-            '{version: $version, source_commit: $source, built: $built, artifacts: $artifacts}' \
+            --argjson imsg "$(if [[ -f imsg.json ]]; then jq -c . imsg.json; else echo null; fi)" \
+            '{version: $version, source_commit: $source, built: $built, artifacts: $artifacts}
+             + (if $imsg == null then {} else {imsg: $imsg} end)' \
             > "$RUNNER_TEMP/release-manifest.json"
           jq . "$RUNNER_TEMP/release-manifest.json"
           {
@@ -341,6 +375,10 @@ jobs:
             echo '```json'
             jq . "$RUNNER_TEMP/release-manifest.json"
             echo '```'
+            if [[ -f imsg.json ]]; then
+              echo
+              echo "- imsg: \`$(jq -r .sha256 imsg.json)\` at https://dl.codecast.sh/imsg/$(jq -r .sha256 imsg.json)/imsg"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the dry-run build for inspection
@@ -355,6 +393,8 @@ jobs:
             packages/web/binaries/codecast-darwin-x64
             packages/web/binaries/computer-helper.tar
             packages/web/binaries/computer-helper.json
+            packages/web/binaries/imsg
+            packages/web/binaries/imsg.json
             ${{ runner.temp }}/release-manifest.json
 
       - name: Upload the staging objects to R2
@@ -390,6 +430,10 @@ jobs:
               --content-type application/octet-stream \
               --no-progress
           done
+          cd ../../cli
+          # imsg/<sha256>/imsg, skipped when that key already exists; nothing
+          # points at it until finalize publishes the binaries carrying the hash.
+          ./scripts/imsg-upload.sh ../web/binaries
 
       # On codecast's machines the driver starts finalize itself, once this job
       # is green, from the manifest and upload time the job kept.

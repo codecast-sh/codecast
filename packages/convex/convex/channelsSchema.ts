@@ -15,7 +15,7 @@ export const channelMessageKind = v.union(
   v.literal("stranger"), // the one reply a number with no pairing gets
   v.literal("refusal"), // why a text could not reach the person's agent
   v.literal("answer"), // the confirmation of a decision answered by text
-  v.literal("pointer"), // a free-form text pointed at the app (sd-5122 off)
+  v.literal("pointer"), // a free-form text pointed at the app (the line's switch off)
 );
 
 export const channelMessageStatus = v.union(
@@ -106,8 +106,8 @@ export const channelTables = {
     // HEALTHY | WATCH | NEEDS_ATTENTION | DELIVERY_LIMITED, from phone_number.status_updated.
     reputation_state: v.string(),
     active: v.boolean(),
-    // sd-5122, still open: a free-form text reaches the personal anchor (absent
-    // or true) or gets a pointer to the app (false).
+    // A free-form text reaches the personal anchor (sd-5122; absent or true).
+    // False closes that path and points texts at the app.
     free_form_to_anchor: v.optional(v.boolean()),
     // Pace and the daily cap (Linq guidance: 7k a day per line).
     last_sent_at: v.optional(v.number()),

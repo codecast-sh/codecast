@@ -12,15 +12,6 @@ workflow = ".github/workflows/cut-cli-release.yml"
 [vars]
 CLI_RELEASE_RUNNER = "codecast"
 
-# The signing identity, only for the job that signs. Where these live is decided in sd-5228; the names are the vault's.
-[secrets.MACOS_SIGN_CERT_P12]
-vault = "cli-release-sign-cert-p12"
-jobs = ["build"]
-
-[secrets.MACOS_SIGN_CERT_PASSPHRASE]
-vault = "cli-release-sign-cert-passphrase"
-jobs = ["build"]
-
 # The staging upload (the builder's five objects, which finalize checks against the manifest).
 [secrets.R2_ACCESS_KEY_ID]
 vault = "cli-release-r2-access-key-id"
@@ -34,7 +25,17 @@ jobs = ["build"]
 vault = "r2-endpoint"
 jobs = ["build"]
 
-# What the driver hands finalize: the builder's manifest and when its uploads began.
+# Signing happens on Ashot's Main Mac with the identity in its login keychain (sd-5228): the certificate never leaves
+# it, so no signing secret is granted here, and the workflow's codecast branch uses that keychain in place of importing
+# one. What the driver hands finalize: the builder's manifest and when its uploads began.
 [jobs.build]
 os = "darwin"
 keep = ["$RUNNER_TEMP/release-manifest.json", "$RUNNER_TEMP/uploaded-after"]
+
+# The branding test swaps the account's default keychain and search list for about a minute and clicks a Gatekeeper
+# dialog on screen. On a person's own Mac that hides their login keychain from every app meanwhile, so it does not run
+# here; the diagnostics behind it sample Chrome and ask for sudo.
+[jobs.build.skip_steps]
+"Verify macOS agent browser branding" = "swaps the default keychain on a person's own Mac"
+"Collect browser launch diagnostics" = "samples the person's Chrome and needs sudo"
+"Keep browser failure evidence" = "only follows the branding test"
