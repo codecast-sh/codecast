@@ -2,7 +2,8 @@
 // open item in the viewer's decision queue that came from a role's standing
 // session or a session filed under a role. Pure; useNeedsYou.ts feeds it from
 // the store.
-import type { QueueItem } from "../../lib/decisionQueue";
+import { queuesDecision, type QueueItem } from "../../lib/decisionQueue";
+import type { SessionDecisionItem } from "../../store/inboxStore";
 import type { OrgRole, OrgTree } from "./orgTypes";
 
 /** The largest option set answered in place; more opens the card. */
@@ -43,4 +44,16 @@ export function orgDecisions(tree: OrgTree | null, queue: readonly QueueItem[]):
 export function canAnswerInPlace(item: QueueItem): boolean {
   const single = !item.kind || item.kind === "single";
   return item.source === "decide" && single && !!item.decisionId && item.options.length > 0 && item.options.length <= IN_PLACE_OPTIONS;
+}
+
+/** The oldest open decision a conversation asked the viewer, from the store's
+ *  decision rows: what a role card that says its agent needs you opens
+ *  (ct-106402), so the person lands on the question, not the transcript. */
+export function waitingDecisionOf(conversationId: string, decisions: Record<string, SessionDecisionItem> | undefined, meId: string | undefined): SessionDecisionItem | null {
+  let best: SessionDecisionItem | null = null;
+  for (const d of Object.values(decisions ?? {})) {
+    if (d.conversation_id !== conversationId || !queuesDecision(d, meId)) continue;
+    if (!best || d.created_at < best.created_at) best = d;
+  }
+  return best;
 }

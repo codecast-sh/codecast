@@ -27,6 +27,8 @@ import { useEventListener } from "../../hooks/useEventListener";
 import { RevealInBandCtx } from "../../lib/revealHost";
 import { hasOpenModal, isEditableTarget } from "../../shortcuts";
 import { OrgPanel, type OrgPanelTarget } from "./OrgPanel";
+import { waitingDecisionOf } from "./orgDecisions";
+import { decisionHref } from "../../lib/decisionLinks";
 import { useEdgeResize } from "../../hooks/useEdgeResize";
 import { OrgHoverContext } from "./proposalContexts";
 import { useProposalChanges } from "./proposalHooks";
@@ -260,9 +262,13 @@ export function OrgChart() {
 
   const open = useCallback((o: OrgGraphObject | null) => {
     if (!o) return false;
-    // A role is its session: it opens in the drawer beside the chart.
+    // A role is its session: it opens in the drawer beside the chart. One
+    // whose agent waits on the viewer's decision opens that decision instead.
     if (o.kind === "role") {
-      const conv = windowOrgTree(useInboxStore.getState())?.roles.find((r) => r._id === o.id || r.short_id === o.id)?.standing?.conversation_id;
+      const st = useInboxStore.getState();
+      const conv = windowOrgTree(st)?.roles.find((r) => r._id === o.id || r.short_id === o.id)?.standing?.conversation_id;
+      const ask = conv ? waitingDecisionOf(conv, st.sessionDecisions, st.currentUser?._id) : null;
+      if (ask) { router.push(decisionHref(ask)); return true; }
       if (conv) { goPanel({ kind: "session", id: conv }); return true; }
     }
     const href = chartCardHref(o, useInboxStore.getState());
