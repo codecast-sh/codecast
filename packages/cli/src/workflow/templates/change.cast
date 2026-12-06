@@ -128,8 +128,9 @@ digraph change {
   // Not a stop: the server records that merge and completes the run at Live once deploys carry it (deployCarries.ts).
   handed    [shape=Msquare, label="Handed to its role", keep_subject=true]
 
-  // A repository whose default branch says [ship] mode = "direct" and runs no CI on GitHub lands with no pull request
-  // (startFacts.ts, read from the default branch, never the change). Its check stands in for CI, an independent
+  // A repository whose default branch says [ship] mode = "direct", and either runs no CI on GitHub or names its ship
+  // command ([line.commands] ship, such as `cast ship land`), lands with no pull request (startFacts.ts, read from the
+  // default branch, never the change). Its check stands in for CI, an independent
   // reviewer reads the branch, the session fixes what they find, and the default branch's line profile ship command
   // lands it. A run carries only the path its start takes, so its card shows no pull request there.
   direct_check [flow="check"]
