@@ -15,7 +15,7 @@
     },
     "packages/cli": {
       "name": "@codecast/cli",
-      "version": "1.1.359",
+      "version": "1.1.363",
       "bin": {
         "codecast": "./dist/main.js",
         "cast": "./dist/main.js",
@@ -391,8 +391,8 @@
     },
   },
   "patchedDependencies": {
-    "cmdk@1.1.1": "patches/cmdk@1.1.1.patch",
     "convex@1.36.1": "patches/convex@1.36.1.patch",
+    "cmdk@1.1.1": "patches/cmdk@1.1.1.patch",
   },
   "overrides": {
     "@radix-ui/react-slot": "1.2.4",
