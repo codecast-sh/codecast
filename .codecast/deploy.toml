@@ -5,7 +5,7 @@
 # target's policy below (DP15).
 #
 #   ship      the [[ship.deploy]] step in workspace.toml that sends it with a change:
-#             a before_push step goes out at the change flow's Merge, before the merge;
+#             a before_push step goes out at the change flow's Land, before the push;
 #             the target takes that step's run and when
 #   run       the command that sends it, from the checkout root ($sha, $deploy, $actor)
 #   when      the paths it ships; the first, when a whole package (packages/electron/**), is its own:
@@ -36,7 +36,7 @@
 # These live apart from workspace.toml because every released CLI validates that
 # file strictly and refuses keys it does not know.
 
-# Convex goes out before the merge (workspace.toml's convex step, run by Merge from the
+# Convex goes out before the push (workspace.toml's convex step, run by Land from the
 # change rebased onto main), because web rebuilds the moment main moves. Deploy only waits
 # for that recorded deploy and never sends it itself: a send from here would deploy this
 # checkout's working tree. With no deploy carrying the merged commit it stops stuck.
@@ -53,8 +53,9 @@ runs = "push"
 when = ["packages/web/**", "packages/shared/**", "platform/**"]
 live = "github-status:codecast - web"
 
-# Cut in CI as soon as it is sent, building while CI runs on the same commit; the
-# finalize workflow publishes nothing until CI's verify job is green there. Live once
+# Sent by the server once CI on main is green (auto), so every change that reaches main
+# goes out without anyone pressing; the finalize workflow also publishes nothing until
+# CI's verify job is green on the commit it built. Live once
 # dl.codecast.sh/latest.json names the commit (CLAUDE.md, CLI releases). Then, only when
 # the daemon build id changed since the release the team's floor names, the team's machines
 # are made to update to it, and the deploy records which of them took it (releaseFinish.ts).
@@ -67,15 +68,16 @@ unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/
 # records main's verdicts and the signing certificate is on the signing Mac (pl-1157, ct-103165).
 run = "scripts/cut-cli-release.sh"
 live = "json:https://dl.codecast.sh/latest.json#sourceCommit,version"
-policy = "release"
+policy = "auto"
 # A send can wait up to 80 min for a release in flight before it cuts (scripts/cut-cli-release.sh),
 # and finalize up to 90 min for CI on the source commit.
 deadline = "4h"
 # No finish: a release is forced only once it has been live 8h with no rollback (sd-4745), by the
 # Release Captain running `cast force-update <version> --deploy dp-N` (deploys.md DP20).
 
-# An OTA update to every channel, after the backend it calls is live. The app bundles
-# shared and web code too, so those paths ship it.
+# An OTA update to every channel, sent by the server once CI on main is green (auto). Land
+# deploys the backend before main moves, so the backend it calls is live first. The app
+# bundles shared and web code too, so those paths ship it.
 [[target]]
 name = "mobile"
 when = ["packages/mobile/**", "packages/shared/**", "packages/web/**", "platform/**"]
@@ -83,10 +85,10 @@ when = ["packages/mobile/**", "packages/shared/**", "packages/web/**", "platform
 # reach shared's exported fixtures.
 unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/*.test.mjs", "packages/mobile/**/__tests__/**", "packages/mobile/**/__fixtures__/**", "**/*.testkit.ts", "**/Tests/**"]
 run = "packages/mobile/scripts/ota.sh $sha"
-policy = "release"
+policy = "auto"
 after = ["backend"]
 
-# A person sends it, and a change's run waits for that. The send cuts the release in CI
+# Sent by the server once CI on main is green (auto). The send cuts the release in CI
 # (scripts/cut-desktop-release.sh dispatches cut-desktop-release.yml), which builds, signs and
 # notarizes main's head on a macOS runner and commits the version bump, so any machine can
 # send it. Live once dl.codecast.sh/desktop/release.json names the commit. release.sh stays
@@ -97,7 +99,7 @@ unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/
 when = ["packages/electron/**"]
 run = "scripts/cut-desktop-release.sh"
 live = "json:https://dl.codecast.sh/desktop/release.json#sourceCommit,version"
-policy = "press"
+policy = "auto"
 # A send can wait up to 90 min for a cut in flight (scripts/cut-desktop-release.sh), then
 # builds and notarizes for 10 to 30 min.
 deadline = "3h"

@@ -15,6 +15,9 @@ ci_paths = ["scripts/ci/**"]         # changed-path-scope.ts and kin decide whic
 # scripts/line.ts is codecast's side of the contract (LP4), through ./evals.
 [line.commands]
 check = "cast ws check"
+# Lands a checked, reviewed change on main with no pull request ([ship] mode = "direct"): under the repository's lease,
+# rebased onto the newest main, before-merge deploys first (Convex), then a fast-forward push.
+ship = "cast ship land"
 prove = "bun scripts/line.ts prove --dir $run_dir"
 eval  = "bun scripts/line.ts eval --base $default_branch --dir $run_dir"
 

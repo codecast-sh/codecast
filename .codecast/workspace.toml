@@ -45,20 +45,23 @@ simulators = ["iOS"]
 # are sized to it (a 16 GB t3.xlarge), and placements prefer hosts that have it.
 memory_gb = 12
 
-# How `cast ship checkout` (the checkout's Ship button, the cast-ship and
-# cast-deploy skills) lands everything uncommitted in this shared checkout: it
-# runs the pass through the change flow (`cast flow run change --checkout`), a
-# commit per session that wrote the files, as one pull request. CI runs beside
-# an independent review, each finding goes back to the sessions that wrote the
-# files it names, and the flow merges only on green, then deploys. Merge runs
-# the before_push steps below (from main's copy of this file) before it
-# merges, so convex still deploys first. `level` lets the daemon keep this
+# How a change lands. Every change goes straight onto main with no pull request:
+# a session's Ship (`cast flow run`), the checkout's Ship and `cast ship
+# checkout` (the cast-ship and cast-deploy skills, a commit per session) all
+# run the change flow, which takes its direct path here: Check typechecks,
+# Local CI runs CI's own checks, an independent reviewer reads the change, each
+# finding goes back to the session that wrote it, and Land runs the ship
+# command in line.toml (`cast ship land`). Land holds the repository's lease,
+# rebases onto the newest main, runs the before_push steps below (from main's
+# copy of this file) so Convex deploys before web, and pushes a fast forward.
+# CI on main runs again on what landed. `level` lets the daemon keep this
 # checkout level with origin/main.
 [ship]
+mode = "direct"
 flow = "change"
 level = true
 
-# Before-merge steps (stage = "before_push"): the flow's Merge runs each one whose
+# Before-merge steps (stage = "before_push"): Land runs each one whose
 # paths the change touches, from the change rebased onto main, before it merges.
 # The composer typing budget (packages/web/scripts/typing-guard.sh): a change
 # that makes typing slow again stops at Merge, before anything deploys.
