@@ -47,6 +47,27 @@ else
   rm -f "$OUTPUT_DIR/computer-helper.tar" "$OUTPUT_DIR/computer-helper.json"
 fi
 
+# imsg (about 189 MB) rides in neither the CLI nor the helper. Build and sign
+# it once as its own release object, and bake its sha256 into every binary as
+# CODECAST_IMSG_PIN, so `cast imsg enable` downloads it and accepts only these
+# bytes. (ct-106059)
+export CODECAST_IMSG_PIN=""
+rm -f "$OUTPUT_DIR/imsg" "$OUTPUT_DIR/imsg.json"
+if [[ "$(uname)" == "Darwin" && "${CODECAST_SKIP_IMSG:-}" != "1" ]]; then
+  if bun scripts/imsg-release.ts build "$OUTPUT_DIR"; then
+    CODECAST_IMSG_PIN="$(cat "$OUTPUT_DIR/imsg.json")"
+  else
+    rm -f "$OUTPUT_DIR/imsg" "$OUTPUT_DIR/imsg.json"
+  fi
+fi
+if [[ -z "$CODECAST_IMSG_PIN" ]]; then
+  echo ""
+  echo "!!! WARNING: no imsg in this build (CODECAST_SKIP_IMSG=1, not a Mac, or no imsg source)."
+  echo "!!! This CLI cannot turn Messages on: \`cast imsg enable\` has no pinned imsg to download."
+  echo "!!! Set IMSG_SOURCE to a checkout of github.com/ashot/imsg, or IMSG_BINARY to a built one."
+  echo ""
+fi
+
 echo "Building codecast binaries..."
 
 # Build for each platform

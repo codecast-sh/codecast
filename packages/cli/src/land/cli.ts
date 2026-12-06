@@ -363,6 +363,41 @@ A scan that cannot run prints { "error": "..." } on stdout and exits 1.
       }
     });
 
+  land
+    .command("leftovers")
+    .description("After a ship: fail, naming each file and why, when the checkout is off its upstream or still holds a file whose content at the freeze never reached upstream")
+    .option("--record", "record the freeze now: what every changed file holds, which a later run judges against (run it as the pass freezes the checkout)")
+    .option("--since <time>", "judge by file time instead of the recorded freeze: an ISO time, a unix time, or an age like 90m")
+    .option("--checkout <path>", "the checkout to read (default: the main checkout of this directory)")
+    .option("--no-fetch", "use the upstream ref already on disk")
+    .option("--json", "machine-readable output")
+    .action(async (opts: { record?: boolean; since?: string; checkout?: string; fetch?: boolean; json?: boolean }) => {
+      const { findLeftovers, leftoverFailure, parseSince, recordFreeze } = await import("./leftovers.js");
+      const { upstreamRef } = await import("./shipCheckout.js");
+      const root = opts.checkout ? path.resolve(opts.checkout) : await repoRootOf(process.cwd());
+      if (opts.record) {
+        const rec = await recordFreeze(root);
+        console.log(opts.json ? JSON.stringify(rec, null, 2) : `Recorded the freeze: ${Object.keys(rec.blobs).length} changed file(s) at ${new Date(rec.at).toISOString()}`);
+        return;
+      }
+      const upstream = await upstreamRef(root);
+      if (opts.fetch !== false) {
+        const [remote, ...branch] = upstream.split("/");
+        await execFileAsync("git", ["-C", root, "fetch", "--quiet", remote, branch.join("/")]).catch(() => {});
+      }
+      const r = await findLeftovers(root, opts.since ? parseSince(opts.since) : null, { upstream });
+      const failure = leftoverFailure(r);
+      if (failure) process.exitCode = 1;
+      if (opts.json) { console.log(JSON.stringify({ ...r, failure }, null, 2)); return; }
+      if (!failure) {
+        console.log(`Shipped clean: level with ${upstream}; ${r.newer.length} file(s) changed since the freeze are new work`);
+        return;
+      }
+      console.log(fmt.error(`Not shipped clean: ${failure}`));
+      for (const l of r.left) console.log(`  ${fmt.path(l.path)}  ${l.why}`);
+      if (r.newer.length) console.log(`${r.newer.length} file(s) changed since the freeze are new work and stay for the next pass`);
+    });
+
   addScanOptions(land.command("prune").argument("[trees...]", "worktree paths to prune (default: every stale, landed and empty tree)").description("Archive and release the stale, landed and empty trees (or just the named ones)"))
     .option("--yes", "do it (without it, prune lists what it would remove)")
     .action(async (trees: string[], opts: ScanOpts & { yes?: boolean }) => {
