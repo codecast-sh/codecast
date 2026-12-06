@@ -117,7 +117,12 @@ export type AgentToolSetupStatus =
       /** The helper's Messages grants, present only on a Mac where Messages
        *  is on (`cast imsg enable`). They never gate `ready`: cast computer
        *  works without them. */
-      messages?: { full_disk_access: MessagesGrantState; automation: MessagesGrantState };
+      messages?: {
+        full_disk_access: MessagesGrantState;
+        automation: MessagesGrantState;
+        /** imsg is fetched once, when Messages turns on; `needed` until it is on this Mac. Absent from older CLIs. */
+        download?: "ready" | "needed";
+      };
       detail?: string;
     };
 
