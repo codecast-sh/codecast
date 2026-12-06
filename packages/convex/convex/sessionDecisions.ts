@@ -55,7 +55,7 @@ import { linkProposalDecision, proposalToAsk, settleExpectationCard } from "./li
 import { settlePriorityCard } from "./lib/priorityCardApply";
 import { isPriorityCard, priorityCardRefusal, priorityCardVisibleTo } from "./lib/priorityCardAccess";
 import { pendingApproval, secretApprovalRefusal, settleSecretApproval } from "./lib/secretApprovals";
-import { applyCommandRunReport, commandRunRefusal, settleCommandRun } from "./lib/commandRuns";
+import { applyCommandRunReport, commandRunRefusal, resolveRunDevice, settleCommandRun } from "./lib/commandRuns";
 import { RUN_OPTION, RUN_OPTIONS, parseRunCommand, type CommandRun } from "@codecast/shared/contracts/commandRun";
 import { proposalAnswersError } from "@codecast/shared/contracts/expectations";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
@@ -1070,6 +1070,8 @@ export type AskArgs = {
   card?: ChangeCard;
   /** A cast command for a person to run (`cast decide --run`): the line as the agent wrote it, parsed here (commandRun.ts). */
   run?: string;
+  /** `cast decide --run --on`: the machine the run goes to (resolveRunDevice); the session's own when absent. */
+  run_on?: string;
   blocking?: boolean;
   /** A pointer card: answering resolves it and delivers nothing into the
    *  asking session (a staffing proposal's queue card, org-staffing.md S4). */
@@ -1180,6 +1182,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   // A run request is always the same card: the command, Run or Don't run.
   const parsedRun = args.run !== undefined ? parseRunCommand(args.run) : null;
   if (parsedRun && "error" in parsedRun) return { error: parsedRun.error };
+  if (args.run_on !== undefined && !parsedRun) return { error: "--on says where a --run command runs: pass --run with it." };
   if (parsedRun) args = { ...args, options: RUN_OPTIONS.map((o) => ({ ...o })), kind: "single", form: undefined, default_option: undefined, blocking: true };
   const kind: DecisionKind = args.kind ?? "single";
   const shapeError = validateShape(kind, args) ?? invalidImpact(args.impact) ?? (await missingOptionPage(ctx, args.options));
@@ -1212,12 +1215,19 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   const stack = trialProject ? await trialStackOf(ctx, trialProject, now) : bound.stack;
   if (trialProject) await gateTrialPages(ctx, trialProject, [args.report_slug, ...args.options.map((o) => o.page_slug)], now);
 
+  let runDevice: string | undefined = conversation.owner_device_id;
+  if (parsedRun && args.run_on?.trim()) {
+    const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", conversation.user_id)).collect();
+    const picked = resolveRunDevice(devices, conversation.owner_device_id, args.run_on);
+    if ("error" in picked) return picked;
+    runDevice = picked.device_id;
+  }
   const run: CommandRun | undefined = parsedRun
     ? {
         argv: parsedRun.argv,
         state: "waiting",
-        device_id: conversation.owner_device_id,
-        cwd: conversation.git_root ?? conversation.project_path,
+        device_id: runDevice,
+        ...(runDevice === conversation.owner_device_id ? { cwd: conversation.git_root ?? conversation.project_path } : {}),
         at: now,
       }
     : undefined;
@@ -1415,6 +1425,7 @@ export const ask = mutation({
     report_slug: v.optional(v.string()),
     card: v.optional(v.any()),
     run: v.optional(v.string()),
+    run_on: v.optional(v.string()),
     blocking: v.optional(v.boolean()),
     default_option: v.optional(v.number()),
     impact: v.optional(v.number()),
