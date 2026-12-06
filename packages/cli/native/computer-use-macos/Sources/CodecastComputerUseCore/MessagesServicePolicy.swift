@@ -4,17 +4,14 @@ import Foundation
 /// they can be tested (ct-105992).
 ///
 /// The helper holds the person's Full Disk Access and Messages Automation
-/// grants and runs exactly one program with them: the nested
-/// `Contents/Helpers/imsg`, as `imsg serve`. A child the helper spawns is
-/// charged to the helper by TCC, which is the whole point, and also why the
-/// path is fixed: anything else the helper ran would read every message too.
+/// grants and runs exactly one program with them: the downloaded imsg whose
+/// signature passes (ImsgBinary), as `imsg serve`. A child the helper spawns
+/// is charged to the helper by TCC, which is the whole point, and also why it
+/// runs nothing else: anything else the helper ran would read every message too.
 public enum MessagesServicePolicy {
     /// The bundle id TCC knows the helper by. imsg reads Automation state for
     /// the client this names, so it must be the helper's own.
     public static let client = "sh.codecast.computer"
-
-    /// The nested imsg, relative to the bundle root.
-    public static let nestedImsg = "Contents/Helpers/imsg"
 
     /// Where `imsg serve` listens: `IMSG_SOCKET` when set (tests, a second
     /// service), else imsg's own default.
