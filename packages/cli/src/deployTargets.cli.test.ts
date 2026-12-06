@@ -93,11 +93,11 @@ describe("targets in .codecast/deploy.toml", () => {
     expect(deploysFor(shipSpec(REPO).deploy, ["packages/cli/src/index.ts", "packages/mobile/app.tsx", "packages/convex/convex/x.ts"]).map((s) => [s.name, s.target ?? null])).toEqual([["convex", "backend"]]);
   });
 
-  test("codecast's change runs send every target a change touches: backend at Merge (Deploy only waits on it), cli and mobile, web on push; desktop waits for a press", () => {
+  test("codecast's change runs send nothing themselves: backend at Land (Deploy only waits on it), web on push, and cli, mobile and desktop from the server once CI on main is green", () => {
     const spec = shipSpec(REPO);
     expect(spec.flow).toBe("change");
     const files = ["packages/convex/convex/x.ts", "packages/web/app/page.tsx", "packages/cli/src/index.ts", "packages/mobile/app.tsx", "packages/electron/main.js"];
-    // Merge runs these from the rebased change before it merges (workflow/mergeStation.ts mainSteps).
+    // Land runs these from the rebased change before it pushes (workflow/mergeStation.ts mainSteps).
     expect(deploysFor(spec.deploy.filter((s) => s.stage === "before_push"), files).map((s) => s.name)).toEqual(["typing-guard", "convex"]);
     const held = lineHeld(loadLineProfile(REPO).profile.deploy);
     expect(held).toEqual({});
@@ -105,9 +105,9 @@ describe("targets in .codecast/deploy.toml", () => {
     expect(duties.map((d) => [d.target, d.action, d.how])).toEqual([
       ["backend", "wait", "merge"],
       ["web", "wait", "push"],
-      ["cli", "send", "release"],
-      ["mobile", "send", "release"],
-      ["desktop", "wait", "others"],
+      ["cli", "wait", "auto"],
+      ["mobile", "wait", "auto"],
+      ["desktop", "wait", "auto"],
     ]);
   });
 });

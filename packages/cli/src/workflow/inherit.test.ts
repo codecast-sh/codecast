@@ -196,7 +196,7 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
     // The script, with no cast on PATH: a run that gets past the check stops at its first cast call, which says so.
     const run = (ctx: Record<string, string>) => spawnSync("bash", ["-c", expandScriptVars(g.nodes.get("local_ci")!.script!, { worktree: "w", run_dir: "/nowhere", default_branch: "main", ...ctx })], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
     const skipped = run({ sent_back_from: "local_ci_fix", "local_ci_fix.moved": "false" });
-    expect([skipped.status, skipped.stdout.trim()]).toEqual([0, "Fix Local CI changed nothing in the change, so Local CI does not run it again: the pull request opens, and CI judges it against main."]);
+    expect([skipped.status, skipped.stdout.trim()]).toEqual([0, "Fix Local CI changed nothing in the change: its session says what failed is not this change's, so the change goes on to review, and CI on main judges it once it lands."]);
     for (const ctx of [{ sent_back_from: "local_ci_fix", "local_ci_fix.moved": "true" }, { sent_back_from: "fix_conflict", "local_ci_fix.moved": "false" }, {}] as Array<Record<string, string>>) {
       expect(run(ctx).stdout).toStartWith("Local CI did not run:");
     }

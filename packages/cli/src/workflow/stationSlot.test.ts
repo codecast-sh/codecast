@@ -306,15 +306,15 @@ describe("machine_slot= in a flow", () => {
     expect(validateWorkflow(graph(`shape=parallelogram, script="true", no_slot="exit"`))).toEqual([`s [no_slot="exit"]: only a station that takes a machine slot (machine_slot=) can end no_slot`]);
   });
 
-  test("Codecast's change flow runs Local CI in local_ci, and a wait that runs out goes on to the pull request", () => {
+  test("Codecast's change flow runs Local CI in local_ci, and a wait that runs out goes on to the review", () => {
     const g = parseWorkflowFile(path.resolve(import.meta.dir, "../../../../.codecast/flows/change.cast"));
     expect(validateWorkflow(g)).toEqual([]);
     expect(g.nodes.get("local_ci")!.machine_slot).toBe("local_ci");
-    expect(g.nodes.get("local_ci")!.no_slot).toBe("pr");
-    expect(g.nodes.has("pr")).toBe(true);
+    expect(g.nodes.get("local_ci")!.no_slot).toBe("direct_review");
+    expect(g.nodes.has("direct_review")).toBe(true);
     // Placing it wrote its routes; it writes none of its own, which a cast that predates machine slots refuses.
     const out = g.edges.filter((e) => e.from === "local_ci").map((e) => `${e.condition} -> ${e.to}`).sort();
-    expect(out).toEqual(["outcome = failure -> local_ci_fix", "outcome = success -> pr"]);
+    expect(out).toEqual(["outcome = failure -> local_ci_fix", "outcome = success -> direct_review"]);
   });
 
   test("a placed station still writes no edges of its own, a no_slot route included", () => {
