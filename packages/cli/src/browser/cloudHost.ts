@@ -111,6 +111,15 @@ export interface CloudHost {
    *  computer --on laptop` (computer/remoteGrant.ts). Missing = off; only the
    *  person grants it, on the laptop (`cast computer remote grant`). */
   laptopComputer?: import("../computer/remoteGrant.js").ComputerHostGrant;
+  /** Sessions on this host may read and send the person's iMessage on this
+   *  laptop through `cast imsg` (imsg/remote.ts). Missing = off; only the
+   *  person grants it, on the laptop (`cast imsg remote grant`). */
+  laptopMessages?: import("../computer/remoteGrant.js").ComputerHostGrant;
+}
+
+/** A face other than the Chrome the person granted this host: reason to hold its link and keep its key. */
+export function hostHasLaptopGrant(cloud: Pick<CloudHost, "laptopComputer" | "laptopMessages">): boolean {
+  return !!cloud.laptopComputer || !!cloud.laptopMessages;
 }
 
 export interface HostGitAccessRecord {

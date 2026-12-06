@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import { c } from "./colors.js";
 import { sessionCommandOutcome, type SessionCommandOutcome } from "@codecast/shared/contracts";
 
 type ParkingIo = {
@@ -7,6 +8,8 @@ type ParkingIo = {
   now?: () => number;
   wait?: (ms: number) => Promise<void>;
   timeoutMs?: number;
+  /** The session this command runs inside, for commands whose session argument is optional. */
+  currentSession?: () => string | null;
 };
 
 export async function awaitSessionCommand(commandId: string, io: ParkingIo): Promise<SessionCommandOutcome> {
@@ -42,7 +45,28 @@ const WAKE_HELP =
   "Example:\n" +
   "  cast wake jx7c6zk";
 
+const DIM_HELP =
+  "Dim a session: it stays in its inbox section as one quiet line\n\n" +
+  "The lighter set-aside. The row keeps its place but shrinks to its title,\n" +
+  "faded, until its next turn opens (a trigger, a message) or its agent pins\n" +
+  "a state. cast restore clears it sooner.\n\n" +
+  "Examples:\n" +
+  "  cast dim jx7c6zk";
+
 export function registerSessionParkingCommands(program: Command, io: ParkingIo): void {
+  program.command("dim")
+    .description(DIM_HELP)
+    .argument("[session]", "Session short ID (default: current session)")
+    .action(async (session: string | undefined) => {
+      const target = session || io.currentSession?.();
+      if (!target) {
+        console.error("No session given and none detected: pass a short ID (e.g. cast dim jx7c6zk)");
+        process.exit(1);
+      }
+      const result = await io.post("/cli/sessions/dim", { session: target });
+      io.print(`${c.green}ok${c.reset} dimmed ${c.cyan}${result.short_id}${c.reset}${c.dim}: stays in place as one quiet line until its next turn or pin${c.reset}`);
+    });
+
   for (const command of ["hibernate", "wake"] as const) {
     program.command(command)
       .description(command === "hibernate" ? HIBERNATE_HELP : WAKE_HELP)

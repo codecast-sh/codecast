@@ -166,6 +166,7 @@ export const DATA_SCOPE = {
   sessionThreads: "viewer",
   wallet: "viewer",
   myVoiceprint: "viewer",
+  myPhone: "viewer",
   // One snapshot for one workspace, stamped with it: read through windowOrgTree.
   orgTree: "workspace",
   // One snapshot for one workspace, stamped held_for: read through windowOrgHealth.
