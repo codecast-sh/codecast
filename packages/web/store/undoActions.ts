@@ -15,6 +15,7 @@ import { counted, undoAsOne } from "./undo/labels";
 import { toast } from "sonner";
 import { killCanceledTasksFor, taskDisplayTitle, type TaskRow } from "../components/triggerTasks";
 import { deferUndoGesture, gestureToast, UNDO_RECEIPT_MS } from "./undoStack";
+import { guardSlidUnderPointer } from "../lib/slidUnderPointerGuard";
 
 export { USER_REST_LABEL, undoAsOne };
 
@@ -108,9 +109,13 @@ function startSessionExit(id: string): SessionExit {
 function afterSessionExits(ids: string[], commit: (leaving: Map<string, Element | null>) => void): Promise<void> {
   const exits = ids.map((id) => [id, startSessionExit(id)] as const);
   const leaving = new Map(exits.map(([id, exit]) => [id, exit.card]));
+  // The cards below slide up under the pointer: a still pointer's next click
+  // must not open one of them (ct-106297).
+  const released = guardSlidUnderPointer(exits.flatMap(([, exit]) => exit.card ? [exit.card] : []));
   const run = deferUndoGesture(() => {
     for (const [, exit] of exits) exit.cutShort();
     commit(leaving);
+    released();
   });
   return Promise.all(exits.map(([, exit]) => exit.done)).then(run);
 }
