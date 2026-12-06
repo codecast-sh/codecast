@@ -1,3 +1,4 @@
+import { runGraph } from "./startFacts";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -309,6 +310,9 @@ describe("machine_slot= in a flow", () => {
   test("Codecast's change flow runs Local CI in local_ci, and a wait that runs out goes on to the review", () => {
     const g = parseWorkflowFile(path.resolve(import.meta.dir, "../../../../.codecast/flows/change.cast"));
     expect(validateWorkflow(g)).toEqual([]);
+    // Codecast ships straight to main, so the path it runs is the direct one: every station there must name only
+    // stations that path keeps (a card answered by the pull request path's reviewer refused every run).
+    expect(validateWorkflow(runGraph(g, { ship_mode: "direct" }))).toEqual([]);
     expect(g.nodes.get("local_ci")!.machine_slot).toBe("local_ci");
     expect(g.nodes.get("local_ci")!.no_slot).toBe("direct_review");
     expect(g.nodes.has("direct_review")).toBe(true);
