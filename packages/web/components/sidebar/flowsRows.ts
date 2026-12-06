@@ -2,12 +2,11 @@
 // page is open (it publishes them, lib/line/flowsNav.ts), each section is a link with its one count, red when the
 // count is what is wrong; elsewhere the Flows row stands alone.
 import { createElement, useMemo } from "react";
-import { usePathname } from "next/navigation";
 import { useFlowsNav } from "../../lib/line/flowsNav";
 import type { SectionRowSpec } from "./navPrimitives";
 
-export function useFlowsSectionRows(onMobileClose?: () => void): SectionRowSpec[] | undefined {
-  const pathname = usePathname();
+// The caller passes its pathname: a hook of its own would re-render the whole rail on every navigation.
+export function useFlowsSectionRows(pathname: string | null | undefined, onMobileClose?: () => void): SectionRowSpec[] | undefined {
   const sections = useFlowsNav((st) => st.sections);
   const inFlows = pathname === "/flows" || !!pathname?.startsWith("/flows/");
   return useMemo(() => (inFlows && sections ? sections.map((sec) => ({

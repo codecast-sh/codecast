@@ -25,7 +25,12 @@ export function useDesktopWindowRole(): DesktopWindowRole {
  *  and a breakout on an older shell is the app's window while it shows the
  *  app's routes, so the route is a dependency too. */
 export function useDesktopAppWindow(): DesktopApp | null {
-  const { pathname } = useLocation();
+  return useDesktopAppWindowAt(useLocation().pathname);
+}
+
+/** useDesktopAppWindow for a caller that already holds the path: reading the
+ *  location here would re-render it on every navigation. */
+export function useDesktopAppWindowAt(pathname: string): DesktopApp | null {
   useSyncExternalStore(subscribeWindowRole, getDesktopWindowRole, getDesktopWindowRole);
   return desktopAppWindow(pathname);
 }
@@ -38,7 +43,10 @@ export function useAppWindowPresence() {
 /** Whether `app` has a window anywhere, by either the shell's or the windows'
  *  own word, as a React value. */
 export function useHasAppWindow(app: DesktopApp): boolean {
-  const { pathname } = useLocation();
+  return useHasAppWindowAt(app, useLocation().pathname);
+}
+
+export function useHasAppWindowAt(app: DesktopApp, pathname: string): boolean {
   useSyncExternalStore(subscribeWindowRole, getDesktopWindowRole, getDesktopWindowRole);
   useAppWindowPresence();
   return desktopAppWindow(pathname) === app || hasAppWindow(app);

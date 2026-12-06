@@ -1,4 +1,4 @@
-import { forwardRef } from "react";
+import { forwardRef, memo } from "react";
 import { ArrowDownUp, ArrowDownWideNarrow, ArrowUpNarrowWide, CalendarPlus, Check, ChevronDown, Flag, FolderKanban, Globe, History, Laptop, List, Map as MapIcon, Network, Tag, Target, Zap } from "lucide-react";
 import type { InboxViewMode } from "../store/inboxStore";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
@@ -75,7 +75,7 @@ export function InboxViewPickerStill({ value }: { value: InboxViewMode }) {
 // sorts first. `modes` is the panel's list, the same one Ctrl+, cycles through
 // (setInboxViewModesShown). A choice is the person's own and stays until they
 // change it (clientState.ui.inbox_view_mode).
-export function InboxViewPicker({ value, onChange, modes, oldestFirst, onOldestFirstChange }: {
+export const InboxViewPicker = memo(function InboxViewPicker({ value, onChange, modes, oldestFirst, onOldestFirstChange }: {
   value: InboxViewMode;
   onChange: (value: InboxViewMode) => void;
   modes: readonly InboxViewMode[];
@@ -137,4 +137,4 @@ export function InboxViewPicker({ value, onChange, modes, oldestFirst, onOldestF
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
+});
