@@ -123,9 +123,10 @@ import { useLinkDown } from '@/hooks/useLinkDown';
 import { answerNote, conversationTitle } from '@codecast/web/components/simple/lane';
 import { useConversationApprovals, useConversationWorking } from '@codecast/web/components/simple/useLane';
 import { hideMarkerPoints } from '@codecast/web/lib/imageNotes';
-import { agentDisplayName, agentSupportsFork, contextWindowTokens, isHostedAgentType, parseDecisionAnswer, ACTIVE_AGENT_STATUSES, DECISION_ANSWER_TAG_RE, SAFETY_BLOCK_HINT, CLOUD_AGENT_ACTION_SUBTYPE, parseScheduledTask, policyTeamOf, sessionEscalationCaption, stripPastedContent, stripCompactionProvenance, isPollResponsePayload, personalSettingOn, type VaultReadyMessage } from '@codecast/shared/contracts';
+import { agentDisplayName, agentSupportsFork, contextWindowTokens, isHostedAgentType, parseDecisionAnswer, ACTIVE_AGENT_STATUSES, DECISION_ANSWER_TAG_RE, SAFETY_BLOCK_HINT, CLOUD_AGENT_ACTION_SUBTYPE, parseScheduledTask, withoutStashedRunNote, WORKER_SETTLE_WORDS, policyTeamOf, sessionEscalationCaption, stripPastedContent, stripCompactionProvenance, isPollResponsePayload, personalSettingOn, type VaultReadyMessage } from '@codecast/shared/contracts';
 import { DELIVERY_FAILED_SUBTYPE, parseDeliveryFailedNotice } from '@codecast/shared/contracts/deliveryFailed';
 import { MarkdownContent, CodeBlockWithCopy, linkifyPlainText } from '@/components/MarkdownRenderer';
+import { waitingWords } from '@codecast/web/components/triggerCadence';
 import { AnsiText } from '@/components/CodeText';
 import { stripAnsiCodes } from '@codecast/web/lib/ansi';
 
@@ -1028,25 +1029,73 @@ function VaultReadyLine({ vault, timestamp }: { vault: VaultReadyMessage; timest
 
 // Mobile port of web's ScheduledTaskBlock: a `cast trigger` prompt injection.
 // (<scheduled-task> is the frozen pre-rename wire tag; old transcripts carry it.)
+// The frame is read by the shared parser, so the parts it carries (the session
+// the run fired for, worker reports, the role card, an area change) draw as
+// themselves rather than as raw tags in the prompt.
 function ScheduledTaskBlock({ content: rawContent, timestamp }: { content: string; timestamp?: number }) {
   const Theme = useTheme();
+  const [showPrompt, setShowPrompt] = useState(false);
   const content = rawContent.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
-  const match = content.match(/<scheduled-task\s+title="([^"]*)"(?:\s+task-id="([^"]*)")?[^>]*>([\s\S]*?)<\/scheduled-task>/);
-  const title = match?.[1]?.replace(/&quot;/g, '"') || 'Trigger Run';
-  const prompt = match?.[3]?.trim() || content.replace(/<[^>]+>/g, '').trim();
+  const frame = parseScheduledTask(content);
+  const title = frame?.title || 'Trigger Run';
+  const prompt = frame ? withoutStashedRunNote(frame.body) : content.replace(/<[^>]+>/g, '').trim();
+  const w = frame?.waiting;
+  const firedAt = timestamp ?? 0;
+  const tint = Theme.violet + '0d';
   return (
-    <RNView style={[styles.sessionMessageBlock, { borderLeftColor: Theme.violet + '99', backgroundColor: Theme.violet + '0d' }]}>
+    <RNView style={[styles.sessionMessageBlock, { borderLeftColor: Theme.violet + '99', backgroundColor: tint }]}>
       <RNView style={styles.sessionMessageHeader}>
         <Feather name="zap" size={13} color={Theme.violet + 'b3'} />
         <RNText style={[styles.sessionMessageLabel, { color: Theme.violet + 'b3' }]}>Trigger</RNText>
-        <RNText style={styles.sessionMessageTitle} numberOfLines={1}>{title}</RNText>
+        {frame?.trigger
+          ? <RNText style={styles.sessionMessageTitle} numberOfLines={1}><EntityPill shortId={frame.trigger} fallback={title} /></RNText>
+          : <RNText style={styles.sessionMessageTitle} numberOfLines={1}>{title}</RNText>}
         {timestamp != null && timestamp > 0 && (
           <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>
         )}
       </RNView>
-      <CollapsibleBody fadeColor={blendOver(Theme.violet + '0d', Theme.bg)}>
-        <RNText style={styles.sessionMessageBody} selectable>{linkifyPlainText(prompt, 'tp')}</RNText>
-      </CollapsibleBody>
+      {frame?.role && (
+        <RNText style={[styles.triggerFrameLine, { color: Theme.textDim }]} numberOfLines={1}>
+          {frame.role.name} @{frame.role.handle}{frame.role.reports_to ? `, reports to ${frame.role.reports_to}` : ''}
+        </RNText>
+      )}
+      {w && (
+        <RNView style={styles.triggerFrameRow} testID={`trigger-waiting-${w.short_id}`}>
+          <RNText style={styles.triggerFrameLine}>
+            <EntityPill shortId={w.short_id} fallback={w.title} />
+            {(w.role ?? w.silent_lead) ? <RNText style={{ color: Theme.textDim }}>{`  @${w.role ?? w.silent_lead}`}</RNText> : null}
+            <RNText style={{ color: Theme.textMuted }}>{`  ${waitingWords(w, firedAt)}`}</RNText>
+          </RNText>
+          {!!w.state && <RNText style={[styles.sessionMessageBody, { color: Theme.text }]} selectable>{w.state}</RNText>}
+        </RNView>
+      )}
+      {frame?.change && (
+        <RNText style={[styles.sessionMessageBody, { color: Theme.text, marginBottom: 4 }]} selectable>{frame.change.line}</RNText>
+      )}
+      {frame?.workers?.map((wk) => (
+        <RNView key={wk.short_id} style={styles.triggerFrameRow} testID={`trigger-worker-${wk.short_id}`}>
+          <RNText style={styles.triggerFrameLine}>
+            <EntityPill shortId={wk.short_id} fallback={wk.title} />
+            <RNText style={{ color: Theme.textMuted }}>{`  ${WORKER_SETTLE_WORDS[wk.why] ?? wk.why.replace(/_/g, ' ')}`}</RNText>
+          </RNText>
+          {!!wk.state && <RNText style={[styles.sessionMessageBody, { color: Theme.textMuted }]} selectable>{wk.state}</RNText>}
+        </RNView>
+      ))}
+      {/* A run that names a session leads with it; the trigger's standing
+          prompt is the same every firing, so it folds, as on web. */}
+      {!!prompt && (w || frame?.workers?.length || frame?.role ? (
+        <>
+          <Pressable onPress={() => setShowPrompt(!showPrompt)} hitSlop={6} style={styles.triggerPromptToggle}>
+            <Feather name={showPrompt ? 'chevron-down' : 'chevron-right'} size={11} color={Theme.textDim} />
+            <RNText style={{ fontSize: 11, color: Theme.textDim }}>Trigger prompt</RNText>
+          </Pressable>
+          {showPrompt && <MarkdownContent text={prompt} baseStyle={styles.sessionMessageBody} />}
+        </>
+      ) : (
+        <CollapsibleBody fadeColor={blendOver(tint, Theme.bg)}>
+          <MarkdownContent text={prompt} baseStyle={styles.sessionMessageBody} />
+        </CollapsibleBody>
+      ))}
     </RNView>
   );
 }
@@ -6159,6 +6208,21 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     fontSize: 13,
     color: Theme.textSecondary,
     lineHeight: 19,
+  },
+  triggerFrameRow: {
+    gap: 2,
+    marginBottom: 6,
+  },
+  triggerFrameLine: {
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  triggerPromptToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    alignSelf: 'flex-start',
+    paddingVertical: 2,
   },
   apiErrorCard: {
     borderWidth: 1,

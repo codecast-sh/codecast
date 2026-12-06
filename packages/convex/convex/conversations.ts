@@ -716,7 +716,7 @@ async function resolveFirstMessageTitles(ctx: QueryCtx, convs: Doc<"conversation
         if (msg.role === "user" && !hasToolResults) {
           const text = msg.content?.trim();
           if (text) {
-            let firstUserMessage = text.slice(0, 120);
+            let firstUserMessage = clipText(text, 120);
             if (text.length > 120) firstUserMessage += "...";
             firstMsgByConv.set(conv._id.toString(), firstUserMessage);
             break;
@@ -2071,7 +2071,7 @@ export const getConversation = query({
       if (msg.role === "user" && !hasToolResults) {
         const text = msg.content?.trim();
         if (text) {
-          firstUserMessage = text.slice(0, 120);
+          firstUserMessage = clipText(text, 120);
           if (text.length > 120) firstUserMessage += "...";
           break;
         }
@@ -3707,7 +3707,7 @@ export const getConversationPublic = query({
       if (msg.role === "user" && !hasToolResults) {
         const text = msg.content?.trim();
         if (text) {
-          firstUserMessage = text.slice(0, 120);
+          firstUserMessage = clipText(text, 120);
           if (text.length > 120) firstUserMessage += "...";
           break;
         }
@@ -5729,7 +5729,7 @@ export const listPrivateConversations = query({
           if (msg.role === "user" && !hasToolResults) {
             const text = msg.content?.trim();
             if (text) {
-              firstUserMessage = text.slice(0, 120);
+              firstUserMessage = clipText(text, 120);
               if (text.length > 120) firstUserMessage += "...";
               break;
             }
@@ -7582,7 +7582,7 @@ export const feedForCLI = query({
         if (msg.role === "user" && !hasToolResults) {
           const text = msg.content?.trim();
           if (text) {
-            firstUserMessage = text.slice(0, 120);
+            firstUserMessage = clipText(text, 120);
             if (text.length > 120) firstUserMessage += "...";
             break;
           }
@@ -7609,7 +7609,7 @@ export const feedForCLI = query({
           const hasToolResults = msg.tool_results && msg.tool_results.length > 0;
           if (!hasToolResults && msg.content?.trim()) {
             let content = msg.content.trim();
-            if (content.length > 200) content = content.slice(0, 200) + "...";
+            if (content.length > 200) content = clipText(content, 200) + "...";
             preview.push({
               line: lineNum,
               role: "user",
@@ -7619,7 +7619,7 @@ export const feedForCLI = query({
         } else if (msg.role === "assistant" && preview.length > 0) {
           let content = msg.content?.trim() || "";
           if (!content) continue;
-          if (content.length > 60) content = content.slice(0, 60) + "...";
+          if (content.length > 60) content = clipText(content, 60) + "...";
           preview.push({
             line: lineNum,
             role: "assistant",
@@ -7662,7 +7662,7 @@ export const feedForCLI = query({
         tail.unshift({
           line,
           role: msg.role,
-          content: flat.length > 200 ? flat.slice(0, 200) + "..." : flat,
+          content: flat.length > 200 ? clipText(flat, 200) + "..." : flat,
         });
       }
 
