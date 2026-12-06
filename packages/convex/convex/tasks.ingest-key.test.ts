@@ -95,3 +95,11 @@ test('existing key cannot bypass conversation, project, plan, or parent validati
   await expect(f.submit({...args,parent_id:'ct-missing'})).rejects.toThrow();
   expect(f.tables.tasks).toHaveLength(1);
 });
+
+test('replay returns the task after it was refiled under another project, plan or parent',async()=>{
+  const f=await fixture();
+  const first=await f.submit({client_key:'refiled-key'});
+  Object.assign(f.tables.tasks[0],{project_id:'projects_later',plan_id:'plans_later',parent_id:'tasks_later'});
+  expect(await f.submit({client_key:'refiled-key'})).toEqual(first);
+  expect(f.tables.tasks).toHaveLength(1);
+});
