@@ -257,11 +257,14 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const held = useHeldOption(decisionRow);
   const answer = useCallback((index: number) => {
     if (held(index)) return;
-    const sent = answerItem(index);
+    // Words typed in the box and not yet sent go with the option, never dropped.
+    const note = drafted ? otherText.trim() : "";
+    const sent = answerItem(index, note || undefined);
+    if (note) toast.success("Sent with your words", { description: note.length > 140 ? `${note.slice(0, 140)}…` : note });
     // One that asks for Touch ID moves on once confirmed; cancelled, it stays to be answered.
     if (gated(index)) void Promise.resolve(sent).then((r) => r !== NOT_CONFIRMED && onDone(), () => {});
     else onDone();
-  }, [answerItem, onDone, held, gated]);
+  }, [answerItem, onDone, held, gated, drafted, otherText]);
   // Typed words answer the question. A gate on a run takes only its options
   // (its Revise and Drop carry a note), so it has no box for words.
   const threaded = !!decideId && !hosted;

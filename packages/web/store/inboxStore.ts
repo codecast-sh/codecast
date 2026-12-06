@@ -17139,9 +17139,12 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
     row.resolved_at = now;
     return;
   }
-  const answerText = decisionAnswerLabel(row, { answer_index: answer.index ?? (Array.isArray(answer.json) ? answer.json[0] : undefined), answer_text: answer.text, answer_json: answer.json });
+  // An option picked with words typed beside it: the option is the answer and
+  // the words ride under it, so the agent reads both.
+  const note = answer.index !== undefined && (row.kind ?? "single") === "single" && answer.text ? answer.text : undefined;
+  const answerText = decisionAnswerLabel(row, { answer_index: answer.index ?? (Array.isArray(answer.json) ? answer.json[0] : undefined), answer_text: note ? undefined : answer.text, answer_json: answer.json });
   // Picking the answer already on record changes nothing and tells the agent nothing.
-  if (replaced !== undefined && answerText === replaced) return;
+  if (replaced !== undefined && answerText === replaced && !note) return;
   row.status = "answered";
   row.answer_index = answer.index ?? (Array.isArray(answer.json) ? answer.json[0] : undefined);
   row.answer_text = answer.text;
@@ -17160,7 +17163,7 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
   // against its ask and link back to the `cast decide` call.
   // A silent card (a staffing proposal's pointer, org-staffing.md S4) is
   // cleared by the answer and delivers nothing: the author is not woken.
-  const content = answerText && !row.silent ? formatDecisionAnswer({ id: decisionId, question: row.question, answer: answerText, ...(replaced ? { detail: `This changes my earlier answer, which was: ${replaced}` } : {}) }) : undefined;
+  const content = answerText && !row.silent ? formatDecisionAnswer({ id: decisionId, question: row.question, answer: answerText, ...(replaced || note ? { detail: [note, replaced ? `This changes my earlier answer, which was: ${replaced}` : ""].filter(Boolean).join("\n\n") } : {}) }) : undefined;
   const convId = row.conversation_id;
   // A Run on a `cast decide --run` card (commandRun.ts) is the server's to
   // deliver, with the command's output, once the machine has run it.

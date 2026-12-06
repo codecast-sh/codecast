@@ -56,11 +56,13 @@ export function useDecisionAnswer(item: QueueItem | null) {
   // A decision's answer hands back its dispatch, so a card that held its
   // buttons can tell a refusal from a write still on its way; NOT_CONFIRMED
   // when its Touch ID was cancelled and nothing was sent.
-  const answer = useCallback((index: number): Promise<unknown> | undefined => {
+  // `note`: words the person typed beside the option, sent with it.
+  const answer = useCallback((index: number, note?: string): Promise<unknown> | undefined => {
     if (!item) return;
     if (item.source === "decide" && item.decisionId) {
       const id = item.decisionId;
-      return gatedAnswer(index, (presence) => answerDecision(id, { index, presence }));
+      const text = note?.trim() || undefined;
+      return gatedAnswer(index, (presence) => answerDecision(id, { index, presence, ...(text ? { text } : {}) }));
     } else if (poll) {
       sendToSession(item.conversationId, buildSingleAnswerPayload(poll.question, index));
     }
