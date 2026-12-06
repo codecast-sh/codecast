@@ -4,7 +4,7 @@
 // the new session sheet's first message both draw it, so a first message can
 // carry what a reply can.
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { StyleSheet, ScrollView, TouchableOpacity, KeyboardAvoidingView, Platform, View as RNView, Image, ActivityIndicator, Modal, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { StyleSheet, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, View as RNView, Image, ActivityIndicator, Modal, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { useConvex } from 'convex/react';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Feather from '@expo/vector-icons/Feather';
@@ -28,6 +28,7 @@ import type { useComposerField } from '@/lib/composerField';
 import { appAlert } from '@/lib/popups';
 import { useDictation } from '@/lib/dictation';
 import { DICTATE_SEND_SLOP, DictateControls, sendSlotIsStop } from '@/components/DictateControls';
+import { useKeyboardUp } from '@/hooks/useKeyboardUp';
 
 // A send with attachments and no text carries this as its content.
 export const IMAGE_ONLY_CONTENT = '[image]';
@@ -274,6 +275,7 @@ export function MessageComposer({
   const { height: winHeight } = useWindowDimensions();
   const { value: message, onChangeText, epoch, inputRef } = field;
   const [expanded, setExpanded] = useState(false);
+  const keyboardUp = useKeyboardUp();
   // Content height of the inline input; the fullscreen affordance only appears
   // once the text actually wraps, so a one-liner keeps the card minimal.
   const [inputHeight, setInputHeight] = useState(0);
@@ -399,6 +401,10 @@ export function MessageComposer({
         </TouchableOpacity>
       ) : null}
       {tools}
+      {/* Return types a newline in this box, so the keyboard has its own way down. */}
+      {keyboardUp ? (
+        <ComposerTool icon="chevron-down" label="Hide keyboard" onPress={Keyboard.dismiss} />
+      ) : null}
       <RNView style={styles.composerSpacer}>
         {status && (
           <RNView style={styles.composerStatus}>
