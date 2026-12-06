@@ -217,7 +217,7 @@ A push that upstream rejected because it moved is replayed and retried on its ow
     });
 
   ship.command("land")
-    .description("A direct repository's ship command ([line.commands] ship): land the commit the run checked and reviewed straight onto the default branch, with no pull request. Under the repository's lease it rebases onto the newest default branch, sends the change back to be checked again when main's new changes interact with it, runs the before-merge deploy steps, and pushes a fast forward. Exits 0 landed (the last line is the sha), 1 conflict, 2 refused, 3 check again, 4 still in line")
+    .description("A direct repository's ship command ([line.commands] ship): land the commit the run checked and reviewed straight onto the default branch, with no pull request. Under the repository's lease it rebases onto the newest default branch, sends the change back to be checked again when main's new changes interact with it, runs the before-merge deploy steps, and pushes a fast forward. Exits 0 landed (the last line is the sha), 2 refused, 3 rebase and check again (main moved, a conflict, or still in line for the lease)")
     .option("--head <ref>", "The commit to land (default: HEAD of this worktree)")
     .option("--dir <run_dir>", "The run's directory (default: $run_dir)")
     .option("--run <id>", "The run whose Land this is (default: $run_id)")

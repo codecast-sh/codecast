@@ -207,7 +207,21 @@ describe("the shipped change flow, in a repository that ships straight to main",
     }, 120_000);
   }
 
-  test("a repository whose main runs CI on GitHub stays on the pull request path, whatever its mode says", async () => {
+  test("a repository whose main runs CI on GitHub and names no ship command stays on the pull request path, whatever its mode says", async () => {
+    const w = world({ check: "test -f a.txt", verdicts: ["approve"] });
+    server(w);
+    fs.mkdirSync(path.join(w.root, ".github", "workflows"), { recursive: true });
+    fs.writeFileSync(path.join(w.root, ".github", "workflows", "ci.yml"), "on: push\n");
+    fs.writeFileSync(path.join(w.root, ".codecast", "line.toml"), `[line.commands]\ncheck = "test -f a.txt"\n`);
+    git(w.root, "add", "-A");
+    git(w.root, "commit", "-qm", "ci");
+    git(w.root, "push", "-q", "origin", "main");
+    await run(w);
+    expect(w.calls()).toContain("flow pr");
+    expect(w.calls()).not.toContain("flow await-deploy");
+  }, 120_000);
+
+  test("a repository whose main runs CI on GitHub and names its ship command lands straight to main", async () => {
     const w = world({ check: "test -f a.txt", verdicts: ["approve"] });
     server(w);
     fs.mkdirSync(path.join(w.root, ".github", "workflows"), { recursive: true });
@@ -215,9 +229,9 @@ describe("the shipped change flow, in a repository that ships straight to main",
     git(w.root, "add", "-A");
     git(w.root, "commit", "-qm", "ci");
     git(w.root, "push", "-q", "origin", "main");
-    await run(w);
-    expect(w.calls()).toContain("flow pr");
-    expect(w.calls()).not.toContain("flow await-deploy");
+    expect(await run(w)).toBe("completed");
+    expect(w.calls()).not.toContain("flow pr");
+    expect(w.calls()).toContain("flow await-deploy");
   }, 120_000);
 
   test("a failing check goes back to the session, whose fix is checked, reviewed and landed", async () => {

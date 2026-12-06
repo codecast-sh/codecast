@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { T, setup } from "./mergeStation.testkit";
+import { landExit } from "./mergeStation";
 
 // `cast ship land`: the Merge station with no pull request, a direct repository's ship command. It lands the commit
 // the run checked as a fast forward of main, rebased onto whatever main gained meanwhile, under the same lease,
@@ -95,4 +96,11 @@ describe("cast ship land", () => {
       expect((await s.land("abc")).line).toContain("not a full sha");
     } finally { s.done(); }
   }, T);
+
+  test("as a ship command, a conflict and a wait in line go back round (exit 3); landed and refused stay as they are", () => {
+    expect(landExit({ code: 1, line: "conflicts" })).toEqual({ code: 3, line: "conflicts" });
+    expect(landExit({ code: 4, line: "still in line" })).toEqual({ code: 3, line: "still in line" });
+    expect(landExit({ code: 0, line: "abc" })).toEqual({ code: 0, line: "abc" });
+    expect(landExit({ code: 2, line: "refused" })).toEqual({ code: 2, line: "refused" });
+  });
 });
