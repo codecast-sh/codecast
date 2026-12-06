@@ -50,6 +50,7 @@ import {
   ForkCorner,
   SessionProjectChip,
   SelectTick,
+  SelectTool,
   UnreadDot,
 } from "./SessionCardParts";
 import { SessionCloseTip } from "./SessionCloseTip";
@@ -365,6 +366,7 @@ export function SessionCardView({
         </div>
         {!isForeignSession && (onClose || onDefer || onPin) && (
           <div data-sv-fade className={`absolute top-0 bottom-0 right-0 flex items-center gap-1 py-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity pl-8 pr-2 bg-gradient-to-r from-transparent to-sol-bg-alt`}>
+            {!selecting && onToggleSelect && <SelectTool sessionId={session._id} onToggle={onToggleSelect} side="left" className="p-0.5 rounded text-sol-text-dim hover:text-sol-text transition-colors" />}
             {onClose && (
               <ShortcutTooltip label={<SessionCloseTip session={session} />} action="session.close" side="left">
               <button
@@ -761,7 +763,7 @@ export function SessionCardView({
       )}
       </div>
       {!isForeignSession && (onClose || onDefer || onPin) && (
-        <CardHoverToolbar session={session} labels fadeGround={fadeGround} onPin={onPin} onOpenLabels={onOpenLabels} onClose={onClose} />
+        <CardHoverToolbar session={session} labels fadeGround={fadeGround} onPin={onPin} onOpenLabels={onOpenLabels} onClose={onClose} onSelect={selecting ? undefined : onToggleSelect} />
       )}
       {!isForeignSession && (onRestore || onKill) && (
         <CardRestoreCluster session={session} variant={variant} isStashed={isStashed} onKill={onKill} onRestore={onRestore} />

@@ -1692,10 +1692,33 @@ function SessionBeacon({
   );
 }
 
+// A section header's Select all: ticks every card in the section, so a
+// crowded section clears with one press of the selection bar instead of a
+// Close per card. Quiet until the header is hovered or a selection is live;
+// once every card in it is ticked it offers to untick them.
+function SectionSelectAll({ ids, selected }: { ids: string[]; selected: Set<string> }) {
+  const all = ids.every((id) => selected.has(id));
+  const live = selected.size > 0;
+  return (
+    <button
+      type="button"
+      data-sv-sec-select
+      onClick={(e) => {
+        e.stopPropagation();
+        const sel = useInboxSelection.getState();
+        if (all) sel.set(sel.ids.filter((id) => !ids.includes(id)));
+        else sel.set([...sel.ids, ...ids]);
+      }}
+      className={`ml-2 shrink-0 rounded px-1 text-meta text-sol-text-dim hover:text-sol-text transition-opacity focus-visible:opacity-100 ${live ? "" : "opacity-0 group-hover:opacity-100"}`}
+    >
+      {all ? "Deselect all" : "Select all"}
+    </button>
+  );
+}
+
 // Memoized (see the export at the bottom of the file): the layout re-renders
 // often with identical props, and every un-memoized pass here rebuilt ~100
 // cards' worth of elements.
-
 function SessionListPanelImpl({
   onSessionSelect,
   activeSessionId,
@@ -3027,7 +3050,7 @@ function SessionListPanelImpl({
           monoLabel={opts?.monoLabel}
           landedColor={collapsed ? holdDestColor(items.find((i) => landedIds.has(i._id))) : undefined}
           onToggle={() => s.toggleCollapsedSection(key)}
-          action={opts?.headerAction}
+          action={collapsed || items.length < 2 ? opts?.headerAction : <>{opts?.headerAction}<SectionSelectAll ids={items.map((i) => i._id)} selected={selectedSet} /></>}
           icon={opts?.icon}
           states={opts?.states}
           facts={opts?.facts}

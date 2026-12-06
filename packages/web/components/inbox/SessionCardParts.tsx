@@ -12,7 +12,8 @@ import { SESSION_STATUS } from "../../lib/sessionStatus";
 import { capSubagentRows, subagentStateGroups } from "../../lib/subagentRows";
 import { SessionStatusMark } from "./SessionStatusMark";
 import { AuthErrorBadge } from "../AuthErrorBadge";
-import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
+import { KeyCap, ShortcutTooltip } from "../KeyboardShortcutsHelp";
+import { isMac } from "../../shortcuts/registry";
 import { SessionCloseTip } from "./SessionCloseTip";
 
 // The pieces of the full inbox card (SessionCardView) that stand on their own:
@@ -334,6 +335,7 @@ export function CardHoverToolbar({
   onPin,
   onOpenLabels,
   onClose,
+  onSelect,
 }: {
   session: InboxSession;
   /** Whether the Labels action shows. */
@@ -342,6 +344,8 @@ export function CardHoverToolbar({
   onPin?: (id: string, e: React.MouseEvent) => void;
   onOpenLabels?: (session: InboxSession) => void;
   onClose?: (id: string) => void;
+  /** Ticks the card (SelectTool); left out while a selection is live. */
+  onSelect?: (id: string) => void;
 }) {
   return (
         <div data-sv-fade className={`absolute top-0 bottom-0 right-0 flex flex-col flex-wrap-reverse content-start items-center justify-between py-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity pl-10 pr-2 pointer-events-none ${fadeGround ? '' : 'bg-gradient-to-r from-transparent via-[color-mix(in_srgb,var(--sol-bg-alt)_50%,transparent)] to-[color-mix(in_srgb,var(--sol-bg-alt)_85%,transparent)]'}`} style={fadeGround ? { background: `linear-gradient(to right, transparent, color-mix(in srgb, ${fadeGround} 50%, transparent), color-mix(in srgb, ${fadeGround} 85%, transparent))` } : undefined}>
@@ -372,6 +376,7 @@ export function CardHoverToolbar({
               </button>
             </ShortcutTooltip>
           )}
+          {onSelect && <SelectTool sessionId={session._id} onToggle={onSelect} side="left" className="p-1 rounded text-sol-text-dim hover:text-sol-text transition-colors pointer-events-auto" />}
           {/* Close last: done looking at it. Its tooltip says what it does to this session. */}
           {onClose && (
             <ShortcutTooltip label={<SessionCloseTip session={session} />} action="session.close" side="left">
@@ -476,6 +481,7 @@ export function SelectTick({ sessionId, isSelected, selecting, onToggle }: { ses
     <button
       type="button"
       data-sv-check
+      data-select-toggle
       aria-label={isSelected ? "Remove from selection" : "Add to selection"}
       aria-pressed={isSelected}
       onClick={(e) => { e.stopPropagation(); onToggle?.(sessionId); }}
@@ -483,6 +489,26 @@ export function SelectTick({ sessionId, isSelected, selecting, onToggle }: { ses
     >
       <Icon className="h-4 w-4" />
     </button>
+  );
+}
+
+/** The hover toolbar's Select: a plain click ticks the card, which starts a
+ *  selection (every card then shows its tick, and the bar acts on them all at
+ *  once). Its tooltip teaches the faster ⌘/shift-click. Drawn only while
+ *  nothing is ticked; SelectTick takes over after. */
+export function SelectTool({ sessionId, onToggle, className, side }: { sessionId: string; onToggle: (id: string) => void; className: string; side?: "left" | "bottom" }) {
+  return (
+    <ShortcutTooltip label="Select" hint={<><KeyCap size="xs">{isMac ? "⌘" : "Ctrl"}</KeyCap> click · <KeyCap size="xs">⇧</KeyCap> click a range</>} side={side}>
+      <button
+        type="button"
+        data-select-toggle
+        aria-label="Select"
+        onClick={(e) => { e.stopPropagation(); onToggle(sessionId); }}
+        className={className}
+      >
+        <Square aria-hidden className="w-3.5 h-3.5" />
+      </button>
+    </ShortcutTooltip>
   );
 }
 

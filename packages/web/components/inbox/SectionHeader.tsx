@@ -66,7 +66,7 @@ export function SectionHeader({
   }
   if (action) {
     return (
-      <div data-sv-sec-row className={`sticky top-0 z-10 flex items-center bg-sol-bg ${color}`}>
+      <div data-sv-sec-row className={`group sticky top-0 z-10 flex items-center bg-sol-bg ${color}`}>
         <SectionHeader label={label} count={count} color={color} sectionKey={sectionKey} collapsed={collapsed} monoLabel={monoLabel} landedColor={landedColor} onToggle={onToggle} inRow icon={icon} states={states} facts={facts} nameLabel={nameLabel} hideCount={hideCount} />
         <span className="shrink-0 pr-3 border-b border-sol-border/30 self-stretch flex items-center" data-sv-sec-action>{action}</span>
       </div>

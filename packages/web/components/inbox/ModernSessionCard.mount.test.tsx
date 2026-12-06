@@ -42,6 +42,7 @@ const { MemoryRouter } = await import("react-router");
 const { offlineConvexClient } = await import("../../test-helpers/offlineConvex");
 const { ThemeContext } = await import("../ThemeProvider");
 const { useInboxStore } = await import("../../store/inboxStore");
+const { useInboxSelection } = await import("../../lib/inboxSelection");
 const { SessionCard } = await import("./SessionCard");
 
 const NOW = Date.now();
@@ -114,10 +115,10 @@ describe("the Modern card, mounted", () => {
     expect(host.querySelector("[data-sv-title]")!.textContent).toBe("Fix the auth race");
   });
 
-  test("its three actions sit in one row, Close last, and each reaches its handler", async () => {
+  test("its four actions sit in one row, Close last, and each reaches its handler", async () => {
     const tools = host.querySelector("[data-mc-tools]")!;
     const buttons = [...tools.querySelectorAll("button")];
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Pin", "Label session", "Close"]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Pin", "Label session", "Select", "Close"]);
     // One row: every action is a direct child of the toolbar, which lays
     // them out side by side (flex, no wrap, no column).
     expect(buttons.every((b) => b.parentElement === tools)).toBe(true);
@@ -134,6 +135,9 @@ describe("the Modern card, mounted", () => {
     useInboxStore.setState({ openPalette });
     expect(calls).toEqual([`pin ${ID}`, `close ${ID}`]);
     expect(opened).toBe(true);
+    // Select ticks the card with a plain click (ct-106296).
+    expect(useInboxSelection.getState().ids).toEqual([ID]);
+    useInboxSelection.getState().clear();
   });
 
   test("opens on a click and on Enter; the right-click menu gets the row", async () => {

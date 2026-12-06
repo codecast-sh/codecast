@@ -416,6 +416,7 @@ export function ModernSessionCardView({
             session={session}
             onPin={pinnable && onPin ? (e) => onPin(session._id, e) : undefined}
             onLabel={!nested && onOpenLabels ? () => onOpenLabels(session) : undefined}
+            onSelect={selecting ? undefined : onToggleSelect}
             onClose={onClose && (() => onClose(session._id))}
           />
         )

@@ -72,7 +72,7 @@ export function ModernSectionHeader({
   return (
     <div
       data-mc-sec
-      className="sticky top-0 z-10 mt-1.5 flex h-8 items-center gap-2 bg-sol-bg-alt pl-3 pr-2"
+      className="group sticky top-0 z-10 mt-1.5 flex h-8 items-center gap-2 bg-sol-bg-alt pl-3 pr-2"
       style={landedColor ? ({ "--hold-dest": landedColor } as CSSProperties) : undefined}
     >
       {landedColor && <span key={landedColor} aria-hidden className="pointer-events-none absolute inset-0 animate-inbox-landed" />}

@@ -3,7 +3,7 @@ import Link from "next/link";
 import { CornerUpLeft, ArrowRight, GitBranch, MessageSquare, Square, Tag, Users, Workflow } from "lucide-react";
 import { runHref } from "../../lib/decisionLinks";
 import { badgeVariants } from "../ui/badge";
-import { Button } from "../ui/button";
+import { Button, buttonVariants } from "../ui/button";
 import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
 import { Mark } from "../Mark";
 import { useLabelColor, useWorkspaceColor } from "../../lib/labelColors";
@@ -20,6 +20,7 @@ import { AvatarImg } from "../../lib/avatarCache";
 import { RoleFace } from "../org/RoleFace";
 import { DeviceIcon } from "../DeviceBadge";
 import { SessionCloseTip } from "./SessionCloseTip";
+import { SelectTool } from "./SessionCardParts";
 import type { IdentityPrefs } from "../../lib/sessionIdentity";
 import type { InboxSession, SessionRoleSnapshot } from "../../store/inboxStore";
 import type { AvatarKey } from "@codecast/shared/contracts/orgAvatars";
@@ -255,8 +256,10 @@ const TOOL = "pointer-events-auto text-sol-text-dim";
  *  own ground: shown on hover and while the card holds keyboard focus. One
  *  row, so no card height clips it. A live card ends on Close; a set-aside
  *  card (stashed, snoozed, closed) offers Restore and its remove instead. */
-export function ModernCardToolbar({ session, onPin, onLabel, onClose, onRestore, onKill, restoreLabel = "Restore", killLabel = "Kill" }: {
+export function ModernCardToolbar({ session, onPin, onLabel, onSelect, onClose, onRestore, onKill, restoreLabel = "Restore", killLabel = "Kill" }: {
   session: InboxSession;
+  /** Ticks the card (SelectTool); left out while a selection is live. */
+  onSelect?: (id: string) => void;
   onPin?: (e: React.MouseEvent) => void;
   onLabel?: () => void;
   onClose?: () => void;
@@ -265,7 +268,7 @@ export function ModernCardToolbar({ session, onPin, onLabel, onClose, onRestore,
   restoreLabel?: string;
   killLabel?: string;
 }) {
-  if (!onPin && !onLabel && !onClose && !onRestore && !onKill) return null;
+  if (!onPin && !onLabel && !onSelect && !onClose && !onRestore && !onKill) return null;
   const pinned = !!session.is_pinned;
   return (
     <div data-mc-tools className="mc-tools absolute right-0 top-0 z-[3] flex items-center gap-0.5 pl-8 pr-1.5 pt-1.5 pb-1 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
@@ -298,6 +301,7 @@ export function ModernCardToolbar({ session, onPin, onLabel, onClose, onRestore,
           </Button>
         </ShortcutTooltip>
       )}
+      {onSelect && <SelectTool sessionId={session._id} onToggle={onSelect} side="bottom" className={`${buttonVariants({ variant: "ghost", size: "icon-xs" })} ${TOOL} hover:text-sol-text`} />}
       {onClose && (
         <ShortcutTooltip label={<SessionCloseTip session={session} />} action="session.close">
           <Button variant="ghost" size="icon-xs" aria-label="Close" data-mc-close onClick={(e) => { stop(e); onClose(); }} className={`${TOOL} hover:text-sol-text`}>
