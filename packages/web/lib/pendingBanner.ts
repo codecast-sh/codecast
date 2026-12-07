@@ -56,7 +56,9 @@ export const isAliveIdleStatus = (s?: LiveAgentStatus): boolean =>
 
 // "waiting_to_start": the session waits in the work queue (start_queue_key) and
 // has no agent yet; the message goes in when the queue starts it.
-export type PendingBannerState = "none" | "queued" | "stuck" | "waiting_to_start";
+// "blocked": the session is parked on a block (a usage limit, a full context,
+// a failed login): nothing takes the message until that clears.
+export type PendingBannerState = "none" | "queued" | "stuck" | "waiting_to_start" | "blocked";
 
 export function pendingMessageCanRetry(content: string): boolean {
   return !/^(?:\[Request (?:interrupted|cancelled)|<turn_aborted>)/.test(content.trimStart());
@@ -234,11 +236,13 @@ export function pendingMessageReachedSession(messageId: string, pending?: Pendin
 // - "stuck":  agent idle/gone past a grace and still hasn't taken the message, or a
 //             booting session still not processing past a generous boot budget, OR a
 //             kill & restart is already in flight → show the restart bar.
+// - "blocked": the session is parked on an API block nothing will lift by
+//             waiting on delivery → name the block and offer its fix.
 // - "none":   the message already reached the session (durable delivery proof), is in a
 //             live agent's input queue, or is still within a grace window → show nothing.
 export function pendingBannerState(
   agentStatus: LiveAgentStatus | undefined,
-  opts: { retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean; cloudPlacing?: boolean; queuedToStart?: boolean },
+  opts: { retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean; cloudPlacing?: boolean; queuedToStart?: boolean; blocked?: boolean },
 ): PendingBannerState {
   // Durable, server-persisted proof the message physically landed in the session's pane
   // (pending_messages → "injected"/"delivered"; the daemon resets it to "pending" if the
@@ -253,6 +257,10 @@ export function pendingBannerState(
   // waits, the message goes in when the queue starts the session.
   if (opts.queuedToStart) return "waiting_to_start";
   if (opts.restartInFlight) return "stuck";
+  // Parked on a block (a usage limit, a full context, a lost login): the
+  // session will not take the message until the block clears, so it is not
+  // being delivered and no grace makes it late. Say so from the first moment.
+  if (opts.blocked) return "blocked";
   if (!opts.retryEligible) return "none";
   // The session has no agent yet: a laptop is still preparing its cloud host,
   // and the placement strip above names the host, the step and the time. No

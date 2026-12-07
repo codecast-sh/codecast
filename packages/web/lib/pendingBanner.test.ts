@@ -168,6 +168,15 @@ describe("pendingBannerState", () => {
     expect(pendingBannerState("working", opts({ restartInFlight: true }))).toBe("stuck");
     expect(pendingBannerState("idle", opts({ restartInFlight: true, retryEligible: false }))).toBe("stuck");
   });
+
+  // ct-106804: a session parked on a usage limit takes nothing, so its bubble
+  // names the block from the first moment instead of "delivering".
+  test("a blocked session says blocked before any grace, but delivery proof and a restart still win", () => {
+    expect(pendingBannerState("idle", opts({ blocked: true, retryEligible: false, idleGraceElapsed: false }))).toBe("blocked");
+    expect(pendingBannerState("idle", opts({ blocked: true }))).toBe("blocked");
+    expect(pendingBannerState("idle", opts({ blocked: true, messageReachedSession: true }))).toBe("none");
+    expect(pendingBannerState("idle", opts({ blocked: true, restartInFlight: true }))).toBe("stuck");
+  });
 });
 
 // 2026-08-16: the daemon restarted twice and then froze 5–48s at a time under

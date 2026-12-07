@@ -82,20 +82,23 @@ export function continueOnModel(conversationId: string, model: string, notify: (
 /**
  * Continue one session on `best`: paint the "continue" it is about to receive,
  * stamp it revive-in-flight, and hand the daemon the same client id so the
- * echo replaces the painted bubble. A refusal takes the paint back.
+ * echo replaces the painted bubble. A refusal takes the paint back. Without
+ * `best` it continues on the account it runs on, restarting it first when its
+ * process holds a spent login: the blocked-sessions panel's Continue, for one
+ * session.
  */
-export function continueOnAccount(conversationId: string, best: { name: string; email?: string }): void {
-  if (!best.email) return;
+export function continueOnAccount(conversationId: string, best?: { name: string; email?: string }): void {
+  if (best && !best.email) return;
   const store = useInboxStore.getState();
   const clientId = `acct-revive-${Math.random().toString(36).slice(2, 10)}-${conversationId}`;
   store.addOptimisticMessage(conversationId, "continue", undefined, clientId);
   store.markBlockedReviveRequested([conversationId]);
   requestAccountSwitchCommand({
-    email: best.email,
+    ...(best ? { email: best.email } : {}),
     conversation_ids: [conversationId],
     include_subagents: true,
     continue_client_ids: { [conversationId]: clientId },
-  }, { profile: best.name }).catch((err: unknown) => {
+  }, { profile: best?.name }).catch((err: unknown) => {
     if (isParkedDispatchError(err)) return;
     store.removeOptimisticMessage(conversationId, clientId);
     store.clearBlockedReviveRequested([conversationId]);

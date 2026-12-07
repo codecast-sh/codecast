@@ -52,6 +52,7 @@ import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMess
 import { cancelPendingSend } from "../../../lib/cancelPendingSend";
 import { HeldTerminalScreen } from "../HeldTerminalScreen";
 import { PendingDeliveryNote } from "../../PendingDeliveryNote";
+import { BlockedPendingLine, pendingBlockOf } from "../BlockedPendingLine";
 import { useIsHostedConversation } from "../../../hooks/useConversationAgentType";
 import { ghostRestartContextFor, deriveRestartStage } from "../../../hooks/useSessionRestart";
 import { useConversationCommands } from "../../../hooks/useSessionCommands";
@@ -340,7 +341,10 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
   // Waiting in the work queue, in any window (its inbox row, or the opened conversation's).
   const queuedToStart = useInboxStore((s) => !!conversationId && queuedToStartIn(s, conversationId));
   const queuedPlace = useInboxStore((s) => (queuedToStart && conversationId ? s.workQueuePlaces?.[conversationId] ?? null : null));
+  // Parked on an API block: nothing takes the message until it clears.
+  const blockKind = useInboxStore((s) => (isPending ? pendingBlockOf(s, conversationId, Date.now()) : null));
   const bannerState = pendingBannerState(agentStatus, {
+    blocked: !!blockKind,
     cloudPlacing,
     queuedToStart,
     retryEligible: retryVisible && pendingMessageCanRetry(content),
@@ -754,6 +758,11 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           <span>Waiting to start · <Link href="/resources#queue" onClick={(e) => e.stopPropagation()} className="underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current">{queuedWords(queuedPlace)}</Link></span>
           <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
         </div>
+      )}
+      {bannerState === "blocked" && blockKind && conversationId && (
+        <BlockedPendingLine conversationId={conversationId} kind={blockKind}>
+          <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
+        </BlockedPendingLine>
       )}
       {/* A hosted conversation says its wait once, in the composer's status line. */}
       {bannerState === "queued" && !hostedConversation && (
