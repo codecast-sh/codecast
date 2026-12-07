@@ -57,12 +57,16 @@ describe("send with a sender that resolves to nothing", () => {
     expect(tables.pending_messages.length).toBe(0);
   });
 
-  test("an explicit jx short id still attributes without a row, and no sender still delivers", async () => {
+  test("a short id the caller does not run is refused, whether it exists or not; no sender still delivers", async () => {
     const { ctx, tables } = world({ now: Date.now() });
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxghost", body: "a" });
+    for (const from of ["jxghost", "jxbob01", "jxcarol", "convBob"]) {
+      await expect(
+        performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from, body: "a" }),
+      ).rejects.toThrow(/not found/);
+    }
+    expect(tables.pending_messages.length).toBe(0);
     await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", body: "b" });
-    expect(tables.pending_messages[0].content).toContain('<session-message from="jxghost"');
-    expect(tables.pending_messages[1].content).toContain('<session-message from="unknown"');
+    expect(tables.pending_messages[0].content).toContain('<session-message from="unknown"');
   });
 
   // The daemon's checkout sweep has no session, so its asks read as "another session" until it names itself.
