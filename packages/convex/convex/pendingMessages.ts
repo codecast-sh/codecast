@@ -1,6 +1,7 @@
 import { isClosedSession } from "@codecast/shared/contracts";
 import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
+import { isWaitReach, sendWaitNoticeBody, STUCK_SEND_WAIT_NOTIFY_MS } from "./sendWaitNotice";
 import { steeringOwnerFor, suggestFromTeammate } from "./teamSuggestions";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { takeOverInProcessChild } from "./lib/inProcessTakeover";
@@ -2355,10 +2356,6 @@ async function arrivalFor(ctx: { db: any }, target: any, queued: boolean, now: n
 // Comfortably past the heartbeat window (90s) so a brief daemon reconnect doesn't read as "offline".
 export const STUCK_SEND_NOTIFY_DEADLINE_MS = 3 * 60_000;
 
-// A send still waiting on a busy, offline or stuck target is kept and delivered, so it is
-// reported only once it has waited this long, and only once.
-export const STUCK_SEND_WAIT_NOTIFY_MS = 60 * 60_000;
-
 // busy: live and mid-turn. stuck: live and idle, yet the message is still not in.
 // terminal: the daemon holds it because the session runs in a terminal it can't type into.
 // refused: its terminal never showed the message after every write, so it was dropped.
@@ -2368,8 +2365,7 @@ export type StuckSendNotify = { kind: "skip" } | { kind: "notify"; reach: Target
 // Pure decision: should the sending session be told about a send that has not arrived? Fires at
 // most once (gated on sender_notified_at), and only when the sender has something to do: the
 // target no longer exists (the message is dropped) or runs in a terminal codecast cannot type
-// into. A send kept for a busy, offline or stuck target is reported once it has waited
-// STUCK_SEND_WAIT_NOTIFY_MS; it stays queued. Rows with no sender session are never notified.
+// into. Rows with no sender session are never notified.
 export function planStuckSendNotify(
   msg: {
     status: string;
@@ -2396,8 +2392,8 @@ export function planStuckSendNotify(
   if (!msg.owner_user_id) return { kind: "skip" }; // legacy/unknown owner
   if (now - msg.created_at < STUCK_SEND_NOTIFY_DEADLINE_MS) return { kind: "skip" };
   // A message still on its way (target busy, offline, or idle and retried) needs nothing from the
-  // sender yet: it is kept and delivered. Said once, after a long wait.
-  if ((reach === "busy" || reach === "offline" || reach === "stuck") && now - msg.created_at < STUCK_SEND_WAIT_NOTIFY_MS) return { kind: "skip" };
+  // sender: it is kept and delivered. Only an outcome the sender must act on is said.
+  if (isWaitReach(reach) && now - msg.created_at < STUCK_SEND_WAIT_NOTIFY_MS) return { kind: "skip" };
   return { kind: "notify", reach };
 }
 
@@ -2413,11 +2409,6 @@ export function stuckSendReach(
   if (unreachableTerminalOf(msg.delivery_disposition_reason)) return "terminal";
   if (target.live) return target.ready ? "stuck" : "busy";
   return "offline";
-}
-
-function waitedPhrase(ms: number): string {
-  const minutes = Math.floor(ms / 60_000);
-  return minutes < 120 ? `${minutes} minutes` : `${Math.floor(minutes / 60)} hours`;
 }
 
 // Deliver a delay receipt back into the sender's own session and mark the original so we don't
@@ -2448,8 +2439,7 @@ export async function notifyStuckSend(
     ? `Your message to session ${targetLabel} could not be delivered — that session no longer exists, so the message was dropped.\n\n> ${preview}`
     : reach === "terminal"
     ? `Your message to session ${targetLabel} is held: that session ${msg.delivery_disposition_reason}. Its machine is up and keeps the message queued. It goes in once that terminal can be scripted, or once the agent there exits and codecast resumes the session in its own tmux.\n\n> ${preview}`
-    : reach === "busy" || reach === "offline" || reach === "stuck"
-    ? `Your message to session ${targetLabel} has waited ${waitedPhrase(now - msg.created_at)} and is not delivered yet: that session reads as ${reach}. The message stays queued and goes in when it can. cast send ${targetLabel} --status shows where it stands.\n\n> ${preview}`
+    : isWaitReach(reach) ? sendWaitNoticeBody(targetLabel, reach, now - msg.created_at, preview)
     : reach === "refused"
     ? `Your message to session ${targetLabel} never reached it: its terminal did not take the message after repeated tries, so it was dropped. That session needs a restart or a move to a healthier machine; send the message again after.\n\n> ${preview}`
     : `Your message to session ${targetLabel} was typed into it, but its arrival was never confirmed. It may have landed: read that session before sending it again.\n\n> ${preview}`;
