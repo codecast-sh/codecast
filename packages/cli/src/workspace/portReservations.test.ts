@@ -485,6 +485,15 @@ describe("a workspace's operation file", () => {
     expect(await enter("ws")).toBe("entered");
   });
 
+  test("a dead owner inside another's group is freed at once when that whole group is gone", async () => {
+    // `timeout 120 cast ws acquire` killed by its timeout: the group timeout led has no member left.
+    const pid = await deadLeader();
+    const group = await deadLeader();
+    leftBy("ws", { pid, pgid: group });
+    expect(await enter("ws")).toBe("entered");
+    expect(fs.existsSync(file("ws"))).toBe(false);
+  });
+
   test("a dead owner inside another's living group holds for an hour after the operation began, then is freed", async () => {
     const pid = await deadLeader();
     await inLivingGroup(async (group) => {

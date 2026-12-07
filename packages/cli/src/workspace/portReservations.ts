@@ -135,6 +135,15 @@ function ownerLeftProcesses(holder: { pid: number; pgid: number }): boolean {
   });
 }
 
+function groupEmpty(group: number): boolean {
+  try {
+    process.kill(-group, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
 /** Remove a dead owner's lock, once: under a takeover claim (one waiter at a time), and only while the lock still holds
  *  what was judged dead, so a lock another waiter took meanwhile is never removed. A claim its maker abandoned is
  *  cleared once old. */
@@ -208,6 +217,9 @@ function operationMayStillRun(holder: { pid: number; pgid?: number }, file: stri
   const led = holder.pgid ?? holder.pid;
   if (led === holder.pid && ownerLeftProcesses({ pid: holder.pid, pgid: led })) return true;
   if (holder.pgid === holder.pid) return false;
+  // A group with no member left runs nothing the operation started in it: a `timeout 120 cast ws acquire` killed by
+  // its timeout ran inside timeout's group, and that name stayed refused for an hour after the whole group was gone.
+  if (holder.pgid !== undefined && groupEmpty(holder.pgid)) return false;
   try {
     return Date.now() - fs.statSync(file).mtimeMs < UNCOUNTED_OPERATION_HOLD_MS;
   } catch {
