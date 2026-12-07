@@ -11,8 +11,13 @@ const GB = 1024 ** 3;
 
 /** A machine with less memory than this in all never holds a session back. */
 export const QUEUE_MIN_TOTAL_BYTES = 20 * GB;
-/** The free memory a machine needs before it takes another start. */
+/** The free memory a machine needs before it takes another start, capped at a quarter of its total (queueFreeFloor). */
 export const QUEUE_MIN_FREE_BYTES = 16 * GB;
+
+/** The free memory this machine needs: 16 GB, or a quarter of its memory when that is less (6 GB on a 24 GB laptop). */
+export function queueFreeFloor(memoryTotal: number): number {
+  return Math.min(QUEUE_MIN_FREE_BYTES, memoryTotal / 4);
+}
 /** The gap between two queued starts on one machine, so the first one's memory shows in a report before the next. */
 export const QUEUE_START_SPACING_MS = 2 * 60_000;
 
@@ -36,7 +41,7 @@ export type QueueDevice = {
 };
 
 /** The latest resource sample a machine reported (machine_resources.snapshot.sample). */
-export type QueueSample = { at: number; memoryTotal: number; memoryAvailable: number; pressure: ResourcePressure };
+export type QueueSample = { at: number; memoryTotal: number; memoryAvailable: number; memoryAvailableIsEstimate?: boolean; pressure: ResourcePressure };
 
 export type Room =
   | { state: "room"; free: number }
@@ -46,8 +51,10 @@ export type Room =
 /**
  * Whether a machine has room for a queued start. Room needs every one of:
  * online and not reserved, a sample at most RESOURCE_STALE_MS old, at least
- * QUEUE_MIN_TOTAL_BYTES in all and QUEUE_MIN_FREE_BYTES free, "normal"
+ * QUEUE_MIN_TOTAL_BYTES in all and queueFreeFloor free, "normal"
  * pressure, and no queued start there in the last QUEUE_START_SPACING_MS.
+ * When the free figure is an estimate (macOS), OS pressure alone decides,
+ * as systemResources does: the estimate leaves out reclaimable memory.
  * "too_small" is read off the latest sample whatever its age: a machine's
  * total memory does not change.
  */
@@ -58,7 +65,7 @@ export function roomOf(device: QueueDevice, sample: QueueSample | null | undefin
   const room = device.online
     && !isReservedDevice(device)
     && fresh
-    && sample!.memoryAvailable >= QUEUE_MIN_FREE_BYTES
+    && (sample!.memoryAvailableIsEstimate || sample!.memoryAvailable >= queueFreeFloor(sample!.memoryTotal))
     && sample!.pressure === "normal"
     && !(device.queue_started_at !== undefined && now - device.queue_started_at < QUEUE_START_SPACING_MS);
   return room ? { state: "room", free: sample!.memoryAvailable } : { state: "full", free };

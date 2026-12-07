@@ -25,8 +25,8 @@ import { fmtAgo } from "./resourceModel";
 const GB = 1024 ** 3;
 
 function roomWords(room: Room): { word: string; tone: string; title: string } {
-  if (room.state === "too_small") return { word: "too small", tone: "text-sol-text-dim", title: `Queued sessions wait for 16 GB free; this machine has ${(room.total / GB).toFixed(0)} GB in all, so it never holds one back` };
-  if (room.state === "full") return { word: room.free === null ? "full" : `full · ${(room.free / GB).toFixed(0)} GB free`, tone: "text-sol-yellow", title: "A queued session starts here once 16 GB is free, memory pressure is normal and no queued start went here in the last 2 minutes" };
+  if (room.state === "too_small") return { word: "too small", tone: "text-sol-text-dim", title: `Queued sessions wait for free memory only on machines with 20 GB or more; this machine has ${(room.total / GB).toFixed(0)} GB in all, so it never holds one back` };
+  if (room.state === "full") return { word: room.free === null ? "full" : `full · ${(room.free / GB).toFixed(0)} GB free`, tone: "text-sol-yellow", title: "A queued session starts here once a quarter of its memory (at most 16 GB) is free, memory pressure is normal and no queued start went here in the last 2 minutes. A Mac's free figure is an estimate, so there pressure alone decides" };
   return { word: `room · ${(room.free / GB).toFixed(0)} GB free`, tone: "text-sol-green", title: "The next queued session this machine can run starts here" };
 }
 

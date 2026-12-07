@@ -12,11 +12,11 @@ import type { Id } from "./_generated/dataModel";
 export const GB = 1024 ** 3;
 export const TOKEN = "work-queue-token";
 
-export type MachineSpec = { id: string; roots?: string[]; total?: number; free?: number; pressure?: "normal" | "elevated"; online?: boolean; reported?: boolean };
+export type MachineSpec = { id: string; roots?: string[]; total?: number; free?: number; pressure?: "normal" | "elevated"; estimate?: boolean; online?: boolean; reported?: boolean };
 
 export const snapshot = (device: string, at: number, m: MachineSpec) => ({
   version: 1 as const, deviceId: device, platform: "darwin", collectionDurationMs: 4, limitations: [], processes: [], groups: [], omittedProcessCount: 0,
-  sample: { at, memoryTotal: m.total ?? 64 * GB, memoryAvailable: m.free ?? 32 * GB, memoryAvailableIsEstimate: true, load1: 1, logicalCpus: 8, pressure: m.pressure ?? "normal" },
+  sample: { at, memoryTotal: m.total ?? 64 * GB, memoryAvailable: m.free ?? 32 * GB, memoryAvailableIsEstimate: m.estimate ?? false, load1: 1, logicalCpus: 8, pressure: m.pressure ?? "normal" },
 });
 
 export async function world(opts: { flag?: boolean; machines?: MachineSpec[] } = {}) {

@@ -67,6 +67,13 @@ describe("joining the queue", () => {
     expect((await w.starts()).map((s) => s.conversation)).toEqual([a, b]);
   });
 
+  test("a 24 GB Mac with an estimated 10 GB free and normal pressure starts it, where a fixed 16 GB floor held it forever", async () => {
+    const w = await world({ machines: [{ id: "mac", total: 24 * GB, free: 10.4 * GB, estimate: true }] });
+    const a = await w.conv("a");
+    expect(await w.start(a)).not.toBeNull();
+    expect((await w.row(a)).start_queue_key).toBeUndefined();
+  });
+
   test("a start that is not queueable (a restart, a move) never waits", async () => {
     const w = await world({ machines: [{ id: "mac", free: 2 * GB }] });
     const a = await w.conv("a");

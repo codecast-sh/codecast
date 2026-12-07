@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  NO_PRIORITY_RANK, QUEUE_MIN_FREE_BYTES, QUEUE_MIN_TOTAL_BYTES, QUEUE_START_SPACING_MS,
+  NO_PRIORITY_RANK, QUEUE_MIN_FREE_BYTES, queueFreeFloor, QUEUE_MIN_TOTAL_BYTES, QUEUE_START_SPACING_MS,
   QUEUE_KEY_GAP, canRun, movedKey, ordinal, placeStart, queueKey, respacedKeys, roomOf, startNowDevice,
   type QueueDevice, type QueueSample,
 } from "./workQueue";
@@ -16,6 +16,18 @@ describe("roomOf", () => {
     expect(roomOf(dev("a"), sample(), NOW)).toEqual({ state: "room", free: 32 * GB });
     expect(roomOf(dev("a"), sample({ memoryAvailable: QUEUE_MIN_FREE_BYTES }), NOW).state).toBe("room");
     expect(roomOf(dev("a"), sample({ memoryTotal: QUEUE_MIN_TOTAL_BYTES }), NOW).state).toBe("room");
+  });
+  test("a 24 GB laptop needs a quarter free, and an estimated figure leaves it to OS pressure", () => {
+    // Armen's MacBook Air: 24 GB, 10.4 GB estimated free, normal pressure, agents running.
+    const laptop = sample({ memoryTotal: 24 * GB, memoryAvailable: 10.4 * GB, memoryAvailableIsEstimate: true });
+    expect(roomOf(dev("a"), laptop, NOW)).toEqual({ state: "room", free: 10.4 * GB });
+    expect(roomOf(dev("a"), { ...laptop, pressure: "elevated" }, NOW).state).toBe("full");
+    expect(queueFreeFloor(24 * GB)).toBe(6 * GB);
+    expect(queueFreeFloor(128 * GB)).toBe(QUEUE_MIN_FREE_BYTES);
+    const measured = { ...laptop, memoryAvailableIsEstimate: false };
+    expect(roomOf(dev("a"), { ...measured, memoryAvailable: 6 * GB }, NOW).state).toBe("room");
+    expect(roomOf(dev("a"), { ...measured, memoryAvailable: 6 * GB - 1 }, NOW).state).toBe("full");
+    expect(placeStart({ paths: [], pinned: null }, [{ device: dev("a"), sample: laptop }], NOW)).toEqual({ start: true, device: "a" });
   });
   test("each boundary takes the room away", () => {
     expect(roomOf(dev("a"), sample({ memoryAvailable: QUEUE_MIN_FREE_BYTES - 1 }), NOW)).toEqual({ state: "full", free: QUEUE_MIN_FREE_BYTES - 1 });
