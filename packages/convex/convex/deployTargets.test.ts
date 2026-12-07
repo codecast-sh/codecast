@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { makeFakeDb } from "./testDb";
-import { hashToken } from "./apiTokens";
-import { autoDeployTargetsCore, publish, recordLiveRead, recordShipPass, reportMainCommits, request, view } from "./deployTargets";
+import { publish, recordLiveRead, recordShipPass, reportMainCommits, request, view } from "./deployTargets";
 import { checkSuiteCi, recordCommitCi, recordGithubDeployStatus, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { recordDeployMarker } from "./deploys";
 import { liveReaderUrlRefusal } from "./lib/liveReaderUrl";
@@ -16,84 +14,7 @@ import { dispatch } from "./dispatch";
 // commits on main after the live sha waiting by session with CI, and a deploy
 // of any target asked for from codecast. Synthetic data only.
 
-// Shaped like a server id, so the Deploys page's dispatch writes take it.
-const TEAM = "team1".padEnd(32, "0") as any;
-const WS = `team:${TEAM}`;
-const ME = "user_me";
-const TOKEN = "cast_targets_token";
-const BO = "user_bo";
-const BO_TOKEN = "cast_targets_token_bo";
-const REPO = "acme/app";
-const NOW = Date.now();
-
-const sha = (n: number) => String(n).padStart(2, "0").repeat(20);
-
-async function seed() {
-  return {
-    users: [{ _id: ME, name: "Ana" }, { _id: BO, name: "Bo", email: "bo@acme.dev" }],
-    api_tokens: [{ _id: "tok_1", user_id: ME, token_hash: await hashToken(TOKEN) }, { _id: "tok_2", user_id: BO, token_hash: await hashToken(BO_TOKEN) }],
-    team_memberships: [{ _id: "m1", user_id: ME, team_id: TEAM, role: "member" }, { _id: "m2", user_id: BO, team_id: TEAM, role: "member" }],
-    teams: [{ _id: TEAM, name: "Acme" }],
-    devices: [{ _id: "dev_row", user_id: ME, device_id: "ana-mac" }],
-    github_app_installations: [],
-    repo_sources: [{ _id: "rs1", repository: REPO, team_id: TEAM }],
-    conversations: [
-      { _id: "conv_api_work", title: "Fix the totals", user_id: ME, team_id: TEAM },
-      { _id: "conv_ui_work", title: "New checkout page", user_id: ME, team_id: TEAM },
-    ],
-    tasks: [{ _id: "task_a", short_id: "ct-7", title: "Totals round wrong", user_id: ME, team_id: TEAM, workspace: WS }],
-    commits: [] as any[],
-    commit_ci: [] as any[],
-    deploy_targets: [] as any[],
-    deploys: [] as any[],
-    deploy_pauses: [] as any[],
-    org_roles: [] as any[],
-    ship_passes: [] as any[],
-    external_events: [],
-    event_groups: [],
-    workflow_runs: [],
-    signals: [],
-    counters: [],
-    daemon_commands: [] as any[],
-    agent_tasks: [],
-    projects: [],
-  } as Record<string, any[]>;
-}
-
-const ctxFor = (tables: Record<string, any[]>) =>
-  ({ db: makeFakeDb(tables), auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async () => null } }) as any;
-
-const TARGETS = [
-  { name: "backend", command: "./deploy-api.sh", runs: "here", live: { kind: "marker" }, policy: "press", paths: ["api/**"], ship_stage: "before_push" },
-  { name: "web", runs: "push", live: { kind: "github-status", context: "acme - web" }, policy: "press", paths: ["web/**"] },
-  { name: "cli", command: "gh workflow run release.yml", runs: "here", live: { kind: "json", url: "https://dl.acme.dev/latest.json", sha_field: "sourceCommit", version_field: "version" }, policy: "press", paths: ["cli/**"], ship_stage: "press" },
-];
-
-async function published() {
-  const t = await seed();
-  const ctx = ctxFor(t);
-  await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: TARGETS, device_id: "ana-mac", root: "/repo" });
-  return { t, ctx };
-}
-
-/** Commits on main, in order, as a push stamps them. */
-async function pushMain(t: Record<string, any[]>, ctx: any, rows: Array<{ n: number; files: string[]; conv?: string; tasks?: string[] }>, at: number) {
-  const ids = [];
-  for (const r of rows) {
-    const _id = `commit_${r.n}`;
-    t.commits.push({
-      _id, sha: sha(r.n), message: `change ${r.n}\n\nCodecast-Session: ${r.conv ?? ""}`, author_name: "Ana", author_email: "a@x", timestamp: at, files_changed: r.files.length, insertions: 0, deletions: 0,
-      repository: REPO, team_id: TEAM, branch: "main", files: r.files.map((filename) => ({ filename, status: "modified", additions: 1, deletions: 0, changes: 1 })),
-      ...(r.conv ? { conversation_id: r.conv } : {}), ...(r.tasks ? { task_ids: r.tasks } : {}),
-    });
-    ids.push(_id as any);
-  }
-  await stampMainOrder(ctx, ids, at);
-}
-
-const viewOf = async (ctx: any, target?: string) => (await (view as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, ...(target ? { target } : {}) })).targets;
-/** A repository's production controls as the view gives them, once per repository. */
-const productionOf = async (ctx: any, token = TOKEN) => (await (view as any)._handler(ctx, { api_token: token, team_id: TEAM })).productions.find((p: any) => p.repository === REPO);
+import { BO, BO_TOKEN, ME, NOW, REPO, TARGETS, TEAM, TOKEN, WS, ctxFor, productionOf, published, pushMain, seed, sha, viewOf } from "./deployTargets.testkit";
 
 describe("publishing targets (DP10)", () => {
   test("a checkout's targets are stored per repository, and one it stops declaring is retired", async () => {
@@ -796,60 +717,5 @@ describe("rolling production back (DP19)", () => {
     expect(await remindCore(ctx, wednesdayMorning)).toBe(1);
     expect(t.deploy_pauses[0].reminded_at).toBe(wednesdayMorning);
     expect(await remindCore(ctx, wednesdayMorning + 3_600_000)).toBe(0);
-  });
-});
-
-describe("a target's deciding CI (ci_workflow)", () => {
-  const AUTO = (ci_workflow?: string) => ({ name: "production", command: "./deploy.sh --sha $sha", runs: "here", live: { kind: "marker" }, policy: "auto", paths: ["api/**"], ...(ci_workflow ? { ci_workflow } : {}) });
-  const github = (t: Record<string, any[]>, n: number, conclusion: string) =>
-    t.commit_ci.push({ _id: `gh_${t.commit_ci.length}`, workspace: WS, team_id: TEAM, repository: REPO, sha: sha(n), name: "CI", kind: "workflow", path: ".github/workflows/ci.yml", status: "completed", conclusion, started_at: NOW + t.commit_ci.length, updated_at: NOW });
-  const runner = (t: Record<string, any[]>, n: number, conclusion: string, extra: Record<string, unknown> = {}) =>
-    t.commit_ci.push({ _id: `rn_${t.commit_ci.length}`, workspace: WS, team_id: TEAM, repository: REPO, sha: sha(n), name: "union-ci", kind: "runner", run_kind: "main", status: "completed", conclusion, started_at: NOW + t.commit_ci.length, updated_at: NOW, ...extra });
-
-  async function waiting(ci_workflow?: string) {
-    const t = await seed();
-    const ctx = ctxFor(t);
-    await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [AUTO(ci_workflow)], device_id: "ana-mac", root: "/repo" });
-    await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }], NOW - 90_000);
-    await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(1), repository: REPO, source: "m", at: NOW - 80_000 });
-    await pushMain(t, ctx, [{ n: 2, files: ["api/b.ts"] }, { n: 3, files: ["api/c.ts"] }], NOW - 60_000);
-    return { t, ctx };
-  }
-  const queueCi = async (ctx: any) => (await viewOf(ctx, "production"))[0].queue.groups.flatMap((g: any) => g.commits).map((c: any) => [c.sha.slice(0, 2), c.ci]).sort();
-
-  test("a runner target reads its runner's main runs in its own workspace, and nothing of GitHub's", async () => {
-    const { t, ctx } = await waiting("runner:union-ci");
-    github(t, 3, "success");
-    runner(t, 2, "success", { run_kind: "landing" });
-    runner(t, 2, "success", { workspace: "team:other" });
-    runner(t, 3, "failure");
-    expect(await queueCi(ctx)).toEqual([["02", "none"], ["03", "failed"]]);
-  });
-
-  test("a target that names no CI reads GitHub's runs and never the runner's", async () => {
-    const { t, ctx } = await waiting();
-    runner(t, 3, "success");
-    github(t, 2, "success");
-    expect(await queueCi(ctx)).toEqual([["02", "passed"], ["03", "none"]]);
-  });
-
-  test("auto-deploy asks for the newest waiting commit whose deciding CI passed, at that sha", async () => {
-    const { t, ctx } = await waiting("runner:union-ci");
-    runner(t, 2, "success");
-    runner(t, 3, "failure");
-    const out = await autoDeployTargetsCore(ctx);
-    expect(out).toEqual([{ target: "production", deploy: expect.any(String) }]);
-    expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(2));
-  });
-
-  test("infra is no pass and no failure: the cron waits on it, then sends once a newer commit passes", async () => {
-    const { t, ctx } = await waiting("runner:union-ci");
-    runner(t, 2, "infra");
-    runner(t, 3, "infra");
-    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: expect.stringContaining("no waiting commit's CI passed") }]);
-    expect(t.deploys.filter((d) => d.status === "failed")).toEqual([]);
-    runner(t, 3, "success");
-    const out = await autoDeployTargetsCore(ctx);
-    expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(3));
   });
 });
