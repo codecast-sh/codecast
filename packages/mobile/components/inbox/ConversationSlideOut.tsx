@@ -60,7 +60,7 @@ export function ConversationSlideOut({ id, children }: { id: string; children: R
       enabled
       open={open}
       setOpen={setOpen}
-      drawer={<InboxView panel currentId={id} onOpenSession={openSession} onExit={exit} onOpenMenu={openMenu} />}
+      drawer={<InboxView panel closed={!open} currentId={id} onOpenSession={openSession} onExit={exit} onOpenMenu={openMenu} />}
     >
       {children}
     </SlideOutDrawer>

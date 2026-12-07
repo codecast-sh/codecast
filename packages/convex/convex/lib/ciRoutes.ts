@@ -9,6 +9,7 @@ export function registerCiRoutes(http: HttpRouter): void {
   for (const r of ["show", "log"] as const) registerCliRoute(http, `/cli/ci/${r}`, async (ctx, body) => ctx.runQuery(api.ciVerdicts[r], body));
   // Which pool host runs a commit's CI (ciLeases.ts): enqueue what landed on main, claim one sha, heartbeat, finish.
   for (const r of ["enqueue", "claim", "heartbeat", "finish", "release"] as const) registerCliRoute(http, `/cli/ci/lease/${r}`, async (ctx, body) => ctx.runMutation(api.ciLeases[r], body));
+  registerCliRoute(http, "/cli/ci/request", async (ctx, body) => ctx.runMutation(api.ciLeases.request, body));
   registerCliRoute(http, "/cli/ci/lease/register-pool", async (ctx, body) => ctx.runMutation(api.ciLeases.registerPool, body));
   registerCliRoute(http, "/cli/ci/lease/pending", async (ctx, body) => ctx.runQuery(api.ciLeases.pending, body));
 }
