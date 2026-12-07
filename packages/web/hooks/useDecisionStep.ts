@@ -19,9 +19,10 @@ function useQueueOrder(): string[] {
 // Where this decision sits in the set the address names, else the queue the
 // sidebar counts, else the Decisions list's order (a team or answered one),
 // so the page always has a way through and its count is the badge's. A
-// decision answered off its set keeps its slot, so next is the one that slid
-// into it. Call it once per page, from before the answer, so the slot is
-// known when the decision leaves the set.
+// decision answered off its set keeps its slot, so next is the first one at
+// or after it that this walk has not opened and left. Call it once per page,
+// from before the answer, so the slot is known when the decision leaves the
+// set.
 export function useDecisionStep(ids: readonly (string | undefined)[]): DecisionStep {
   const router = useRouter();
   const params = useSearchParams();

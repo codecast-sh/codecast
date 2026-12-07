@@ -61,3 +61,12 @@ test("the last decision answered has no next", () => {
   const before = decisionNav({ named: [], list: [], queue: ["sd-1"] }, ["sd-1"], null);
   expect(decisionNav({ named: [], list: [], queue: [] }, ["sd-1"], before.slot)).toMatchObject({ next: null, prev: null });
 });
+
+test("after an answer, next passes over decisions this walk opened and left, and otherwise keeps the old answer when all were", () => {
+  let slot = decisionNav({ named: [], list: [], queue }, ["sd-3"], null).slot;
+  slot = decisionNav({ named: [], list: [], queue }, ["sd-2"], slot).slot;
+  expect(decisionNav({ named: [], list: [], queue: ["sd-1", "sd-3", "sd-4"] }, ["sd-2"], slot)).toMatchObject({ next: "sd-4" });
+  slot = decisionNav({ named: [], list: [], queue: ["sd-1", "sd-2"] }, ["sd-1"], null).slot;
+  slot = decisionNav({ named: [], list: [], queue: ["sd-1", "sd-2"] }, ["sd-2"], slot).slot;
+  expect(decisionNav({ named: [], list: [], queue: ["sd-1"] }, ["sd-2"], slot)).toMatchObject({ next: null });
+});
