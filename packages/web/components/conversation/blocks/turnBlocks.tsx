@@ -55,7 +55,7 @@ import { PendingDeliveryNote } from "../../PendingDeliveryNote";
 import { useIsHostedConversation } from "../../../hooks/useConversationAgentType";
 import { ghostRestartContextFor, deriveRestartStage } from "../../../hooks/useSessionRestart";
 import { useConversationCommands } from "../../../hooks/useSessionCommands";
-import { requestSessionRestart } from "../../../lib/sessionCommands";
+import { recoveryProgressSince, requestSessionRestart } from "../../../lib/sessionCommands";
 import { CastCommandBlock } from "./castBlocks";
 import { RewindReview } from "../RewindToHere";
 import { useCanRewindFiles } from "../../../hooks/useCanRewindFiles";
@@ -361,9 +361,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     !!(retrying && retryStartsSession && retryClickedAt && conversationId && isConvexId(conversationId)),
   );
   const retryProgress = useMemo(
-    () => (retryClickedAt
-      ? retryRows.filter((c) => (c.command === "kill_session" || c.command === "resume_session") && c.requested_at >= retryClickedAt - 10_000)
-      : undefined),
+    () => (retryClickedAt ? recoveryProgressSince(retryRows, retryClickedAt) : undefined),
     [retryRows, retryClickedAt],
   );
   const [retryWaitingLong, setRetryWaitingLong] = useState(false);

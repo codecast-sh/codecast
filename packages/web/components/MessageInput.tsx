@@ -67,7 +67,7 @@ import { useComposerAutocomplete, useComposerMentionScope, useExpandMentions } f
 import { inFlightPending, isAliveIdleStatus, pendingRowHoldReason, type LiveAgentStatus } from "../lib/pendingBanner";
 import { ghostRestartContextFor, deriveRestartStage, restartPhaseOf } from "../hooks/useSessionRestart";
 import { useConversationCommands } from "../hooks/useSessionCommands";
-import { latestRestartRow, requestSessionRestart } from "../lib/sessionCommands";
+import { latestRestartRow, recoveryProgressSince, requestSessionRestart, sessionCommandStartedAt } from "../lib/sessionCommands";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import { WorkingStatusLine } from "./conversation/sessionChrome";
 import { LiveCompactionCard } from "./conversation/CompactionProgressCard";
@@ -320,6 +320,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const [stuckBannerRaised, setShowStuckBanner] = useState(false);
   const { showStuckBanner, queuedToStart } = useStuckSendGate(conversationId, stuckBannerRaised && !hostedConversation);
   const [isResuming, setIsResuming] = useState(false);
+  // When this composer's gentle resume began: the start of the recovery whose
+  // command rows the footer reads (a restart's own row carries its start).
+  const [resumeStartedAt, setResumeStartedAt] = useState<number | null>(null);
   // Distinct from isResuming: true only while a destructive kill+restart is in flight, so the
   // footer can say "Killing & restarting" instead of the gentler "Waiting for connection".
   // A restart of this conversation in flight, from its sessionCommands row
@@ -350,9 +353,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // is actually happening instead of an indefinite spinner. Fed only during
   // recovery, so it costs nothing otherwise.
   const recoveryRows = useConversationCommands(conversationId, isRestarting || isResuming);
+  const recoveryStartedAt = isRestarting && restartRow ? sessionCommandStartedAt(restartRow) : isResuming ? resumeStartedAt : null;
   const restartProgress = useMemo(
-    () => recoveryRows.filter((c) => c.command === "kill_session" || c.command === "resume_session"),
-    [recoveryRows],
+    () => recoveryProgressSince(recoveryRows, recoveryStartedAt),
+    [recoveryRows, recoveryStartedAt],
   );
   // Flips on when a restart request has sat unclaimed long enough that the
   // owning daemon is probably offline — the one failure the command rows can't
@@ -669,6 +673,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const handleForceResume = useCallback(async (opts?: { auto?: boolean }) => {
     if (isResuming || !canResume) return;
     setIsResuming(true);
+    setResumeStartedAt(Date.now());
     // Automatic recovery here is always the gentle, non-destructive resume (re-attach + redeliver).
     // The only automatic kill+restart lives in the confirmed-undeliverable effect below; this
     // path kills only on an explicit human click of a dead-message control — never on idleness.
@@ -777,8 +782,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     if (!conversationId || !isConvexId(conversationId)) return;
     autoRestartTriggeredRef.current = true;
     toast("Message couldn't be delivered — restarting session…");
+    const restartAt = Date.now();
     requestSessionRestart(conversationId, ghostRestartContext())
-      .then((res) => { handleRestartResult(res); setIsResuming(true); })
+      .then((res) => { handleRestartResult(res); setIsResuming(true); setResumeStartedAt(restartAt); })
       .catch((err) => {
         if (isParkedDispatchError(err)) return;
         const msg = err instanceof Error ? err.message : String(err);

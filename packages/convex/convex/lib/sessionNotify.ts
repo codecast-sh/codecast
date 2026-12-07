@@ -5,7 +5,7 @@
 // notices) does not import the needs-input check, which reaches agentTasks
 // and the whole function graph behind it (ct-92329).
 import { internal } from "../_generated/api";
-import { IDLE_DIGEST_WINDOW_MS, agentAnswersRow, isAssignedAwayFromOwnerSet, waitReachedPeople } from "@codecast/shared/contracts";
+import { IDLE_DIGEST_WINDOW_MS, agentAnswersRow, isAssignedAwayFromOwnerSet, sessionIdleOn, waitReachedPeople } from "@codecast/shared/contracts";
 import { enqueuePush } from "../pushRouter";
 import { listSessionPartyIds } from "../sessionOwners";
 import { inboxOwnersOf, waitAudienceOf } from "./inboxOwners";
@@ -21,8 +21,11 @@ export type SessionNotifType =
 function sessionNotifOptedOut(
   prefs: Record<string, any> | undefined,
   type: SessionNotifType,
+  watched: boolean,
 ): boolean {
-  if (type === "session_idle") return prefs?.session_idle === false;
+  // Watching a session is the person asking to hear it, so only their own
+  // "off" holds it; everyone else hears a settle only with the switch on.
+  if (type === "session_idle") return watched ? prefs?.session_idle === false : !sessionIdleOn(prefs);
   if (type === "session_error") return prefs?.session_error === false;
   // Opt-out, not opt-in: being handed a session is something you need to know
   // about, so it's on unless explicitly disabled.
@@ -63,7 +66,7 @@ export async function deliverSessionNotification(
 ): Promise<boolean> {
   const user = await ctx.db.get(recipientId);
   if (!user) return false;
-  if (sessionNotifOptedOut(user.notification_preferences as any, type)) return false;
+  if (sessionNotifOptedOut(user.notification_preferences as any, type, !!opts?.watched)) return false;
   // A session parked on a card that rang this person (lib/decisionPush.ts):
   // "waiting for you" would be the same news again, without the question.
   // Someone the card did not ring still hears the session wait.
