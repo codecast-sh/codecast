@@ -104,6 +104,19 @@ function fetchMirror(mirror: string, branch: string, sha: string): void {
   if (r.code !== 0) throw new Error(`fetching ${sha.slice(0, 12)} into ${mirror}: ${r.err}`);
 }
 
+/**
+ * A landing run's sha must be on that branch of the repository itself. The mirror fetches any sha GitHub serves, a
+ * fork's included, and a member may request a landing run by sha (ciLeases.request), so this is what keeps a fork's
+ * code off a host that holds the repository's secrets.
+ */
+export function requireOnBranch(mirror: string, landing: string, sha: string): void {
+  if (!/^[\w./-]+$/.test(landing) || landing.startsWith("-")) throw new Error(`"${landing}" is not a branch name`);
+  const ref = `refs/ownci/landing/${landing}`;
+  const fetched = sh("flock", [`${mirror}.lock`, "git", "-C", mirror, "fetch", "-q", "origin", `+refs/heads/${landing}:${ref}`], { timeoutMs: 10 * 60_000 });
+  if (fetched.code !== 0) throw new Error(`the repository has no branch ${landing}: ${fetched.err}`);
+  if (sh("git", ["-C", mirror, "merge-base", "--is-ancestor", sha, ref]).code !== 0) throw new Error(`${sha.slice(0, 12)} is not on the repository's branch ${landing}: a landing run tests only the repository's own branches`);
+}
+
 type Deps = {
   /** A codecast CLI route (the lease's heartbeat and finish). */
   post?: (route: string, body: Record<string, unknown>) => Promise<any>;
@@ -155,6 +168,7 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     sha = git(source, ["rev-parse", "--verify", "-q", `${shaArg}^{commit}`]).out;
   }
   if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`${shaArg} is not a commit in ${source}`);
+  if (opts.landing && !opts.unsandboxed) requireOnBranch(source, opts.landing, sha); // a pool host's run, holding the secrets
   const mainRef = opts.unsandboxed ? (git(source, ["rev-parse", "--verify", "-q", `refs/remotes/origin/${branch}`]).out ? `refs/remotes/origin/${branch}` : `refs/heads/${branch}`) : `refs/heads/${branch}`;
   const base = event === "pull_request" ? (opts.base ?? git(source, ["rev-parse", mainRef]).out) : undefined;
   const config = opts.config ? configFile(opts.config) : configAt(source, event === "pull_request" ? base! : sha);

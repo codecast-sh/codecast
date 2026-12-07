@@ -5,6 +5,7 @@
 // person's dismiss, stash, snooze and pin are their own while kill ends it for
 // everyone. All of it behind the team's Team sessions feature.
 import { describe, expect, test } from "bun:test";
+import { withSessionPingsOn } from "./notifications.needsInput.testkit";
 import { makeFakeDb } from "./testDb";
 import { addSessionOwner, setSessionOwners } from "./sessionOwnership";
 import { addSessionOwnerRow, isSessionOwner, ownerRowsForUser, teamOwnerRowsForUser, sessionOwnerRow, setSessionOwnerRows } from "./sessionOwners";
@@ -35,7 +36,7 @@ function world(opts: { flag?: boolean; owners?: string[] } = {}) {
       { _id: JASON, name: "Jason", notifications_enabled: true, active_team_id: TEAM },
       { _id: SAM, name: "Sam", notifications_enabled: true, active_team_id: TEAM },
       { _id: BOT, name: "Mr Bot", is_bot: true },
-    ],
+    ].map(withSessionPingsOn),
     teams: [{ _id: TEAM, name: "Union", invite_code: "U", created_at: 1, ...(opts.flag === false ? {} : { features: { team_sessions: true } }) }],
     team_memberships: [ASHOT, JASON, SAM, BOT].map((id) => ({ _id: `m-${id}`, team_id: TEAM, user_id: id, role: "member", visibility: "full" })),
     conversations: [{ _id: CONV, short_id: "jx7team", session_id: "sess-team", user_id: JASON, team_id: TEAM, is_private: true, title: "Fee judge rewrite", status: "active", agent_type: "claude_code", updated_at: 1 }],

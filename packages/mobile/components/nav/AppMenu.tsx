@@ -9,7 +9,8 @@ import { projectColor } from '@/components/SessionItem';
 import { labelHexColor } from '@/lib/labelColors';
 import { showActionSheet } from '@/lib/popups';
 import { useRouter } from 'expo-router';
-import { setAppMenuOpen } from '@/lib/appMenu';
+import { setAppMenuOpen, useAppMenuOpen } from '@/lib/appMenu';
+import { useInboxPlacement } from '@/hooks/useInboxPlacement';
 import { goToTab } from '@/lib/tabNavigation';
 import { useInboxFilterCounts } from '@/components/inbox/InboxLensBar';
 import { DrawerHeading as Heading, DrawerRow as Row } from '@/components/nav/DrawerRow';
@@ -30,7 +31,9 @@ const FIND_AT = 10;
 export function AppMenu() {
   const Theme = useTheme();
   const router = useRouter();
-  const { placed, labels, bucketCounts, projectCounts } = useInboxFilterCounts();
+  // Shut, the menu holds its counts as they were (hooks/useHeldMemo).
+  const { placed: placedRows } = useInboxPlacement(!useAppMenuOpen());
+  const { placed, labels, bucketCounts, projectCounts } = useInboxFilterCounts(placedRows);
   const buckets = useInboxStore((s) => s.buckets);
   const activeBucketFilter = useInboxStore((s) => s.activeBucketFilter);
   const activeProjectFilter = useInboxStore((s) => s.activeProjectFilter);
