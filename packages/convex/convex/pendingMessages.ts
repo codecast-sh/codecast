@@ -50,7 +50,8 @@ import { countersFor } from "./lib/orgCaps";
 import { liveRolesByHandle } from "./lib/orgAccess";
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 export { headOfEachQueue, isControlMessage };
-import { formatJointMessage, jointPartsOf, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
+import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
+import { composerSendContent, jointTurnVouched } from "./sendAttribution";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
 export {
@@ -885,12 +886,16 @@ export const sendMessageV2 = mutation({
         };
       }
       const existing = existingRows[0];
+      // What the row stores. A redrive matches the row its first attempt
+      // wrote, whichever form that took (rows queued before frame tags were
+      // neutralized hold the content as sent).
+      const content = await composerSendContent(ctx, conversation._id, userId, args.content);
       if (existing && !pendingMessageMatchesProductIntent(
         existing,
         conversation,
         userId,
         {
-          content: args.content,
+          content: existing.content === args.content ? args.content : content,
           imageStorageIds,
           clientId: args.client_id,
         },
@@ -923,7 +928,7 @@ export const sendMessageV2 = mutation({
       if (!existing) {
         // Session login only (requireUser).
         await enqueuePendingMessage(ctx, conversation, userId, {
-          content: args.content,
+          content,
           image_storage_ids: imageStorageIds,
           client_id: args.client_id,
           human: true,
@@ -1158,15 +1163,15 @@ export async function performSessionSend(
     if (sender) {
       fromShortId = await distinctShortRef(ctx, sender);
       fromConversationId = sender._id;
-    } else if (/^jx[a-z0-9]{5,}$/i.test(fromRef)) {
-      fromShortId = fromRef.slice(0, 7);
     } else {
       // A sender that names itself but resolves to nothing is an agent whose
-      // identity is wrong (a Codex thread id, a session that never synced).
-      // Never deliver that as "unknown": the recipient cannot reply to it, and
-      // a human's instruction laundered through it reads as an unverifiable
-      // relay. Only a send with NO sender at all (browser, system relays,
-      // `direct`) takes the unattributed path.
+      // identity is wrong (a Codex thread id, a session that never synced) or
+      // a session the caller does not run. Never deliver that as "unknown",
+      // and never under the id it claims: the frame would name a session the
+      // caller cannot speak for, and replies would go there. Every id the CLI
+      // detects is a harness uuid, and a short id exists only once its
+      // session synced, so nothing honest lands here. Only a send with NO
+      // sender at all (browser, system relays, `direct`) is unattributed.
       throw new Error(`Sender session "${fromRef}" not found — pass --from <your session short id>`);
     }
   }
@@ -1237,26 +1242,6 @@ export async function performSessionSend(
     arrives,
     auto_owned: autoOwned,
   };
-}
-
-/**
- * A direct send may carry a joint turn ("send together"): the sender's words
- * and the live drafts of others in the session's composer, each part named.
- * The wrapper is the attribution, so it goes out as written only when every
- * part someone else is named on matches that person's draft in the shared
- * composer right now; otherwise the whole body is the sender's, wrapped in
- * their name like any direct send.
- */
-async function jointTurnVouched(ctx: { db: any }, conversationId: Id<"conversations">, senderName: string | undefined, body: string): Promise<boolean> {
-  const parts = parseJointMessage(body);
-  if (!parts) return false;
-  const drafts = await ctx.db
-    .query("doc_presence")
-    .withIndex("by_doc", (q: any) => q.eq("doc_id", `compose:${conversationId}`))
-    .collect();
-  const fresh = drafts.filter((p: any) => p.updated_at > Date.now() - 30_000);
-  return parts.every((part) => part.from === senderName
-    || fresh.some((p: any) => p.user_name === part.from && (p.draft_text ?? "").trim() === part.body));
 }
 
 export function killedSendMessage(shortId: string, cost: ReturnType<typeof wakeCost>): string {
