@@ -120,6 +120,20 @@ test("invites once per call where the workspace asks for it, and not elsewhere",
   await act(() => root.unmount());
 });
 
+test("a workspace nobody set invites Scribe by default", async () => {
+  useInboxStore.setState((s: any) => ({ currentUser: { _id: "u1" }, clientState: { ...s.clientState, ui: {} } }));
+  invite.mockClear();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  seat("channel:d");
+  live = liveCall("call-default", "t9");
+  await act(() => root.render(<HuddleAutoScribe />));
+  expect(invite).toHaveBeenCalledTimes(1);
+  expect(invite.mock.calls[0][0]).toEqual({ auto: true });
+  await act(() => root.unmount());
+});
+
 test("a walkie's listening seat never asks; stepping in for real does", async () => {
   useInboxStore.setState((s: any) => ({ currentUser: { _id: "u1" }, clientState: { ...s.clientState, ui: { huddleAutoScribe: { "team:t1": true } } } }));
   invite.mockClear();

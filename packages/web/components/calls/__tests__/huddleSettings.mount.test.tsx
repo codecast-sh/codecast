@@ -73,23 +73,22 @@ test("Settings → Calls writes each workspace's huddle settings under its own k
   };
   await pickWorkspace("Union");
   expect(trigger.textContent).toBe("Union");
-  // On goes through the review; off is one press.
-  await act(() => switchOf("Invite Scribe to every huddle").click());
-  expect(ui().huddleAutoScribe).toBeUndefined();
-  expect(review()!.textContent).toContain("Every huddle in Union");
-  await confirmReview();
-  expect(ui().huddleAutoScribe).toEqual({ "team:t2": true });
+  // On by default; off is one press, on again goes through the review.
+  expect(switchOf("Invite Scribe to every huddle").getAttribute("aria-checked")).toBe("true");
   await act(() => switchOf("Invite Scribe to every huddle").click());
   expect(review()).toBeNull();
   expect(ui().huddleAutoScribe).toEqual({ "team:t2": false });
+  await act(() => switchOf("Invite Scribe to every huddle").click());
+  expect(review()!.textContent).toContain("Every huddle in Union");
+  await confirmReview();
+  expect(ui().huddleAutoScribe).toEqual({ "team:t2": true });
   // Personal is a choice beside the teams: the person's own huddles, keyed to them.
   const items = await menuItems();
   expect(items.map((o) => o.textContent)).toEqual(["Personal", "Codecast", "Union"]);
   await act(() => items[0].click());
   await act(() => switchOf("Invite Scribe to every huddle").click());
-  expect(review()!.textContent).toContain("Every huddle in Personal");
-  await confirmReview();
-  expect(ui().huddleAutoScribe).toEqual({ "team:t2": false, "user:me": true });
+  expect(review()).toBeNull();
+  expect(ui().huddleAutoScribe).toEqual({ "team:t2": true, "user:me": false });
   await act(() => m.root.unmount());
 });
 

@@ -125,7 +125,7 @@ export default function CallThreadScreen() {
       const words = roomEventText(row, me && row.user_id === me ? 'You' : firstName(row.user_name));
       return words ? <Text style={styles.event}>{words}</Text> : null;
     }
-    return <MessageRow message={toMessage(item.row as LocalRow)} now={now} onOpenImage={setViewerUri} inThread />;
+    return <MessageRow message={toMessage(item.row as LocalRow)} now={now} onOpenImage={setViewerUri} inThread emphasizeAgent />;
   };
 
   return (

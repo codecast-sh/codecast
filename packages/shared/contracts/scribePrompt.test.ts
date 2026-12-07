@@ -76,6 +76,13 @@ describe("scribeChunkHeader", () => {
     expect(h).not.toContain("cast publish");
   };
 
+  test("an ask that lands on a rebrief is never told to pass", () => {
+    const h = scribeChunkHeader({ ...base, lane: "ask", full: true });
+    expect(h).toContain(SCRIBE_REMINDER);
+    expect(h).toContain("never [pass]");
+    expect(h).not.toMatch(/(^|[,.:] )end with \[pass\]/im);
+  });
+
   test("a rebrief carries the lane, the board, the call and the reminder, and no other feed's notes", () => {
     const h = scribeChunkHeader({ ...base, full: true });
     expect(h).toContain("Nobody named you");

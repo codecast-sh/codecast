@@ -274,6 +274,7 @@ export const MessageRow = memo(function MessageRow({
   onOpenImage,
   inThread,
   knownMentionHandles,
+  emphasizeAgent,
 }: {
   message: MobileChatMessage;
   grouped?: boolean;
@@ -292,6 +293,9 @@ export const MessageRow = memo(function MessageRow({
    *  unknown @word stays plain text instead of wearing a chip that notifies
    *  nobody — the same gate the web renderer applies. */
   knownMentionHandles?: Set<string>;
+  /** A call's thread: an agent's answer is what someone asked for among a
+   *  stream of spoken words, so it sits on its own tinted card. */
+  emphasizeAgent?: boolean;
 }) {
   const Theme = useTheme();
   const { author, agentStatus } = message;
@@ -319,6 +323,7 @@ export const MessageRow = memo(function MessageRow({
         styles.row,
         !grouped && styles.rowLead,
         message.mentionsMe && styles.rowMentionsMe,
+        emphasizeAgent && author.isAgent && styles.rowAgent,
         message.failed && styles.rowFailed,
         message.pending && !message.failed && styles.rowPending,
       ]}
@@ -535,6 +540,12 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     backgroundColor: Theme.orange + '12',
     borderLeftWidth: 2,
     borderLeftColor: Theme.orange,
+  },
+  rowAgent: {
+    backgroundColor: Theme.violet + '1A',
+    borderLeftWidth: 2,
+    borderLeftColor: Theme.violet,
+    paddingVertical: 6,
   },
   rowFailed: {
     backgroundColor: Theme.red + '12',
