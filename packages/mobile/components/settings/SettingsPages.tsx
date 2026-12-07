@@ -18,6 +18,7 @@ import { VoicePage } from './VoicePage';
 import { PhonePage } from './PhonePage';
 import { useTeamRosterIdentity } from '@codecast/web/hooks/useTeamRoster';
 import { peopleOf } from '@codecast/shared/team/memberKind';
+import { sessionIdleOn } from '@codecast/shared/contracts';
 import { Text as RNText, TextInput } from '@/components/Themed';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { copyToClipboard } from '@/lib/clipboard';
@@ -44,6 +45,13 @@ export const STATUS_OPTIONS = [
 ] as const;
 
 type NotificationType = 'team_session_start' | 'mention' | 'permission_request' | 'session_idle' | 'session_idle_digest' | 'session_error' | 'task_activity' | 'doc_activity' | 'plan_activity' | 'chat_activity' | 'live_activity' | 'machine_alerts';
+
+// Every switch reads as on when unset, except "Session idle", which is off
+// until the person turns it on (shared/contracts/idleDigest.ts).
+function prefOn(prefs: Record<string, any> | null | undefined, type: NotificationType): boolean {
+  if (type === 'session_idle') return sessionIdleOn(prefs);
+  return prefs?.[type] ?? true;
+}
 
 const SESSION_NOTIFICATIONS: Array<{ type: NotificationType; label: string; description: string }> = [
   { type: 'team_session_start', label: 'Team Sessions', description: 'When a team member starts a session' },
@@ -220,21 +228,20 @@ export function useNotificationToggles() {
       team_session_start: true,
       mention: true,
       permission_request: true,
-      session_idle: true,
       session_error: true,
       task_activity: true,
       doc_activity: true,
       plan_activity: true,
     };
 
-    const currentVal = (currentPrefs as any)[type] ?? true;
+    const currentVal = prefOn(currentPrefs, type);
     // The server ends an activity it started; one the app began on a phone
     // without push-to-start is only addressable from here.
     if (type === 'live_activity' && currentVal) liveActivityNative?.endAll().catch(() => {});
     updatePrefs({
       notification_preferences: {
         ...currentPrefs,
-        session_idle: currentPrefs.session_idle ?? true,
+        session_idle: sessionIdleOn(currentPrefs),
         session_idle_digest: (currentPrefs as any).session_idle_digest ?? true,
         session_error: currentPrefs.session_error ?? true,
         task_activity: currentPrefs.task_activity ?? true,
@@ -246,7 +253,7 @@ export function useNotificationToggles() {
     });
   }, [currentUser, updatePrefs]);
 
-  const isOn = (type: NotificationType) => (currentUser?.notification_preferences as any)?.[type] ?? true;
+  const isOn = (type: NotificationType) => prefOn(currentUser?.notification_preferences, type);
   return { currentUser, updatePrefs, toggleType, isOn };
 }
 
