@@ -31,6 +31,8 @@ describe("messaging policies", () => {
     expect(MESSAGING_POLICIES.lead.guidance).toBe(variant("G4"));
     expect(MESSAGING_POLICIES.lead.delivery).toBe("lead-feed");
     expect(ORG_CONTEXT_GUIDANCE.startsWith(`${variant("G4")}\n\n`)).toBe(true);
+    expect(ORG_CONTEXT_GUIDANCE).toContain("The organization is part of the work too");
+    expect(ORG_CONTEXT_GUIDANCE).toContain("cast org propose");
   });
 
   test("shared-log carries variant LOG and names the command for each entry type", () => {
