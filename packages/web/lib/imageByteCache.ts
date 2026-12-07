@@ -124,9 +124,9 @@ function canByteCache(url: string): boolean {
  * permission. A status code (404, 403) is the server answering, so it leaves
  * the origin's standing alone — only this URL is dead.
  */
-async function corsFetch(url: string): Promise<Response> {
+async function corsFetch(url: string, priority?: RequestPriority): Promise<Response> {
   try {
-    return await fetch(url, { mode: "cors" });
+    return await fetch(url, priority ? { mode: "cors", priority } : { mode: "cors" });
   } catch (err) {
     markOpaque(url);
     throw err;
@@ -142,6 +142,10 @@ export function createByteCache(opts: ByteCacheOpts): ByteCache {
   const memCache = new Map<string, string | null>();
   const failedAt = new Map<string, number>();
   const inflight = new Set<string>();
+  // url -> the history preload downloading it right now. A consumer that
+  // mounts mid-preload waits for it and reads the bytes from the cache rather
+  // than starting a second download of the same image beside it.
+  const prefetching = new Map<string, Promise<void>>();
   const waiters = new Map<string, Set<() => void>>();
 
   async function prune(cache: Cache): Promise<void> {
@@ -205,7 +209,9 @@ export function createByteCache(opts: ByteCacheOpts): ByteCache {
     try {
       const cache = await caches.open(cacheName);
       if (await cache.match(url)) return;
-      const resp = await corsFetch(url);
+      // Low priority: a preload is a guess about what renders next, so it
+      // yields bandwidth to the images and requests on screen now.
+      const resp = await corsFetch(url, "low");
       if (!resp.ok) return;
       await cache.put(url, resp);
       void prune(cache);
@@ -220,10 +226,12 @@ export function createByteCache(opts: ByteCacheOpts): ByteCache {
       // A mounted consumer is already resolving it — don't fetch twice.
       if (inflight.has(url) || memCache.has(url)) continue;
       prefetchRunning++;
-      void prefetchOne(url).finally(() => {
+      const done = prefetchOne(url).finally(() => {
         prefetchRunning--;
+        prefetching.delete(url);
         pump();
       });
+      prefetching.set(url, done);
     }
   }
 
@@ -261,7 +269,8 @@ export function createByteCache(opts: ByteCacheOpts): ByteCache {
       set.add(wake);
       if (!inflight.has(url)) {
         inflight.add(url);
-        void resolve(url).finally(() => inflight.delete(url));
+        const preload = prefetching.get(url);
+        void (preload ? preload.then(() => resolve(url)) : resolve(url)).finally(() => inflight.delete(url));
       }
       return () => {
         live = false;

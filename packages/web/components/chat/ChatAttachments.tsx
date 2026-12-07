@@ -17,7 +17,7 @@ function AttachmentTile({ att, onOpen }: { att: ChatAttachmentView; onOpen: (src
   if (!att.storage_id && att.preview_url) {
     return (
       <span className="ch-att ch-att-uploading" title="Uploading">
-        <img src={att.preview_url} alt={att.name || "attachment"} />
+        <img src={att.preview_url} alt={att.name || "attachment"} decoding="async" />
         <span className="ch-att-spinner" aria-label="Uploading" />
       </span>
     );
@@ -32,7 +32,7 @@ function AttachmentTile({ att, onOpen }: { att: ChatAttachmentView; onOpen: (src
       onClick={() => url && onOpen(url)}
       title={att.name || "View image"}
     >
-      {url ? <img src={url} alt={att.name || "attachment"} loading="lazy" /> : <span className="ch-att-loading" />}
+      {url ? <img src={url} alt={att.name || "attachment"} loading="lazy" decoding="async" /> : <span className="ch-att-loading" />}
     </button>
   );
 }

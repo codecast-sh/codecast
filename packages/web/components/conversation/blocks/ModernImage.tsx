@@ -51,6 +51,7 @@ export function ModernImage({
           src={src}
           alt={image.tool_use_id ? "Image from a tool" : "Attached image"}
           className={`block h-full w-full object-contain ${loaded ? "" : "opacity-0"}`}
+          decoding="async"
           onLoad={(e) => {
             const el = e.currentTarget;
             if (el.naturalWidth > 0 && el.naturalHeight > 0) {
