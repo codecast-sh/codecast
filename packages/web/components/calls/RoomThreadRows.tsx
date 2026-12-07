@@ -661,7 +661,7 @@ export const ChatLine = memo(function ChatLine({
   onOpen: (id: string) => void;
 }) {
   return (
-    <div className={`rt-line${sameAuthor ? " rt-line-cont" : ""}${fresh ? " rt-in" : ""}`}>
+    <div className={`rt-line${sameAuthor ? " rt-line-cont" : ""}${m.agent ? " rt-line-agent" : ""}${fresh ? " rt-in" : ""}`}>
       <span className="w-5 shrink-0 pt-0.5">
         {!sameAuthor &&
           (m.agent ? (

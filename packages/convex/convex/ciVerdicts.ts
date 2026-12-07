@@ -12,6 +12,7 @@ import { repositoryArg } from "./deployTargetsState";
 import { recordCommitCi, teamKey } from "./deployTargetsCi";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { runnerJob } from "./deploySchema";
+import { requestStatus } from "@codecast/shared/contracts/ciQueue";
 
 /** The team whose rows the caller reads and writes for a repository: the one recordCommitCi routes it to. */
 async function teamFor(ctx: any, args: { api_token?: string; team_id?: Id<"teams">; repository: string }) {
@@ -105,9 +106,20 @@ export const show = query({
   handler: async (ctx, args) => {
     const { team, repository } = await teamFor(ctx, args);
     const rows = await rowsAt(ctx, team, repository, args.sha, args.name);
+    // What the pool was asked to run on the commit (ci_leases), for a run whose verdict is not recorded yet.
+    const s = (rows[0]?.sha ?? args.sha).toLowerCase();
+    const leases: Doc<"ci_leases">[] = (await ctx.db.query("ci_leases")
+      .withIndex("by_repository_sha_lane", (q: any) => (s.length === 40 ? q.eq("repository", repository).eq("sha", s) : q.eq("repository", repository).gte("sha", s).lt("sha", `${s}~`)))
+      .take(20)).filter((r) => r.workspace === teamKey(team));
+    const sha = rows[0]?.sha ?? (new Set(leases.map((r) => r.sha)).size === 1 ? leases[0]!.sha : null);
+    const now = Date.now();
     return {
       repository,
-      sha: rows[0]?.sha ?? null,
+      sha,
+      requests: leases.filter((r) => r.sha === sha).map((r) => ({
+        lane: r.lane, run_kind: r.event === "pull_request" ? "landing" : "main", landing: r.landing ?? null, ...requestStatus(r, now),
+        host: r.host ?? null, attempts: r.attempts, queued_at: r.queued_at,
+      })),
       runs: rows.sort((a, b) => a.started_at - b.started_at).map((r) => ({
         name: r.name, kind: r.kind, status: r.status, conclusion: r.conclusion ?? null, url: r.url ?? null, run_id: r.run_id ?? null,
         host: r.host ?? null, run_kind: r.run_kind ?? null, path: r.path ?? null, started_at: r.started_at, updated_at: r.updated_at,
