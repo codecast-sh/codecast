@@ -13,16 +13,13 @@ import { v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "./functions";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { normalizeRepository } from "./lib/gitRefs";
-import { pullRequestQueue, pushQueue, pushedBranch, type QueuedCommit } from "@codecast/shared/contracts/ciQueue";
+import { LEASE_TTL_MS, MAX_ATTEMPTS, pullRequestQueue, pushQueue, pushedBranch, requestStatus, type QueuedCommit } from "@codecast/shared/contracts/ciQueue";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { teamKey } from "./deployTargetsCi";
 import { routedTeamFor } from "./ciVerdicts";
 
-/** A lease not heartbeated for this long is its dead host's no longer: the next claim takes it over. */
-export const LEASE_TTL_MS = 2 * 60_000;
-/** A sha whose run died this many times is not taken over again: it ends as infra, for a person to look at. */
-export const MAX_ATTEMPTS = 3;
+export { LEASE_TTL_MS, MAX_ATTEMPTS };
 
 const lane = v.union(v.literal("linux"), v.literal("darwin"));
 const event = v.union(v.literal("push"), v.literal("pull_request"));
@@ -116,6 +113,37 @@ export const enqueue = mutation({
     if ((args.event ?? "push") !== "push") throw new Error("Only GitHub's webhook queues a pull request head.");
     if (args.commits.length > 100) throw new Error("Enqueue at most 100 commits at once.");
     return { added: await enqueueCommits(ctx, team, repository, args.lane, "push", args.commits) };
+  },
+});
+
+/**
+ * Ask the pool to run a commit's CI (`cast ci request`): Land asking for a landing candidate (`landing`, its branch,
+ * tested merged onto the pool's branch), or a main commit asked for by hand. Only a member of the team GitHub routes
+ * the repository to may ask, unlike a pull request's head, which only GitHub's webhook queues because a fork's author
+ * can open one. Idempotent: a sha already queued, running or finished stands as it is, unless `again` queues a
+ * finished one afresh; a running one stays with its holder either way.
+ */
+export const request = mutation({
+  args: { ...auth, repository: v.string(), sha: v.string(), lane: v.optional(lane), landing: v.optional(v.string()), again: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const { team, repository } = await teamOf(ctx, args);
+    const sha = sha40(args.sha);
+    const l = args.lane ?? "linux";
+    if (args.landing !== undefined && !/^[\w./-]+$/.test(args.landing)) throw new Error(`"${args.landing}" is not a branch name.`);
+    const ev: Event = args.landing ? "pull_request" : "push";
+    const now = Date.now();
+    const row = await leaseAt(ctx, team, repository, sha, l, ev);
+    let requested = false;
+    if (!row) requested = (await enqueueCommits(ctx, team, repository, l, ev, [{ sha }], args.landing)) > 0;
+    else if (args.again && requestStatus(row, now).status === "completed") {
+      await ctx.db.patch(row._id, {
+        status: "queued", attempts: 0, conclusion: undefined, host: undefined, run_id: undefined, heartbeat_at: undefined, taken_from: undefined,
+        queued_at: now, updated_at: now, ...(args.landing ? { landing: args.landing } : {}),
+      });
+      requested = true;
+    }
+    const lease = (await leaseAt(ctx, team, repository, sha, l, ev))!;
+    return { requested, ...requestStatus(lease, now), lease: view(lease, now) };
   },
 });
 
