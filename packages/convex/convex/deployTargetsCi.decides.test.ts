@@ -85,4 +85,23 @@ describe("a target's deciding CI (ci_workflow)", () => {
     runner(t, 3, "success");
     expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", deploy: expect.any(String) }]);
   });
+
+  test("a tree-sending target's failed deploy holds it, whether it recorded a head that touches none of its paths or no commit at all", async () => {
+    for (const recorded of ["head", "none"] as const) {
+      const t = await seed();
+      const ctx = ctxFor(t);
+      await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [{ ...AUTO("runner:union-ci"), command: "./release.sh" }], device_id: "ana-mac", root: "/repo" });
+      await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }], NOW - 90_000);
+      await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(1), repository: REPO, source: "m", at: NOW - 80_000 });
+      await pushMain(t, ctx, [{ n: 2, files: ["api/b.ts"] }, { n: 3, files: ["docs/readme.md"] }], NOW - 60_000);
+      runner(t, 2, "success");
+      const asked = (await autoDeployTargetsCore(ctx))[0].deploy!;
+      const dp = t.deploys.find((d) => d.short_id === asked);
+      dp.status = "failed";
+      if (recorded === "head") dp.sha = sha(3);
+      else delete dp.sha;
+      const again = await autoDeployTargetsCore(ctx);
+      expect(again).toEqual([{ target: "production", why: expect.stringContaining(`${asked} failed`) }]);
+    }
+  });
 });

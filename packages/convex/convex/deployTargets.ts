@@ -321,9 +321,14 @@ export async function autoDeployTargetsCore(ctx: any): Promise<Array<{ target: s
     const pick = bySha ? waiting.find((c) => c.ci === "passed") : waiting[0]?.ci === "passed" ? waiting[0] : undefined;
     if (!pick) { out.push({ target: t.name, why: bySha ? `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : `CI on ${waiting[0]?.sha.slice(0, 7)}, main's newest waiting commit, is ${waiting[0]?.ci}` }); continue; }
     const last = s.history[0];
-    // The failed deploy's commit, placed on main: it holds the pick when it is the pick or newer.
-    const failedAt = last?.status === "failed" ? (last.sha === pick.sha ? pick.at : waiting.find((c) => c.sha === last.sha)?.at) : undefined;
-    if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} failed on ${String(last!.sha).slice(0, 7)}` }); continue; }
+    // The failed deploy's commit, placed on main: it holds the pick when it is the pick or newer. A commit that is not
+    // among the waiting ones (a tree-sending target records origin's head, which may touch none of its paths) or no
+    // commit at all (a send that failed before it reported) is placed by when the deploy was asked for: after the pick
+    // landed, it carried the pick or something newer.
+    const failedAt = last?.status !== "failed" ? undefined
+      : last.sha === pick.sha ? pick.at
+      : waiting.find((c) => c.sha === last.sha)?.at ?? (last.created_at >= pick.at ? pick.at : undefined);
+    if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} failed${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
     try {
       const asked = await requestTargetDeployCore(ctx, t.publisher_user_id, { team_id: t.team_id!, target: t.name, repository: t.repository, ...(bySha ? { sha: pick.sha } : {}) });
       out.push({ target: t.name, deploy: asked.short_id });
