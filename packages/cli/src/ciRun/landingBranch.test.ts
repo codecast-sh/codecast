@@ -1,0 +1,77 @@
+// A landing run tests only the repository's own branches: a sha the mirror can fetch from origin but that is not on
+// the named branch (a fork's head GitHub serves through the parent) is refused before anything runs. Real git repos in
+// a temp dir; flock is shimmed where the machine has none (macOS), since the check only needs it to wait its turn.
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { landingRefusal } from "./command.js";
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "landing-branch-"));
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
+const origin = path.join(dir, "origin");
+const mirror = path.join(dir, "mirror.git");
+let onBranch = "", nested = "", forkHead = "";
+const savedPath = process.env.PATH;
+
+beforeAll(() => {
+  const bin = path.join(dir, "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "flock"), "#!/bin/sh\nshift\nexec \"$@\"\n", { mode: 0o755 });
+  process.env.PATH = `${savedPath}:${bin}`;
+  fs.mkdirSync(origin);
+  git(origin, "init", "-q", "-b", "main");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "base");
+  git(origin, "checkout", "-q", "-b", "ana/feature");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "feature");
+  onBranch = git(origin, "rev-parse", "HEAD");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "feature, later");
+  // A fork's head: fetchable from origin by sha, on none of its branches.
+  git(origin, "checkout", "-q", "--detach", "main");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "from a fork");
+  forkHead = git(origin, "rev-parse", "HEAD");
+  git(origin, "update-ref", "refs/pull/7/head", forkHead);
+  git(origin, "checkout", "-q", "main");
+  execFileSync("git", ["clone", "-q", "--bare", origin, mirror]);
+  git(mirror, "fetch", "-q", "origin", "+refs/pull/7/head:refs/pull/7/head");
+});
+afterAll(() => {
+  process.env.PATH = savedPath;
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe("a landing run's sha must be on its branch", () => {
+  test("a commit on the branch passes, even after the branch moved on", () => {
+    expect(landingRefusal(mirror, "ana/feature", onBranch)).toBeNull();
+  });
+
+  test("a fork's head the mirror holds is refused", () => {
+    expect(landingRefusal(mirror, "ana/feature", forkHead)).toContain("is not on the repository's branch ana/feature");
+  });
+
+  test("a branch the repository lacks, or a name that is not one, is refused", () => {
+    expect(landingRefusal(mirror, "nobody/here", onBranch)).toBe("the repository has no branch nobody/here");
+    expect(landingRefusal(mirror, "--upload-pack=x", onBranch)).toContain("is not a branch name");
+  });
+
+  test("a branch nested under one this host tested before still passes, and the reverse (no ref is left behind)", () => {
+    git(origin, "checkout", "-q", "-b", "lee", "main");
+    git(origin, "commit", "-q", "--allow-empty", "-m", "lee");
+    const short = git(origin, "rev-parse", "HEAD"); // a fetch into a named ref here would block `lee/x` below
+    expect(landingRefusal(mirror, "lee", short)).toBeNull();
+    // `lee` and `lee/x` cannot both exist on origin, so delete one to make the other, as a repository would over time.
+    git(origin, "checkout", "-q", "main");
+    git(origin, "branch", "-q", "-D", "lee");
+    git(origin, "checkout", "-q", "-b", "lee/x", "main");
+    git(origin, "commit", "-q", "--allow-empty", "-m", "lee/x");
+    nested = git(origin, "rev-parse", "HEAD");
+    git(origin, "checkout", "-q", "main");
+    expect(landingRefusal(mirror, "lee/x", nested)).toBeNull();
+    expect(git(mirror, "for-each-ref", "refs/ownci/landing")).toBe("");
+  });
+
+  test("a fetch that fails for another reason throws: that run is infra, not refused", () => {
+    expect(() => landingRefusal(path.join(dir, "no-such-mirror.git"), "ana/feature", onBranch)).toThrow("fetching branch ana/feature");
+  });
+});

@@ -65,6 +65,27 @@ describe("requestLocalRead", () => {
     expect(await request(ctx, { fallback_installation_id: 7, fallback_team_id: "team" })).toEqual({ failed: false, request_id: "r" });
     expect(ctx.db._tables.repo_read_requests[0]).toMatchObject({ status: "pending", declined_by: undefined });
   });
+  test("re-asking a read GitHub refused goes to GitHub alone while the checkouts' declines are fresh", async () => {
+    const stale = Date.now() - GITHUB_READ_RETRY_MS - 1;
+    const ctx = context("publisher", { repo_read_requests: [{ _id: "r", team_id: "team", repository: "acme/demo", kind: "blob", ref: "main", path: "src/x.ts", requested_by: "reader", status: "failed", error: "GitHub returned 404", declined_by: ["publisher"], declined_at: Date.now() - 20 * 60_000, fallback_installation_id: 7, fallback_team_id: "team", created_at: 1, updated_at: stale }] });
+    expect(await request(ctx, { fallback_installation_id: 7, fallback_team_id: "team" })).toEqual({ failed: false, request_id: "r" });
+    expect(ctx.db._tables.repo_read_requests[0]).toMatchObject({ status: "pending", declined_by: ["publisher"] });
+    // The publisher that declined is not asked again; the grace timer hands the read to GitHub.
+    expect(await pending(ctx)).toEqual([]);
+
+    // An hour on, the checkouts are asked again: one may have fetched the ref since.
+    Object.assign(ctx.db._tables.repo_read_requests[0], { status: "failed", updated_at: stale, declined_at: Date.now() - LOCAL_DECLINE_TTL_MS - 1 });
+    await request(ctx, { fallback_installation_id: 7, fallback_team_id: "team" });
+    expect(ctx.db._tables.repo_read_requests[0]).toMatchObject({ status: "pending", declined_by: undefined, declined_at: undefined });
+    expect(await pending(ctx)).toHaveLength(1);
+  });
+  test("a decline records when the first decline landed", async () => {
+    const ctx = context("publisher");
+    await request(ctx, { fallback_installation_id: 7, fallback_team_id: "team" });
+    const before = Date.now();
+    await answer(ctx, { request_id: ctx.db._tables.repo_read_requests[0]._id, error: "not in this checkout" });
+    expect(ctx.db._tables.repo_read_requests[0].declined_at).toBeGreaterThanOrEqual(before);
+  });
   test("the fallback installation rides on the row, and a re-ask forgets earlier declines", async () => {
     const ctx = context("reader");
     const opened = await request(ctx, { fallback_installation_id: 7, fallback_team_id: "team" });
