@@ -874,6 +874,40 @@ describe("remote not responding — feedback to the sending session", () => {
     expect(tables.pending_messages.filter((m) => m.conversation_id === "convAlice")).toHaveLength(0);
   });
 
+  test("a send still waiting after 60 minutes tells the sender once, says how long and what the target reads as, and stays queued", async () => {
+    for (const [label, opts, reads] of [
+      ["offline", { bobLive: false }, "offline"],
+      ["busy", { bobLive: true, bobIdle: false }, "busy"],
+      ["stuck", { bobLive: true, bobIdle: true }, "stuck"],
+    ] as const) {
+      const now = 1_000_000_000_000;
+      const { ctx, tables } = world({ ...opts, now });
+      await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxalice", body: `wait ${label}` });
+      const msg = tables.pending_messages[0];
+      msg.created_at = now - 61 * 60_000;
+
+      const first = await healAndNotifyStuckMessages(ctx as any, now);
+      const second = await healAndNotifyStuckMessages(ctx as any, now + 60_000);
+      expect(first.notified).toBe(1);
+      expect(second.notified).toBe(0);
+      expect(msg.status).not.toBe("cancelled");
+      const receipts = tables.pending_messages.filter((m) => m.conversation_id === "convAlice");
+      expect(receipts).toHaveLength(1);
+      expect(receipts[0].content).toContain("61 minutes");
+      expect(receipts[0].content).toContain(`reads as ${reads}`);
+      expect(receipts[0].content).toContain("cast send jxbob01 --status");
+    }
+  });
+
+  test("a send waiting 59 minutes tells nobody", async () => {
+    const now = 1_000_000_000_000;
+    const { ctx, tables } = world({ bobLive: false, now });
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxalice", body: "not yet" });
+    tables.pending_messages[0].created_at = now - 59 * 60_000;
+    expect((await healAndNotifyStuckMessages(ctx as any, now)).notified).toBe(0);
+    expect(tables.pending_messages.filter((m) => m.conversation_id === "convAlice")).toHaveLength(0);
+  });
+
   test("a send held in a terminal codecast cannot type into tells the sender once (sender_notified_at gates re-runs)", async () => {
     const now = 1_000_000_000_000;
     const { ctx, tables } = world({ bobLive: true, bobIdle: false, now });
@@ -966,6 +1000,18 @@ describe("planStuckSendNotify — pure decision", () => {
     for (const reach of ["busy", "offline", "stuck"] as const) {
       expect(planStuckSendNotify(base, reach, now).kind).toBe("skip");
       expect(planStuckSendNotify({ ...base, owner_user_id: "uAlice" as any }, reach, now).kind).toBe("skip");
+    }
+  });
+  const HOUR = 60 * 60_000;
+  test("busy, offline and stuck sends under 60 minutes old still skip", () => {
+    for (const reach of ["busy", "offline", "stuck"] as const) {
+      expect(planStuckSendNotify({ ...base, created_at: now - HOUR + 1 }, reach, now).kind).toBe("skip");
+    }
+  });
+  test("busy, offline and stuck sends 60 minutes old → notify once, message untouched", () => {
+    for (const reach of ["busy", "offline", "stuck"] as const) {
+      expect(planStuckSendNotify({ ...base, created_at: now - HOUR }, reach, now)).toEqual({ kind: "notify", reach });
+      expect(planStuckSendNotify({ ...base, created_at: now - HOUR, sender_notified_at: now - 1 } as any, reach, now).kind).toBe("skip");
     }
   });
   test("target gone or held in a terminal → notify", () => {
