@@ -38,6 +38,7 @@ import * as path from "path";
 import * as readline from "readline";
 import { c } from "../colors.js";
 import { cliFetch } from "../cliHttp.js";
+import { serverErrorLine } from "../serverError.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
 import { RUN_CONVERSATION_ENV } from "../sessionIdentity.js";
 import { behindWords, frozenChangeContext, heldWords, readFrozenChange } from "./flowChangeFile.js";
@@ -390,12 +391,11 @@ export async function waitForStationPlace(node: WorkflowNode, cap: number, optio
   }
 }
 
-// One POST to a /cli route with the run's token; null on any failure so the
-// runner degrades instead of throwing mid-graph. Through cliFetch, so a write
-// that lost a race on every server retry (nothing applied) is sent again with
-// backoff, whatever the route: at fifty runs a station's spawn lost to other
-// stations' writes and failed its node on the first 500 (2026-10-23).
-async function cliCall(options: RunOptions, route: string, body: Record<string, any>): Promise<any | null> {
+// One POST to a /cli route with the run's token; null on any failure so the runner degrades instead of throwing
+// mid-graph, and `failed` hears why in the server's own sentence. Through cliFetch, so a write that lost a race on every
+// server retry (nothing applied) is sent again with backoff, whatever the route: at fifty runs a station's spawn lost
+// to other stations' writes and failed its node on the first 500 (2026-10-23).
+async function cliCall(options: RunOptions, route: string, body: Record<string, any>, failed?: (why: string) => void): Promise<any | null> {
   if (!options.convexSiteUrl || !options.apiToken) return null;
   try {
     const resp = await cliFetch(`${options.convexSiteUrl}${route}`, {
@@ -403,12 +403,13 @@ async function cliCall(options: RunOptions, route: string, body: Record<string, 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ api_token: options.apiToken, ...body }),
     });
-    const data = await resp.json() as any;
-    if (!resp.ok || data?.error) return null;
-    return data;
-  } catch {
-    return null;
+    const data = await resp.json().catch(() => null) as any;
+    if (resp.ok && !data?.error) return data;
+    failed?.(serverErrorLine(String(data?.error ?? data?.code ?? `HTTP ${resp.status}`)));
+  } catch (err) {
+    failed?.(err instanceof Error ? err.message : String(err));
   }
+  return null;
 }
 
 // How long a settled hand with an empty session may still be waiting on its
@@ -1307,6 +1308,7 @@ async function spawnHand(
     if (r.status === 0 && r.stdout.trim()) gitRoot = r.stdout.trim();
   } catch {}
 
+  let refused = "";
   const spawned = await cliCall(options, "/cli/spawn", {
     prompt,
     project_path: cwd,
@@ -1334,10 +1336,10 @@ async function spawnHand(
     ...(node.reviewer && context["task_id"]
       ? { review_for_task: context["task_id"] }
       : options.spawnerSession ? { spawner_session: options.spawnerSession } : {}),
-  });
+  }, (why) => { refused = why; });
   if (!spawned?.conversation_id) {
-    console.log(`  ${c.red}✗ spawn failed${c.reset}`);
-    context["last_error"] = "spawn failed";
+    context["last_error"] = refused ? `spawn failed: ${refused}` : "spawn failed";
+    console.log(`  ${c.red}✗ ${context["last_error"]}${c.reset}`);
     return null;
   }
   if (worktreeName) (await import("../isolatedStart.js")).recordIsolatedStart(spawned.conversation_id, worktreeName);

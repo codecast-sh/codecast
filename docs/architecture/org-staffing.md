@@ -995,7 +995,10 @@ more. Convex reads the switch through `orgEvents.roleStartsOnItsOwn`, which
 gates `spawn.gateRoleCaps`, the line sweep (`orgLine`) and
 `sessionDecisions.answererFor`; each refusal says the role does not start
 work on its own and names no verb, because a role never asks for its own
-settings (S23.1). `orgRoles.setTrust` takes `{ on }` (and a stage word for
+settings (S23.1). A review hand (`review_for_task`) is charged to the role
+whose task it reviews, but that role does not start it: whoever started the
+run did, so the switch does not gate it, and the role's status and limits do.
+`orgRoles.setTrust` takes `{ on }` (and a stage word for
 one release, mapped the same way; `decide` is never written again), refuses
 `on` for the root, and writes the charter note in a person's words; the
 routes `/cli/role/autonomy` and `/cli/role/limits` sit beside `/trust` and

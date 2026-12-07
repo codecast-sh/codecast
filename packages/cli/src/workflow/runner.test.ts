@@ -886,6 +886,26 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     expect(calls.filter(c => c.route === "/cli/spawn")).toHaveLength(2);
   }, 20000);
 
+  test("a review the server refuses fails Land's Read with the server's own sentence", async () => {
+    // ct-106443: Land's Read failed as "Review: spawn failed" on every run, and the refusal behind it was traced by hand.
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init: any) => !String(url).endsWith("/cli/spawn") ? inner(url, init)
+      : new Response(JSON.stringify({ error: "Uncaught Error: Evals (@evals) is paused: no new hands until a person resumes it\n    at gateRoleCaps (../convex/spawn.ts:680:9)" }), { status: 500 })) as typeof fetch;
+    const land = parseWorkflowSource(`digraph land {
+      start [shape=Mdiamond]
+      read [shape=component, label="Read"]
+      review [label="Review", backend=session, agent=claude, prompt="review it", reviewer=true]
+      ci [shape=parallelogram, script="true"]
+      join [shape=tripleoctagon]
+      exit [shape=Msquare]
+      start -> read -> review -> join -> exit
+      read -> ci -> join
+    }`);
+    expect(await runWorkflow(land, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as RunOptions)).toBe("failed");
+    const failed = calls.find(c => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
+    expect(failed?.body.fail_reason).toBe("Review: spawn failed: Evals (@evals) is paused: no new hands until a person resumes it");
+  });
+
   test("a station spawns nested under the run's session, named for its node and task", async () => {
     expect(await run()).toBe("completed");
     const spawn = calls.find(c => c.route === "/cli/spawn")!;

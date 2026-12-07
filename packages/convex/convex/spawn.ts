@@ -543,9 +543,11 @@ export const createSessionFromCli = mutation({
     // as written. A workflow station names its run's session as its parent.
     const subagentFields = parentFields ?? (roleGate && spawner ? { parent_conversation_id: spawner._id as Id<"conversations">, is_subagent: true as const } : null);
     // A review hand is gated by the role whose work it judges, not filed
-    // under it, so its verdict is recorded as its own.
+    // under it, so its verdict is recorded as its own. The role does not start
+    // it: whoever started the run asking for the review started the work, so
+    // the role's switch leaves it alone and only its status and limits apply.
     const review = args.review_for_task ? await resolveReviewTarget(ctx, userId, args.review_for_task) : null;
-    if (review?.role) await gateRoleCaps(ctx, review.role);
+    if (review?.role) await gateRoleCaps(ctx, review.role, { review: true });
 
     let cloudPark: { deviceId: string; workspace: CloudWorkspaceMode; checkoutPath: string } | undefined;
     if (args.cloud_workspace === "shared") {
@@ -675,12 +677,13 @@ async function resolveReviewTarget(ctx: { db: any }, userId: Id<"users">, shortI
   return { task, role: null };
 }
 
-export async function gateRoleCaps(ctx: { db: any }, role: any): Promise<void> {
+export async function gateRoleCaps(ctx: { db: any }, role: any, opts: { review?: boolean } = {}): Promise<void> {
   if (role.status === "paused") throw new Error(`${role.name} (@${role.handle}) is paused: no new hands until a person resumes it`);
   if (role.status === "retired") throw new Error(`${role.name} (@${role.handle}) is retired`);
   // Off, the role recommends and a person starts the work; it never asks a
   // person to change its own settings (S23.1), so the message names no verb.
-  if (!roleStartsOnItsOwn(role)) {
+  // A review hand is not the role's start, so the switch does not gate it.
+  if (!opts.review && !roleStartsOnItsOwn(role)) {
     throw new Error(`${role.name} (@${role.handle}) does not start work on its own; say in one line that this needs starting and recommend it`);
   }
   const now = Date.now();

@@ -38,9 +38,29 @@ describe("cast spawn review_for_task", () => {
     expect(tables.org_roles[0].counters).toBeUndefined();
   });
 
-  test("the role's cap gates the review hand too", async () => {
-    const { ctx } = fixture({ caps: { hands_per_day: 1, wakes_per_day: 10, tokens_per_day: 1000000 }, counters: { day: new Date().toISOString().slice(0, 10), hands: 1, wakes: 0, tokens: 0 } });
-    await expect((createSessionFromCli as any)._handler(ctx, { agent_type: "codex", review_for_task: "ct-1" })).rejects.toThrow(/today's limit of 1 hands/);
+  test("the role's cap gates the review hand too, whether or not the role starts work on its own", async () => {
+    for (const trust of ["direct", "understand"]) {
+      const { ctx } = fixture({ trust, caps: { hands_per_day: 1, wakes_per_day: 10, tokens_per_day: 1000000 }, counters: { day: new Date().toISOString().slice(0, 10), hands: 1, wakes: 0, tokens: 0 } });
+      await expect((createSessionFromCli as any)._handler(ctx, { agent_type: "codex", review_for_task: "ct-1" })).rejects.toThrow(/today's limit of 1 hands/);
+    }
+  });
+
+  test("a role that does not start work on its own still has its task reviewed, and the review counts against it", async () => {
+    // ct-106443: a change run on a task bound to such a role failed at every Land, because its review hand was
+    // refused as if the role were starting it. Whoever started the run started the work.
+    const { ctx, tables, db } = fixture({ trust: "understand" });
+    const result = await (createSessionFromCli as any)._handler(ctx, { agent_type: "codex", review_for_task: "ct-1" });
+    expect((await db.get(result.conversation_id)).review_of_task_id).toBe("tasks_1");
+    expect(((tables as any).org_role_hands ?? []).map((h: any) => h.conversation_id)).toEqual([result.conversation_id]);
+    // The switch still gates the role's own hands.
+    await expect((createSessionFromCli as any)._handler(ctx, { agent_type: "codex", spawner_session: "hand-uuid" })).rejects.toThrow(/does not start work on its own/);
+  });
+
+  test("a paused or retired role refuses its task's review hand", async () => {
+    for (const status of ["paused", "retired"]) {
+      const { ctx } = fixture({ status, trust: "understand" });
+      await expect((createSessionFromCli as any)._handler(ctx, { agent_type: "codex", review_for_task: "ct-1" })).rejects.toThrow(`(@infra) is ${status}`);
+    }
   });
 
   test("a task with no role behind it spawns a plain reviewer and counts nothing", async () => {
