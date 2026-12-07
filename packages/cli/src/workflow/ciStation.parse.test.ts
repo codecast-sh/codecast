@@ -56,6 +56,19 @@ ${STEP_END()}`;
     expect(parseFailures("test-cli", log).map((f) => [f.test, f.file])).toEqual([["a > breaks", "src/a.test.ts"]]);
   });
 
+  test("a failure a runner reprints after an ended group is filed under its own FAIL file, not the last group", () => {
+    const t = "2026-12-06T10:00:00.0Z";
+    const log = [
+      "##[group]tests/integration/slow.test.ts:", "(pass) slow > works [1.00ms]", "##[endgroup]", " 0 fail",
+      "ERROR: units failed (exit 1):", "121:FAIL tests/unit/ledger.test.ts", "130:error: expect(received).toBe(expected)",
+      "138:(fail) ledger > totals > adds up [4.00ms]", "143:(fail) ledger > totals > adds up [4.00ms]", "(fail) ledger > totals > adds up [4.00ms]",
+      "##[endgroup]", "1 tests failed:", "(fail) ledger > totals > adds up [4.00ms]", " 1 fail",
+    ].map((l) => `${t} ${l}`).join("\n") + `\n${STEP_END()}`;
+    expect(parseFailures("test-unit", log).map((f) => [f.test, f.file, f.assertion])).toEqual([
+      ["ledger > totals > adds up", "tests/unit/ledger.test.ts", "expect(received).toBe(expected)"],
+    ]);
+  });
+
   test("more failures than the log names is a failure with no test", () => {
     const log = bunLogBody.replace(" 1 fail", " 3 fail") + `\n${STEP_END()}`;
     expect(parseFailures("test-cli", log)[1]).toMatchObject({ test: null, assertion: "bun reported 2 failures the log names no test for" });
