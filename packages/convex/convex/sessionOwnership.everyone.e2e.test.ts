@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { withSessionPingsOn } from "./notifications.needsInput.testkit";
 import { makeFakeDb } from "./testDb";
 import { addSessionOwner, removeSessionOwner, setSessionOwners } from "./sessionOwnership";
 import { isSessionOwner, listSessionPartyIds, ownerRowsForUser, sessionOwnerRow } from "./sessionOwners";
@@ -23,7 +24,7 @@ function world() {
       { _id: BOT, name: "Mr Bot", is_bot: true },
       { _id: NEWBIE, name: "Newbie", notifications_enabled: true },
       { _id: OUTSIDER, name: "Outsider" },
-    ],
+    ].map(withSessionPingsOn),
     teams: [{ _id: "team", name: "Union", features: { team_sessions: true } }],
     conversations: [{ _id: CONV, short_id: "jx7test", session_id: "session-test", user_id: JASON, team_id: "team", is_private: false, title: "Prompt quality guardrails", status: "active" }],
     team_memberships: [ASHOT, JASON, SAM, BOT].map((id) => ({ _id: `membership-${id}`, team_id: "team", user_id: id, role: "member" })),
