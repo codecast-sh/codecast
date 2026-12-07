@@ -590,6 +590,8 @@ export function renderGalleryMessages(now: number): Row[] {
   }));
   user('<scheduled-task title="Nightly audit">Run the audit and post what changed.</scheduled-task>');
   user('<scheduled-task title="Nightly audit" trigger="tr-42">Run the audit and post what changed.</scheduled-task>');
+  user(formatScheduledTask({ title: "Session jx7gal1 waits on you", trigger: "tr-44", event: "session_needs_input", waiting: { short_id: "jx7gal1", title: "Router replay", why: "stopped", since: now - 16 * 60_000, state: "Ask for the lead: the replay filed three asks that went against what people told us." }, body: "A session you own has stopped. Read it and decide what happens next." }));
+  user(formatScheduledTask({ title: "Workers settled", workers: [{ short_id: "jx7gal1", title: "Router replay", why: "done", since: now - 5 * 60_000, state: "Replay finished: 12 of 12 routes green." }, { short_id: "jx7gal2", title: "Cache audit", why: "blocked", since: now - 3 * 60_000, state: "Needs read access to the cache bucket." }], body: "Read each worker's result and report the combined outcome." }));
   user(formatGoalMessage({ kind: "start", round: 0, of: 50, objective: "Make the failing billing tests pass (bun test packages/billing)" }));
   user(formatGoalMessage({ kind: "continue", round: 3, of: 50, objective: "Make the failing billing tests pass (bun test packages/billing)", reason: "The last run still shows 1 fail: rounds half cents up", next_step: "Round up in total() and rerun the tests" }));
   user(formatGoalMessage({ kind: "resume", round: 0, of: 50, objective: "Make the failing billing tests pass (bun test packages/billing)" }));
