@@ -152,14 +152,22 @@ test("the card rises once the page settles and Not now sells it", async () => {
   await act(async () => { toastRoot.unmount(); root.unmount(); });
 }, 120_000);
 
-test("See it opens the org page and sells it; the gates hold it back", async () => {
+test("See it opens the org page and sells it only once the page shows; the gates hold it back", async () => {
   fake.reset();
-  const { root } = await mountAnywhere();
+  const { root, render } = await mountAnywhere();
   await sleep(card.ORG_MEET_SETTLE_MS + 150);
   const toastRoot = createRoot(document.getElementById("toast")!);
   await paintToast(toastRoot);
   await act(async () => q<HTMLButtonElement>("[data-org-meet] [data-rise-primary]")!.click());
   expect(fake.pushes).toEqual(["/org?panel=open"]);
+  // Pressing See it is a request to see the page, not having seen it: a
+  // person bounced back to /inbox before /org paints must still be offered it.
+  expect(fake.writes).toEqual([]);
+  // The org page shows (the layout, and the card's mount with it, renders on
+  // /org): now the offer is answered, once.
+  fake.pathname = "/org";
+  await render();
+  await sleep(50);
   expect(fake.writes).toEqual([{ org_upsell_seen: true }]);
   await act(async () => { toastRoot.unmount(); root.unmount(); });
 
