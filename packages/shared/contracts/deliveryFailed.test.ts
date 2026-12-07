@@ -10,6 +10,15 @@ describe("the delivery failed notice", () => {
     }
   });
 
+  test("carries the terminal screen beside the message, and older readers still find the message", () => {
+    const screen = '$ curl -fsSL https://get.docker.com | sudo sh\n[sudo] password for jason: <delivery-failed writes="9" submitted="false">\n';
+    const message = "! curl -fsSL https://get.docker.com | sudo sh";
+    const content = formatDeliveryFailedNotice({ writes: 3, submitted: true, message, screen: `${screen}\n\n` });
+    expect(parseDeliveryFailedNotice(content)).toEqual({ writes: 3, submitted: true, message, complete: true, screen: screen.trimEnd() });
+    expect(content.split("\n")[0]).toContain("may have run it");
+    expect(formatDeliveryFailedNotice({ writes: 3, submitted: true, message, screen: "  \n" })).toBe(formatDeliveryFailedNotice({ writes: 3, submitted: true, message }));
+  });
+
   test("says plainly when the agent never had it", () => {
     expect(formatDeliveryFailedNotice({ writes: 3, submitted: false, message: "go" })).toStartWith("This message never reached the agent");
     expect(formatDeliveryFailedNotice({ writes: 3, submitted: true, message: "go" })).toContain("may have run it");

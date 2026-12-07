@@ -17,6 +17,12 @@ const restoreGlobals = replaceGlobals({
   HTMLElement: dom.window.HTMLElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
+  // The confirm is a Radix dialog: its focus and dismiss events must be jsdom's own.
+  DocumentFragment: dom.window.DocumentFragment,
+  Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  NodeFilter: dom.window.NodeFilter,
   MutationObserver: dom.window.MutationObserver,
   ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
   IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
@@ -105,6 +111,11 @@ for (const style of ["modern", "classic"] as Style[]) {
       expect(send).toBeDefined();
       click(send!);
       expect(sends, "Send again resent a may-have-run message with no confirm step").toEqual([]);
+      // The review names the risk; its own confirm sends the message once.
+      const review = document.querySelector("[role=dialog]")!;
+      expect(review?.textContent).toMatch(/runs a second time/i);
+      click(button(review, /^send again/i)!);
+      expect(sends).toEqual([MESSAGE, MESSAGE]);
     });
 
     test("a message that never reached the agent still goes again in one press", () => {

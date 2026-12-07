@@ -125,6 +125,8 @@ import { useConversationApprovals, useConversationWorking } from '@codecast/web/
 import { hideMarkerPoints } from '@codecast/web/lib/imageNotes';
 import { agentDisplayName, agentSupportsFork, contextWindowTokens, isHostedAgentType, parseDecisionAnswer, ACTIVE_AGENT_STATUSES, DECISION_ANSWER_TAG_RE, SAFETY_BLOCK_HINT, CLOUD_AGENT_ACTION_SUBTYPE, parseScheduledTask, policyTeamOf, sessionEscalationCaption, stripPastedContent, stripCompactionProvenance, isPollResponsePayload, personalSettingOn, type VaultReadyMessage } from '@codecast/shared/contracts';
 import { DELIVERY_FAILED_SUBTYPE, parseDeliveryFailedNotice } from '@codecast/shared/contracts/deliveryFailed';
+import { resendLedger } from '@codecast/web/components/consequential/resendLedger';
+import { ledgerLines } from '@codecast/web/components/consequential/roleOnline';
 import { MarkdownContent, CodeBlockWithCopy, linkifyPlainText } from '@/components/MarkdownRenderer';
 import { AnsiText } from '@/components/CodeText';
 import { stripAnsiCodes } from '@codecast/web/lib/ansi';
@@ -1513,11 +1515,14 @@ function ThinkingBlock({ content }: { content: string }) {
 }
 
 // Mobile port of web's DeliveryFailedBlock: a message the daemon stopped
-// delivering, whether the agent can have seen it, and the action that puts it
-// back (a trigger runs again, anything else is sent again).
+// delivering, whether the agent can have seen it, the action that puts it back
+// (a trigger runs again, anything else is sent again, behind the same confirm
+// as the web's when it may have run), and on a tap the terminal screen the
+// daemon gave up on above the whole message.
 function DeliveryFailedRail({ notice, conversationId, timestamp }: { notice: ReturnType<typeof parseDeliveryFailedNotice> & {}; conversationId?: string; timestamp?: number }) {
   const Theme = useTheme();
   const [done, setDone] = useState(false);
+  const [open, setOpen] = useState(false);
   const frame = parseScheduledTask(notice.message);
   const neverReached = notice.submitted === false;
   const color = neverReached ? Theme.red : Theme.orange;
@@ -1528,19 +1533,39 @@ function DeliveryFailedRail({ notice, conversationId, timestamp }: { notice: Ret
     : notice.complete && conversationId
       ? { label: 'Send again', doneLabel: 'Sent', run: () => useInboxStore.getState().sendMessage(conversationId, notice.message) }
       : null;
+  const press = () => {
+    if (!action) return;
+    const go = () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); action.run(); setDone(true); };
+    // A send that may run it twice: the web's review, as an alert (AGENTS.md, consequential presses).
+    if (frame?.task_id || neverReached) return go();
+    const l = resendLedger(notice);
+    appAlert(l.name, ledgerLines(l).join('\n'), [{ text: l.keep ?? 'Not now', style: 'cancel' }, { text: l.confirm, onPress: go }]);
+  };
   return (
-    <RNView style={[styles.systemRail, { borderLeftColor: color + '99', backgroundColor: color + '0d', alignItems: 'center' }]}>
-      <Feather name="alert-triangle" size={12} color={color} />
-      <RNView style={{ flex: 1, minWidth: 0 }}>
-        <RNText style={[styles.systemRailKicker, { color }]}>Not delivered · {notice.writes} writes · {cause}</RNText>
-        <RNText style={styles.systemRailText} numberOfLines={1}><CodeRuns text={`${frame?.trigger ? `${frame.trigger} · ` : ''}${what}`} /></RNText>
+    <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button" accessibilityState={{ expanded: open }} style={[styles.systemRail, { borderLeftColor: color + '99', backgroundColor: color + '0d', flexDirection: 'column', alignItems: 'stretch' }]}>
+      <RNView style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <Feather name="alert-triangle" size={12} color={color} />
+        <RNView style={{ flex: 1, minWidth: 0 }}>
+          <RNText style={[styles.systemRailKicker, { color }]}>Not delivered · {notice.writes} writes · {cause}</RNText>
+          <RNText style={styles.systemRailText} numberOfLines={1}><CodeRuns text={`${frame?.trigger ? `${frame.trigger} · ` : ''}${what}`} /></RNText>
+        </RNView>
+        {action ? (
+          <Pressable disabled={done} onPress={press} hitSlop={8}>
+            <RNText style={[styles.systemRailText, { color: done ? Theme.textDim : Theme.text }]}>{done ? action.doneLabel : action.label}</RNText>
+          </Pressable>
+        ) : timestamp ? <RNText style={styles.commitTime}>{formatRelativeTime(timestamp)}</RNText> : null}
       </RNView>
-      {action ? (
-        <Pressable disabled={done} onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); action.run(); setDone(true); }} hitSlop={8}>
-          <RNText style={[styles.systemRailText, { color: done ? Theme.textDim : Theme.text }]}>{done ? action.doneLabel : action.label}</RNText>
-        </Pressable>
-      ) : timestamp ? <RNText style={styles.commitTime}>{formatRelativeTime(timestamp)}</RNText> : null}
-    </RNView>
+      {open ? (
+        <RNView style={{ gap: 6, marginTop: 6 }}>
+          {notice.screen ? (
+            <ScrollView horizontal style={{ borderRadius: 4, backgroundColor: Theme.bgAlt }}>
+              <RNText style={[styles.systemRailText, { padding: 6 }]}>{notice.screen}</RNText>
+            </ScrollView>
+          ) : null}
+          <RNText style={styles.systemRailText}>{notice.message}{notice.complete ? '' : '…'}</RNText>
+        </RNView>
+      ) : null}
+    </Pressable>
   );
 }
 

@@ -19189,6 +19189,11 @@ export async function injectViaTmux(target: string, content: string, agentType?:
   try {
     return await withTmuxLock(target, () => injectViaTmuxInner(target, content, agentType, opts));
   } catch (error) {
+    // Given up on: the failure row shows the reader what the pane showed (a
+    // password prompt, a menu), the cause the daemon could not act on itself.
+    if (error instanceof TmuxDeliveryExhaustedError && error.screen === undefined) {
+      error.screen = (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", "-30"], { timeout: 3000 }).catch(() => ({ stdout: "" }))).stdout;
+    }
     if (!opts?.delivery || isDeliveryVerdict(error)) throw error;
     throw new TmuxDeliveryUncertainError(String(error), error instanceof UnreadableScreenError
       ? { holdReason: UNREADABLE_SCREEN_HOLD_REASON, screen: error.screen }
@@ -34798,7 +34803,7 @@ async function main(): Promise<void> {
                 role: "system",
                 subtype: DELIVERY_FAILED_SUBTYPE,
                 timestamp: Date.now(),
-                content: formatDeliveryFailedNotice({ writes: err.writes, submitted: err.submitted, message: messageContent }),
+                content: formatDeliveryFailedNotice({ writes: err.writes, submitted: err.submitted, message: messageContent, screen: err.screen }),
               });
             }).catch(logConvexFailure);
           } else if (err instanceof TmuxDeliveryUncertainError || /^(AGENT_STDIN_NOT_READY|TMUX_SERVER_BUSY|INJECT_UNVERIFIED):/.test(errMsg)) {

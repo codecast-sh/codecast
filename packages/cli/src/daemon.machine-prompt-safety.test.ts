@@ -1411,7 +1411,10 @@ describe("machine prompt delivery safety", () => {
       expect(refused).toEqual([]);
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ conversationId: "conv", role: "system", subtype: "delivery_failed" });
-      expect(parseDeliveryFailedNotice(rows[0].content)).toEqual({ writes: 3, submitted: true, message: "continue", complete: true });
+      // The pane the daemon gave up on rides along, so the reader sees why.
+      const notice = parseDeliveryFailedNotice(rows[0].content);
+      expect(notice).toMatchObject({ writes: 3, submitted: true, message: "continue", complete: true });
+      expect(notice?.screen).toContain("? for shortcuts");
     });
 
     test("a message the pane never showed is reported as refused, and said in the session when nothing recovers it", async () => {
@@ -1419,7 +1422,7 @@ describe("machine prompt delivery safety", () => {
       expect(cancelled).toEqual([]);
       expect(refused).toEqual(["update"]);
       expect(rows).toHaveLength(1);
-      expect(parseDeliveryFailedNotice(rows[0].content)).toEqual({ writes: 3, submitted: false, message: "continue", complete: true });
+      expect(parseDeliveryFailedNotice(rows[0].content)).toMatchObject({ writes: 3, submitted: false, message: "continue", complete: true, screen: expect.stringContaining("❯") });
       expect(rows[0].content).toStartWith("This message never reached the agent");
     });
 

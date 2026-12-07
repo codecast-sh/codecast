@@ -45,6 +45,8 @@ export const TMUX_PASTE_WRITE_CAP = 3;
 
 /** The cap above is spent: the message is failed, loudly, never re-written. */
 export class TmuxDeliveryExhaustedError extends Error {
+  /** The pane's last rows when the daemon gave up, read by injectViaTmux, which knows the pane: the failure row shows them. */
+  screen?: string;
   /** submitted: whether any of those writes got an Enter. None did means the agent never had it. */
   constructor(readonly messageId: string, readonly writes: number, readonly submitted = true) {
     super(`INJECT_EXHAUSTED: written into the pane ${writes} times and never acknowledged; not writing it again`);
