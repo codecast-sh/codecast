@@ -89,8 +89,16 @@ describe("READS may default", () => {
     expect(workspaceLabel(ws)).toBe("personal");
   });
 
-  test("a read never throws on an unknown team — it costs a re-run, not a misplaced row", () => {
-    expect(() => resolveWorkspaceForRead(roster(), "ghost")).not.toThrow();
+  test("a read passes an unmatched team id through: the roster can lag a new membership", () => {
+    const id = "k57a8b9c0d1e2f3g4h5j6k7m8n9p0q1r";
+    expect(resolveWorkspaceForRead(roster(), id)).toEqual({ kind: "team", teamId: id });
+  });
+
+  test("a read names the real teams for an unmatched team name instead of sending it as an id", () => {
+    // `cast teams members union-mobile` sent "union-mobile" as team_id and got
+    // "Value does not match validator. Path: .team_id" back from the server.
+    expect(() => resolveWorkspaceForRead(roster(), "union-mobile")).toThrow(WorkspaceUnresolved);
+    expect(() => resolveWorkspaceForRead(roster(), "union-mobile")).toThrow(/No team matching "union-mobile"[\s\S]*Acme/);
   });
 });
 

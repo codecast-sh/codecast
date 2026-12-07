@@ -17241,7 +17241,16 @@ async function requireOrgFeatureHook(_group: Command, actionCommand: Command): P
 
 /** Workspace for a READ. Defaults through the canonical pointer. */
 async function readWorkspace(explicitTeam?: string): Promise<Workspace> {
-  return resolveWorkspaceForRead(await workspaceRoster(), explicitTeam);
+  const roster = await workspaceRoster();
+  try {
+    return resolveWorkspaceForRead(roster, explicitTeam);
+  } catch (e) {
+    if (e instanceof WorkspaceUnresolved) {
+      console.error(e.message);
+      process.exit(1);
+    }
+    throw e;
+  }
 }
 
 /** Team features (chat, calls) are opt-in per team. A command for an off

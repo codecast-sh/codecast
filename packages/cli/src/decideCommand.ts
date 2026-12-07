@@ -525,7 +525,12 @@ async function listAnsweredSince(deps: PublishDeps, options: any): Promise<void>
   const since = parseAnsweredSince(String(options.answeredSince));
   if (since === null) fail(`--answered-since ${options.answeredSince}: give epoch ms, an ISO time, or 30m/24h/7d.`);
   const roster = await loadWorkspaceRoster(() => decideApi(deps, {}, "/cli/teams"));
-  const ws = resolveWorkspaceForRead(roster, typeof options.team === "string" ? options.team : undefined);
+  let ws: ReturnType<typeof resolveWorkspaceForRead>;
+  try {
+    ws = resolveWorkspaceForRead(roster, typeof options.team === "string" ? options.team : undefined);
+  } catch (err) {
+    fail(err instanceof Error ? err.message : String(err));
+  }
   if (ws.kind !== "team") fail("--answered-since reads a team's cards: pass --team <name|id>.");
   const limit: number | undefined = options.limit;
   if (options.calibration) {
