@@ -508,7 +508,7 @@ export async function flowsLine(cwd?: string, pushed: ReadonlyArray<PushedPoolRo
       ...(segments.length ? [`the segments ${segments.join(", ")} each run one part of a change`] : []),
       ...(lines.length ? [`${lines.join(", ")} ${lines.length === 1 ? "is another whole line" : "are other whole lines"}`] : []),
     ];
-    return `\n\n<flows>A finished change goes through a flow from the pool before it ships: ${parts.join("; ")}. \`cast flow run\` sends this session's own edits through the default (\`--task ct-N\` a task's branch), \`cast flow run <flow>\` through another, and \`cast flow show <flow>\` says what each step does.</flows>`;
+    return `\n\n<flows>A finished change goes through a flow from the pool before it ships: ${parts.join("; ")}. \`cast flow run\` sends this session's own edits through the default (\`--task ct-N\` a task's branch), \`cast flow run <flow>\` through another, and \`cast flow show <flow>\` says what each step does. When this session owns its change, the flow it ships through is part of the work: if a step missed what it should have caught, made you wait or redo work for nothing, or a check that does not exist would have caught a problem you hit, say what you would change, and make the change with \`cast flow edit\` when it is small and clearly right (it ships through the flow like any change). When nothing got in the way, say nothing about the flow; a session whose brief gives it a fixed job, such as a station or a review, keeps to that job.</flows>`;
   } catch {
     return "";
   }
