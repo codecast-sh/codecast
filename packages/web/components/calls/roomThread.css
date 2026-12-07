@@ -764,6 +764,19 @@ button.rt-event-agent:hover {
 .rt-line-cont {
   margin-top: 4px;
 }
+/* An agent's answer is what someone in the call asked for, among a stream of
+   spoken words: it sits on its own tinted card so it is found at a glance. */
+.rt-line-agent {
+  margin-left: -6px;
+  margin-right: -6px;
+  padding: 8px 8px 8px 6px;
+  border-radius: 8px;
+  border-left: 2px solid var(--sol-violet);
+  background: color-mix(in srgb, var(--sol-violet) 10%, transparent);
+}
+.rt-line-agent .rt-line-body {
+  font-weight: 500;
+}
 /* The body of a typed or agent line is the body step (declared with the
    list): the thread's own text, a notch over spoken words on both surfaces. */
 .rt-working {

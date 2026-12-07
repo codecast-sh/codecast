@@ -4791,6 +4791,9 @@ export default defineSchema({
     // every publisher has declined; until then another machine may still hold
     // the ref.
     declined_by: v.optional(v.array(v.id("users"))),
+    // When the first of those declines landed. A re-ask of a read GitHub also
+    // refused keeps declines younger than LOCAL_DECLINE_TTL_MS (repos.ts).
+    declined_at: v.optional(v.number()),
     // The GitHub App installation that answers instead when no checkout can:
     // every publisher declined, or none answered within the grace window.
     fallback_installation_id: v.optional(v.number()),

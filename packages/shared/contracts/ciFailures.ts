@@ -109,7 +109,9 @@ function scanStep(job: string, step: Step): NamedFailure[] {
     if (annotation && !stamped) continue;
     annotation = raw.startsWith("##[error]");
     if (annotation || NOISE.test(raw)) continue;
-    const text = raw.replace(TURBO, "");
+    // A runner that greps bun's output for its own summary prefixes each line with its line number (`121:FAIL <file>`);
+    // it goes before turbo's, which would read `130:error: ` as a package and task.
+    const text = raw.replace(/^\d+:(?=FAIL |error: |\(fail\) )/, "").replace(TURBO, "");
     lines.push(text);
     const count = /^\s*(\d+) (fail|errors?)\s*$/.exec(text);
     if (count) { if (count[2] === "fail") fails += Number(count[1]); else errors += Number(count[1]); continue; }
@@ -117,8 +119,9 @@ function scanStep(job: string, step: Step): NamedFailure[] {
     if (unhandled && unhandled.length < EXCERPT_LINES) unhandled.push(text);
     // Bun ends each run by listing its failures again, outside any file's group: copies, not more failures.
     if (/^\s*\d+ tests? failed:\s*$/.test(text)) { summary = true; continue; }
-    const g = /^##\[group\](\S+\.(?:test|spec)\.[cm]?[jt]sx?):\s*$/.exec(text);
-    if (g || text.startsWith("##[")) { group = g?.[1] ?? group; block = []; summary = false; continue; }
+    // A file's output opens with its `##[group]<file>:` (or a `FAIL <file>` line) and ends at `##[endgroup]`.
+    const g = /^(?:##\[group\]|FAIL )(\S+\.(?:test|spec)\.[cm]?[jt]sx?):?\s*$/.exec(text);
+    if (g || text.startsWith("##[")) { group = g ? g[1]! : text.startsWith("##[endgroup]") ? null : group; block = []; summary = false; continue; }
     const fail = /^\(fail\) (.+?)(?: \[[\d.]+m?s\])?\s*$/.exec(text);
     if (fail && summary) continue;
     if (fail) {
