@@ -48,7 +48,7 @@ import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, Ch
 import { sendableText } from "../../../lib/sendableText";
 import { useTeamFeature } from "../../../lib/teamFeatures";
 import { ContextMenu, useContextMenu, CtxItem, CtxSeparator } from "../../ui/context-menu";
-import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageHoldReason, pendingMessageHoldScreen, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "../../../lib/pendingBanner";
+import { pendingBannerState, isResendOfFailedDelivery, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageHoldReason, pendingMessageHoldScreen, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "../../../lib/pendingBanner";
 import { cancelPendingSend } from "../../../lib/cancelPendingSend";
 import { HeldTerminalScreen } from "../HeldTerminalScreen";
 import { PendingDeliveryNote } from "../../PendingDeliveryNote";
@@ -337,6 +337,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     }
   };
   const cloudPlacing = useInboxStore((s) => !!conversationId && s.sessions[conversationId]?.cloud_placement === "pending");
+  const resendAfterFailure = useInboxStore((s) => !!isPending && !!conversationId && isResendOfFailedDelivery(s.messages[conversationId], content));
   // Waiting in the work queue, in any window (its inbox row, or the opened conversation's).
   const queuedToStart = useInboxStore((s) => !!conversationId && queuedToStartIn(s, conversationId));
   const queuedPlace = useInboxStore((s) => (queuedToStart && conversationId ? s.workQueuePlaces?.[conversationId] ?? null : null));
@@ -765,7 +766,9 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
               (or one the daemon has claimed: "connected") is just being delivered to. */}
           <span>{agentStatus === "starting" || agentStatus === "resuming"
             ? "Starting up — your message will send once the session is ready"
-            : "Queued — delivering your message to the agent"}</span>
+            : resendAfterFailure
+              ? "Sending again — the last try was not delivered"
+              : "Queued — delivering your message to the agent"}</span>
           <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
         </div>
       )}

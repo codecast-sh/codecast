@@ -10,6 +10,7 @@
 
 import { UNCONFIRMED_DELIVERY_REASON } from "@codecast/shared/contracts";
 import { MID_TURN_AGENT_STATUSES, isRecoveryContinueClientId, isSessionMessage } from "@codecast/shared/contracts";
+import { DELIVERY_FAILED_SUBTYPE, parseDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 
 export type LiveAgentStatus =
   | "working"
@@ -60,6 +61,22 @@ export type PendingBannerState = "none" | "queued" | "stuck" | "waiting_to_start
 
 export function pendingMessageCanRetry(content: string): boolean {
   return !/^(?:\[Request (?:interrupted|cancelled)|<turn_aborted>)/.test(content.trimStart());
+}
+
+// Whether a waiting message is this text going out again after the daemon
+// gave up delivering it: the newest row in the transcript about this text is
+// its "Not delivered" notice, not a copy that landed. Read from the transcript
+// rather than flagged on the bubble, so "Send again", a retyped copy and the
+// server's pending row after a reload all read the same.
+export function isResendOfFailedDelivery(messages: ReadonlyArray<{ role?: string; subtype?: string; content?: string }> | undefined, content: string): boolean {
+  const text = content.trim();
+  if (!messages || !text) return false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === "user" && (m.content ?? "").trim() === text) return false;
+    if (m.subtype === DELIVERY_FAILED_SUBTYPE && parseDeliveryFailedNotice(m.content)?.message.trim() === text) return true;
+  }
+  return false;
 }
 
 export function pendingRetryClientId(messageId: string): string | undefined {

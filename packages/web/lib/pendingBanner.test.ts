@@ -1,5 +1,6 @@
 import { test, expect, describe } from "bun:test";
-import { inFlightPending, pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageHoldReason, pendingMessageHoldScreen, serverPendingBubbles, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "./pendingBanner";
+import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
+import { inFlightPending, isResendOfFailedDelivery, pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageHoldReason, pendingMessageHoldScreen, serverPendingBubbles, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "./pendingBanner";
 
 const opts = (o: Partial<{ retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean }> = {}) => ({
   retryEligible: true,
@@ -287,4 +288,16 @@ test("a message to a session waiting in the work queue waits to start, early or 
 test("an unconfirmed row is not in flight for the composer, so it never reads as lost or resumes the session", () => {
   expect(inFlightPending({ status: "failed", hold_reason: "unconfirmed" })).toBeNull();
   expect(inFlightPending({ status: "failed" })).toEqual({ status: "failed" });
+});
+
+describe("isResendOfFailedDelivery", () => {
+  const failed = (message: string) => ({ role: "system", subtype: DELIVERY_FAILED_SUBTYPE, content: formatDeliveryFailedNotice({ writes: 3, submitted: false, message }) });
+  test("text whose newest row is its Not delivered notice is a resend", () => {
+    expect(isResendOfFailedDelivery([{ role: "user", content: "hi" }, failed("fix it")], " fix it\n")).toBe(true);
+  });
+  test("other text, or the same text delivered since the failure, is a first send", () => {
+    expect(isResendOfFailedDelivery([failed("fix it")], "something else")).toBe(false);
+    expect(isResendOfFailedDelivery([failed("fix it"), { role: "user", content: "fix it" }], "fix it")).toBe(false);
+    expect(isResendOfFailedDelivery(undefined, "fix it")).toBe(false);
+  });
 });
