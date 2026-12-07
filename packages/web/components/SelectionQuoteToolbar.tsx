@@ -1,8 +1,9 @@
 // Floating toolbar that appears when the user selects text inside an assistant
-// message body (anything inside a .cc-msg-review region). One action — "Quote
-// into reply" — which adds the selection to your reply as a rail card with an
-// optional note (same single verb as the per-block hover handle). Positioned at
-// the selection rect via a portal.
+// message body (anything inside a .cc-msg-review region). "Quote into reply"
+// adds the selection to your reply as a rail card with an optional note (same
+// verb as the per-block hover handle); "Insert in reply" drops the selected words into
+// the reply text at the caret, as a paste would, for a term you want to type
+// about rather than quote. Positioned at the selection rect via a portal.
 //
 // The same action has a key: `r` (conv.review). The button carries its keycap, so
 // the shortcut is learned from the place you already use. Resolving the selection
@@ -14,6 +15,7 @@ import { liveSelectionRange, resolveQuoteSelection, quoteSelectionIntoReply, typ
 import { MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { FilePathContext, filePathHref, filePathMention } from "../lib/filePathLinks";
 import { openFiles } from "../lib/filesPane";
+import { insertIntoComposer } from "../lib/composerControl";
 
 // A selection that names a file the auto-linker left alone (`packages/web`,
 // a bare `page.tsx`, a path in a code block): any single token with a slash
@@ -73,6 +75,12 @@ export function SelectionQuoteToolbar({ conversationId }: { conversationId: stri
     quoteSelectionIntoReply(conversationId);
     setAnchor(null);
   };
+  const doInsert = () => {
+    const quote = anchor.quote;
+    window.getSelection()?.removeAllRanges();
+    insertIntoComposer(quote);
+    setAnchor(null);
+  };
   const asPath = selectedPath(anchor.quote);
   const doOpenFile = () => {
     if (!asPath) return;
@@ -80,6 +88,8 @@ export function SelectionQuoteToolbar({ conversationId }: { conversationId: stri
     window.getSelection()?.removeAllRanges();
     setAnchor(null);
   };
+
+  const hasComposer = !!document.querySelector("[data-chat-input]");
 
   // Place above the selection; flip below if too close to the top.
   const flipBelow = anchor.y < 56;
@@ -97,6 +107,11 @@ export function SelectionQuoteToolbar({ conversationId }: { conversationId: stri
         ❝ Quote into reply
         <MenuKeyCaps action="conv.review" className="contents" />
       </button>
+      {hasComposer && (
+        <button type="button" className="cc-sel-btn" onClick={doInsert} title="Insert the selected words into your reply at the cursor">
+          Insert in reply
+        </button>
+      )}
       {asPath && (
         <button type="button" className="cc-sel-btn" onClick={doOpenFile} title={`Open ${asPath.path} in Files`}>
           Open in Files
