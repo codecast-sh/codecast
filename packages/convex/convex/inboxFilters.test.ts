@@ -549,11 +549,11 @@ describe("isApiErrorBanner", () => {
     expect(classifyApiErrorBanner("You've hit your session limit · resets 11:30pm (America/New_York)")).toBe("limit");
     expect(classifyApiErrorBanner("You've hit your org's monthly spend limit · ask your admin to raise it at claude.ai/settings/usage?from=cc_cli_limit_message · your session limit resets 7:40pm (America/New_York)")).toBe("limit");
     expect(classifyApiErrorBanner("You've hit your monthly spend limit. Run /usage-credits to manage your limit and keep using Fable 5 or switch models to continue this chat.")).toBe("limit");
-    expect(classifyApiErrorBanner("API Error: 529 Overloaded")).toBe("fatal");
+    expect(classifyApiErrorBanner("API Error: 529 Overloaded")).toBe("server");
     expect(classifyApiErrorBanner("All good, deploy finished.")).toBe(null);
   });
 
-  test("statusless connection drops classify as connection, exhausted retryable statuses as fatal", () => {
+  test("statusless connection drops classify as connection, exhausted retryable statuses as server or throttle", () => {
     // No status code = the provider never replied; the turn died at the
     // prompt and a plain continue resumes it — the blocked/revive set.
     expect(classifyApiErrorBanner("API Error: Connection closed mid-response. The response above may be incomplete.")).toBe("connection");
@@ -561,10 +561,14 @@ describe("isApiErrorBanner", () => {
     expect(classifyApiErrorBanner("API Error: Request timed out.")).toBe("connection");
     // Claude Code writes the banner only after its own retries of 408/409/
     // 429/5xx are spent, so these are dead turns that join the blocked set.
-    expect(classifyApiErrorBanner("API Error: 500 Internal server error")).toBe("fatal");
-    expect(classifyApiErrorBanner('API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}')).toBe("fatal");
-    expect(classifyApiErrorBanner("API Error: 429 Too many requests")).toBe("fatal");
-    expect(classifyApiErrorBanner("API Error: 408 Request timeout")).toBe("fatal");
+    // The request was fine, so a later continue can succeed: the paced pass
+    // retries them (ct-106607).
+    expect(classifyApiErrorBanner("API Error: 500 Internal server error")).toBe("server");
+    expect(classifyApiErrorBanner('API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}')).toBe("server");
+    expect(classifyApiErrorBanner("API Error: 503 Service unavailable")).toBe("server");
+    expect(classifyApiErrorBanner("API Error: 408 Request timeout")).toBe("server");
+    expect(classifyApiErrorBanner("API Error: 409 Conflict")).toBe("server");
+    expect(classifyApiErrorBanner("API Error: 429 Too many requests")).toBe("throttle");
     expect(BLOCKED_BANNER_KINDS.has(classifyApiErrorBanner("API Error: 500 Internal server error")!)).toBe(true);
     expect(CONTINUE_BANNER_KINDS).toContain(classifyApiErrorBanner("API Error: 500 Internal server error"));
   });
@@ -584,9 +588,9 @@ describe("isApiErrorBanner", () => {
     // The marker must be the payload's own quoted key: a bare mention in a
     // transient 429 body, another status, or multi-line prose about the
     // payload never promotes to limit.
-    expect(classifyApiErrorBanner("API Error: 429 exceeded_limit rate limited, retry later")).toBe("fatal");
-    expect(classifyApiErrorBanner('API Error: 529 {"type":"exceeded_limit"}')).toBe("fatal");
-    expect(classifyApiErrorBanner('API Error: 429 {"type":"exceeded_limit"}\nSo the account is rationed — here is what I found:')).toBe("fatal");
+    expect(classifyApiErrorBanner("API Error: 429 exceeded_limit rate limited, retry later")).toBe("throttle");
+    expect(classifyApiErrorBanner('API Error: 529 {"type":"exceeded_limit"}')).toBe("server");
+    expect(classifyApiErrorBanner('API Error: 429 {"type":"exceeded_limit"}\nSo the account is rationed — here is what I found:')).toBe("throttle");
     expect(classifyApiErrorBanner('The tool failed with {"type":"exceeded_limit"} — the account hit its five-hour window.')).toBe(null);
   });
 

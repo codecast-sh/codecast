@@ -294,6 +294,7 @@ export function fleetTileMeta(
       if (kind === "auth") return { text: "needs sign-in", tone: "red" };
       if (kind === "throttle") return { text: "rate limited · retrying", tone: "amber" };
       if (kind === "connection") return { text: "connection dropped", tone: "red" };
+      if (kind === "server") return { text: "server error · retrying", tone: "amber" };
       if (kind === "fatal") return { text: "api error · send continue", tone: "red" };
       if (kind === "context") return { text: "context full · compact or clear", tone: "amber" };
       return { text: "api error · retrying", tone: "red" };

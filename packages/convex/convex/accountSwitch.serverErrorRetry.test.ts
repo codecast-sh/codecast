@@ -1,6 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { onFreshApiErrorPark, throttleContinueCheck } from "./accountSwitch";
+import { THROTTLE_CONTINUE_MAX_ATTEMPTS } from "./ccAccountsShared";
 import { classifyApiErrorBanner } from "./inboxFilters";
+import { isRecoveryContinueClientId } from "@codecast/shared/contracts";
 import { makeFakeDb } from "./testDb";
 
 // ct-106607. A session whose turn died on a temporary failure sits idle until
@@ -48,6 +50,8 @@ function fixture() {
   return { now, device, tables, db, scheduler, scheduled, parked, continuesTo };
 }
 
+afterEach(() => setSystemTime());
+
 describe("a turn that died on a temporary server failure is retried without a person (ct-106607)", () => {
   for (const [name, banner] of Object.entries(SERVER_FAILURES)) {
     test(`${name} (${banner.slice(0, 14)}): the park books the paced retry and the retry sends continue`, async () => {
@@ -72,6 +76,32 @@ describe("a turn that died on a temporary server failure is retried without a pe
     f.tables.conversations.push(conv);
     await (throttleContinueCheck as any)._handler({ db: f.db, scheduler: f.scheduler }, { user_id: "users_owner" });
     expect(f.continuesTo()).toEqual([]);
+  });
+
+  test("a server failure that keeps coming back gets exactly the budget of continues, then waits for a person", async () => {
+    let now = Date.parse("2026-12-07T10:00:00Z");
+    setSystemTime(new Date(now));
+    const f = fixture();
+    const conv = f.parked("conversations_flapping", SERVER_FAILURES.overloaded) as any;
+    f.tables.conversations.push(conv);
+    for (let round = 0; round < THROTTLE_CONTINUE_MAX_ATTEMPTS + 4; round++) {
+      // Each continue lands and the retried turn dies on the same 529 again.
+      conv.pending_api_error_at = now - 2 * 60_000;
+      conv.updated_at = now - 2 * 60_000;
+      (f.device as any).last_seen = now;
+      await (throttleContinueCheck as any)._handler({ db: f.db, scheduler: f.scheduler }, { user_id: "users_owner" });
+      for (const m of f.tables.pending_messages) m.status = "delivered";
+      // Past the backoff cap, so only the budget can hold a retry back.
+      now += 20 * 60_000;
+      setSystemTime(new Date(now));
+    }
+    expect(f.continuesTo().length).toBe(THROTTLE_CONTINUE_MAX_ATTEMPTS);
+    // The session is still parked, so its Retry row stays live for the person.
+    expect(conv.pending_api_error).toBe(true);
+    // And each automatic continue reads as the system's, not the person's.
+    for (const i of f.db._inserted.filter((i: any) => i.table === "pending_messages")) {
+      expect(isRecoveryContinueClientId(i.doc.client_id)).toBe(true);
+    }
   });
 
   test("guard: a dropped connection is already retried today", async () => {

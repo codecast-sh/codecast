@@ -1307,7 +1307,7 @@ export default defineSchema({
     // (no-error) write path never pays for the extra read.
     pending_api_error: v.optional(v.boolean()),
     // Which banner family parked the session ("auth" | "limit" | "error" |
-    // "connection" | "fatal" | "throttle" | "safety" | "context", see
+    // "connection" | "server" | "fatal" | "throttle" | "safety" | "context", see
     // classifyApiErrorBanner) — drives the
     // session-card pill label. Set/cleared in lockstep with pending_api_error.
     pending_api_error_kind: v.optional(v.string()),

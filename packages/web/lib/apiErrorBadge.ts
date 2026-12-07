@@ -2,7 +2,7 @@
 // a short label and the explanation behind it, per banner kind. Web's
 // AuthErrorBadge and the phone's session row both draw from this table.
 
-export type ApiErrorBadgeKind = "context" | "safety" | "throttle" | "fatal" | "connection" | "limit" | "auth";
+export type ApiErrorBadgeKind = "context" | "safety" | "throttle" | "server" | "fatal" | "connection" | "limit" | "auth";
 
 export type ApiErrorBadge = { kind: ApiErrorBadgeKind; label: string; title: string };
 
@@ -24,6 +24,8 @@ export function apiErrorBadge(kind?: string | null, agentType?: string | null): 
       return { kind, label: "safety", title: "OpenAI stopped this conversation for safety review. Automatic retries and account switching cannot resolve it." };
     case "throttle":
       return { kind, label: "throttled", title: "The provider's per-minute rate limit rejected a request burst — codecast retries a few sessions at a time; send continue to retry now" };
+    case "server":
+      return { kind, label: "server", title: "The provider's server failed after the agent's own retries — codecast sends continue in about a minute; send continue to retry now" };
     case "fatal":
       return { kind, label: "failed", title: "API request failed and won't auto-retry — send continue (or any message) to retry the turn" };
     case "connection":

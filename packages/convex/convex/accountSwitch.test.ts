@@ -1070,18 +1070,20 @@ describe("pickThrottleContinueBatch", () => {
   test("a dropped connection rides the same paced continue as a throttle park", () => {
     // 2026-09-13: a "Connection closed mid-response" park sat in the fleet
     // banner for hours — the switch loop reads limit/auth only, and nothing
-    // else sent the plain continue the banner promised. Limit and fatal
-    // parks stay out: one is the switch loop's, the other has no safe retry.
+    // else sent the plain continue the banner promised. A server failure the
+    // CLI gave up on (ct-106607) rides it too. Limit and fatal parks stay
+    // out: one is the switch loop's, the other has no safe retry.
     const now = 9_000_000;
     const rows = [
       row("conn", "connection", 5 * 60_000, now),
+      row("server", "server", 4 * 60_000, now),
       row("thr", "throttle", 3 * 60_000, now),
       row("limit", "limit", 10 * 60_000, now),
       row("fatal", "fatal", 10 * 60_000, now),
       row("connFresh", "connection", 10_000, now),
     ];
     const pick = pickThrottleContinueBatch(rows, now);
-    expect(pick.batch.map((r) => r._id)).toEqual(["conn", "thr"]);
+    expect(pick.batch.map((r) => r._id)).toEqual(["conn", "server", "thr"]);
     expect(pick.waiting).toBe(1);
     expect(pick.nextDueAt).toBe(now - 10_000 + THROTTLE_CONTINUE_DELAY_MS);
   });

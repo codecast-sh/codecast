@@ -385,7 +385,8 @@ function BlockedSessionsBanner({
   const acted = actedBlockedConversations(blocked, includeSubs);
   const authCount = acted.filter((sess) => sess.pending_api_error_kind === "auth").length;
   const connCount = acted.filter((sess) => sess.pending_api_error_kind === "connection").length;
-  const fatalCount = acted.filter((sess) => sess.pending_api_error_kind === "fatal").length;
+  // A server failure and a refused request are both "api errors" to this panel.
+  const fatalCount = acted.filter((sess) => sess.pending_api_error_kind === "fatal" || sess.pending_api_error_kind === "server").length;
   const throttleCount = acted.filter((sess) => sess.pending_api_error_kind === "throttle").length;
   const limitCount = acted.length - authCount - connCount - fatalCount - throttleCount;
   // Named over the WHOLE blocked set (what the headline counts), never the

@@ -851,9 +851,9 @@ export type InboxSession = ToolBlockerRow & {
   // needs-input and shows a distinct "login" badge. Self-clears when a real
   // turn supersedes the banner.
   pending_api_error?: boolean;
-  // "auth" | "limit" | "throttle" | "error" | "connection" | "fatal" — which
-  // banner family parked the session; picks the badge label ("login" /
-  // "limit" / "throttled" / "dropped" / "failed"; self-retrying "error" gets
+  // "auth" | "limit" | "throttle" | "error" | "connection" | "server" | "fatal"
+  // — which banner family parked the session; picks the badge label ("login" /
+  // "limit" / "throttled" / "dropped" / "server" / "failed"; self-retrying "error" gets
   // none).
   pending_api_error_kind?: string | null;
   // When the block landed (the newest banner message's timestamp) — renders

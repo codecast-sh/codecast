@@ -1082,7 +1082,7 @@ function apiErrorView(error: ParsedApiError): { heading: string; hint?: string; 
   if (error.isContext) return { heading: 'Context full', tone: 'orange' };
   if (error.isConnection) return { heading: 'Connection dropped', hint: 'Send continue and it picks up where it stopped.', tone: 'yellow' };
   const server = (error.statusCode ?? 0) >= 500;
-  return { heading: 'API error', hint: error.isFatal ? 'The agent will not retry this. Send continue to retry.' : server ? 'Provider failure. Retry; quote the request id if it repeats.' : undefined, tone: server ? 'red' : 'orange' };
+  return { heading: 'API error', hint: error.isServer ? 'The server failed. Codecast sends continue in about a minute; send it to retry now.' : error.isFatal ? 'The agent will not retry this. Send continue to retry.' : server ? 'Provider failure. Retry; quote the request id if it repeats.' : undefined, tone: server ? 'red' : 'orange' };
 }
 
 function CompactionProgressRow({ progress }: { progress: CompactionProgress }) {

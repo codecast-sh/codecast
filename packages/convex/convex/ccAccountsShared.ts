@@ -542,17 +542,19 @@ export const ccAutoSwitchStateValidator = v.object({
   ),
 });
 
-// Paced plain-continue recovery. Two park kinds (see apiErrorBanner.ts) are
+// Paced plain-continue recovery. Three park kinds (see apiErrorBanner.ts) are
 // healed by a plain "continue" after a short wait and never by an account
 // switch: "throttle" (the provider's per-minute cap, tripped by many sessions
-// resuming at once — every account trips it under the same burst) and
+// resuming at once — every account trips it under the same burst),
 // "connection" (the connection itself dropped mid-turn; the account is not
-// spent, the dead turn just needs retrying). Neither is what the account
-// switch loop reads (it acts on limit and auth parks), so without this pass a
-// dropped-connection park sat in the fleet banner until a human clicked
-// Continue. Both the wait and the pacing keep the retry from being the same
-// burst again.
-export const PACED_CONTINUE_KINDS: ReadonlySet<string> = new Set(["throttle", "connection"]);
+// spent, the dead turn just needs retrying) and "server" (a 5xx or 529 the
+// CLI gave up on after its own retries; the request was fine, the server was
+// not). None is what the account switch loop reads (it acts on limit and auth
+// parks), so without this pass such a park sat until a person came back and
+// pressed Retry. Both the wait and the pacing keep the retry from being the
+// same burst again. "fatal" (a refused request) stays out: it fails the same
+// way on every retry.
+export const PACED_CONTINUE_KINDS: ReadonlySet<string> = new Set(["throttle", "connection", "server"]);
 export const THROTTLE_CONTINUE_DELAY_MS = 60 * 1000;
 export const THROTTLE_CONTINUE_BATCH = RESUME_BURST_BATCH;
 export const THROTTLE_CONTINUE_SPACING_MS = RESUME_BURST_SPACING_MS;
@@ -560,6 +562,11 @@ export const THROTTLE_CONTINUE_SPACING_MS = RESUME_BURST_SPACING_MS;
 // each time, capped, so a misread usage limit cannot be retried every minute.
 export const THROTTLE_CONTINUE_BACKOFF_CAP_MS = 15 * 60 * 1000;
 export const THROTTLE_CONTINUE_ATTEMPT_PREFIX = "throttle-continue:";
+// How many paced continues one conversation gets inside the attempt window
+// (AUTO_SWITCH_SESSION_WINDOW_MS). With the doubling backoff that is about 45
+// minutes of retrying (1, 2, 4, 8, 15, 15). A park still there after the last
+// one is not passing: the pass leaves it, and its Retry stays for a person.
+export const THROTTLE_CONTINUE_MAX_ATTEMPTS = 6;
 
 export function throttleContinueAttemptKey(conversationId: string): string {
   return `${THROTTLE_CONTINUE_ATTEMPT_PREFIX}${conversationId}`;
@@ -568,6 +575,24 @@ export function throttleContinueAttemptKey(conversationId: string): string {
 /** When this paced-continue row is due. First try: THROTTLE_CONTINUE_DELAY_MS
  * after the park. Each later try in the same 5h window doubles that delay
  * from the last continue, capped at THROTTLE_CONTINUE_BACKOFF_CAP_MS. */
+function recentThrottleContinues(
+  conversationId: string,
+  attempts: Array<{ profile: string; at: number }>,
+  now: number,
+): Array<{ profile: string; at: number }> {
+  const key = throttleContinueAttemptKey(conversationId);
+  return attempts.filter((a) => a.profile === key && now - a.at < AUTO_SWITCH_SESSION_WINDOW_MS);
+}
+
+/** This conversation has had every paced continue the window allows. */
+export function throttleContinueBudgetSpent(
+  conversationId: string | undefined,
+  attempts: Array<{ profile: string; at: number }>,
+  now: number,
+): boolean {
+  return !!conversationId && recentThrottleContinues(conversationId, attempts, now).length >= THROTTLE_CONTINUE_MAX_ATTEMPTS;
+}
+
 export function throttleContinueDueAt(
   parkedAt: number,
   conversationId: string | undefined,
@@ -575,8 +600,7 @@ export function throttleContinueDueAt(
   now: number,
 ): number {
   if (!conversationId) return parkedAt + THROTTLE_CONTINUE_DELAY_MS;
-  const key = throttleContinueAttemptKey(conversationId);
-  const recent = attempts.filter((a) => a.profile === key && now - a.at < AUTO_SWITCH_SESSION_WINDOW_MS);
+  const recent = recentThrottleContinues(conversationId, attempts, now);
   if (recent.length === 0) return parkedAt + THROTTLE_CONTINUE_DELAY_MS;
   const last = Math.max(...recent.map((a) => a.at));
   const delay = Math.min(
@@ -606,8 +630,11 @@ export function pickThrottleContinueBatch<
   const parkedAt = blockedAt;
   const dueAt = opts.dueAt ?? ((c: T): number => throttleContinueDueAt(parkedAt(c), c._id, attempts, now));
   const kinds = opts.kinds ?? PACED_CONTINUE_KINDS;
+  // A row whose budget is spent is left out of the throttle pass (the default
+  // dueAt): nothing is due for it and nothing is waiting on it.
+  const spent = (c: T): boolean => !opts.dueAt && throttleContinueBudgetSpent(c._id, attempts, now);
   const throttled = blocked
-    .filter((c) => kinds.has(c.pending_api_error_kind ?? ""))
+    .filter((c) => kinds.has(c.pending_api_error_kind ?? "") && !spent(c))
     .sort((a, b) => parkedAt(a) - parkedAt(b));
   const due = throttled.filter((c) => now >= dueAt(c));
   const waitingRows = throttled.filter((c) => now < dueAt(c));
@@ -1176,7 +1203,7 @@ export function parkedAccountResetAt(
 // agent is blockedKindsForAgent (apiErrorBanner.ts) — for Claude Code every
 // blocked kind, for Codex the ones needing no Claude credential. kind "error"
 // (a marked opencode/pi client error) is OUT of the blocked set for everyone.
-// A statusful 5xx banner is kind "fatal": Claude Code writes it only after its
+// A statusful 5xx banner is kind "server": Claude Code writes it only after its
 // own retries are spent. Dismissed is an explicit user "go away", and killed
 // a retired session (a station killed with its run) — never auto-revive.
 // A workflow run's log is never blocked: no agent of its own runs
@@ -1276,17 +1303,19 @@ export function blockedHeadlineCause<T extends { pending_api_error_kind?: string
   const of = (kind: string) => blocked.filter((c) => c.pending_api_error_kind === kind).length;
   const auth = of("auth");
   const conn = of("connection");
+  const server = of("server");
   const fatal = of("fatal");
   const throttle = of("throttle");
   const safety = of("safety");
   const context = of("context");
   // A park with no kind recorded is a usage limit — the original park shape.
-  const limit = blocked.length - auth - conn - fatal - throttle - safety - context;
+  const limit = blocked.length - auth - conn - server - fatal - throttle - safety - context;
   return ([
     [limit, "usage limits"],
     [auth, "login"],
     [throttle, "rate-limit bursts"],
     [conn, "dropped connections"],
+    [server, "server errors"],
     [fatal, "api errors"],
     [context, "full context windows"],
     [safety, "safety review"],
@@ -1325,6 +1354,7 @@ export function blockedIncidentNotice<
   const counts: Array<[number, string]> = [
     [auth, "signed out"],
     [of("connection"), "dropped mid-response"],
+    [of("server"), "failed on a server error"],
     [of("fatal"), "failed on an api error"],
     [of("throttle"), "rate limited by a burst"],
     [of("context"), "filled their context"],

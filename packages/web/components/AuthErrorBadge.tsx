@@ -10,6 +10,7 @@ const ICONS: Record<ApiErrorBadgeKind, ReactNode> = {
   context: <path d="M4 6h16M4 12h16M4 18h10" strokeLinecap="round" />,
   safety: null,
   throttle: (<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" strokeLinecap="round" strokeLinejoin="round" /></>),
+  server: (<><circle cx="12" cy="12" r="9" /><path d="M12 8v4M12 15.5v.5" strokeLinecap="round" /></>),
   fatal: (<><circle cx="12" cy="12" r="9" /><path d="M12 8v4M12 15.5v.5" strokeLinecap="round" /></>),
   connection: <path d="M13 2L3 14h7l-1 8 10-12h-7l1-8" strokeLinecap="round" strokeLinejoin="round" />,
   limit: <path d="M6 3h12M6 21h12M8 3v3.5c0 2 4 4 4 5.5s-4 3.5-4 5.5V21M16 3v3.5c0 2-4 4-4 5.5s4 3.5 4 5.5V21" strokeLinecap="round" strokeLinejoin="round" />,

@@ -14,7 +14,7 @@
 
 import { isCloudAgentCredentialCard } from "./cloudAgents";
 
-export type ApiErrorBannerKind = "auth" | "limit" | "throttle" | "error" | "connection" | "fatal" | "safety" | "context";
+export type ApiErrorBannerKind = "auth" | "limit" | "throttle" | "error" | "connection" | "server" | "fatal" | "safety" | "context";
 
 export const SAFETY_BANNER_PREFIX = "Safety stop:";
 export const CODEX_SAFETY_ERROR_CODE = "misalignment_policy_violation";
@@ -116,6 +116,7 @@ export const BLOCKED_BANNER_KINDS: ReadonlySet<string> = new Set([
   "limit",
   "throttle",
   "connection",
+  "server",
   "fatal",
   "safety",
   "context",
@@ -132,7 +133,7 @@ export const UNREVIVABLE_BANNER_KINDS: ReadonlySet<string> = new Set(["safety", 
 // The blocked subset a plain "continue" un-parks (auth needs /login or an
 // account switch — continuing a signed-out session just re-fails). Default
 // selection for continueAllBlocked and the web's continue-all button.
-export const CONTINUE_BANNER_KINDS: readonly string[] = ["limit", "throttle", "connection", "fatal"];
+export const CONTINUE_BANNER_KINDS: readonly string[] = ["limit", "throttle", "connection", "server", "fatal"];
 
 // Which park kinds each agent's recovery chain can actually act on. One rule
 // rather than a per-agent branch: a row counts as blocked only when something
@@ -331,17 +332,31 @@ export function isModelSwitchLimitBanner(content: string | null | undefined): bo
 // the window resets.
 //
 // A status code ("API Error: 529 Overloaded", "API Error: 400 {...}") means
-// an HTTP response came back. 401/403 are the provider refusing the
-// credential — /login is the cure, kind "auth". Every other status is kind
-// "fatal": the turn is dead at the prompt and a plain "continue" retries it.
-// That includes the statuses Claude Code retries on its own (408/409/429/5xx):
-// its retry attempts are written as `system` api_error entries, which the
-// parser never syncs, and the assistant banner lands only once the retries
-// are spent. A synced "API Error: 500" is therefore the give-up, not a
-// mid-retry state, and a session left on one sat unbadged for as long as
-// nobody opened it.
+// an HTTP response came back, and the turn is dead at the prompt either way.
+// What the status says is whether the same request can succeed later:
+//   - 401/403: the provider refusing the credential — /login is the cure,
+//     kind "auth".
+//   - 429 (without the exceeded_limit payload, judged above): the per-minute
+//     cap, kind "throttle", healed by the paced continue like a marked one.
+//   - 408/409/5xx (529 overloaded included): the server failed, not the
+//     request, kind "server". These are the statuses Claude Code retries on
+//     its own: its attempts are written as `system` api_error entries, which
+//     the parser never syncs, so a synced "API Error: 500" is the give-up,
+//     not a mid-retry state. A later "continue" usually succeeds, and the
+//     paced continue sends one (ct-106607).
+//   - any other 4xx: the request itself was refused, kind "fatal". A
+//     continue re-sends the same request and fails the same way, so no
+//     automatic pass retries it; a person decides.
 const GENERIC_BANNER_RE = /^api error\b/i;
 const STATUSFUL_BANNER_RE = /^api error:?\s*\(?(\d{3})\b/i;
+const SERVER_FAILURE_STATUSES: ReadonlySet<number> = new Set([408, 409]);
+
+function statusBannerKind(status: number): ApiErrorBannerKind {
+  if (status === 401 || status === 403) return "auth";
+  if (status === 429) return "throttle";
+  if (status >= 500 || SERVER_FAILURE_STATUSES.has(status)) return "server";
+  return "fatal";
+}
 
 // One 429 is not like another. A transient 429 (burst throttling) is retried
 // by the CLI and stays kind "error". A subscription-limit 429 carries the
@@ -443,8 +458,7 @@ export function classifyApiErrorBanner(
   if (LIMIT_BANNER_RE.test(trimmed) || isModelSwitchLimitBanner(trimmed)) return "limit";
   const statusMatch = trimmed.match(STATUSFUL_BANNER_RE);
   if (statusMatch) {
-    const status = Number(statusMatch[1]);
-    return status === 401 || status === 403 ? "auth" : "fatal";
+    return statusBannerKind(Number(statusMatch[1]));
   }
   if (GENERIC_BANNER_RE.test(trimmed)) return "connection";
   return null;

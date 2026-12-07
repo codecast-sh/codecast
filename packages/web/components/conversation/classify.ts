@@ -141,11 +141,12 @@ export function parseApiErrorContent(content?: string | null): ParsedApiError | 
   const isConnection = bannerKind === "connection";
   const isThrottle = bannerKind === "throttle";
   const isFatal = bannerKind === "fatal";
+  const isServer = bannerKind === "server";
   if (bannerKind === "context") {
     return { message: "The conversation no longer fits in the model's context window.", isContext: true };
   }
   const match = trimmed.match(/^API Error:\s*(\d{3})\s*([\s\S]*)$/i);
-  if (!isAuth && !isLimit && !isConnection && !isThrottle && !isFatal && !match) return null;
+  if (!isAuth && !isLimit && !isConnection && !isThrottle && !isFatal && !isServer && !match) return null;
 
   // The status code may be the leading "API Error: NNN" (generic form) or
   // embedded in an auth banner ("Please run /login · API Error: 401 …").
@@ -212,7 +213,7 @@ export function parseApiErrorContent(content?: string | null): ParsedApiError | 
     }
   }
 
-  return { statusCode: isThrottle ? 429 : statusCode, message, errorType, requestId, isAuth, isLimit, isConnection, isThrottle, isFatal };
+  return { statusCode: isThrottle ? 429 : statusCode, message, errorType, requestId, isAuth, isLimit, isConnection, isThrottle, isFatal, isServer };
 }
 
 // Guess which provider an opencode auth failure is about, from its message text.

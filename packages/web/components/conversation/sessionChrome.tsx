@@ -430,7 +430,13 @@ export function ApiErrorCard({ error, agentType, conversationId, messageUuid, ti
     icon = <span className="text-meta font-semibold">!</span>;
     hint = (
       <p className="mt-1 text-xs text-sol-text-dim">
-        {error.isFatal ? (
+        {error.isServer ? (
+          <>
+            The provider&apos;s server failed. Codecast sends{" "}
+            <code className="px-1 py-0.5 rounded bg-sol-bg-alt/60 text-sol-text-secondary font-mono">continue</code>{" "}
+            in about a minute; send it yourself to retry now.
+          </>
+        ) : error.isFatal ? (
           <>
             The agent won&apos;t retry this on its own — send{" "}
             <code className="px-1 py-0.5 rounded bg-sol-bg-alt/60 text-sol-text-secondary font-mono">continue</code>{" "}

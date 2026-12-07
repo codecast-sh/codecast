@@ -39,7 +39,7 @@ export function ModernApiErrorRow({ heading, error, live, timestamp, conversatio
   };
   const serverError = !error.isAuth && !error.isConnection && !error.isThrottle && (error.statusCode ?? 0) >= 500;
   const retry = live && !!conversationId && !error.isContext && !error.isAuth && !error.isSafety
-    && (error.isConnection || error.isThrottle || error.isFatal || serverError);
+    && (error.isConnection || error.isThrottle || error.isServer || error.isFatal || serverError);
   const actions = live ? (
     error.isContext && conversationId ? (
       <>

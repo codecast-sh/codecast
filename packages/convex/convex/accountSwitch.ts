@@ -658,15 +658,15 @@ const BLOCKED_NOTIFY_DEBOUNCE_MS = 60 * 1000;
 const BLOCKED_NOTIFY_COOLDOWN_MS = 30 * 60 * 1000;
 
 /** The single hook the message paths call when a conversation freshly parks on
- * a blocked-kind banner (auth/limit/throttle/connection/fatal — never
+ * a blocked-kind banner (auth/limit/throttle/connection/server/fatal — never
  * self-retrying "error"). Fans out to every reaction: the auto-switch check
  * (limit and auth parks — the check itself gates auth on the opt-in flag),
- * the paced plain continue (throttle and connection parks — the account is
- * not spent, the turn just needs retrying), and the debounced incident
- * notification (all blocked kinds). All are idempotent and self-gating, so
- * over-scheduling is harmless. "fatal" (a terminal 4xx) gets no automatic
- * retry: the same request would fail the same way, and each retry would
- * re-park the session into a fresh banner forever. */
+ * the paced plain continue (throttle, connection and server parks — the
+ * account is not spent, the turn just needs retrying, within a budget), and
+ * the debounced incident notification (all blocked kinds). All are idempotent
+ * and self-gating, so over-scheduling is harmless. "fatal" (a refused 4xx)
+ * gets no automatic retry: the same request would fail the same way, and each
+ * retry would re-park the session into a fresh banner forever. */
 export async function onFreshApiErrorPark(
   ctx: { db?: any; scheduler: { runAfter: (ms: number, fn: any, args: any) => Promise<any> } },
   userId: Id<"users">,

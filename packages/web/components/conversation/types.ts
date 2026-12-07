@@ -377,6 +377,10 @@ export type ParsedApiError = {
   // Rendered as the generic error card, but the footer hint says "send
   // continue" instead of the self-retry copy.
   isFatal?: boolean;
+  // True for a server failure the CLI gave up on after its own retries (5xx,
+  // 529 overloaded, 408, 409) — the request was fine, so codecast's paced
+  // continue retries it after a short wait.
+  isServer?: boolean;
   // True for a marked opencode/pi provider error that is NOT auth (a provider 5xx
   // or other non-actionable failure). Rendered as the generic error card with the
   // provider's own message, so a failed turn is never a silently blank session.
