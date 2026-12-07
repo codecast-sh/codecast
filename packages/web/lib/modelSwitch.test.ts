@@ -127,3 +127,70 @@ describe("model changes for other agents", () => {
     expect(notes).toEqual(["Switch rejected"]);
   });
 });
+
+// ct-106887 / eg-6187: the picker decides "blank" from the local row
+// (message_count 0), but the server row already has its first message. The
+// server refuses reconfigureSession ("Cannot reconfigure session with
+// messages") and the dispatch surfaced as a Server Error, reverting the
+// user's pick. A pick that loses this race must still reach the running
+// session — the live rail (an in-session `/model` message, or
+// switchSessionAgent for agents without one) — and never show the refusal.
+describe("a blank-session pick that loses the race to the first message", () => {
+  const convId = "jx78d176erttrhm5zpsam4w7pn8kmaqv";
+  const refusal = () =>
+    new Error(
+      "[CONVEX M(dispatch:dispatch)] [Request ID: 926b1a8176375ed2] Server Error\n" +
+      `Uncaught Error: convCommand reconfigureSession conv=${convId} user=u: Uncaught Error: Cannot reconfigure session with messages`,
+    );
+  const realConvCommand = useInboxStore.getState().convCommand;
+  const realSendMessage = useInboxStore.getState().sendMessage;
+  afterEach(() => useInboxStore.setState({ convCommand: realConvCommand, sendMessage: realSendMessage } as any));
+
+  function seed(agentType: string, model: string) {
+    const commands: unknown[][] = [];
+    const sent: string[] = [];
+    useInboxStore.setState({
+      sessions: { [convId]: { _id: convId, session_id: convId, agent_type: agentType, model, effort: "high", message_count: 0 } } as any,
+      conversations: {},
+      pendingMessages: {},
+      convCommand: (async (...args: unknown[]) => {
+        commands.push(args);
+        if (args[1] === "reconfigureSession") throw refusal();
+      }) as any,
+      sendMessage: ((_c: string, content: string) => { sent.push(content); }) as any,
+    });
+    return { commands, sent };
+  }
+
+  it("claude: the model pick still reaches the session as /model, and the refusal is not shown", async () => {
+    const { sent } = seed("claude_code", "claude-fable-5");
+    const notes: string[] = [];
+    await commitModelChange({
+      conversationId: convId,
+      agentType: "claude_code",
+      current: { model: "claude-fable-5", effort: "high" },
+      sel: { model: "opus" },
+      blank: true,
+      notify: (m) => notes.push(m),
+    });
+    expect(notes.filter((n) => /Server Error|Cannot reconfigure/.test(n))).toEqual([]);
+    expect((useInboxStore.getState().sessions[convId] as any).model).toBe("claude-opus");
+    expect(sent).toEqual(["/model opus"]);
+  });
+
+  it("codex: the model pick falls through to switchSessionAgent, and the refusal is not shown", async () => {
+    const { commands } = seed("codex", "gpt-5.6-sol");
+    const notes: string[] = [];
+    await commitModelChange({
+      conversationId: convId,
+      agentType: "codex",
+      current: { model: "gpt-5.6-sol", effort: "high" },
+      sel: { model: "default" },
+      blank: true,
+      notify: (m) => notes.push(m),
+    });
+    expect(notes.filter((n) => /Server Error|Cannot reconfigure/.test(n))).toEqual([]);
+    expect(commands.map((c) => c[1])).toContain("switchSessionAgent");
+    expect(useInboxStore.getState().sessions[convId].model).toBeUndefined();
+  });
+});
