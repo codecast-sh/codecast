@@ -150,13 +150,16 @@ export function TourLayer() {
     if (id && tourById(id)) startTour(id, { replay: true });
   });
 
-  // A tour started elsewhere goes to its page first, once per run.
+  // A tour started elsewhere goes to its page first, once per run. Each run
+  // is judged when it first appears: one that starts on its page never pulls
+  // the person back to it after they choose to open another page.
   const onRoute = !def?.route || def.route.match(pathname);
   const navigated = useRef<string | null>(null);
   useWatchEffect(() => {
-    if (!run || !def?.route || onRoute || navigated.current === run.id) return;
+    if (!run) { navigated.current = null; return; }
+    if (!def?.route || navigated.current === run.id) return;
     navigated.current = run.id;
-    router.push(def.route.href);
+    if (!onRoute) router.push(def.route.href);
   }, [run?.id, def, onRoute, router]);
 
   if (!run || !def || def.kind === "modal" || def.kind === "guide" || !onRoute) return null;
