@@ -2,6 +2,7 @@ import {
   AGENT_MODEL_CONFIG,
   cloudAgentProviderOfConversation,
   findModelOption,
+  isSessionStartedRefusal,
   modelAgentKey,
   modelFitsAgent,
   modelOptionKey,
@@ -80,41 +81,53 @@ export async function commitModelChange(opts: {
     ...(sel.effort !== undefined ? { effort: sel.effort === "default" ? null : sel.effort } : {}),
   });
 
-  if (!blank && AGENT_MODEL_CONFIG[agentKey]?.midSession) {
-    // Live rail: the switch IS a message. addOptimisticMessage + sendMessage is
-    // the standard composer pair (the same two-step the decision queue and the
-    // blocked-session "continue" use), so delivery, retry and failure honesty
-    // are all inherited from the outbox — including on a stub id, which the
-    // pending-message rekey carries over to the real conversation.
-    const messages = modelSwitchMessages(agentType, sel);
-    if (messages.length === 0) {
-      // Taking back our own stamp, not a choice of the user's: no undo entry.
-      withoutUndo(() => store.setConversationModel(conversationId, prev));
-      notify("This model can't be switched in a running session");
+  // A pick that did not land: the local stamp goes back to what it was. Taking
+  // back our own stamp, not a choice of the user's: no undo entry.
+  const revert = (message: string) => {
+    withoutUndo(() => store.setConversationModel(conversationId, prev));
+    notify(message);
+  };
+
+  // A running session: the in-session switch.
+  const switchRunning = async (): Promise<void> => {
+    if (AGENT_MODEL_CONFIG[agentKey]?.midSession) {
+      // Live rail: the switch IS a message. addOptimisticMessage + sendMessage is
+      // the standard composer pair (the same two-step the decision queue and the
+      // blocked-session "continue" use), so delivery, retry and failure honesty
+      // are all inherited from the outbox — including on a stub id, which the
+      // pending-message rekey carries over to the real conversation.
+      const messages = modelSwitchMessages(agentType, sel);
+      if (messages.length === 0) return revert("This model can't be switched in a running session");
+      for (const content of messages) {
+        const clientId = store.addOptimisticMessage(conversationId, content);
+        store.sendMessage(conversationId, content, undefined, clientId);
+      }
       return;
     }
-    for (const content of messages) {
-      const clientId = store.addOptimisticMessage(conversationId, content);
-      store.sendMessage(conversationId, content, undefined, clientId);
+    await send("switchSessionAgent");
+  };
+
+  const send = async (command: "reconfigureSession" | "switchSessionAgent"): Promise<void> => {
+    // A session whose server row doesn't exist yet (the deferred compose stub,
+    // or an in-flight optimistic create): the choice is purely a launch
+    // preference. The local stamp above sticks to the stub row and
+    // createSessionFromStub folds model/effort into the create — no server
+    // round-trip, no "not ready" error. Mirrors how the agent switcher in the
+    // same row treats a stub id.
+    if (!isConvexId(conversationId)) return;
+    try {
+      await store.convCommand(conversationId, command, sel);
+    } catch (err) {
+      // Parked-unwired means the write is queued and WILL apply on the next
+      // outbox drain — reverting the local stamp here would make the UI disagree
+      // with the server the moment it lands. Keep the choice; stay quiet.
+      if (err instanceof DispatchNotWiredError && err.parked) return;
+      // The session looked blank here, but its first message reached the
+      // server first (ct-106887): the pick applies to the running session.
+      if (command === "reconfigureSession" && isSessionStartedRefusal(err)) return switchRunning();
+      revert(err instanceof Error ? err.message : "Failed to switch model");
     }
-    return;
-  }
+  };
 
-  // Blank session whose server row doesn't exist yet (the deferred compose stub,
-  // or an in-flight optimistic create): the choice is purely a launch preference.
-  // The local stamp above sticks to the stub row and createSessionFromStub folds
-  // model/effort into the create — no server round-trip, no "not ready" error.
-  // Mirrors how the agent switcher in the same row treats a stub id.
-  if (!isConvexId(conversationId)) return;
-
-  try {
-    await store.convCommand(conversationId, blank ? "reconfigureSession" : "switchSessionAgent", sel);
-  } catch (err) {
-    // Parked-unwired means the write is queued and WILL apply on the next
-    // outbox drain — reverting the local stamp here would make the UI disagree
-    // with the server the moment it lands. Keep the choice; stay quiet.
-    if (err instanceof DispatchNotWiredError && err.parked) return;
-    withoutUndo(() => store.setConversationModel(conversationId, prev));
-    notify(err instanceof Error ? err.message : "Failed to switch model");
-  }
+  return blank ? send("reconfigureSession") : switchRunning();
 }

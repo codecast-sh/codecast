@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
+  isSessionStartedRefusal,
+  SESSION_STARTED_REFUSAL,
   AGENT_CLIENTS,
   AGENT_LAUNCH_OPTIONS,
   LOCAL_AGENT_CLIENTS,
@@ -651,5 +653,18 @@ describe("antigravity descriptor", () => {
     expect(agy.capabilities.fork).toBeFalsy();
     expect(agy.capabilities.reconstitute).toBeFalsy();
     expect(agy.forkCmd).toBeUndefined();
+  });
+});
+
+describe("isSessionStartedRefusal", () => {
+  it("matches reconfigureSession's refusal inside a convCommand-wrapped dispatch error, and nothing else", () => {
+    expect(isSessionStartedRefusal(new Error(
+      "[CONVEX M(dispatch:dispatch)] [Request ID: 926b1a8176375ed2] Server Error\n" +
+      `Uncaught Error: convCommand reconfigureSession conv=c user=u: Uncaught Error: ${SESSION_STARTED_REFUSAL}`,
+    ))).toBe(true);
+    expect(isSessionStartedRefusal(SESSION_STARTED_REFUSAL)).toBe(true);
+    expect(isSessionStartedRefusal(new Error("convCommand reconfigureSession conv=c user=u: Uncaught Error: Not found"))).toBe(false);
+    expect(isSessionStartedRefusal(null)).toBe(false);
+    expect(isSessionStartedRefusal(undefined)).toBe(false);
   });
 });

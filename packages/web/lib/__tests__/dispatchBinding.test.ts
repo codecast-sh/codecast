@@ -166,6 +166,30 @@ describe("one friendly message per refused write", () => {
     }
   });
 
+  // ct-106887 / eg-6187: a launch change for a session that looked blank
+  // here, refused because its first message reached the server first. The
+  // caller answers it (the model pick goes to the running session, an agent
+  // or folder pick is taken back), so it is not a failure to report or toast.
+  it("a reconfigure refused because the session already started is not reported", () => {
+    const err = spyOn(console, "error").mockImplementation(() => {});
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const refusal = new Error(`[CONVEX M(dispatch:dispatch)] [Request ID: 926b1a8176375ed2] Server Error\nUncaught Error: convCommand reconfigureSession conv=${ID} user=u: Uncaught Error: Cannot reconfigure session with messages`);
+      const before = store().dispatchErrors;
+      applyDispatchFailure("convCommand", refusal, [ID, "reconfigureSession", { model: "opus" }]);
+      expect(err).not.toHaveBeenCalled();
+      expect(store().dispatchErrors).toBe(before);
+      expect(store().lastDispatchFailure).toBeNull();
+      expect(wasDispatchFailureReported(refusal)).toBe(false);
+      // Any other reconfigure refusal is still a failure.
+      applyDispatchFailure("convCommand", new Error(RAW_REFUSAL.replace("resumeSession", "reconfigureSession")), [ID, "reconfigureSession", {}]);
+      expect(store().lastDispatchFailure).toMatchObject({ action: "convCommand" });
+    } finally {
+      warn.mockRestore();
+      err.mockRestore();
+    }
+  });
+
   it("an unreported error toasts its reason, never the raw server text", () => {
     const shown = spyOn(toast, "error").mockImplementation(() => "" as any);
     try {

@@ -7,7 +7,7 @@
 import type { DispatchFn } from "@platform/engine";
 import { stampDeliveryReceipts } from "./syncDeliveryReceipts";
 import { toast } from "sonner";
-import { humanizeConvexError } from "@codecast/shared/contracts";
+import { humanizeConvexError, isSessionStartedRefusal } from "@codecast/shared/contracts";
 import { isChatRoomRefusal, releaseHeldAnswer, useInboxStore } from "../store/inboxStore";
 import { isPermanentDispatchError } from "../store/mutativeMiddleware";
 import { dropRejectedOrgIntent } from "../store/orgSlice";
@@ -213,6 +213,15 @@ export function applyDispatchFailure(action: string, error: unknown, args?: unkn
     && humanizeConvexError(error, "") === CHAT_OFF) {
     console.warn(`[sync] ${action} refused: chat off`, error);
     useInboxStore.getState().retireChatChannel(args[0]);
+    return;
+  }
+  // A launch-settings change for a session that looked blank here, refused
+  // because its first message reached the server first (ct-106887). Expected
+  // in that race, not a failure: the caller applies a model pick to the
+  // running session, or takes back an agent/folder pick and says the session
+  // has started (lib/modelSwitch, sessionControls).
+  if (action === "convCommand" && Array.isArray(args) && args[1] === "reconfigureSession" && isSessionStartedRefusal(error)) {
+    console.warn(`[sync] reconfigureSession refused: session already started`, error);
     return;
   }
   console.error(`[sync] dispatch failed after retries: ${action}`, error);

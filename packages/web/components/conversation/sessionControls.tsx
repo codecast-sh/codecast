@@ -18,7 +18,7 @@ import { agentAccent } from "../../lib/agentColors";
 import { useNewSessionProjects } from "../../hooks/useNewSessionProjects";
 import { useShallow } from "zustand/react/shallow";
 import { createPortal } from "react-dom";
-import { AGENT_PICKER_OPTIONS, agentTypeChangeRefusal, fromConvexAgentType, isHostedAgentType, cloudAgentLaunch, cloudAgentLaunchKey, cloudAgentProviderForLaunch, cloudAgentProvidersFor, compareMachineChips, modelOptionKey, type CloudAgentLaunch, type CloudAgentProviderSpec, type ConvexAgentType } from "@codecast/shared/contracts";
+import { AGENT_PICKER_OPTIONS, agentTypeChangeRefusal, fromConvexAgentType, isSessionStartedRefusal, isHostedAgentType, cloudAgentLaunch, cloudAgentLaunchKey, cloudAgentProviderForLaunch, cloudAgentProvidersFor, compareMachineChips, modelOptionKey, type CloudAgentLaunch, type CloudAgentProviderSpec, type ConvexAgentType } from "@codecast/shared/contracts";
 import { useLiveSessionMeta } from "../../hooks/useLiveSessionMeta";
 import { commitModelChange } from "../../lib/modelSwitchWeb";
 import { useCloudAgentStatus } from "../cloudAgents/machine";
@@ -43,6 +43,7 @@ import { CollabComposer } from "../CollabComposer";
 import { ComposerAttachButton } from "../chat/ComposerAttachButton";
 import { useInboxStore, isConvexId, convBucketMap, type BucketItem, resolveCloudStartFrom } from "../../store/inboxStore";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
+import { SESSION_STARTED_NOTICE } from "../../lib/dispatchRefusal";
 import { withoutUndo } from "../../store/undoStack";
 import { getLabelColor } from "../../lib/labelColors";
 import { browseProjectOrder, frequentProjectChips } from "../../lib/recentProjectPaths";
@@ -487,7 +488,9 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
       if (isParkedDispatchError(err)) return;
       // The switch failed: putting the path back is not an undoable change.
       if (prevPath) withoutUndo(() => useInboxStore.getState().updateSessionProject(convexId!, prevPath));
-      toast.error(err instanceof Error ? err.message : "Failed to switch project");
+      // The row looked blank here, but its first message reached the server
+      // first (ct-106887): the folder and machine are fixed now.
+      toast.error(isSessionStartedRefusal(err) ? SESSION_STARTED_NOTICE : err instanceof Error ? err.message : "Failed to switch project");
     });
   }, [storeSession, conversation._id, convCommand, currentPath, isolatedToggle, cloudMode, cloudHost, routedMachine, machineChips, scopedDeviceId]);
 
@@ -990,6 +993,8 @@ function AgentSwitcher({ conversation, showWorkflow, onToggleWorkflow, selectedW
     if (agentType === currentAgent) return;
     try {
       const id = storeSession?._id || conversation._id;
+      const row = useInboxStore.getState().sessions[id] ?? useInboxStore.getState().conversations[id];
+      const before = { agentType: currentAgent, model: row?.model ?? null, effort: row?.effort ?? null };
       useInboxStore.getState().setConversationAgent(id, agentType);
       // "Last used" for the next new session, on every device.
       useInboxStore.getState().updateClientUI({ last_picked_agent: agentType });
@@ -999,6 +1004,17 @@ function AgentSwitcher({ conversation, showWorkflow, onToggleWorkflow, selectedW
           agent_type: agentType,
         }).catch((err) => {
           if (isParkedDispatchError(err)) return;
+          // The row looked blank here, but its first message reached the
+          // server first (ct-106887): the agent is fixed now, so the pill and
+          // its model stamp go back. Taking back our own paint: no undo entry.
+          if (isSessionStartedRefusal(err)) {
+            withoutUndo(() => {
+              useInboxStore.getState().setConversationAgent(id, before.agentType);
+              useInboxStore.getState().setConversationModel(id, { model: before.model, effort: before.effort });
+            });
+            toast.error(SESSION_STARTED_NOTICE);
+            return;
+          }
           toastWriteError(err, "Failed to switch agent");
         });
       }
