@@ -90,7 +90,7 @@ export type DeployTarget = {
    */
   rollback_inputs?: Record<string, string>;
   /**
-   * The CI that decides this target's deploys (`targetCiOf`, convex/deployTargetsCi.ts): a workflow file (`ci.yml`),
+   * The CI that decides this target's deploys (`deployCiRows` and `ciOf`, convex/deployTargetsCi.ts): a workflow file (`ci.yml`),
    * or our own runner by name (`runner:union-ci`). Its pass on main makes a commit green for the Deploys queue,
    * auto-deploy's pick and a rollback pause's end; with none, every GitHub run on the commit decides.
    */
@@ -411,9 +411,8 @@ const CI_SILENT = new Set(["cancelled", "stale", "action_required", "infra"]);
 
 /**
  * One commit's CI from its runs (each workflow's newest run, each other app's suite): failed when any finished red,
- * running while any is going, passed when every one finished green, none with no run. A run that ended infra (our
- * runner broke) says nothing, and nor does a cancelled run (a newer
- * push superseded it) says nothing.
+ * running while any is going, passed when every one finished green, none with no run. Two kinds of run say nothing:
+ * one that ended infra (our runner broke), and a cancelled run (a newer push superseded it).
  */
 export function commitCiState(runs: readonly CommitCiRun[]): CommitCiState {
   const newest = new Map<string, CommitCiRun>();

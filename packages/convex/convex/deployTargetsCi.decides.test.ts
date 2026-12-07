@@ -59,4 +59,30 @@ describe("a target's deciding CI (ci_workflow)", () => {
     const out = await autoDeployTargetsCore(ctx);
     expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(3));
   });
+
+  test("an older green commit's failed deploy never holds back a newer commit that passes after it", async () => {
+    const { t, ctx } = await waiting("runner:union-ci");
+    runner(t, 2, "success");
+    const first = (await autoDeployTargetsCore(ctx))[0].deploy!;
+    const dp = t.deploys.find((d) => d.short_id === first);
+    expect(dp.sha).toBe(sha(2));
+    dp.status = "failed";
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
+    runner(t, 3, "success");
+    const out = await autoDeployTargetsCore(ctx);
+    expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(3));
+  });
+
+  test("a target whose command sends its tree, not a sha, goes only once main's newest waiting commit passed", async () => {
+    const t = await seed();
+    const ctx = ctxFor(t);
+    await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [{ ...AUTO("runner:union-ci"), command: "./release.sh" }], device_id: "ana-mac", root: "/repo" });
+    await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }], NOW - 90_000);
+    await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(1), repository: REPO, source: "m", at: NOW - 80_000 });
+    await pushMain(t, ctx, [{ n: 2, files: ["api/b.ts"] }, { n: 3, files: ["api/c.ts"] }], NOW - 60_000);
+    runner(t, 2, "success");
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `CI on ${sha(3).slice(0, 7)}, main's newest waiting commit, is none` }]);
+    runner(t, 3, "success");
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", deploy: expect.any(String) }]);
+  });
 });

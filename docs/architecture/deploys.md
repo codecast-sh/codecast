@@ -323,7 +323,9 @@ person sends it and the run waits. They are declared once, in the checkout:
   codecast reads what runs there (below), `rollback` the command that puts
   the previous version back, and `policy` who starts it (`press`, a person's
   Deploy, the default; `auto`, it goes out by itself at the newest waiting
-  commit whose deciding CI passed; `release`, it goes out with every release,
+  commit whose deciding CI passed, or, for a target whose command takes no
+  `$sha` and so sends the tree it runs in, once the newest waiting commit
+  passed; `release`, it goes out with every release,
   DP15). `ci_workflow` names that deciding CI: a workflow file (`ci.yml`), or
   our own runner by the name its verdicts carry (`runner:union-ci`, only its
   main runs recorded in the target's workspace); with none, every GitHub run
