@@ -12,6 +12,7 @@ import { Text, TextInput } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import type { SessionOwnersChange } from '@codecast/web/store/sessionOwnersSlice';
 import { useOwnersMenu, type OwnerMenuRow } from '@codecast/web/hooks/useOwnersMenu';
+import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { roleOwnerOf, type SessionOwnersView } from '@codecast/web/hooks/useSessionOwners';
 import { OwnerFace, ParentSessionFace, PersonFace } from './OwnerFace';
 import { applyOwnersWithUndo } from '@/lib/ownersGestures';
@@ -38,6 +39,15 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
     tap();
     apply({ add: [m.meId] }, { remove: [m.meId] }, 'In your inbox');
     onClose();
+  };
+
+  // Shares it with the team (the long-press menu's Move to workspace); the
+  // teammates fill in once the server's list follows.
+  const share = () => {
+    const to = m.shareTo;
+    if (!to) return;
+    tap();
+    useInboxStore.getState().moveSessionToWorkspace(conversationId, to.teamId);
   };
 
   const ownerRow = (r: OwnerMenuRow) => (
@@ -149,7 +159,15 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
             );
           })}
           {moreRoles}
-          {m.candidates.length === 0 && <Text style={styles.empty}>{m.q ? `Nobody called “${m.query.trim()}”` : 'Nobody else to add'}</Text>}
+          {m.candidates.length === 0 && (!m.q && m.shareTo ? (
+            <>
+              <Text style={styles.empty} testID="owners-teamless">Not shared with a team, so only you can own it</Text>
+              <TouchableOpacity style={styles.row} activeOpacity={0.6} onPress={share} accessibilityRole="button" testID="owners-share">
+                <FontAwesome name="users" size={13} color={Theme.cyan} style={styles.lead} />
+                <Text style={[styles.rowLabel, { color: Theme.cyan }]}>Share with {m.shareTo.name}</Text>
+              </TouchableOpacity>
+            </>
+          ) : <Text style={styles.empty}>{m.q ? `Nobody called “${m.query.trim()}”` : 'Nobody else to add'}</Text>)}
           <View style={styles.divider} />
           <View style={styles.foot}>
             <View style={styles.chips}>

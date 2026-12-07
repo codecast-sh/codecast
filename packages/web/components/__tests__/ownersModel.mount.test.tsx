@@ -363,7 +363,7 @@ describe("flag on: a queued session not shared with the team", () => {
       conversations: { [S]: { ...s.conversations[S], title: "yo", team_id: undefined, is_private: true } },
     }));
     replies.set("sessionOwnership:listOwnerCandidates", { team_members: [me] });
-    await render(<OwnersSegment conversationId={S} />);
+    await render(<OwnersSegment key="teamless" conversationId={S} />);
     expect($("[data-owners-seg]")!.title).toBe("Owners: You");
     await click($("[data-owners-seg]"));
     const menu = $("[data-owners-menu]")!;
@@ -376,6 +376,42 @@ describe("flag on: a queued session not shared with the team", () => {
     const foot = $("[data-owners-foot]");
     const actions = [...menu.querySelectorAll("button, a[href]")].filter((el) => !foot?.contains(el));
     expect(actions.some((el) => /share|team/i.test(el.textContent ?? ""))).toBe(true);
+  });
+
+  test("Share moves it into the open team, and the dead end gives way to the team's people", async () => {
+    seed(true);
+    useInboxStore.setState((s: any) => ({
+      orgTree: { ...s.orgTree, roles: [{ ...roleRow, team_id: "fixture-team" }] },
+      sessions: { [S]: { ...s.sessions[S], team_id: undefined, is_private: true, status: "queued" } },
+      conversations: { [S]: { ...s.conversations[S], team_id: undefined, is_private: true } },
+    }));
+    replies.set("sessionOwnership:listOwnerCandidates", { team_members: [me] });
+    await render(<OwnersSegment key="teamless-share" conversationId={S} />);
+    await click($("[data-owners-seg]"));
+    expect($("[data-owners-teamless]")!.textContent).toBe("Not shared with a team, so only you can own it");
+    await click($("[data-owners-share]"));
+    expect(sent.filter((x) => x.action === "moveSessionToWorkspace").map((x) => x.args)).toEqual([[S, "fixture-team"]]);
+    expect(useInboxStore.getState().sessions[S]!.team_id).toBe("fixture-team");
+    // The server's list follows the team it now has.
+    replies.set("sessionOwnership:listOwnerCandidates", { team_members: [me, ashot, armen] });
+    await render(<OwnersSegment key="teamless-share" conversationId={S} />);
+    expect($("[data-owners-share]")).toBeNull();
+    expect($$("[data-owner-candidate]").map((c) => c.getAttribute("data-owner-candidate"))).toContain("p:ashot");
+  });
+
+  test("a session in a team lists its teammates on the first open, while the server's list is still loading", async () => {
+    seed(true);
+    useInboxStore.setState((s: any) => ({
+      sessions: { [S]: { ...s.sessions[S], team_id: "fixture-team", status: "queued" } },
+      conversations: { [S]: { ...s.conversations[S], team_id: "fixture-team" } },
+    }));
+    replies.delete("sessionOwnership:listOwnerCandidates");
+    await render(<OwnersSegment key="team-loading" conversationId={S} />);
+    await click($("[data-owners-seg]"));
+    const menu = $("[data-owners-menu]")!;
+    expect(menu.textContent).not.toContain("Nobody else to add");
+    expect($("[data-owners-share]")).toBeNull();
+    expect($$("[data-owner-candidate]").map((c) => c.getAttribute("data-owner-candidate"))).toEqual(expect.arrayContaining(["p:ashot", "p:armen"]));
   });
 });
 

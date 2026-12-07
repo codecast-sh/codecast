@@ -22,7 +22,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { useOwnerCandidates, pickRoster } from "./useOwners";
 import { useSessionRoleFacts } from "./useOwnersStoreEnv";
 import { isPerson } from "@codecast/shared/team/memberKind";
-import { teamMembersOf } from "../lib/activeTeam";
+import { activeTeamIdOf, teamMembersOf } from "../lib/activeTeam";
 import { addPeople, addPerson, diffOwners, releaseParent, removePerson, removeRole, setParent, setRole, type OwnersDraft } from "../lib/ownersDraft";
 import { mayHandToIn, ownersChangeRefusalIn, seatRoleOf, type OwnerRestoreRow, type SessionOwnersChange } from "../store/sessionOwnersSlice";
 import { memberName, roleOwnerOf, type OwnerPerson, type OwnerRoleFace, type SessionOwnersView } from "./useSessionOwners";
@@ -81,6 +81,22 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   const [notice, setNotice] = useState<string | null>(null);
   const meId = view.meId;
   const readOnly = !view.canEdit;
+
+  // A session with no team takes no owner but the viewer (the server's rule,
+  // ownerCandidatesFor), so a menu that only said "Nobody else to add" was a
+  // dead end for a person who has teammates. When the viewer owns it and the
+  // open team has someone else in it, offer to share it with that team: that
+  // stamps the team (moveSessionToWorkspace), and the teammates become owners.
+  const shareSig = useInboxStore((s: any) => {
+    const row = s.sessions?.[s.resolveLiveSessionId(conversationId)] ?? s.conversations?.[conversationId];
+    const conv = s.conversations?.[conversationId];
+    if (!row || !meId || row.team_id || conv?.team_id || row.team_session || String(row.user_id) !== meId) return "";
+    const team = activeTeamIdOf(s);
+    if (!team || !teamMembersOf(s).some((p: any) => String(p._id) !== meId && isPerson(p))) return "";
+    const teams: any[] = Array.isArray(s.teams) ? s.teams : Object.values(s.teams ?? {});
+    return `${team}\u0000${teams.find((t) => t && String(t._id) === team)?.name ?? ""}`;
+  });
+  const shareTo = shareSig ? { teamId: shareSig.split("\u0000")[0], name: shareSig.split("\u0000")[1] || "your team" } : null;
 
   const people = pickRoster(serverRoster, roster).filter(isPerson);
   const personById = new Map<string, OwnerPerson>();
@@ -233,7 +249,7 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   return {
     meId, readOnly, rows, candidates, shownRoles, restRoles, teammates, unselected, moreRoles, setMoreRoles,
     query, setQuery, q, reasonOf, add, selectAllTeammates, highlighted, setHighlighted: setHi, move, activate,
-    diff, dirty: diff.dirty, chips, notice, save, isStandingThread,
+    diff, dirty: diff.dirty, chips, notice, save, isStandingThread, shareTo,
   };
 }
 

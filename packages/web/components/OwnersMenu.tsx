@@ -38,6 +38,7 @@ import { Button } from "./ui/button";
 import { KeyCap } from "./KeyCap";
 import { isMac } from "../shortcuts";
 import { ownersModelOnFor, type SessionOwnersChange } from "../store/sessionOwnersSlice";
+import { gestureToast } from "../store/undoStack";
 
 const ROW = "group relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none modern:min-h-control-sm modern:gap-2 modern:rounded-control modern:px-2 modern:py-1 modern:text-ui data-[highlighted]:bg-accent modern:data-[highlighted]:bg-sol-cyan/10 own-row";
 const LABEL = "px-2 py-1.5 font-semibold modern:px-2 modern:pb-1 modern:pt-2 modern:text-meta modern:font-medium modern:normal-case modern:tracking-normal modern:text-sol-text-dim text-mark uppercase tracking-wide text-sol-text-dim";
@@ -190,6 +191,12 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
     onClose();
   };
 
+  // Shares it with the team; the teammates fill in once the server's list does.
+  const share = () => {
+    const to = m.shareTo;
+    if (to) gestureToast(`Shared with ${to.name}`, () => useInboxStore.getState().moveSessionToWorkspace(conversationId, to.teamId));
+  };
+
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); return; }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); m.move(e.key === "ArrowDown" ? 1 : -1); return; }
@@ -302,7 +309,12 @@ export function OwnersMenuBody({ conversationId, view, onClose, onDirty, touch =
             );
           })}
           {moreRolesRow}
-          {candidates.length === 0 && <div className="px-2 py-2 text-meta text-sol-text-dim">{q ? `Nobody called “${m.query.trim()}”` : "Nobody else to add"}</div>}
+          {candidates.length === 0 && (!q && m.shareTo ? <>
+            <div className="px-2 pt-2 pb-1 text-meta text-sol-text-dim" data-owners-teamless>Not shared with a team, so only you can own it</div>
+            <button type="button" data-owners-share className={`${ROW} w-full text-sol-cyan`} onClick={share}>
+              <Users className="w-3.5 h-3.5" /> Share with {m.shareTo.name}
+            </button>
+          </> : <div className="px-2 py-2 text-meta text-sol-text-dim">{q ? `Nobody called “${m.query.trim()}”` : "Nobody else to add"}</div>)}
         </div>
         <div className={SEP} />
         <div className="flex items-center gap-2 px-1 py-1" data-owners-foot>
