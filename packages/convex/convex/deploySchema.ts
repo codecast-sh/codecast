@@ -113,7 +113,7 @@ export const deployTables = {
     // The workflow's name, or the app's.
     name: v.string(),
     // runner: our own CI runner's verdict (`cast ci record`, ct-102083). Deploy, rollback and red-main decisions
-    // read it only once `ciRowDecides` says so (shared/contracts/deployTargets.ts); in shadow it decides nothing.
+    // read it only for a target whose `ci_workflow` names the runner (`runner:<name>`, deployTargetsCi.ts deployCiRows).
     kind: v.union(v.literal("workflow"), v.literal("suite"), v.literal("runner")),
     run_id: v.optional(v.string()),
     // A runner row's host, run kind (main's shadow run or a landing candidate's) and per-job verdicts, each job's

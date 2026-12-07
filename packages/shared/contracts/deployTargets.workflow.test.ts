@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DeployTargetError, parseDeployTargets, publishableTarget } from "./deployTargets";
+import { DeployTargetError, commitCiState, decidingCi, parseDeployTargets, publishableTarget } from "./deployTargets";
 
 // A target's deploy workflow (deploys.md DP11): `workflow = "deploy.yml"` names
 // the GitHub Actions file its deploys run as. Synthetic data only.
@@ -52,9 +52,27 @@ describe("a workflow target's rollback inputs and CI workflow (deploys.md DP18, 
     expect(publishableTarget(t!)).toMatchObject({ rollback_inputs: { components: "backend-web" }, ci_workflow: "ci.yml" });
   });
 
-  test("rollback inputs need a workflow and string values; a ci_workflow must be a workflow file", () => {
+  test("rollback inputs need a workflow and string values; a ci_workflow is a workflow file or a runner", () => {
     expect(() => parse({ rollback_inputs: { components: "backend" } })).toThrow(/names none/);
     expect(() => parse({ workflow: "deploy.yml", rollback_inputs: { components: 2 } })).toThrow(/table of strings/);
-    expect(() => parse({ ci_workflow: "ci" })).toThrow(/not a workflow file/);
+    expect(() => parse({ ci_workflow: "ci" })).toThrow(/neither a workflow file/);
+    expect(() => parse({ ci_workflow: "runner:" })).toThrow(/neither a workflow file/);
+    expect(() => parse({ ci_workflow: "runner:union ci" })).toThrow(/neither a workflow file/);
+    expect(parse({ ci_workflow: "runner:union-ci" })[0].ci_workflow).toBe("runner:union-ci");
+    expect(parse({ ci_workflow: ".github/workflows/ci.yml" })[0].ci_workflow).toBe("ci.yml");
+  });
+
+  test("decidingCi reads a runner, a workflow file, or none", () => {
+    expect(decidingCi("runner:union-ci")).toEqual({ runner: "union-ci" });
+    expect(decidingCi("ci.yml")).toEqual({ workflow: "ci.yml" });
+    expect(decidingCi(undefined)).toBeNull();
+    expect(decidingCi(" ")).toBeNull();
+  });
+
+  test("a run that ended infra says nothing: never green, never red", () => {
+    const run = (name: string, conclusion: string) => ({ name, status: "completed", conclusion, at: 1 });
+    expect(commitCiState([run("union-ci", "infra")])).toBe("none");
+    expect(commitCiState([run("union-ci", "infra"), run("ci", "success")])).toBe("passed");
+    expect(commitCiState([run("union-ci", "failure")])).toBe("failed");
   });
 });

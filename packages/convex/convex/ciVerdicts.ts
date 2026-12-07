@@ -1,6 +1,6 @@
 // Our own CI runner's verdict per commit (ct-102083): `cast ci record` writes one `kind: "runner"` commit_ci row
 // per (repository, sha, name) with its jobs, failing tests and gzipped log tails; `cast ci show` and `cast ci log`
-// read it back. In shadow nothing that decides a deploy reads these rows (`ciRowDecides`).
+// read it back. A row decides a target's deploys only when the target names the runner (`ci_workflow = "runner:<name>"`).
 
 import { v } from "convex/values";
 import { mutation, query } from "./functions";

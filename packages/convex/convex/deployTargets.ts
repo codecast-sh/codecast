@@ -300,10 +300,11 @@ export const forDeploy = query({
 });
 
 /**
- * Targets that go out by themselves (policy auto): a deploy of main's head is
- * asked for, as the target's publisher, when commits wait, nothing is going
- * out, CI on the newest waiting commit is green, and the last deploy did not
- * fail on that same head.
+ * Targets that go out by themselves (policy auto): while commits wait and nothing is going out, the newest waiting
+ * commit whose deciding CI passed (the target's `ci_workflow`: our runner, a workflow, or all of GitHub's) is asked
+ * for at that exact sha, as the target's publisher. A newer commit still running or red holds nothing back: the last
+ * green one goes. CI that ended infra (the runner broke) is not a pass, so that commit waits, and it is no failure
+ * either. A deploy that failed on the picked commit is not asked for again until a newer one passes.
  */
 export async function autoDeployTargetsCore(ctx: any): Promise<Array<{ target: string; deploy?: string; why?: string }>> {
   const out: Array<{ target: string; deploy?: string; why?: string }> = [];
@@ -312,12 +313,13 @@ export async function autoDeployTargetsCore(ctx: any): Promise<Array<{ target: s
     if (await activePauseOf(ctx, t.workspace, t.repository)) { out.push({ target: t.name, why: "production is paused" }); continue; }
     const s = await targetState(ctx, t);
     if (s.open || !s.queue.known || !s.queue.commits) continue;
-    const newest = s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at)[0];
-    if (newest?.ci !== "passed") { out.push({ target: t.name, why: `CI on ${newest?.sha.slice(0, 7)} is ${newest?.ci}` }); continue; }
+    const waiting = s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at);
+    const pick = waiting.find((c) => c.ci === "passed");
+    if (!pick) { out.push({ target: t.name, why: `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` }); continue; }
     const last = s.history[0];
-    if (last?.status === "failed" && (last.created_at >= newest.at)) { out.push({ target: t.name, why: `${last.short_id} failed on this head` }); continue; }
+    if (last?.status === "failed" && last.created_at >= pick.at) { out.push({ target: t.name, why: `${last.short_id} failed on ${pick.sha.slice(0, 7)}` }); continue; }
     try {
-      const asked = await requestTargetDeployCore(ctx, t.publisher_user_id, { team_id: t.team_id!, target: t.name, repository: t.repository });
+      const asked = await requestTargetDeployCore(ctx, t.publisher_user_id, { team_id: t.team_id!, target: t.name, repository: t.repository, sha: pick.sha });
       out.push({ target: t.name, deploy: asked.short_id });
     } catch (err) {
       out.push({ target: t.name, why: err instanceof Error ? err.message : String(err) });

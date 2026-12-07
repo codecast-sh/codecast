@@ -322,8 +322,15 @@ person sends it and the run waits. They are declared once, in the checkout:
   the target deploys itself when main moves and has no command), `live` how
   codecast reads what runs there (below), `rollback` the command that puts
   the previous version back, and `policy` who starts it (`press`, a person's
-  Deploy, the default; `auto`, it goes out by itself when CI on main's head
-  is green; `release`, it goes out with every release, DP15). `after`,
+  Deploy, the default; `auto`, it goes out by itself at the newest waiting
+  commit whose deciding CI passed; `release`, it goes out with every release,
+  DP15). `ci_workflow` names that deciding CI: a workflow file (`ci.yml`), or
+  our own runner by the name its verdicts carry (`runner:union-ci`, only its
+  main runs recorded in the target's workspace); with none, every GitHub run
+  on the commit decides and the runner's rows say nothing. The Deploys queue,
+  auto-deploy and a rollback pause's end all read it (`deployCiRows`,
+  convex/deployTargetsCi.ts). A run that ended `infra` (the runner broke)
+  says nothing: never a pass, never a red. `after`,
   `ci` and `finish` give a release its order and steps, and `deadline` how
   long a change flow's Deploy stage waits for it (DP15).
   `ci`, `gate`, `rollout` and `finish` are the deploy's step commands
@@ -825,8 +832,8 @@ order it:
 
 A deploy request for a rollback that skips this is refused. The pause lifts
 itself once the first commit on main after the rollback that names its task,
-or a commit after it, passes CI: the run of the target's `ci_workflow`
-(`ci.yml`), else all of the commit's CI. A merge alone does not lift it, or
+or a commit after it, passes CI: the target's `ci_workflow` (a workflow file
+or a runner, DP10), else all of the commit's GitHub CI. A merge alone does not lift it, or
 a deploy of main's head would ship the change again while its CI runs. The
 webhook of each passing CI run checks, and a sweep every five minutes is the
 backstop. When main has more commits since the rollback than codecast reads at
