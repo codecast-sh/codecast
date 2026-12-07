@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, { Extrapolation, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
@@ -9,6 +9,17 @@ import { useTheme } from '@/constants/Theme';
 const SPRING = { damping: 28, stiffness: 300, mass: 0.9 };
 // A flick faster than this (pt/s) decides the direction regardless of distance.
 const FLICK = 500;
+
+// Whether the panel is in view: open, or being dragged open. Outside a
+// drawer a surface is always in view.
+const DrawerShownContext = createContext(true);
+
+/** The panel this surface sits in is in view (open or mid-drag). A list held
+ *  while its panel is shut (hooks/useHeldMemo) lets go as the drag starts, so
+ *  it is current before any of it shows. */
+export function useDrawerShown(): boolean {
+  return useContext(DrawerShownContext);
+}
 
 /** A panel behind a screen, ChatGPT style: the whole screen slides right to
  *  uncover it. A rightward drag anywhere on the content opens it, a leftward
@@ -27,6 +38,9 @@ export function SlideOutDrawer({ enabled, open, setOpen, drawer, children }: {
   const { width } = useWindowDimensions();
   const panelWidth = Math.min(Math.round(width * 0.84), 360);
   const [mounted, setMounted] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  // A drag uncovers the panel before `open` settles, so it mounts and shows from the drag's start.
+  const dragStarted = useCallback(() => { setMounted(true); setDragging(true); }, []);
   const progress = useSharedValue(0);
   const start = useSharedValue(0);
   const openRef = useRef(open);
@@ -61,6 +75,7 @@ export function SlideOutDrawer({ enabled, open, setOpen, drawer, children }: {
       .onStart(() => {
         'worklet';
         start.value = progress.value;
+        runOnJS(dragStarted)();
       })
       .onUpdate((e: any) => {
         'worklet';
@@ -71,8 +86,12 @@ export function SlideOutDrawer({ enabled, open, setOpen, drawer, children }: {
         const next = e.velocityX > FLICK ? true : e.velocityX < -FLICK ? false : progress.value > 0.5;
         progress.value = withSpring(next ? 1 : 0, { ...SPRING, velocity: e.velocityX / panelWidth });
         runOnJS(settle)(next);
+      })
+      .onFinalize(() => {
+        'worklet';
+        runOnJS(setDragging)(false);
       });
-  }, [enabled, open, panelWidth, progress, start]);
+  }, [enabled, open, panelWidth, progress, start, dragStarted]);
 
   const contentStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: progress.value * panelWidth }],
@@ -92,7 +111,9 @@ export function SlideOutDrawer({ enabled, open, setOpen, drawer, children }: {
   const body = (
     <View style={[styles.root, { backgroundColor: Theme.bgAlt }]}>
       <Animated.View style={[styles.panel, { width: panelWidth }, panelStyle]} pointerEvents={open ? 'auto' : 'none'}>
-        {mounted ? drawer : null}
+        <DrawerShownContext.Provider value={open || dragging}>
+          {mounted ? drawer : null}
+        </DrawerShownContext.Provider>
       </Animated.View>
       <Animated.View style={[styles.content, contentStyle]}>
         <Animated.View style={[styles.clip, { backgroundColor: Theme.bg }, clipStyle]}>
