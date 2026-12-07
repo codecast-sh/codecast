@@ -813,6 +813,19 @@ describe("review: stamps, tombstones, moves", () => {
     expect(actions(userScopeKey("users:8"))[0].access_grants).toEqual(["users:8"]);
   });
 
+  test("a doc's readers are grants: granting one reaches their scope, and they may read the cargo", async () => {
+    const { db, actions } = makeFakeDb();
+    const id = await makeChangeTrackedDb(db, makeSyncAckCollector())
+      .insert("docs", { user_id: "users:1", workspace: "user:users:1", title: "board" });
+    expect(actions(userScopeKey("users:2"))).toEqual([]);
+    await makeChangeTrackedDb(db, makeSyncAckCollector()).patch(id, { readers: ["users:2"] });
+    const row = actions(userScopeKey("users:2"))[0];
+    expect(row.op).toBe("upsert");
+    expect(row.access_grants).toEqual(["users:2"]);
+    expect(authorizedFor(row, "users:2", new Set(["user:users:2"]))).toBe(true);
+    expect(authorizedFor(row, "users:3", new Set(["user:users:3"]))).toBe(false);
+  });
+
   test("kill switch window: rows written with cargo off are partial and self-heal to full on the next write", async () => {
     const { db, actions } = makeFakeDb();
     const id = await makeChangeTrackedDb(db, makeSyncAckCollector())

@@ -42,6 +42,7 @@ import { teamFeatureOffMessage, teamHasFeature } from "./teamFeatures";
 import { ensureOwnRoute, huddleAlive, idleLiveTranscriptsForRoom, resumeOrEndHuddle } from "./transcripts";
 import { liveRoomRun, noteRecordedPeople, nudgeRecordingForShare, recordingConfigured, recordingOutage, roomFilming, roomRecordingState, stopRoomRecording } from "./lib/callRecordingRuns";
 import { liveTranscriptFor, postEvent } from "./callChat";
+import { grantRoomBoard } from "./callStage";
 import { admittedGuests, guestKnocks, projectGuest } from "./callGuests";
 import { endGuestAdmissions } from "./lib/callGuestAdmission";
 import { signLivekitJwt } from "./lib/livekitJwt";
@@ -418,6 +419,8 @@ export const joinRoom = mutation({
     // Walking into a room being filmed puts you in its video, so you may
     // watch it afterwards (canReadCall's recorded_people door).
     await noteRecordedPeople(ctx, args.room_key, [userId]);
+    // And sitting down in a private huddle lets you open its board.
+    await grantRoomBoard(ctx, args.room_key, [userId]);
 
     const languages = stampedLanguages(args.languages);
     if (existing) {

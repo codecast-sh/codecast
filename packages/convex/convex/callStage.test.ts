@@ -9,7 +9,8 @@ import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { presentToken } from "@platform/auth/convex";
 import { STAGE_PIN_LIMIT } from "@codecast/shared/contracts/stagePins";
-import { ensureCallBoard } from "./callStage";
+import { ensureCallBoard, grantRoomBoard } from "./callStage";
+import { dmRoomKey } from "./callRooms";
 
 setDefaultTimeout(30_000);
 
@@ -92,6 +93,39 @@ describe("call stage pins", () => {
     expect([board!.doc_type, String(board!.team_id)]).toEqual(["board", String(ids.team)]);
     const pins = await as(ids.ben).query(api.callStage.listPins, { room_key: ids.room });
     expect(pins.map((p: any) => [p.ref, p.doc_type, p.readable])).toEqual([[`doc:${first}`, "board", true]]);
+  });
+
+  test("a private DM huddle's board opens for both people and anyone who sits down later, and no one else", async () => {
+    const { t, ids, as } = await world();
+    const room = dmRoomKey(String(ids.ana), String(ids.ben));
+    const cam = await t.run(async (ctx) => {
+      const now = Date.now();
+      const cam = await ctx.db.insert("users", { name: "Cam" } as any);
+      await ctx.db.insert("team_memberships", { user_id: cam, team_id: ids.team, role: "member", joined_at: now } as any);
+      // A DM huddle starts private (calls.joinRoom), with only its starter seated so far.
+      await ctx.db.insert("call_room_state", { room_key: room, team_id: ids.team, locked: true, locked_by: ids.ana, private: true } as any);
+      await ctx.db.insert("call_members", { room_key: room, team_id: ids.team, user_id: ids.ana, user_name: "Ana", joined_at: now, last_seen: now, muted: false, camera: false, sharing: false } as any);
+      await ctx.db.insert("transcripts", { room_key: room, team_id: ids.team, started_by: ids.ana, status: "live", started_at: now, routes: [], last_seq: 0 } as any);
+      return cam;
+    });
+    // Ana opens the board and puts it up, through the functions a client calls.
+    const { doc_id: boardId } = await as(ids.ana).mutation(api.callStage.openCallBoard, { room_key: room });
+    await as(ids.ana).mutation(api.callStage.pin, { room_key: room, ref: `doc:${boardId}` });
+    const seat = (u: any, name: string) => t.run(async (ctx) => {
+      const now = Date.now();
+      await ctx.db.insert("call_members", { room_key: room, team_id: ids.team, user_id: u, user_name: name, joined_at: now, last_seen: now, muted: false, camera: false, sharing: false } as any);
+    });
+    await seat(ids.ben, "Ben");
+    const board = await t.run(async (ctx) => ctx.db.get(boardId));
+    // Still Ana's, filed personal: the team does not see a private huddle's board.
+    expect(board!.workspace).toBe(`user:${ids.ana}`);
+    const [forBen] = await as(ids.ben).query(api.callStage.listPins, { room_key: room });
+    expect([forBen.readable, forBen.title]).toEqual([true, board!.title]);
+    // Cam, a teammate outside the huddle, is locked out until seated.
+    await seat(cam, "Cam");
+    expect((await as(cam).query(api.callStage.listPins, { room_key: room }))[0].readable).toBe(false);
+    await t.run(async (ctx) => grantRoomBoard(ctx as any, room, [cam]));
+    expect((await as(cam).query(api.callStage.listPins, { room_key: room }))[0].readable).toBe(true);
   });
 
   test("opening the board gets the call's board, made if needed, and writes no pin or thread line", async () => {

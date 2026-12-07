@@ -21,7 +21,7 @@ type AccessCtx = { db: any };
 // disagree by construction. `access_owner` is user_id; `access_key` is the
 // workspace key (stored, else computed; never for conversations, whose team
 // rule is graduated visibility and never reaches this layer); `access_grants`
-// are explicit per-user grants: a task's assignee, and a conversation's
+// are explicit per-user grants: a task's assignee, a doc's readers, and a conversation's
 // session owners other than its runner (checkConversationAccess admits every
 // owner, so the sync log must authorize and fan to them too).
 export type AccessStamp = {
@@ -42,6 +42,9 @@ export function accessStampFromDoc(table: string, doc: any): AccessStamp | null 
     stamp.access_key = doc.workspace;
   }
   if (table === "tasks" && isUserGrant(doc.assignee)) stamp.access_grants = [String(doc.assignee)];
+  if (table === "docs" && Array.isArray(doc.readers) && doc.readers.length) {
+    stamp.access_grants = [...new Set<string>(doc.readers.map(String))].sort();
+  }
   return stamp;
 }
 

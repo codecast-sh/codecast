@@ -60,7 +60,7 @@ function syncScopeFromStamp(stamp: AccessStamp | null): ChangeScope {
 // Document fields whose change can move the entity between sync-log scopes or
 // change who may read it: the pre-write document is read so departed scopes
 // get their revocation delete (design D4, access-derived fan-out).
-const SCOPE_FIELDS = new Set(["user_id", "team_id", "workspace", "assignee"]);
+const SCOPE_FIELDS = new Set(["user_id", "team_id", "workspace", "assignee", "readers"]);
 
 export type ChangeEntity =
   | "conversations"

@@ -325,7 +325,7 @@ export function scopesForChange(entityType: ChangeEntity, scope: ChangeScope): S
   }
   const ws = scope.workspace;
   if (typeof ws === "string" && ws.startsWith("team:")) scopes.push(teamScopeKey(ws.slice(5)));
-  if (entityType === "tasks") {
+  if (entityType === "tasks" || entityType === "docs") {
     for (const g of scope.grants ?? []) if (isUserGrant(g)) addGrant(g);
   }
   return scopes;
