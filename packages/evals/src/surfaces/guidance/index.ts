@@ -1,6 +1,6 @@
-import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 
 import type { CheckResult, ConvoMessage } from '@platform/evals';
@@ -9,7 +9,7 @@ import { UsageError } from '@platform/evals/cli';
 import { renderGuidanceFile, type GuidanceMode } from '../../../../shared/contracts/snippets';
 import { PRIORITIES_CONTEXT } from '../../../../shared/contracts/priorities';
 import { loadCorrection } from '../../corrections/store';
-import { DRY_RUN_SCRIPT } from '../../paths';
+import { DRY_RUN_SCRIPT, homePaths } from '../../paths';
 import { gate, type AgentResult, type SurfaceImpl } from '../../surface';
 import { describeTurn } from '../roleWake/world';
 
@@ -28,6 +28,19 @@ export interface GuidanceSnap {
   mode?: GuidanceMode;
   /** The workspace has priorities on: the run also gets what session start says about them (PRIORITIES_CONTEXT), after the guidance. */
   priorities?: boolean;
+  /**
+   * A git checkout the agent starts in, for a request that is work on code:
+   * `files` is committed as the starting point, then `uncommitted` is written
+   * over it unstaged (another session's work in progress in a shared tree).
+   */
+  repo?: { files: Record<string, string>; uncommitted?: Record<string, string> };
+  /**
+   * A real moment deep in a session: the transcript up to it (a path under
+   * EVALS_HOME/snapshots, so it never reaches git) and the directory the
+   * session ran in. The run resumes that conversation and `request` arrives
+   * as its next message, word for word.
+   */
+  seed?: { transcript: string; cwd: string };
   /** A real moment's case: the correction it was drafted from (corrections/find.ts). */
   correction?: { conversation: string; line: number; said: string; rule: string };
 }
@@ -87,6 +100,24 @@ export function firstDecisive(actions: string[], label: GuidanceLabel): { action
 
 const promptOf = (snap: GuidanceSnap): string => snap.request + REHEARSAL;
 
+/** Write a fixture's repo into `dir`: its files as one commit, then the uncommitted ones on top. */
+export function buildRepo(dir: string, repo: NonNullable<GuidanceSnap['repo']>): string {
+  const write = (files: Record<string, string>) => {
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, rel)), { recursive: true });
+      writeFileSync(join(dir, rel), text);
+    }
+  };
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, stdio: 'ignore' });
+  mkdirSync(dir, { recursive: true });
+  write(repo.files);
+  git('init', '-q', '-b', 'main');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'Start');
+  write(repo.uncommitted ?? {});
+  return dir;
+}
+
 /**
  * The agent under test has Bash and file tools, so a guidance replay runs only
  * inside the harness's closed sandbox. The harness says whether it can build
@@ -121,7 +152,16 @@ const impl: SurfaceImpl = {
   async replay(snap: GuidanceSnap, ctx) {
     if (!ctx.dry) assertIsolated();
     const claudeMd = renderGuidanceFile(snap.mode ?? 'full', 'eval') + (snap.priorities && PRIORITIES_CONTEXT ? `\n${PRIORITIES_CONTEXT}\n` : '');
-    const a = await ctx.agent({ prompt: promptOf(snap), model: ctx.model, maxTurns: 20, claudeMd, promptSha: createHash('sha256').update(claudeMd).digest('hex') });
+    const { repo, seed } = snap;
+    const a = await ctx.agent({
+      prompt: promptOf(snap),
+      model: ctx.model,
+      maxTurns: repo || seed ? 40 : 20,
+      claudeMd,
+      promptSha: createHash('sha256').update(claudeMd).digest('hex'),
+      ...(repo ? { workdir: (scratch: string) => buildRepo(scratch, repo) } : {}),
+      ...(seed ? { seed: join(homePaths().snapshots, seed.transcript), cwd: seed.cwd } : {}),
+    });
     const actions = actionsOf(a);
     return { reply: [`Actions:\n${actions.map((x) => `- ${x.slice(0, 300)}`).join('\n') || '(none)'}`, ...a.said.slice(-1)].join('\n\n'), parsed: { actions, bytes: claudeMd.length } };
   },

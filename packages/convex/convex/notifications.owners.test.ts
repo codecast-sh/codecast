@@ -10,7 +10,7 @@ import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { handOnEscalatedWaits } from "./lib/teamMembershipEnd";
 import { checkConversationAccess } from "./privacy";
 import { ensureRoleNeedsInputTrigger } from "./agentTasks";
-import { settledIdleWorld, type Rec } from "./notifications.needsInput.testkit";
+import { settledIdleWorld, withSessionPingsOn, type Rec } from "./notifications.needsInput.testkit";
 import { collectInboxSessionsByIds, computeInboxSessions, computeSessionsLiveness } from "./conversations";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { makeFakeDb } from "./testDb";
@@ -206,7 +206,7 @@ describe("agent owners answer a session's waits", () => {
   test("a role-started run on an agent account whose role cannot hear reaches where the role's line ends: never a bot, never nobody", async () => {
     const { ctx, tables } = roleWorld(true);
     Object.assign(tables.conversations[0], { user_id: "bot1", role_started: true });
-    tables.users.push({ _id: "bot1", is_bot: true }, { _id: "lead1", notifications_enabled: true, push_token: "tok-lead" });
+    tables.users.push({ _id: "bot1", is_bot: true }, withSessionPingsOn({ _id: "lead1", notifications_enabled: true, push_token: "tok-lead" }));
     tables.team_memberships = [member("bot1"), member("lead1")];
     tables.org_roles[0].reports_to = { kind: "user", user_id: "lead1" };
     const trigger = await ensureRoleNeedsInputTrigger(ctx as any, tables.org_roles[0] as any, tables.conversations[1] as any);
@@ -223,7 +223,7 @@ describe("agent owners answer a session's waits", () => {
     const { ctx, tables } = roleWorld(true);
     Object.assign(tables.conversations[0], { user_id: "bot1", role_started: true, thread_state_status: undefined });
     Object.assign(tables.managed_sessions[0], { user_id: "bot1", agent_status: "permission_blocked", agent_status_updated_at: now - 20 * 60_000 });
-    tables.users.push({ _id: "bot1", is_bot: true }, { _id: "lead1", notifications_enabled: true, push_token: "tok-lead" });
+    tables.users.push({ _id: "bot1", is_bot: true }, withSessionPingsOn({ _id: "lead1", notifications_enabled: true, push_token: "tok-lead" }));
     tables.team_memberships = [member("bot1"), member("lead1")];
     tables.org_roles[0].reports_to = { kind: "user", user_id: "lead1" };
     tables.pending_permissions = [];
@@ -242,7 +242,7 @@ describe("agent owners answer a session's waits", () => {
   test("a private session never rings or lists someone who cannot open it; its runner hears it instead", async () => {
     const { ctx, tables } = roleWorld(true);
     Object.assign(tables.conversations[0], { role_started: true, is_private: true });
-    tables.users.push({ _id: "lead1", notifications_enabled: true, push_token: "tok-lead" }, { _id: "admin1", notifications_enabled: true });
+    tables.users.push(withSessionPingsOn({ _id: "lead1", notifications_enabled: true, push_token: "tok-lead" }), withSessionPingsOn({ _id: "admin1", notifications_enabled: true }));
     tables.team_memberships = [member("u1"), member("lead1"), member("admin1", "admin")];
     tables.org_roles[0].reports_to = { kind: "user", user_id: "lead1" };
     const trigger = await ensureRoleNeedsInputTrigger(ctx as any, tables.org_roles[0] as any, tables.conversations[1] as any);
@@ -458,7 +458,7 @@ describe("agent owners answer a session's waits", () => {
     const rings = watchRings(ctx);
     Object.assign(tables.conversations[0], { user_id: "bot1", role_started: true, thread_state_status: undefined });
     tables.managed_sessions[0].user_id = "bot1";
-    tables.users.push({ _id: "bot1", is_bot: true }, { _id: "lead1", notifications_enabled: true, push_token: "tok-lead" });
+    tables.users.push({ _id: "bot1", is_bot: true }, withSessionPingsOn({ _id: "lead1", notifications_enabled: true, push_token: "tok-lead" }));
     tables.team_memberships = [member("bot1"), member("lead1")];
     tables.org_roles[0].reports_to = { kind: "user", user_id: "lead1" };
     const trigger = await ensureRoleNeedsInputTrigger(ctx as any, tables.org_roles[0] as any, tables.conversations[1] as any);
@@ -508,7 +508,7 @@ describe("agent owners answer a session's waits", () => {
     const { ctx, tables, scheduled } = roleWorld(true);
     const rings = watchRings(ctx);
     Object.assign(tables.conversations[0], { role_started: true, thread_state_status: undefined, wait_up_at: now - 1000, wait_up_count: 5, wait_up_person: "lead1" });
-    tables.users.push({ _id: "lead1", notifications_enabled: true, push_token: "tok-lead" });
+    tables.users.push(withSessionPingsOn({ _id: "lead1", notifications_enabled: true, push_token: "tok-lead" }));
     tables.team_memberships = [member("u1"), member("lead1")];
     tables.org_roles[0].reports_to = { kind: "user", user_id: "lead1" };
     // Escalated to lead1, whom the daemon's push rang (the key).
@@ -784,7 +784,7 @@ describe("agent owners answer a session's waits", () => {
   test("leaving the team hands an escalated wait on to the next person, never back to the leaver", async () => {
     const { ctx, tables } = roleWorld(true);
     Object.assign(tables.conversations[0], { user_id: "bot1", role_started: true, wait_up_at: now - 1000, wait_up_count: 5, wait_up_person: "lead1", needs_input_notified_key: "5:blocked" });
-    tables.users.push({ _id: "bot1", is_bot: true }, { _id: "lead1" }, { _id: "admin1", notifications_enabled: true });
+    tables.users.push({ _id: "bot1", is_bot: true }, withSessionPingsOn({ _id: "lead1" }), withSessionPingsOn({ _id: "admin1", notifications_enabled: true }));
     tables.org_roles[0].reports_to = { kind: "user", user_id: "lead1" };
     tables.team_memberships = [member("bot1"), member("lead1"), member("admin1", "admin")];
     await handOnEscalatedWaits(ctx as any, "lead1" as any, "team1" as any);
