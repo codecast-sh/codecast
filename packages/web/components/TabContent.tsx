@@ -43,7 +43,6 @@ const mountedTabs: Set<string> = ((globalThis as any).__codecastMountedTabs ??= 
 // -- TabPane: renders one tab's content with context --
 
 function TabPane({ tab, isActive, children }: { tab: AppTab; isActive: boolean; children?: React.ReactNode }) {
-  const pathname = tab.path.split("?")[0].split("#")[0];
 
   // Sync browser URL when this tab is active. tabNeedsUrlRestore stands down
   // when the live URL is this tab's own content in the other spelling — an
@@ -52,13 +51,17 @@ function TabPane({ tab, isActive, children }: { tab: AppTab; isActive: boolean; 
   // tab's /inbox?s=<id> path (syncActiveInboxTabPath). Rewriting the URL here
   // on that path change was clobbering the just-pushed entry (null state, ?s=
   // spelling), which collapsed browser back/forward across viewed sessions.
+  //
+  // The path is read from the store, not this render: the pane's own effects
+  // run first in the same commit, and the inbox naming the session it
+  // restored moves the tab to /inbox?s=<id> there. The rendered path is
+  // already stale by then.
   useEffect(() => {
     if (!isActive) return;
-    if (window.location.pathname !== pathname) {
-      if (!tabNeedsUrlRestore(window.location.pathname, tab.path)) return;
-      window.history.replaceState(null, "", tab.path);
-    }
-  }, [isActive, tab.path, pathname]);
+    const path = useInboxStore.getState().tabs.find((t) => t.id === tab.id)?.path ?? tab.path;
+    if (!tabNeedsUrlRestore(window.location.pathname, path)) return;
+    window.history.replaceState(null, "", path);
+  }, [isActive, tab.id, tab.path]);
 
   // The stage: one route, or a split of them, always as a tree (a plain tab
   // is a single leaf under the id its first split keeps). A narrow screen

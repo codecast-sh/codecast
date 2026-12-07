@@ -8,6 +8,7 @@ import { useMissingSessionLookup } from "../../hooks/useMissingSessionRow";
 import { SessionPrewarm } from "../../components/SessionPrewarm";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useTabActive } from "../../hooks/usePagePresence";
+import { useTabContext } from "../../lib/tabParams";
 import { useComposeLink } from "../../hooks/useComposeLink";
 import { urlSessionId } from "../../lib/pathLabel";
 import { blankFate, isDroppedBlankEntry, poppedSessionTarget, sessionHistoryWrite } from "../../lib/sessionHistoryEntry";
@@ -370,6 +371,7 @@ export function QueuePageClient() {
   // and scroll position survive untouched until it's brought forward again.
   // Outside the tab shell (web standalone), there's no context → always active.
   const isActiveTab = useTabActive();
+  const tabId = useTabContext()?.tabId ?? null;
   // `/inbox?compose=…`: a link from outside opens the new-session composer
   // with its draft (lib/composeLink).
   useComposeLink(isActiveTab);
@@ -732,6 +734,15 @@ export function QueuePageClient() {
     const write = sessionHistoryWrite(targetId, shownId, pathname + search, shownId ? blankFate(shownId, store) : null, window.history.state);
     if (write?.mode === "back") window.history.back();
     else if (write) window.history[write.mode === "push" ? "pushState" : "replaceState"](withInboxView(write.state), "", write.path);
+    // Entered bare (/inbox, the sidebar's Inbox), the inbox shows the session
+    // it restored: its tab names that session too, as every select keeps it
+    // (syncActiveInboxTabPath). A tab left on bare /inbox disagreed with the
+    // address just written, and the tab shell wrote /inbox back over it.
+    const tab = tabId ? store.tabs.find((t) => t.id === tabId) : undefined;
+    if (tab?.path === "/inbox" && !store.showMySessions) {
+      lastAppliedParamId.current = targetId;
+      store.updateTab(tab.id, { path: `/inbox?s=${targetId}` });
+    }
   }, [currentSession?._id, viewingDismissedId, isActiveTab, heldTargetId]);
 
   // Handle browser back/forward
