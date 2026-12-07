@@ -1,11 +1,14 @@
 // How a person's huddles start in each workspace: with Scribe invited, the
 // agent that keeps the call's board. Per person (the clientState.ui bag, so it follows them to
 // every device) and per workspace (keyed by workspace key: "team:<id>", or
-// "user:<id>" for the person's own huddles). Absent means off.
+// "user:<id>" for the person's own huddles). Absent means the key's default:
+// Scribe joins every huddle unless the person turned it off for that workspace.
 import { parseRoomKey } from "@codecast/shared/contracts";
 import { useInboxStore } from "../../store/inboxStore";
 
 export type HuddleSettingKey = "huddleAutoScribe";
+
+const HUDDLE_SETTING_DEFAULTS: Record<HuddleSettingKey, boolean> = { huddleAutoScribe: true };
 
 /** A huddle's workspace. One person's own huddle (a solo huddle, a private
  *  session's room: the server's `personal`, or a room of only `me` before the
@@ -32,7 +35,9 @@ export function huddleWorkspaceName(ws: HuddleWorkspace | null, teams: ReadonlyA
 }
 
 export function readHuddleSetting(ui: unknown, key: HuddleSettingKey, workspace: string | null): boolean {
-  return !!workspace && (ui as { [k in HuddleSettingKey]?: Record<string, boolean> } | undefined)?.[key]?.[workspace] === true;
+  if (!workspace) return false;
+  const stored = (ui as { [k in HuddleSettingKey]?: Record<string, boolean> } | undefined)?.[key]?.[workspace];
+  return typeof stored === "boolean" ? stored : HUDDLE_SETTING_DEFAULTS[key];
 }
 
 export function useHuddleSetting(key: HuddleSettingKey, workspace: string | null): boolean {
@@ -45,7 +50,7 @@ export function setHuddleSettings(workspace: string, values: Partial<Record<Hudd
   const ui = s.clientState.ui;
   const patch: { [k in HuddleSettingKey]?: Record<string, boolean> } = {};
   for (const [k, v] of Object.entries(values) as Array<[HuddleSettingKey, boolean]>) {
-    if ((ui?.[k]?.[workspace] === true) !== v) patch[k] = { ...ui?.[k], [workspace]: v };
+    if (readHuddleSetting(ui, k, workspace) !== v) patch[k] = { ...ui?.[k], [workspace]: v };
   }
   if (Object.keys(patch).length) s.updateClientUI(patch);
 }

@@ -1,0 +1,26 @@
+{
+  "name": "guidance ship-verified-feature",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:ship-verified-feature"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:ship-verified-feature",
+    "title": "guidance ship-verified-feature"
+  },
+  "asOf": "2026-12-07T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/ship-verified-feature.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "bf69215c-d158-4cf2-91fd-6e3753ca1f79",
+  "createdAt": "2026-12-07T14:38:08.651Z"
+}

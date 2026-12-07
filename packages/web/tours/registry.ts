@@ -129,9 +129,9 @@ export const TOURS: TourDef[] = [
     steps: [
       {
         id: "card",
-        target: "[data-scope-head]",
+        target: "[data-scope-head], [data-seat] [data-sv-convhead]",
         title: "The role",
-        body: "Its face, its name, and where things stand in its own words. A state pill appears when it is working or waiting on you.",
+        body: "Its face, its name, and where things stand. The header is its session's own, with the role's menu and its panel at the end.",
       },
       {
         id: "reports",
