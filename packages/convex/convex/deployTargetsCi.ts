@@ -8,7 +8,7 @@ import { resolveTeamForRepository } from "./githubWebhooks";
 import { commitBySha } from "./deployTargetsState";
 import { recordDeployMarker } from "./deploys";
 import { cancelIfPaused, kickDispatch } from "./deployDispatch";
-import { ciRowDecides, commitCiState, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
+import { commitCiState, decidingCi, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
 
 export const teamKey = (teamId: Id<"teams">) => `team:${teamId}`;
 
@@ -123,18 +123,24 @@ export function checkSuiteCi(payload: any): CommitCiInput | null {
 }
 
 /**
- * A commit's CI rows that speak in a workspace's deploy, rollback and red-main decisions (`ciRowDecides`). A runner
- * row speaks only in the team that recorded it. GitHub's rows are written only by its webhook and backfill, always
- * in the repository's routed team, so they speak for the repository wherever its targets are published.
+ * A commit's CI rows that decide a deploy, rollback or red-main reading for a target whose `ci_workflow` names
+ * `deciding` (shared contracts `decidingCi`). A runner (`runner:<name>`) speaks through its main runs recorded in the
+ * reading workspace alone, never a landing candidate's run. A workflow file speaks through its own runs. With none,
+ * every GitHub run and other app's suite on the commit speaks, and our runner's rows say nothing. GitHub's rows are
+ * written only by its webhook and backfill, always in the repository's routed team, so they speak for the repository
+ * wherever its targets are published.
  */
-export async function deployCiRows(ctx: any, workspace: string, repository: string, sha: string): Promise<Doc<"commit_ci">[]> {
+export async function deployCiRows(ctx: any, workspace: string, repository: string, sha: string, ciWorkflow?: string | null): Promise<Doc<"commit_ci">[]> {
   const rows: Doc<"commit_ci">[] = await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", repository).eq("sha", sha.toLowerCase())).take(50);
-  return rows.filter((r) => ciRowDecides(r) && (r.kind !== "runner" || r.workspace === workspace));
+  const deciding = decidingCi(ciWorkflow);
+  if (deciding && "runner" in deciding) return rows.filter((r) => r.kind === "runner" && r.name === deciding.runner && r.workspace === workspace && r.run_kind !== "landing");
+  if (deciding) return rows.filter((r) => r.kind === "workflow" && r.path?.split("/").pop() === deciding.workflow);
+  return rows.filter((r) => r.kind !== "runner");
 }
 
-/** Each commit's CI in a workspace, read from its rows. */
-export async function ciOf(ctx: any, workspace: string, repository: string, sha: string): Promise<{ state: CommitCiState; url: string | null; runs: CommitCiRun[] }> {
-  const rows = await deployCiRows(ctx, workspace, repository, sha);
+/** Each commit's CI in a workspace, read from the rows the target's deciding CI names (none: every GitHub run). */
+export async function ciOf(ctx: any, workspace: string, repository: string, sha: string, ciWorkflow?: string | null): Promise<{ state: CommitCiState; url: string | null; runs: CommitCiRun[] }> {
+  const rows = await deployCiRows(ctx, workspace, repository, sha, ciWorkflow);
   const runs = rows.map((r) => ({ name: r.name, status: r.status, conclusion: r.conclusion ?? null, url: r.url ?? null, at: r.started_at }));
   const state = commitCiState(runs);
   const red = runs.find((r) => r.status === "completed" && r.conclusion && !["success", "neutral", "skipped", "cancelled", "stale"].includes(r.conclusion));

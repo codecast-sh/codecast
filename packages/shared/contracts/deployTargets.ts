@@ -89,7 +89,11 @@ export type DeployTarget = {
    * a rollback sends only what can go back to an earlier commit.
    */
   rollback_inputs?: Record<string, string>;
-  /** The CI workflow file (`ci.yml`) whose pass on main makes a commit green: a rollback's pause lifts on it. */
+  /**
+   * The CI that decides this target's deploys (`targetCiOf`, convex/deployTargetsCi.ts): a workflow file (`ci.yml`),
+   * or our own runner by name (`runner:union-ci`). Its pass on main makes a commit green for the Deploys queue,
+   * auto-deploy's pick and a rollback pause's end; with none, every GitHub run on the commit decides.
+   */
   ci_workflow?: string;
 };
 
@@ -182,6 +186,16 @@ const STEP_KEYS = ["ci", "gate", "rollout", "finish"] as const;
 
 /** A workflow file's name as `.github/workflows/` holds it. */
 export const DEPLOY_WORKFLOW_RE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
+/** A target's deciding CI when it is our own runner: `runner:<name>`, the name its verdicts are recorded under. */
+export const CI_RUNNER_RE = /^runner:([A-Za-z0-9_.-]+)$/;
+
+/** The deciding CI a target's `ci_workflow` names: a runner by name, a workflow file, or none (every GitHub run). */
+export function decidingCi(ciWorkflow: string | null | undefined): { runner: string } | { workflow: string } | null {
+  const v = ciWorkflow?.trim();
+  if (!v) return null;
+  const runner = CI_RUNNER_RE.exec(v)?.[1];
+  return runner ? { runner } : { workflow: v };
+}
 
 /**
  * The `[[target]]` tables of .codecast/deploy.toml as targets. The file is the targets' own: workspace.toml keeps
@@ -284,7 +298,7 @@ function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget
   const workflow = typeof r["workflow"] === "string" ? r["workflow"].trim().replace(/^\.github\/workflows\//, "") : "";
   if (r["workflow"] !== undefined && !DEPLOY_WORKFLOW_RE.test(workflow)) throw new DeployTargetError(`target ${name}: workflow "${r["workflow"]}" is not a workflow file (deploy.yml)`);
   const ciWorkflow = typeof r["ci_workflow"] === "string" ? r["ci_workflow"].trim().replace(/^\.github\/workflows\//, "") : "";
-  if (r["ci_workflow"] !== undefined && !DEPLOY_WORKFLOW_RE.test(ciWorkflow)) throw new DeployTargetError(`target ${name}: ci_workflow "${r["ci_workflow"]}" is not a workflow file (ci.yml)`);
+  if (r["ci_workflow"] !== undefined && !DEPLOY_WORKFLOW_RE.test(ciWorkflow) && !CI_RUNNER_RE.test(ciWorkflow)) throw new DeployTargetError(`target ${name}: ci_workflow "${r["ci_workflow"]}" is neither a workflow file (ci.yml) nor a runner (runner:union-ci)`);
   const rollbackInputs = r["rollback_inputs"];
   if (rollbackInputs !== undefined && (!rollbackInputs || typeof rollbackInputs !== "object" || Array.isArray(rollbackInputs) || Object.values(rollbackInputs).some((x) => typeof x !== "string"))) {
     throw new DeployTargetError(`target ${name}: rollback_inputs must be a table of strings ({ components = "backend-web" })`);
@@ -391,20 +405,14 @@ export type CommitCiState = "passed" | "failed" | "running" | "none";
 
 export type CommitCiRun = { name: string; status: string; conclusion?: string | null; url?: string | null; at: number };
 
-/**
- * Whether a commit_ci row speaks in a deploy, rollback or red-main decision. Our own runner's rows (`kind: "runner"`,
- * ct-102083) run in shadow beside GitHub's and decide nothing until ct-102084 flips this one place.
- */
-export function ciRowDecides(row: { kind: string }): boolean {
-  return row.kind !== "runner";
-}
-
 const CI_PASS = new Set(["success", "neutral", "skipped"]);
-const CI_SILENT = new Set(["cancelled", "stale", "action_required"]);
+// infra: our runner broke before it could judge the commit. Like a cancelled run it says nothing: never green, never red.
+const CI_SILENT = new Set(["cancelled", "stale", "action_required", "infra"]);
 
 /**
  * One commit's CI from its runs (each workflow's newest run, each other app's suite): failed when any finished red,
- * running while any is going, passed when every one finished green, none with no run. A cancelled run (a newer
+ * running while any is going, passed when every one finished green, none with no run. A run that ended infra (our
+ * runner broke) says nothing, and nor does a cancelled run (a newer
  * push superseded it) says nothing.
  */
 export function commitCiState(runs: readonly CommitCiRun[]): CommitCiState {

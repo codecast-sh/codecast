@@ -1,6 +1,6 @@
 // `cast ci`: our own CI runner's verdict per commit (ct-102083). `record` stores a run's verdict.json and the job
 // logs beside it (each a gzipped tail in codecast's file storage); `show` and `log` read a commit's verdict back.
-// In shadow nothing that decides a deploy reads these rows (ciRowDecides, shared/contracts/deployTargets.ts).
+// A runner's rows decide a target's deploys only when its deploy.toml names it (`ci_workflow = "runner:<name>"`).
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";

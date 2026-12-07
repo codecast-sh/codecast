@@ -9,7 +9,7 @@ import { internalMutation, mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { workspaceGrantsAccess } from "./lib/accessKeys";
-import { teamKey, ciOf, deployCiRows } from "./deployTargetsCi";
+import { teamKey, ciOf } from "./deployTargetsCi";
 import { mainCommitsAfter, repositoryArg, targetRows } from "./deployTargetsState";
 import { deployTeamFor } from "./changesDeploy";
 import { requestTargetDeployCore } from "./deployTargetRequest";
@@ -115,12 +115,9 @@ export async function rollbackFor(ctx: any, userId: Id<"users">, args: { team_id
 
 // ── what ends a rollback ─────────────────────────────────────────────────────
 
-/** Whether a commit's CI passed on main: the target's CI workflow when it names one (ci.yml), else all of it. */
+/** Whether a commit's CI passed on main, as the target's deciding CI reads it (`ci_workflow`: a runner, a workflow, or all of GitHub's). */
 async function greenOnMain(ctx: any, workspace: string, repository: string, sha: string, ciWorkflow?: string): Promise<boolean> {
-  if (!ciWorkflow) return (await ciOf(ctx, workspace, repository, sha)).state === "passed";
-  const rows = await deployCiRows(ctx, workspace, repository, sha);
-  const newest = rows.filter((r) => r.kind === "workflow" && r.path?.split("/").pop() === ciWorkflow).sort((a, b) => b.started_at - a.started_at)[0];
-  return newest?.status === "completed" && newest.conclusion === "success";
+  return (await ciOf(ctx, workspace, repository, sha, ciWorkflow)).state === "passed";
 }
 
 async function standingPauses(ctx: any, repository?: string): Promise<Doc<"deploy_pauses">[]> {
