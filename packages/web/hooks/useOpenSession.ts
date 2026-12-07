@@ -5,6 +5,8 @@ import { useInboxStore, isSessionHidden } from "../store/inboxStore";
 import { isInboxSessionView, resolveSessionSelectKind } from "../lib/inboxRouting";
 import { openSessionInFocusedPane, requestStagePlacement, sessionPanePath } from "../lib/stage";
 import { isNonTabRoute } from "../lib/tabRoutes";
+import { returnToLatest } from "../lib/composerControl";
+import { pendingOpenTarget } from "../lib/openIntent";
 
 // The one way to open a session from wherever the user is standing — the rail
 // click, the Ctrl+Tab switcher, Ctrl+I/Ctrl+P jumps and the recents menu all
@@ -29,6 +31,15 @@ export function useOpenSession(): (id: string) => void {
   const openInPlace = useCallback((id: string) => {
     const store = useInboxStore.getState();
     const sess = store.sessions[id];
+    // The session is already the one on stage, and this is a plain click (a
+    // Cmd- or Option-click opens it elsewhere instead). Re-pointing at it
+    // changes nothing on screen, so the click answers by taking the person to
+    // its latest turn and its composer (ct-106877).
+    const alreadyOpen =
+      !store.showMySessions &&
+      !store.pendingNavigateId &&
+      (store.viewingDismissedId ?? store.currentSessionId) === id &&
+      pendingOpenTarget() === null;
     if (sess?.forked_from) {
       store.navigateToSession(id);
       if (store.showMySessions) store.setShowMySessions(false);
@@ -52,6 +63,7 @@ export function useOpenSession(): (id: string) => void {
     if ([after.currentSessionId, after.viewingDismissedId, after.pendingNavigateId].includes(id)) {
       openSessionInFocusedPane(id);
     }
+    if (alreadyOpen) returnToLatest();
   }, []);
 
   // Leave the current page and open the session in the inbox. Routes through
