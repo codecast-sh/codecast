@@ -75,5 +75,8 @@ test("a click outside the box just after New session leaves the person's own new
   await flush(50);
 
   expect(newSessionBox()).toBeTruthy();
+  // It stepped down to the dock at the bottom, still the person's own box.
+  expect((useInboxStore.getState() as any).composes.map((c: any) => c.mode)).toEqual(["dock"]);
+  expect(container.querySelector(".fixed.inset-0")).toBeNull();
   await act(() => root.unmount());
 }, { timeout: 30_000 });

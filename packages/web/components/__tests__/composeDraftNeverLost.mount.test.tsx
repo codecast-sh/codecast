@@ -107,6 +107,28 @@ test("app: Escape right after typing asks to keep the draft instead of dropping 
   await unmount();
 }, 60_000);
 
+// ct-106876: a click outside an empty box docks it, but a box holding a draft
+// still asks, and Escape still closes an empty box in one press.
+test("app: a click outside the box after typing asks to keep the draft", async () => {
+  const stubId = await mountAppCompose();
+  await act(() => { typeInto(textarea(), "half a thought"); });
+  await act(() => { (container!.querySelector(".fixed.inset-0") as HTMLElement).click(); });
+  await flush(5);
+
+  expect(container!.querySelector("[role=alertdialog]")?.textContent).toContain("Keep this draft?");
+  expect((useInboxStore.getState() as any).composes[0]?.mode).toBe("modal");
+  expect(useInboxStore.getState().drafts[stubId]?.draft_message).toBe("half a thought");
+  await unmount();
+}, 60_000);
+
+test("app: Escape closes an empty box in one press", async () => {
+  await mountAppCompose();
+  await pressEscape();
+  await flush(5);
+  expect((useInboxStore.getState() as any).composes).toHaveLength(0);
+  await unmount();
+}, 60_000);
+
 test("app: closing the modal right after typing keeps the draft and its session", async () => {
   const stubId = await mountAppCompose();
   await act(() => { typeInto(textarea(), "do not lose me"); });

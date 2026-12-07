@@ -342,13 +342,24 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
     setRestored(false);
   }, []);
 
-  // Hand the guarded close to the host so its backdrop click gets the same
-  // draft confirm as Escape (the backdrop lives outside this component).
+  // The host's backdrop click (it lives outside this component). A click
+  // outside is not a deliberate close the way Escape or the X is: an empty box
+  // steps down to the dock, so a stray click just after New session never
+  // throws the person back to the page they were on (ct-106876). A box holding
+  // a draft gets the same keep/discard confirm as Escape.
+  const backdropClick = useCallback(() => {
+    const inst = instanceRef.current;
+    if (inst && !standalone && !typedFor(stubIdRef.current, openedRef.current)) {
+      useInboxStore.getState().dockCompose(inst.id);
+      return;
+    }
+    requestClose();
+  }, [requestClose, standalone]);
   useWatchEffect(() => {
     if (!closeGuardRef) return;
-    closeGuardRef.current = requestClose;
+    closeGuardRef.current = backdropClick;
     return () => { closeGuardRef.current = null; };
-  }, [closeGuardRef, requestClose]);
+  }, [closeGuardRef, backdropClick]);
 
   // Escape DISMISSES the popup (via the draft guard) — abandoning the un-sent
   // stub is NOT done here; it falls out of the dismissal (the overlay unmounts →

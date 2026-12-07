@@ -16,8 +16,8 @@ import { composeViewComponent } from "../lib/composeViewLoader";
 export function ComposeHost() {
   const composes = useInboxStore((s) => s.composes);
   const closeCompose = useInboxStore((s) => s.closeCompose);
-  // ComposeView's guarded close (draft keep/discard confirm) — the backdrop
-  // routes clicks through it. Null until the modal mounts.
+  // ComposeView's backdrop handler (an empty box docks, a draft asks keep or
+  // discard) — the backdrop routes clicks through it. Null until the modal mounts.
   const closeGuardRef = useRef<(() => void) | null>(null);
   // The modal showing a picture full size sits at the bottom of the screen,
   // so the picture gets the room above it.
