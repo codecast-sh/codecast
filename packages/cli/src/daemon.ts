@@ -253,7 +253,7 @@ import {
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { claudeBannerText, extractCwd, extractGrokCwd, extractMuseCwd, extractSummaryTitle, extractTeamInfo, isGrokInternalSession, parseSessionFile, parseTranscriptFor, type ParsedMessage } from "./parser.js";
 import { codexLaunchFlags, extractCodexCwd, extractCodexForkRoot, extractCodexSessionMetadata, isCodexProgramLaunch } from "./codexSessionMeta.js";
-import { headlessRunStaysOutOfInbox, inheritedConversationOfHeadless, repairLeakedHeadlessCodexRuns } from "./headlessRuns.js";
+import { headlessRunStaysOutOfInbox, inheritedConversationOfHeadless, repairLeakedHeadlessRunsOnStart } from "./headlessRuns.js";
 import {
   CodexAppServer,
   threadForkTimeoutMsForBytes,
@@ -31911,22 +31911,18 @@ async function main(): Promise<void> {
     log(`Failed to repair project paths: ${err instanceof Error ? err.message : String(err)}`);
   });
 
-  // Once per machine: the `codex exec` runs that became inbox cards before a
-  // headless run was created outside the inbox (headlessRuns.ts).
+  // Once per machine: headless runs that became inbox cards (headlessRuns.ts).
   if (config.user_id) {
     const repairUserId = config.user_id;
-    repairLeakedHeadlessCodexRuns({
-      sessionsDir: path.join(process.env.HOME || "", ".codex", "sessions"),
-      markerFile: path.join(CONFIG_DIR, "repairs", "headless-codex-runs.json"),
+    repairLeakedHeadlessRunsOnStart({
+      home: process.env.HOME || "",
+      repairsDir: path.join(CONFIG_DIR, "repairs"),
       conversations: readConversationCache(),
-      readHead: (file) => readFileHeadLines(file, 1),
-      mark: async (sessionId) => {
-        await syncService.createConversation({ userId: repairUserId, teamId: config.team_id, sessionId, agentType: "codex", isSubagent: true });
+      readCodexHead: (file) => readFileHeadLines(file, 1),
+      mark: async (sessionId, agentType) => {
+        await syncService.createConversation({ userId: repairUserId, teamId: config.team_id, sessionId, agentType, isSubagent: true });
       },
-    }).then((marked) => {
-      if (marked) log(`Marked ${marked} headless Codex run(s) that had surfaced as inbox cards`);
-    }).catch((err) => {
-      log(`Failed to repair headless Codex runs: ${err instanceof Error ? err.message : String(err)}`);
+      log,
     });
   }
 

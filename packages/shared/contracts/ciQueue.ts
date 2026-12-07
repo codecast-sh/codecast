@@ -1,7 +1,8 @@
 // Which commits codecast's CI pool queues (ci_leases, ct-103161), whoever notices them: the pool hosts' daemon tick
 // (packages/cli/src/ciPoolHost.ts), which reads main's first-parent history from its mirror, and GitHub's push and
 // pull_request webhooks (convex githubWebhooks.ts), which reach codecast while every pool host is asleep. Both
-// queue through this file, and ciLeases.enqueue is idempotent, so the two paths never double a run.
+// queue through this file, and ciLeases.enqueue is idempotent, so the two paths never double a run. A third,
+// `cast ci request` (ciLeases.request), is a member asking for one commit, a landing candidate's or main's.
 //
 // The rules: a push to the pool's branch queues each first-parent commit it brought, oldest first, each with its
 // first parent as `before` (squash and rebase merges land one commit per push, and pushes seconds apart fall inside
@@ -52,4 +53,23 @@ export function pullRequestQueue(o: { action: string; repository: string; headRe
   if (!o.headRepository || o.headRepository.toLowerCase() !== o.repository.toLowerCase()) return { skip: "from a fork: its code never runs on the pool" };
   if (!SHA.test(o.headSha.toLowerCase())) return { skip: "no head sha" };
   return { commit: { sha: o.headSha.toLowerCase() }, landing: o.headRef };
+}
+
+/** A lease not heartbeated for this long is its dead host's no longer: the next claim takes it over. */
+export const LEASE_TTL_MS = 2 * 60_000;
+/** A sha whose run died this many times is not taken over again: it ends as infra, for a person to look at. */
+export const MAX_ATTEMPTS = 3;
+
+export type RequestStatus = { status: "requested" | "in_progress" | "completed"; conclusion: string | null };
+
+/**
+ * Where a requested run stands, from its lease, as `cast ci show` reports it before the verdict is recorded: waiting
+ * for a host (queued, or its holder died with attempts left), running, or finished. A sha whose run died
+ * MAX_ATTEMPTS times is finished as infra even before the next claim marks it so.
+ */
+export function requestStatus(r: { status: string; heartbeat_at?: number | null; attempts: number; conclusion?: string | null }, now: number): RequestStatus {
+  if (r.status === "done") return { status: "completed", conclusion: r.conclusion ?? null };
+  if (r.status !== "running") return { status: "requested", conclusion: null };
+  if ((r.heartbeat_at ?? 0) >= now - LEASE_TTL_MS) return { status: "in_progress", conclusion: null };
+  return r.attempts >= MAX_ATTEMPTS ? { status: "completed", conclusion: "infra" } : { status: "requested", conclusion: null };
 }
