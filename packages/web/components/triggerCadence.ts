@@ -5,8 +5,26 @@
 // The labels and the vocabulary they describe are shared with the CLI, so a new
 // `--on` event shows up here without a second edit. Re-exported because this
 // module is where the trigger surfaces already look for them.
-import { TRIGGER_EVENT_LABELS, triggerEventLabel } from "@codecast/shared/contracts";
+import { TRIGGER_EVENT_LABELS, triggerEventLabel, type WaitingSession } from "@codecast/shared/contracts";
 export { TRIGGER_EVENT_LABELS, triggerEventLabel };
+
+/** Why a session a trigger fired for waits, in the reader's words, by the kind the run names. */
+const WAITING_WORDS: Record<string, string> = {
+  blocked: "is blocked",
+  decision: "asks for a decision",
+  waiting: "is waiting on an answer",
+  awaiting_input: "asked a question",
+  permission_blocked: "waits on a permission",
+  stopped: "has stopped",
+  unresponsive: "is not responding",
+};
+
+/** Why a session waits and for how long, in words: "is blocked for 9m".
+ *  Web's and mobile's trigger cards both read it. */
+export function waitingWords(w: Pick<WaitingSession, "why" | "since">, firedAt: number): string {
+  const why = WAITING_WORDS[w.why] ?? `is waiting (${w.why.replace(/_/g, " ")})`;
+  return w.since > 0 && firedAt > w.since ? `${why} for ${fmtDuration(firedAt - w.since)}` : why;
+}
 
 // Compact duration for countdowns and intervals: "45s", "12m", "2h 30m", "3d 4h".
 export function fmtDuration(ms: number): string {
