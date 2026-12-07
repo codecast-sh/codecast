@@ -121,7 +121,7 @@ packages/convex/convex/orgInit.ts 1800
 packages/convex/convex/orgProposals.test.ts 1850
 packages/convex/convex/orgProposals.ts 1550
 packages/convex/convex/orgRoles.ts 2650
-packages/convex/convex/pendingMessages.teamSend.test.ts 1150
+packages/convex/convex/pendingMessages.teamSend.test.ts 1000
 packages/convex/convex/pendingMessages.test.ts 950
 packages/convex/convex/pendingMessages.ts 2950
 packages/convex/convex/plans.ts 1950

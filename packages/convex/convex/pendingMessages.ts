@@ -1,6 +1,7 @@
 import { isClosedSession } from "@codecast/shared/contracts";
 import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
+import { isWaitReach, sendWaitNoticeBody, STUCK_SEND_WAIT_NOTIFY_MS } from "./sendWaitNotice";
 import { steeringOwnerFor, suggestFromTeammate } from "./teamSuggestions";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { takeOverInProcessChild } from "./lib/inProcessTakeover";
@@ -2392,7 +2393,7 @@ export function planStuckSendNotify(
   if (now - msg.created_at < STUCK_SEND_NOTIFY_DEADLINE_MS) return { kind: "skip" };
   // A message still on its way (target busy, offline, or idle and retried) needs nothing from the
   // sender: it is kept and delivered. Only an outcome the sender must act on is said.
-  if (reach === "busy" || reach === "offline" || reach === "stuck") return { kind: "skip" };
+  if (isWaitReach(reach) && now - msg.created_at < STUCK_SEND_WAIT_NOTIFY_MS) return { kind: "skip" };
   return { kind: "notify", reach };
 }
 
@@ -2415,7 +2416,8 @@ export function stuckSendReach(
 export async function notifyStuckSend(
   ctx: { db: any },
   msg: any,
-  reach: TargetReach
+  reach: TargetReach,
+  now: number = Date.now()
 ): Promise<void> {
   const giveUp = reach === "gone";
   const senderConv = await ctx.db.get(msg.from_conversation_id);
@@ -2437,6 +2439,7 @@ export async function notifyStuckSend(
     ? `Your message to session ${targetLabel} could not be delivered — that session no longer exists, so the message was dropped.\n\n> ${preview}`
     : reach === "terminal"
     ? `Your message to session ${targetLabel} is held: that session ${msg.delivery_disposition_reason}. Its machine is up and keeps the message queued. It goes in once that terminal can be scripted, or once the agent there exits and codecast resumes the session in its own tmux.\n\n> ${preview}`
+    : isWaitReach(reach) ? sendWaitNoticeBody(targetLabel, reach, now - msg.created_at, preview)
     : reach === "refused"
     ? `Your message to session ${targetLabel} never reached it: its terminal did not take the message after repeated tries, so it was dropped. That session needs a restart or a move to a healthier machine; send the message again after.\n\n> ${preview}`
     : `Your message to session ${targetLabel} was typed into it, but its arrival was never confirmed. It may have landed: read that session before sending it again.\n\n> ${preview}`;
@@ -2658,7 +2661,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
       const senderNotify = planStuckSendNotify(msg, reach, now);
       if (senderNotify.kind === "notify") {
         acted.add(msg._id);
-        await notifyStuckSend(ctx, msg, senderNotify.reach);
+        await notifyStuckSend(ctx, msg, senderNotify.reach, now);
         notified++;
         if (senderNotify.reach === "gone") continue; // cancelled — nothing more to do with this row
       }

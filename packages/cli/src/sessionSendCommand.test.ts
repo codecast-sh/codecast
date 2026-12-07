@@ -157,9 +157,9 @@ const plain = (lines: string[]) => lines.join("\n").replace(/\x1b\[[0-9;]*m/g, "
 
 // The server tells a sender about a send only when there is something to do
 // (planStuckSendNotify: the target is gone, its terminal cannot take the
-// message, or its arrival was never confirmed). A send that waits on an
-// offline or busy target is kept and never reported, so neither the help nor
-// the receipt may promise a notice.
+// message, or its arrival was never confirmed), or when a send waiting on an
+// offline, busy or stuck target passes 60 minutes. A shorter wait is not
+// reported, so neither the help nor the receipt may promise a notice for it.
 describe("what a sender is told about a waiting message", () => {
   const help = () => {
     const program = new Command();
@@ -167,13 +167,13 @@ describe("what a sender is told about a waiting message", () => {
     return program.commands.find((cmd) => cmd.name() === "send")!.description().replace(/\s+/g, " ");
   };
 
-  test("the help promises no notice for a wait", () => {
+  test("the help promises a notice only past 60 minutes", () => {
     expect(help()).not.toContain("your session is told why: the target is offline");
-    expect(help()).toContain("A wait is not reported, however long");
+    expect(help()).toContain("A send still waiting after 60 minutes is reported once");
     expect(help()).toContain("cast send <session_id> --status");
   });
 
-  test("the queued receipt promises no notice either", async () => {
+  test("the queued receipt promises no early notice either", async () => {
     const cli = command({ CODEX_THREAD_ID: "t" }, { arrives: "when_online", target_live: false });
     await cli.run("are you there?");
     expect(plain(cli.output)).not.toContain("You'll be told");
@@ -184,7 +184,7 @@ describe("what a sender is told about a waiting message", () => {
 test("a queued receipt with no session id to name ends without a command", () => {
   const out: string[] = [];
   printSendResult({ arrives: "when_online", from_short_id: "jx7abcd" }, (t) => out.push(t), { target: "", label: "@reviewer", fromSession: true });
-  expect(plain(out)).toContain("It is kept until then and a wait is not reported.");
+  expect(plain(out)).toContain("It is kept until then; a send still waiting after 60 minutes is reported once.");
   expect(plain(out)).not.toContain("cast send");
 });
 
@@ -196,7 +196,7 @@ describe("the receipt says when the message arrives", () => {
     ["after_prompt", "sent to jx7c6zk from jx7abcd, arrives once someone answers the prompt open in it"],
     ["after_start", "sent to jx7c6zk from jx7abcd, arrives once it finishes starting"],
     ["on_resume", "sent to jx7c6zk from jx7abcd, arrives once its machine resumes it"],
-    ["when_online", "queued for jx7c6zk from jx7abcd, arrives when its machine comes back online. It is kept until then and a wait is not reported: cast send jx7c6zk --status shows where it stands."],
+    ["when_online", "queued for jx7c6zk from jx7abcd, arrives when its machine comes back online. It is kept until then; a send still waiting after 60 minutes is reported once: cast send jx7c6zk --status shows where it stands."],
     ["held", "queued for jx7c6zk from jx7abcd, arrives only after a person clears its safety stop."],
     ["never", "queued for jx7c6zk from jx7abcd, arrives never: a run's log has no agent, so it stays on the run's record."],
   ];
