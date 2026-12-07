@@ -148,6 +148,14 @@ export interface AgentOptions {
   guard?: string;
   /** The directory the agent starts in (prompt-dry-run.ts --cwd); the run dir by default. */
   cwd?: string;
+  /**
+   * Builds the directory the agent starts in inside the run's own scratch, the
+   * one place a run may write, and returns it: a fixture's working copy the
+   * agent edits. Takes the place of `cwd`.
+   */
+  workdir?: (scratch: string) => string;
+  /** A Claude Code transcript the run resumes, so the prompt arrives as the next message of that conversation (prompt-dry-run.ts --seed). */
+  seed?: string;
   /** Under `check --fakes`: whose turn this is, so the fake answers as that session (fakes/seed.ts). */
   seat?: { handle?: string; session?: string; title?: string };
   /**
