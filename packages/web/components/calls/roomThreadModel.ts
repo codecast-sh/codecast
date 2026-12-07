@@ -58,6 +58,7 @@ export type Passage = {
 export type RoomEventKind =
   | "agent_joined"
   | "agent_left"
+  | "agent_failed"
   | "transcribe_on"
   | "transcribe_off"
   | "record_on"
