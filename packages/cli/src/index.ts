@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { LOGIN_PATH_FILENAME, recordLoginShellPath } from "./loginShellPath.js";
-import { DEFAULT_WEB_URL } from "./config/readLocalConfig.js";
+import { DEFAULT_WEB_URL, settingsUrl } from "./config/readLocalConfig.js";
 import { pickFields } from "./jsonFields.js";
 import { registerSessionParkingCommands } from "./sessionParkingCommand.js";
 import { registerSyncVerbs } from "./cloud/syncCli.js";
@@ -6256,7 +6256,7 @@ program
         const { ConvexHttpClient } = await import("convex/browser");
         await (new ConvexHttpClient(config!.convex_url!) as any).mutation("users:setClaudeBackend", { api_token: config!.auth_token, backend });
       } catch {
-        console.log("Not saved to your account (offline?); the daemon follows the account, so Settings → Agents decides.");
+        console.log(`Not saved to your account (offline?); the daemon follows the account, so Settings → Agents (${settingsUrl("agents")}) decides.`);
       }
       return;
     }
@@ -11384,7 +11384,7 @@ program
       // yours has the feature on — the daemon records that on each heartbeat.
       // Unknown (no daemon yet) still offers; only a known "off" skips.
       if (teamFeaturesForSnippet(s.slug).length > 0 && (config as any).snippet_availability?.[s.slug] === false) {
-        console.log(`\n  ${c.bold}${s.name}${c.reset} — ${fmt.muted("off for your teams; a team admin can turn it on under Settings → Team")}`);
+        console.log(`\n  ${c.bold}${s.name}${c.reset} — ${fmt.muted(`off for your teams; a team admin can turn it on under Settings → Team: ${settingsUrl("team")}`)}`);
         continue;
       }
       const policyOff = snippetPolicyRefusal(s.slug, config);
@@ -15790,7 +15790,7 @@ chatSlack
       install
         ? `  ${c.dim}Slack${c.reset} ${c.bold}${install.workspace_name ?? install.workspace_id}${c.reset}` +
           ` ${c.dim}· team ${workspaceLabel(ws)}${c.reset}`
-        : `  ${c.dim}Slack${c.reset} not connected ${c.dim}· a team admin connects it under Settings → Integrations, or from any channel’s Slack pill in Chat${c.reset}`,
+        : `  ${c.dim}Slack${c.reset} not connected ${c.dim}· a team admin connects it under Settings → Integrations (${settingsUrl("integrations")}), or from any channel’s Slack pill in Chat${c.reset}`,
     );
     if (!status.links?.length) {
       if (install) console.log(`${c.dim}  No mirrored channels yet. Link one: cast chat slack link <chat-channel> <slack-channel>${c.reset}`);
@@ -17252,7 +17252,7 @@ async function requireWorkspaceFeature(ws: Workspace, key: TeamFeatureKey): Prom
   const name = TEAM_FEATURES.find((f) => f.key === key)?.name ?? key;
   console.error(
     ws.kind === "team"
-      ? `${name} is not enabled for this team. A team admin can turn it on under Settings → Team.`
+      ? `${name} is not enabled for this team. A team admin can turn it on under Settings → Team: ${settingsUrl("team")}`
       : `${name} is a team feature — pick a team with --team <name|id> (cast chat channels --team lists yours).`,
   );
   process.exit(1);

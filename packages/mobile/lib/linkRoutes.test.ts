@@ -48,6 +48,11 @@ describe('mobileRouteForUrl', () => {
     expect(mobileRouteForUrl('https://codecast.sh/settings/keyboard')).toBeNull();
   });
 
+  test('the team machines link opens the phone Team page, where each machine has its Join', () => {
+    expect(mobileRouteForUrl('https://codecast.sh/settings/team#machines')).toBe('/settings/team');
+    expect(mobileRouteForUrl('/settings/team#machines')).toBe('/settings/team');
+  });
+
   test('a link to one message opens its session at that message', () => {
     expect(mobileRouteForUrl('https://codecast.sh/conversation/jx72x09rbqp73a1ah3dg5p6dc98hmbwg#msg-jn7abcdefghijklmnopqrstuvwxyz012'))
       .toBe('/session/jx72x09rbqp73a1ah3dg5p6dc98hmbwg?message=jn7abcdefghijklmnopqrstuvwxyz012');

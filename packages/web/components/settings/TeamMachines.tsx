@@ -12,6 +12,7 @@ import { ManagedDevicePill } from "./ManagedDevicePill";
 import { SettingsSection } from "./ui";
 import { useSyncTeamMachines } from "../../hooks/useSyncTeamMachines";
 import { teamMachineOfDevice } from "../../lib/teamMachines";
+import { useScrollToSettingsAnchor } from "../../hooks/useSettingsAnchor";
 
 type LentMachine = Device & { team_id: string; bot_name: string | null; runner_name?: string | null; is_bot?: boolean };
 
@@ -33,9 +34,13 @@ export function TeamMachines({ teamId }: { teamId: string }) {
     () => splitStaleMachines(devices, Date.now()).current.filter((d) => !teamMachineOfDevice(allMachines, d.device_id, me)),
     [devices, allMachines, me],
   );
-  if (mine.length === 0 && shared.length === 0 && machines.length === 0) return null;
+  const empty = mine.length === 0 && shared.length === 0 && machines.length === 0;
+  // `/settings/team#machines`: the link agents and the CLI give for joining a team machine.
+  useScrollToSettingsAnchor("machines", !empty);
+  if (empty) return null;
   return (
     <SettingsSection
+      id="machines"
       title="Machines"
       icon={MonitorSmartphone}
       description="Where this team runs sessions. On a team machine each member runs as themselves; a machine of yours you share runs teammates' sessions as you."
