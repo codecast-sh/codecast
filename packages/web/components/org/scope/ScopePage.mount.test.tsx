@@ -103,7 +103,7 @@ function world() {
     }));
     // The conversation is the inbox's session pane with the seat's options (I3).
     mock.module("../../../app/inbox/QueuePageClient", () => ({
-      InboxConversation: ({ sessionId, seat, autoFocusInput }: any) => React.createElement("div", { "data-thread": sessionId, "data-thread-autofocus": autoFocusInput ? "1" : "0", "data-thread-owner": seat.seedOwnership ? "1" : "0", "data-thread-fold": "1", "data-thread-fold-working": seat.layout.foldWorkingTurns ? "1" : "0", "data-thread-density": seat.layout.initialDensity ?? "" }, seat.layout.leadNode, React.createElement("textarea", { "data-composer": true })),
+      InboxConversation: ({ sessionId, seat, autoFocusInput }: any) => React.createElement("div", { "data-thread": sessionId, "data-thread-autofocus": autoFocusInput ? "1" : "0", "data-thread-owner": seat.seedOwnership ? "1" : "0", "data-thread-fold": "1", "data-thread-fold-working": seat.layout.foldWorkingTurns ? "1" : "0", "data-thread-density": seat.layout.initialDensity ?? "" }, React.createElement("header", { "data-sv-convhead": true }, seat.head?.title, seat.head?.end), seat.layout.leadNode, React.createElement("textarea", { "data-composer": true })),
     }));
     mock.module("./ScopeFeed", () => ({ ScopeFeed: (props: any) => React.createElement("div", { "data-scope-feed": JSON.stringify(props.scope) }, "feed") }));
     mock.module("../../../app/tasks/page", () => ({ TaskListContent: () => React.createElement("div", { "data-task-list": true }, "tasks") }));
@@ -187,19 +187,21 @@ async function verifyScopePage() {
   assert.equal(q("[data-thread]")!.getAttribute("data-thread-autofocus"), "1", "the composer comes to hand on a desktop");
   assert.ok(q("[data-composer]"), "the composer is Talk");
   assert.equal(qa("button").filter((b) => /^(Talk|Wake)$/.test(b.textContent?.trim() ?? "")).length, 0, "Talk and Wake left the header");
-  // Under the name, the head its sheet and its hover card say: whom it
-  // reports to (their sheet one click away), its state, what it carries, since when.
-  const headFacts = q("[data-scope-head-facts]")!;
-  assert.ok(headFacts?.closest("[data-scope-head]"), "the role's head sits on its header row");
-  const reportsTo = headFacts.querySelector("[data-scope-reports-to] a")!;
+  // A seated role's header is its session's header: the role's name in the
+  // title's place, whom it reports to (their sheet one click away), its menu
+  // and the panel toggle at the end. No second role row sits above it.
+  assert.equal(q("[data-scope-head]"), null, "one header: the session's");
+  const head = q("[data-sv-convhead]")!;
+  assert.ok(head.querySelector("[data-scope-name]"), "the role's name is the header's title");
+  const reportsTo = head.querySelector("[data-scope-reports-to] a")!;
   assert.match(reportsTo.getAttribute("href")!, /^\/org\//, "whom it reports to opens their sheet on the Org screen");
-  assert.ok(headFacts.querySelector("[data-role-state]"), "its state, in the word its line uses");
-  assert.doesNotMatch(headFacts.textContent!, /Owns organic search/, "with nothing led or owned, the charter stays in the brief, not on the header row");
+  assert.ok(head.querySelector("[data-scope-actions]"), "the role's menu sits on the header");
+  assert.ok(head.querySelector("[data-scope-panel-toggle]"), "and so does the panel toggle");
   assert.equal(q("[data-scope-state]"), null, "one state on the head, not a chip beside it");
   assert.equal(q("[data-scope-aside]"), null, "the page opens on the conversation, the panel collapsed");
-  await click(headFacts);
-  assert.equal(q("[data-scope-aside]")!.getAttribute("data-scope-aside"), "side", "a click on the head opens the panel");
-  assert.ok(q("[data-scope-head-facts]"), "the head stays while the panel is open");
+  await click(q("[data-scope-panel-toggle]"));
+  assert.equal(q("[data-scope-aside]")!.getAttribute("data-scope-aside"), "side", "the toggle opens the panel");
+  assert.ok(q("[data-sv-convhead] [data-scope-panel-toggle]"), "the header stays while the panel is open");
   // A role's page opens on Overview (org-roles-run-work.md R3): what it is
   // for, the briefing, its notes behind a fold, then what happened lately.
   assert.equal(q("[data-scope-tab-active]")!.getAttribute("data-scope-tab-active"), "scope", "a role's page opens on Overview");
@@ -490,11 +492,8 @@ async function verifyFirstScreen() {
 test("F5.4: the first screen holds two project sentences and one activity line, and no digit outside them", verifyFirstScreen, 120_000);
 
 // ct-87448: a role's header is one row at every width, as a session's is.
-// On a phone the role's facts dropped to a second bordered row under the
-// header, so the page spent two rows of chrome before the conversation
-// where a session spends one. Whatever the facts become on a phone, they
-// live on the header row or not at all, and nothing sits between the
-// header and the conversation.
+// A seated role's header is its session's header, so nothing of the role
+// sits on a row of its own above the conversation.
 async function verifyPhoneHeaderOneRow() {
   const { React, act, env, state, ORG_FIXTURE } = await world();
   const { createRoot } = await import("react-dom/client");
@@ -508,17 +507,11 @@ async function verifyPhoneHeaderOneRow() {
   const root = createRoot(document.getElementById("root")!);
   try {
     await act(async () => root.render(React.createElement(MemoryRouter, null, React.createElement(ScopePageInner, { id: "or-1" }))));
-    const head = document.querySelector("[data-scope-head]")!;
-    assert.ok(head, "the role page has its header");
-    for (const facts of document.querySelectorAll("[data-scope-head-facts]")) {
-      assert.ok(facts.closest("[data-scope-head]"), "on a phone the role's facts sit on the header row, not on a second row under it");
-    }
-    const body = document.querySelector("[data-scope-conversation]")!;
-    const rows: string[] = [];
-    for (let el = head.nextElementSibling; el && !el.contains(body); el = el.nextElementSibling) {
-      if ((el.textContent ?? "").trim() || el.children.length) rows.push(el.outerHTML.slice(0, 120));
-    }
-    assert.deepEqual(rows, [], "no chrome row sits between the role's header and its conversation on a phone");
+    assert.equal(document.querySelector("[data-scope-head]"), null, "no role row above the conversation");
+    assert.equal(document.querySelectorAll("[data-scope-head-facts]").length, 0, "no facts row either");
+    const head = document.querySelector("[data-sv-convhead]")!;
+    assert.ok(head?.closest("[data-scope-conversation]"), "the header is the conversation's own");
+    assert.ok(head.querySelector("[data-scope-panel-toggle]"), "and carries the panel toggle on a phone");
   } finally {
     await act(async () => root.unmount());
     env.phone = false; env.wide = true;

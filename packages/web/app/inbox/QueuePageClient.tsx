@@ -43,7 +43,7 @@ import { bootstrapCut, windowConversationSince, type WindowedConversation } from
 import { standingRoleIdOf } from "../../lib/sessionIdentity";
 import { settleSessionViewAsk, useSessionViewAsk } from "../../lib/sessionViewVisit";
 import { requestSessionRestart } from "../../lib/sessionCommands";
-import { SeatHeadState, RolePageControl, type SeatStall } from "../../components/org/scope/SeatHead";
+import { RolePageControl } from "../../components/org/scope/SeatHead";
 import { windowOrgTree } from "../../store/orgSlice";
 import { lazyNamed } from "../../lib/lazyNamed";
 
@@ -56,16 +56,17 @@ const ScopePageInner = lazyNamed(() => import("../../components/org/scope/ScopeP
  *  session (initiatives-projects-role-page.md I3). The pane stays the session
  *  page: its banners, share control, context panels and every header action
  *  are the same ones. The seat changes how the transcript reads (the agent
- *  talking to the person, under the role's lead) and folds the session header
- *  to one row that expands on demand. */
+ *  talking to the person, under the role's lead), and its header is the
+ *  session header with the role's face and name in the title's place and the
+ *  role's own controls (its menu, the panel beside it) at the end. */
 export type SeatConversation = {
   layout: Pick<ConversationDiffLayoutProps, "leadNode" | "leadPinned" | "stickyPrompt" | "initialDensity" | "foldWorkingTurns" | "composerPlaceholder" | "composerNode" | "hideDiff">;
   /** The person may talk to the seat (host, parent or admin): see useSeedOwnership. */
   seedOwnership: boolean;
   onSessionView: () => void;
-  /** The session's own header, folded at rest: the page that hosts the seat
-   *  draws Session view and the expander on its own header row. */
-  head: { open: boolean; onToggle: () => void };
+  /** What the hosting page puts in the session header: `title` replaces the
+   *  session's title, `end` sits before the pane's own end controls. */
+  head: { title: ReactNode; end: ReactNode };
 };
 
 export const InboxConversation = memo(function InboxConversation({ sessionId: liveSessionId, isIdle, onSendAndAdvance, onSendAndDismiss, lastUserMessage, sessionError, onBack, targetMessageId, targetNonce, targetTimestamp, highlightQuery, onClearHighlight, seat, headerEnd, autoFocusInput = true, diffOnlyWithChanges, hideHeaderTitle }: { sessionId: string; isIdle: boolean; onSendAndAdvance?: () => void; onSendAndDismiss?: () => void; lastUserMessage?: string | null; sessionError?: string; onBack?: () => void; targetMessageId?: string; targetNonce?: number; targetTimestamp?: number; highlightQuery?: string; onClearHighlight?: () => void; seat?: SeatConversation; headerEnd?: ReactNode; autoFocusInput?: boolean; diffOnlyWithChanges?: boolean; hideHeaderTitle?: boolean }) {
@@ -179,23 +180,9 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
       : seatLead),
     [seatLead, earlierCount, earlierOpen, sessionId],
   );
-  // The seat's session header folds away at rest and opens from the page's
-  // expander (I3). A stall keeps the row up with its notice instead of
-  // stacking a banner above it, and the context panels (a routine, a plan)
-  // wait behind the expander.
-  const headOpen = !!seat?.head.open;
-  const stallWord = !seat || !isOwnSession ? null
-    : resumeState === "resuming" || resumeState === "sent" ? "Resuming…"
-    : resumeState === "failed" ? "Resume timed out"
-    : sessionError ? "Session error"
-    : null;
-  const stallAction = stallWord === "Resume timed out" ? "Retry" : stallWord === "Session error" ? "Resume" : null;
-  const seatHeadState = useMemo(() => {
-    if (!seat || headOpen) return undefined;
-    const stall: SeatStall = stallWord ? { word: stallWord, ...(stallAction ? { action: { label: stallAction, onClick: handleManualResume } } : {}) } : null;
-    return <SeatHeadState stall={stall} />;
-  }, [seat, headOpen, stallWord, stallAction, handleManualResume]);
-  const chromeShown = !seat || headOpen;
+  const seatTitle = seat?.head.title;
+  const seatEnd = seat?.head.end;
+  const paneHeaderEnd = useMemo(() => (seatEnd ? <div className="flex items-center gap-0.5">{seatEnd}{headerEnd}</div> : headerEnd), [seatEnd, headerEnd]);
   // Element props for the memoized ConversationView: built once per input
   // change, not per render, or the memo below it never holds.
   const shareControls = useMemo(
@@ -224,15 +211,15 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
   }
 
   return (
-    <div className="relative h-full flex flex-col" data-seat-head={seat ? (headOpen ? "open" : "rest") : undefined} data-seat-stall={seat && !headOpen && stallWord ? "" : undefined}>
-      {canCommand && chromeShown && (
+    <div className="relative h-full flex flex-col" data-seat={seat ? "" : undefined}>
+      {canCommand && (
         <SessionResumeBanner
           resumeState={resumeState}
           onResume={handleManualResume}
         />
       )}
-      {isOwnSession && chromeShown && <CloudPlacementStrip sessionId={sessionId} />}
-      {isOwnSession && chromeShown && sessionError && resumeState === "idle" && (
+      {isOwnSession && <CloudPlacementStrip sessionId={sessionId} />}
+      {isOwnSession && sessionError && resumeState === "idle" && (
         <SessionErrorBanner
           // Remount per session: the dismiss state is keyed by error TEXT, and
           // two sessions can fail with the identical message.
@@ -250,10 +237,10 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
           embedded
           {...seat?.layout}
           diffOnlyWithChanges={diffOnlyWithChanges}
-          hideHeaderTitle={hideHeaderTitle}
+          hideHeaderTitle={hideHeaderTitle || !!seatTitle}
           leadNode={leadNode}
-          headerLeft={seatHeadState}
-          headerEnd={headerEnd}
+          headerLeft={seatTitle}
+          headerEnd={paneHeaderEnd}
           headerExtra={shareControls}
           hasMoreAbove={hasMoreAbove && !shown?.reachedStart}
           hasMoreBelow={hasMoreBelow}
@@ -277,7 +264,7 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
           highlightQuery={highlightQuery}
           onClearHighlight={onClearHighlight}
           fallbackStickyContent={isOwnSession ? lastUserMessage : undefined}
-          subHeaderContent={chromeShown ? subHeaderContent : undefined}
+          subHeaderContent={subHeaderContent}
         />
       </div>
     </div>

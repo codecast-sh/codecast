@@ -48,7 +48,7 @@ export type RunOptions = {
   attempt?: number;
 };
 
-/** The exit codes: 0 green (or nothing to run), 1 red, 2 infra (the runner's failure, not the commit's), 3 the host refused the run (admission). */
+/** The exit codes: 0 green (or nothing to run), 1 red, 2 infra (the runner's failure, not the commit's), 3 refused (the host's admission, or a landing sha off its branch). */
 export const RUN_EXIT = { success: 0, failure: 1, infra: 2, refused: 3 } as const;
 
 /** How to start this same cast: the compiled binary, or bun with the entry script when run from source. */
@@ -102,6 +102,26 @@ function fetchMirror(mirror: string, branch: string, sha: string): void {
   const lock = `${mirror}.lock`;
   const r = sh("flock", [lock, "sh", "-c", `git -C "$1" fetch -q origin "+refs/heads/$2:refs/heads/$2" && { git -C "$1" cat-file -e "$3^{commit}" 2>/dev/null || git -C "$1" fetch -q origin "$3"; } && git -C "$1" update-ref "refs/ownci/keep/$3" "$3"`, "_", mirror, branch, sha], { timeoutMs: 10 * 60_000 });
   if (r.code !== 0) throw new Error(`fetching ${sha.slice(0, 12)} into ${mirror}: ${r.err}`);
+}
+
+/**
+ * A landing run's sha must be on that branch of the repository itself. The mirror fetches any sha GitHub serves, a
+ * fork's included, and a member may request a landing run by sha (ciLeases.request), so this is what keeps a fork's
+ * code off a host that holds the repository's secrets. Returns why the run is refused, or null. The branch is fetched
+ * into FETCH_HEAD and checked in one step under the mirror's lock, so no ref is left behind to collide with a later
+ * branch nested under its name (`foo` then `foo/bar`). A fetch that fails for any other reason (the network) throws:
+ * that run is infra, and another attempt may pass.
+ */
+export function landingRefusal(mirror: string, landing: string, sha: string): string | null {
+  if (!/^[\w./-]+$/.test(landing) || landing.startsWith("-")) return `"${landing}" is not a branch name`;
+  const script = `git -C "$1" ls-remote --exit-code origin "refs/heads/$2" >/dev/null; rc=$?; [ $rc = 2 ] && exit 12; [ $rc = 0 ] || exit 1
+git -C "$1" fetch -q origin "refs/heads/$2" || exit 1
+git -C "$1" merge-base --is-ancestor "$3" FETCH_HEAD || exit 11`;
+  const r = sh("flock", [`${mirror}.lock`, "sh", "-c", script, "_", mirror, landing, sha], { timeoutMs: 10 * 60_000 });
+  if (r.code === 0) return null;
+  if (r.code === 12) return `the repository has no branch ${landing}`;
+  if (r.code === 11) return `${sha.slice(0, 12)} is not on the repository's branch ${landing}: a landing run tests only the repository's own branches`;
+  throw new Error(`fetching branch ${landing} into ${mirror}: ${r.err}`);
 }
 
 type Deps = {
@@ -185,6 +205,14 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
   // the last run's lines would read as this run's failures.
   for (const stale of ["jobs", "runner.log", "verdict.json", "not-triggered.txt", "admission.json", "resources.json"]) rmSync(path.join(out, stale), { recursive: true, force: true });
   mkdirSync(path.join(out, "jobs"), { recursive: true });
+  // A pool host's landing run holds the secrets, so its sha must be the repository's own. A refusal is final: the
+  // lease finishes as refused, so the asker reads why instead of watching it retried into infra.
+  const offBranch = opts.landing && !opts.unsandboxed ? landingRefusal(source, opts.landing, sha) : null;
+  if (offBranch) {
+    deps.log(`not run: ${offBranch}`);
+    concluded("refused");
+    return RUN_EXIT.refused;
+  }
   // Admission (ci.toml [host]): a sandboxed run starts only on a host with the memory and headroom it needs. The pool
   // tick checks the same before it claims; this catches a host that filled up in between, and a run started by hand.
   if (!opts.unsandboxed) {
