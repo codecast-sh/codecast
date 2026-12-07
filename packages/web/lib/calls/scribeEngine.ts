@@ -137,6 +137,12 @@ export type ScribeEngine = {
     routes?: ScribeRoute[];
     auto?: boolean;
     pacing?: ScribePacing;
+    /** The server refused an append: this window no longer holds the seat
+     *  (another participant adopted the run) or the transcript ended. The
+     *  engine has already released its pipes and timer, keeping the
+     *  transcript live for whoever writes it now; the caller decides whether
+     *  to ask `transcripts.start` again. */
+    onRefused?: (reason: "not_owner" | "ended") => void;
   }): Promise<string | null>;
   /** Put a microphone on the run. `key` is the caller's handle for it and the
    *  only thing `detach` needs. A repeat attach with the same track is
@@ -190,19 +196,29 @@ export function createScribeEngine(): ScribeEngine {
   let pacing: ScribePacing | null = null;
   type Segment = { speaker_id: string; speaker_name: string; text: string; t0: number; t1: number };
   let failedAppends: FailedAppend<Segment>[] = [];
+  let onRefused: ((reason: "not_owner" | "ended") => void) | null = null;
 
   function nowMs(): number {
     return Date.now() - epoch;
   }
 
-  // The one path words take to the server. A refused or dropped append keeps
-  // its segments for the gap watcher's next tick; past the bounds the loss
-  // stays visible in status.error rather than vanishing.
+  // The one path words take to the server. A dropped append keeps its
+  // segments for the gap watcher's next tick; past the bounds the loss stays
+  // visible in status.error rather than vanishing. A refusal is not a drop:
+  // the seat is somebody else's or the transcript is over, so retrying can
+  // never land. The run stands down instead (keepLive: the transcript is not
+  // this window's to end) and tells its owner.
   function append(items: FailedAppend<Segment>[]) {
     const id = transcriptId;
     if (!convex || !id || items.length === 0) return;
     convex
       .mutation(api.transcripts.appendSegments, { transcript_id: id, segments: items.map((i) => i.segment) })
+      .then((res: { refused?: "not_owner" | "ended" } | null | undefined) => {
+        if (!res?.refused || transcriptId !== id) return;
+        const notify = onRefused;
+        release();
+        notify?.(res.refused);
+      })
       .catch((err) => {
         const settled = settleFailedAppends(failedAppends, items, Date.now());
         failedAppends = settled.queue;
@@ -210,6 +226,19 @@ export function createScribeEngine(): ScribeEngine {
           emit({ error: `${settled.dropped} line(s) never reached the transcript: ${String(err?.message ?? err).slice(0, 100)}` });
         }
       });
+  }
+
+  // Release the local machinery (pipes, timer, retries) without a word to
+  // the server. `stop` adds the server's end; a refusal needs only this.
+  function release() {
+    for (const key of [...pipes.keys()]) detach(key);
+    if (gapTimer) clearInterval(gapTimer);
+    gapTimer = null;
+    pacing = null;
+    onRefused = null;
+    failedAppends = [];
+    transcriptId = null;
+    emit({ active: false, transcriptId: null, trackCount: 0, tail: [], startedAt: null });
   }
 
   function detach(key: string) {
@@ -336,6 +365,7 @@ export function createScribeEngine(): ScribeEngine {
       firstUnflushedAt = 0;
       lastFlushAt = Date.now();
       pacing = opts.pacing ?? null;
+      onRefused = opts.onRefused ?? null;
       failedAppends = [];
       emit({ active: true, transcriptId, error: null, tail: [], startedAt });
 
@@ -399,12 +429,7 @@ export function createScribeEngine(): ScribeEngine {
       }
       // One last try for words an append lost; the run is over after this.
       if (failedAppends.length) append(failedAppends.splice(0));
-      for (const key of [...pipes.keys()]) detach(key);
-      if (gapTimer) clearInterval(gapTimer);
-      gapTimer = null;
-      pacing = null;
-      transcriptId = null;
-      emit({ active: false, transcriptId: null, trackCount: 0, tail: [], startedAt: null });
+      release();
       if (client && id && !opts?.keepLive) {
         await client.mutation(api.transcripts.stop, { transcript_id: id }).catch(() => {});
       }

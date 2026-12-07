@@ -142,6 +142,17 @@ async function startScribeOnce(opts: {
     routes: opts.routes,
     auto: opts.auto,
     pacing,
+    // The seat moved on (another participant adopted the run) or the
+    // transcript ended under this window. The engine already stood down;
+    // drop the room's listeners and ask the arbiter again as an automatic
+    // start, so a live scribe elsewhere leaves this window an observer and a
+    // huddle that turned transcription off stays off.
+    onRefused: () => {
+      if (room !== opts.room) return;
+      void stopScribe({ keepLive: true })
+        .then(() => startScribe({ convex: opts.convex, room: opts.room, roomKey: opts.roomKey, auto: true }))
+        .catch(() => {});
+    },
   });
   if (!id) return false;
   room = opts.room;

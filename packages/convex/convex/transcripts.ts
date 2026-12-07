@@ -349,6 +349,14 @@ export const backfillCallSessionLinks = internalMutation({
   },
 });
 
+// Why the caller may not write to this transcript, or null when they may:
+// they started it (or adopted it) and it is live.
+function ownLiveRefusal(t: Doc<"transcripts"> | null, userId: Id<"users">): "not_owner" | "ended" | null {
+  if (!t || String(t.started_by) !== String(userId)) return "not_owner";
+  if (t.status !== "live") return "ended";
+  return null;
+}
+
 // A transcript the caller may write to: they started it and it is live.
 async function requireOwnLiveTranscript(
   ctx: any,
@@ -356,10 +364,9 @@ async function requireOwnLiveTranscript(
   id: Id<"transcripts">,
 ): Promise<Doc<"transcripts">> {
   const t = await ctx.db.get(id);
-  if (!t || String(t.started_by) !== String(userId)) {
-    throw new Error("Transcript not found");
-  }
-  if (t.status !== "live") throw new Error("Transcript has ended");
+  const refused = ownLiveRefusal(t, userId);
+  if (refused === "not_owner") throw new Error("Transcript not found");
+  if (refused === "ended") throw new Error("Transcript has ended");
   return t;
 }
 
@@ -755,8 +762,14 @@ export const appendSegments = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    const t = await requireOwnLiveTranscript(ctx, userId, args.transcript_id);
-    return { last_seq: await writeSegments(ctx, t, args.segments) };
+    // A window that lost the scribe seat (another participant adopted the
+    // run) or whose transcript ended keeps talking until it hears so. That is
+    // an ordinary moment of a huddle, not a server error: answer with a
+    // refusal, write nothing, and let the window stand down (scribeEngine).
+    const t = await ctx.db.get(args.transcript_id);
+    const refused = ownLiveRefusal(t, userId);
+    if (refused) return { refused };
+    return { last_seq: await writeSegments(ctx, t!, args.segments) };
   },
 });
 
