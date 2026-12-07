@@ -272,13 +272,11 @@ export const claimMember = mutation({
     await requireAdminDaemon(ctx, args.api_token, host);
     const user = await ctx.db.get(member.user_id);
     const base = { linux_user: member.linux_user, user_id: member.user_id, github: user?.github_username ?? undefined, ssh_pubkey: member.ssh_pubkey };
-    // Their git identity on the box, so commits made there are theirs.
-    const identity = { name: user?.name ?? undefined, email: user?.email ?? undefined };
     if (member.status === "removing") return { action: "remove" as const, ...base };
     if (member.status !== "joining") return { action: "done" as const };
     if (!member.voucher) return { action: "claimed" as const };
     await ctx.db.patch(member._id, { voucher: undefined, step: "user" });
-    return { action: "add" as const, voucher: member.voucher, ...base, ...identity };
+    return { action: "add" as const, voucher: member.voucher, ...base };
   },
 });
 
