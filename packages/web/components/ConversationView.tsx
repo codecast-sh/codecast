@@ -207,7 +207,7 @@ import { followRestoredConversation } from "../lib/followRestoredConversation";
 import { NewSessionFoot, NewSessionView, NonOwnerMessageInput, ProjectSwitcher } from "./conversation/sessionControls";
 import { folderPickUnblocks } from "../lib/stubNeedsFolder";
 import { useRoleRecipient } from "./ComposeRolePicker";
-import { focusComposer } from "../lib/composerControl";
+import { focusComposer, LATEST_TURN_EVENT } from "../lib/composerControl";
 import type { Commit, CondensedReceipt, ConversationDensity, ConversationViewHandle, ConversationViewProps, ImageData, Message, MessageFeedDensity, PullRequest, ReceiptEntry, TaskRecord, TimelineItem, ToolCallChangeSelection, ToolResult, UserMessageKind } from "./conversation/types";
 import { useConversationFileDrop } from "../hooks/useConversationFileDrop";
 import { useWorkflowLaunch } from "../hooks/useWorkflowLaunch";
@@ -2189,6 +2189,29 @@ const ConversationViewInner = (
   // — used by the initial open-at-bottom pin, where later retries must never
   // fight a reader who already started moving.
   const scrollToEdgeRef = useRef<(edge: 'top' | 'bottom', opts?: { bailOnUserScroll?: boolean; holdMs?: number }) => void>(() => {});
+  // The latest turn, the way the scroll-to-bottom button reaches it: page to
+  // the end when the window stops short of it, else scroll to the bottom.
+  // Also answers returnToLatest (lib/composerControl), sent at this pane's
+  // <main> when the open session's rail row is clicked again.
+  const jumpToLatestRef = useRef<() => void>(() => {});
+  jumpToLatestRef.current = () => {
+    setGuestStayAtTop(false);
+    if (hasMoreBelow && onJumpToEnd) {
+      jumpDirectionRef.current = 'end';
+      setJumpPending('end');
+      onJumpToEnd();
+    } else {
+      setUserScrolled(false);
+      paginationCooldownRef.current = Date.now() + 1000;
+      scrollToEdgeRef.current('bottom');
+    }
+  };
+  const mainRef = useRef<HTMLElement>(null);
+  useMountEffect(() => {
+    const onLatest = (e: Event) => { if (e.target === mainRef.current) jumpToLatestRef.current(); };
+    window.addEventListener(LATEST_TURN_EVENT, onLatest);
+    return () => window.removeEventListener(LATEST_TURN_EVENT, onLatest);
+  });
   scrollToEdgeRef.current = (edge, opts) => {
     const sc = containerRef.current;
     if (!sc) return;
@@ -4539,7 +4562,7 @@ const ConversationViewInner = (
     <ImageGalleryProvider conversationId={conversation?._id} onJumpToMessage={scrollToMessageById} quotable={showMessageInput && effectiveIsOwner}>
     <ReviewComposerContext.Provider value={reviewComposer}>
     <TeamProposalContext.Provider value={teamProposals}>
-    <main data-cc-conversation data-cc-context={showSessionContext ? "" : undefined} data-reveal-chrome={inRevealBand ? "band" : hostingReveal ? "host" : undefined} className="relative flex flex-col bg-sol-bg h-full overflow-x-clip" style={commentRailW ? { paddingRight: commentRailW } : undefined} onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+    <main ref={mainRef} data-cc-conversation data-cc-context={showSessionContext ? "" : undefined} data-reveal-chrome={inRevealBand ? "band" : hostingReveal ? "host" : undefined} className="relative flex flex-col bg-sol-bg h-full overflow-x-clip" style={commentRailW ? { paddingRight: commentRailW } : undefined} onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
       {isDragging && !isHostedAgentType(conversation?.agent_type) && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-sol-bg/95" style={{ animation: "fadeIn 150ms ease-out" }}>
           <div className="border-2 border-dashed border-sol-cyan rounded-xl p-12 text-center">
@@ -5762,19 +5785,8 @@ const ConversationViewInner = (
               </button>
               <button
                 onClick={() => {
-                  if (jumpPending === 'end') {
-                    handleCancelJump();
-                  } else if (hasMoreBelow && onJumpToEnd) {
-                    jumpDirectionRef.current = 'end';
-                    setJumpPending('end');
-                    setGuestStayAtTop(false);
-                    onJumpToEnd();
-                  } else {
-                    setGuestStayAtTop(false);
-                    setUserScrolled(false);
-                    paginationCooldownRef.current = Date.now() + 1000;
-                    scrollToEdgeRef.current('bottom');
-                  }
+                  if (jumpPending === 'end') handleCancelJump();
+                  else jumpToLatestRef.current();
                 }}
                 className={`group p-1.5 sm:p-2 rounded-full bg-sol-bg-alt border border-sol-border shadow-lg transition-all hover:bg-sol-cyan hover:text-white ${(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || hasMoreBelow || jumpPending === 'end') ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
                 tabIndex={(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || hasMoreBelow || jumpPending === 'end') ? undefined : -1}

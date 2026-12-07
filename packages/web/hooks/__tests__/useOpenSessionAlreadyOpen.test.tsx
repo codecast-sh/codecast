@@ -11,7 +11,7 @@ import { useInboxStore } from "../../store/inboxStore";
 // click: it takes the person to the latest turn and puts them in the composer.
 const { JSDOM } = await import("jsdom");
 const dom = new JSDOM(
-  "<!doctype html><html><body><div id='root'></div><form><textarea data-chat-input></textarea></form><button id='row'>row</button></body></html>",
+  "<!doctype html><html><body><div id='root'></div><main data-cc-conversation><form><textarea data-chat-input></textarea></form></main><button id='row'>row</button></body></html>",
   { url: "https://local.codecast.sh/inbox", pretendToBeVisual: true },
 );
 const restoreGlobals = replaceGlobals({
@@ -21,6 +21,7 @@ const restoreGlobals = replaceGlobals({
   HTMLElement: dom.window.HTMLElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
+  Event: dom.window.Event,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 
@@ -29,6 +30,7 @@ const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router");
 const { useOpenSession } = await import("../useOpenSession");
+const { LATEST_TURN_EVENT } = await import("../../lib/composerControl");
 
 const ID = "m".repeat(32);
 const prior = useInboxStore.getState();
@@ -59,7 +61,13 @@ describe("useOpenSession on the session already open", () => {
     (document.getElementById("row") as HTMLButtonElement).focus();
     expect(useInboxStore.getState().currentSessionId).toBe(ID);
 
+    // ConversationView answers this event at its <main> with its jump to the latest turn.
+    let latestAsked = 0;
+    document.querySelector("[data-cc-conversation]")!.addEventListener(LATEST_TURN_EVENT, () => { latestAsked++; });
+
     await act(async () => open!(ID));
+
+    expect(latestAsked).toBe(1);
 
     expect(useInboxStore.getState().currentSessionId).toBe(ID);
     expect(document.activeElement).toBe(document.querySelector("[data-chat-input]"));
