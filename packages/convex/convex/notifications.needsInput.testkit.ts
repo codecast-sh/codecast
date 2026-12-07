@@ -7,11 +7,22 @@
 
 export type Rec = Record<string, any>;
 
+// The people in these worlds keep "Session idle" on: the tests are about who
+// gets rung, and the switch is off for anyone who never set it. A row that
+// sets the switch itself keeps its own value. A user with no preferences gets
+// permission prompts on too, since a saved object without that key reads as
+// off and would change what the test means.
+export function withSessionPingsOn(user: Rec): Rec {
+  const prefs = user.notification_preferences;
+  if (prefs?.session_idle !== undefined) return { ...user };
+  return { ...user, notification_preferences: prefs ? { ...prefs, session_idle: true } : { session_idle: true, permission_request: true } };
+}
+
 export function createCtx(seed: Record<string, Rec[]>) {
   const tables: Record<string, Rec[]> = {};
   const counters: Record<string, number> = {};
   for (const [table, rows] of Object.entries(seed)) {
-    tables[table] = rows.map((r) => ({ ...r }));
+    tables[table] = rows.map((r) => (table === "users" ? withSessionPingsOn(r) : { ...r }));
   }
   const allRows = () => Object.values(tables).flat();
 

@@ -94,10 +94,19 @@ export const endChain = internalMutation({
 });
 
 /**
+ * A stalled chain is held this long. The part that stalled is the same part on
+ * the next try, and an action that ran out of memory on it runs out again, so
+ * the hour a failure waits (VENDOR_REFRESH_RETRY.failed_ms) only re-ran the
+ * same out-of-memory step every hour for the recording's 30 days at PostHog.
+ * A week still lets a later deploy that reads parts in less memory finish it.
+ */
+export const REST_STALLED_HOLD_MS = 7 * 86_400_000;
+
+/**
  * A chain the sweep found gone quiet (an action that ran out of memory says
- * nothing): it is stopped with that said on the row and held like a failure,
- * so the sweep goes on to the next recording instead of starting the same
- * part again.
+ * nothing): it is stopped with that said on the row and held for
+ * REST_STALLED_HOLD_MS, so the sweep goes on to the next recording instead of
+ * starting the same part again.
  */
 export const markStalled = internalMutation({
   args: { replay_id: v.id("replays") },
@@ -107,7 +116,7 @@ export const markStalled = internalMutation({
     const now = Date.now();
     await ctx.db.patch(args.replay_id, {
       import_rest: { ...row.import_rest, error: REST_STALLED_ERROR },
-      vendor_refresh_after: now + VENDOR_REFRESH_RETRY.failed_ms,
+      vendor_refresh_after: now + REST_STALLED_HOLD_MS,
       vendor_refresh_why: "failed",
       updated_at: now,
     });

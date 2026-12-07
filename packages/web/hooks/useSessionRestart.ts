@@ -9,6 +9,7 @@ import {
   DISPATCH_REFUSED,
   RESTART_ESCALATE_AFTER_MS,
   latestRestartRow,
+  recoveryProgressSince,
   requestSessionRestart,
   sessionCommandStartedAt,
   sessionCommandTimedOut,
@@ -145,8 +146,7 @@ export function useSessionRestart(opts: {
   // Fed while the outcome is open: in flight, or given up but still able to
   // confirm a late revival.
   const rows = useConversationCommands(conversationId, !!gesture && !gesture.confirmed_at && gesture.result !== DISPATCH_REFUSED);
-  const progress: RestartProgressRow[] = startedAt == null ? [] : rows.filter((c) =>
-    c.requested_at >= startedAt - 10_000 && (c.command === "kill_session" || c.command === "resume_session"));
+  const progress: RestartProgressRow[] = recoveryProgressSince(rows, startedAt);
   const resume = gesture ? restartResumeRow(gesture, progress) : undefined;
   const waitingLong = startedAt != null && !progress.some((c) => c.executed_at) && now - startedAt > COMMAND_UNCLAIMED_WARN_MS;
   const stage = phase === "restarting" ? deriveRestartStage(progress, waitingLong) : null;
