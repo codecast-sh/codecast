@@ -58,6 +58,7 @@ export type Passage = {
 export type RoomEventKind =
   | "agent_joined"
   | "agent_left"
+  | "agent_failed"
   | "transcribe_on"
   | "transcribe_off"
   | "record_on"
@@ -281,6 +282,8 @@ export function roomEventText(row: EventRow, actor: string): string | null {
       return `${actor} added ${agent}`;
     case "agent_left":
       return `${agent} left the room`;
+    case "agent_failed":
+      return row.text ? `${agent} could not answer · ${row.text}` : `${agent} could not answer`;
     case "transcribe_on":
       return `${actor} switched transcription on`;
     case "transcribe_off":
