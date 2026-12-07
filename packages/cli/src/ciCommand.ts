@@ -57,6 +57,10 @@ const MARK: Record<string, string> = { success: "ok  ", failure: "FAIL", skipped
 export function showLines(r: any): string[] {
   if (!r.sha) return [`No CI recorded on that commit in ${r.repository}.`];
   const out = [`${r.repository} ${r.sha}`];
+  const recorded = new Set(r.runs.filter((x: any) => x.kind === "runner" && x.status === "completed").map((x: any) => x.run_kind ?? "main"));
+  for (const q of (r.requests ?? []).filter((x: any) => !recorded.has(x.run_kind))) {
+    out.push("", `${q.run_kind === "landing" ? `landing run of ${q.landing}` : "main run"} on ${q.lane}: ${q.status}${q.conclusion ? ` (${q.conclusion})` : ""}${q.host ? ` on ${q.host}` : ""}, attempt ${q.attempts}`);
+  }
   for (const run of r.runs.filter((x: any) => x.kind === "runner")) {
     out.push("", `${run.name} (${run.run_kind ?? "main"} run on ${run.host ?? "?"}, run ${run.run_id ?? "?"}): ${run.status === "completed" ? run.conclusion : run.status}`);
     for (const j of run.jobs) {
@@ -147,6 +151,24 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
       try {
         const { runInner } = await import("./ciRun/command.js");
         process.exit(await runInner(job));
+      } catch (err) { fail(err); }
+    });
+
+  ci.command("request")
+    .description("Ask the repository's CI pool to run a commit (idempotent: a sha already asked for stands unless --again)")
+    .argument("<sha>", "The commit (a full 40-character sha)")
+    .option("--landing <branch>", "A landing candidate: test the branch merged onto the pool's branch")
+    .option("--again", "Run a finished commit again")
+    .option("--os <os>", "The lane: linux or darwin (default linux)")
+    .option("--repo <owner/name>", "Repository (default: this checkout's origin)")
+    .option("--json", "Machine-readable output")
+    .action(async (sha, opts) => {
+      try {
+        const r = await apiPost(deps, "/cli/ci/request", {
+          repository: repositoryOf(opts.repo), sha, ...(opts.os ? { lane: opts.os } : {}), ...(opts.landing ? { landing: opts.landing } : {}), ...(opts.again ? { again: true } : {}),
+        }, { exitOnError: false });
+        const kind = r.lease.landing ? `landing run of ${r.lease.landing}` : "main run";
+        console.log(opts.json ? JSON.stringify(r, null, 2) : `${r.requested ? "Requested" : "Already asked for"}: ${kind} of ${r.lease.sha.slice(0, 12)} on ${r.lease.lane}, ${r.status}${r.conclusion ? ` (${r.conclusion})` : ""}${r.lease.host ? ` on ${r.lease.host}` : ""}`);
       } catch (err) { fail(err); }
     });
 

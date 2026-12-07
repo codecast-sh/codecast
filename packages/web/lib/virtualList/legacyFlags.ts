@@ -7,3 +7,7 @@ export const VLIST_LEGACY = (() => {
 export const VLIST_NO_SEEK = VLIST_LEGACY || (() => {
   try { return typeof localStorage !== "undefined" && localStorage.getItem("vlistNoSeek") === "1"; } catch { return false; }
 })();
+// localStorage.vlistNoMask = "1" turns the iOS correction mask off alone.
+export const VLIST_NO_MASK = VLIST_LEGACY || (() => {
+  try { return typeof localStorage !== "undefined" && localStorage.getItem("vlistNoMask") === "1"; } catch { return false; }
+})();

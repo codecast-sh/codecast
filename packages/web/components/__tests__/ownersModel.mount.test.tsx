@@ -186,7 +186,7 @@ describe("flag on: the header's owners segment and menu", () => {
     expect(menu.textContent).toContain("Owners · whose inbox");
     expect($$("[data-owner-row]").map(rowText)).toEqual(["YouOwner", "Eval Suite leadRole · answers for you"]);
     expect(menu.textContent).toContain("Teammates");
-    expect(menu.textContent).toContain("Select all teammates");
+    expect(menu.textContent).not.toContain("Select all teammates");
     expect($("[data-owners-save]")!.hasAttribute("disabled")).toBe(true);
     await click($('[data-owner-candidate="p:ashot"] .own-plus'));
     expect($$("[data-chip-label]").map((c) => c.textContent)).toEqual(["+ Ashot"]);
@@ -198,7 +198,7 @@ describe("flag on: the header's owners segment and menu", () => {
     expect($("[data-owners-menu]")).toBeNull();
   });
 
-  test("× stages a remove; Select all adds every teammate; Cancel sends nothing", async () => {
+  test("× stages a remove; Cancel sends nothing", async () => {
     await render(<OwnersSegment conversationId={S} />);
     await click($("[data-owners-seg]"));
     await click($(`[data-owner-row="r:${ROLE}"] .own-x`));
@@ -208,25 +208,63 @@ describe("flag on: the header's owners segment and menu", () => {
     expect(kinds.lastIndexOf("p:")).toBeLessThan(kinds.indexOf("r:"));
     const text = $("[data-owners-menu]")!.textContent!;
     expect(text.indexOf("Teammates")).toBeLessThan(text.search(/Suggested roles|Roles/));
-    await click($("[data-select-all-teammates]"));
-    expect($$("[data-chip-label]").map((c) => c.textContent)).toEqual(["+ Ashot", "+ Armen", "Eval Suite lead"]);
+    expect($$("[data-chip-label]").map((c) => c.textContent)).toEqual(["Eval Suite lead"]);
     await click([...$$("[data-owners-foot] button")].find((b) => b.textContent === "Cancel")!);
     await settle();
     expect(ownersSent()).toEqual([]);
   });
 
-  test("staged to leave, you are no candidate and Select all leaves you out", async () => {
+  test("staged to leave, you are no candidate", async () => {
     seed(true, { people: [{ user_id: "me", name: me.name, email: null, added_by: "me", added_at: 1 }, { user_id: "ashot", name: ashot.name, email: null, added_by: "me", added_at: 2 }] });
     await render(<OwnersSegment conversationId={S} />);
     await click($("[data-owners-seg]"));
     expect($('[data-owner-candidate="p:me"]')).toBeNull();
     await click($('[data-owner-row="p:me"] .own-x'));
     expect($('[data-owner-candidate="p:me"]')).toBeNull();
-    // Select all shows only for two or more; the one left is Armen.
-    expect($("[data-select-all-teammates]")).toBeNull();
     expect($$('[data-owner-candidate^="p:"]').map((c) => c.getAttribute("data-owner-candidate"))).toEqual(["p:armen"]);
     expect($$("[data-chip-label]").map((c) => c.textContent)).toEqual(["You leave"]);
     await render(null);
+  });
+
+  test("no Everyone row where the team has team sessions off", async () => {
+    await render(<OwnersSegment conversationId={S} />);
+    await click($("[data-owners-seg]"));
+    expect($("[data-owners-team]")).toBeNull();
+    await render(null);
+  });
+
+  test("Everyone on the team stages alone, and Save makes it a team session", async () => {
+    useInboxStore.setState({ teams: [{ _id: "fixture-team", name: "Codecast", features: { team_sessions: true } }] } as any);
+    await render(<OwnersSegment conversationId={S} />);
+    await click($("[data-owners-seg]"));
+    expect($("[data-owners-team]")!.textContent).toContain("Everyone on Codecast");
+    await click($("[data-owners-team]"));
+    // The team replaces every owner: its row stands alone, nothing else is offered.
+    expect($$("[data-owner-row]").map(rowText)).toEqual(["Everyone on CodecastTeam session · new"]);
+    expect($$("[data-owner-candidate]")).toEqual([]);
+    expect($$("[data-chip-label]").map((c) => c.textContent)).toEqual(["+ Everyone on Codecast"]);
+    // × puts the owners back.
+    await click($('[data-owner-row="team"] .own-x'));
+    expect($$("[data-owner-row]").map(rowText)).toEqual(["YouOwner", "Eval Suite leadRole · answers for you"]);
+    await click($("[data-owners-team]"));
+    await click($("[data-owners-save]"));
+    await settle();
+    expect(ownersSent()).toEqual([]);
+    expect(sent.filter((x) => x.action === "reparentOrgSession").map((x) => x.args[1])).toEqual([{ kind: "user", owners: ["everyone"], mode: "set" }]);
+    expect($("[data-owners-menu]")).toBeNull();
+  });
+
+  test("a team session shows the team and offers Take ownership", async () => {
+    useInboxStore.setState((s: any) => ({ teams: [{ _id: "fixture-team", name: "Codecast", features: { team_sessions: true } }], sessions: { [S]: { ...s.sessions[S], team_session: true, team_id: "fixture-team" } } }));
+    await render(<OwnersSegment conversationId={S} />);
+    expect($("[data-owners-seg]")!.textContent).toBe("Team");
+    await click($("[data-owners-seg]"));
+    expect($$("[data-owner-row]").map(rowText)).toEqual(["Everyone on CodecastTeam session"]);
+    expect($("[data-owners-team]")).toBeNull();
+    expect($("[data-owners-menu] input")).toBeNull();
+    await click($("[data-owners-take]"));
+    await settle();
+    expect(sent.filter((x) => x.action === "reparentOrgSession").map((x) => x.args[1])).toEqual([{ kind: "user", owners: ["me"], mode: "set" }]);
   });
 
   test("keyboard: arrows walk, Enter adds, ⌘↵ saves", async () => {

@@ -140,6 +140,7 @@ export async function runAgent(opts: AgentOptions, dir: string, flags: { dry: bo
   const fakeSeedFile = flags.fake ? join(dir, 'fake-seed.json') : null;
   if (fakeSeedFile) writeFileSync(fakeSeedFile, JSON.stringify(flags.fake, null, 1));
   if (claudeMdFile) writeFileSync(claudeMdFile, opts.claudeMd!);
+  const cwd = opts.workdir && !flags.dry ? opts.workdir(join(runSubdir, 'work')) : opts.cwd;
   if (flags.dry) {
     return { runSubdir, said: ['(dry run: no agent ran)'], turns: [['(dry run: no agent ran)']], wrote: [[]], calls: [], costUsd: 0, modelUsage: { [opts.model]: { outputTokens: 1 } }, isError: false, exitCode: 0, model: opts.model, realMs: 0 };
   }
@@ -154,7 +155,7 @@ export async function runAgent(opts: AgentOptions, dir: string, flags: { dry: bo
       ...thenFiles.flatMap((f) => ['--then', f]),
       ...(claudeMdFile ? ['--claude-md', claudeMdFile] : []),
       ...(opts.guard ? ['--guard', opts.guard] : []),
-      ...(opts.cwd ? ['--cwd', opts.cwd] : []),
+      ...(cwd ? ['--cwd', cwd] : []),
       ...(fakeSeedFile ? ['--fake', FAKE_MODULE, '--fake-seed', fakeSeedFile] : []),
     ],
     dir,
