@@ -279,6 +279,16 @@ describe("which programs a tree carries", () => {
     expect(resolveProjects(tree, [], tree)).toEqual([{ name: "packages-a", tsconfig: "packages/a/tsconfig.json" }]);
   });
 
+  test("with no config, a Convex workspace package's program is its convex/tsconfig.json, by name or by folder", () => {
+    fs.mkdirSync(path.join(tree, "packages/convex/convex"), { recursive: true });
+    fs.writeFileSync(path.join(tree, "packages/convex/convex/tsconfig.json"), "{}");
+    fs.writeFileSync(path.join(tree, "package.json"), JSON.stringify({ workspaces: ["packages/*"] }));
+    const convex = { name: "packages-convex", tsconfig: "packages/convex/convex/tsconfig.json" };
+    expect(resolveProjects(tree, [], tree)).toContainEqual(convex);
+    expect(resolveProjects(tree, ["packages/convex"], tree)).toEqual([convex]);
+    expect(resolveProjects(tree, ["packages-convex"], tree)).toEqual([convex]);
+  });
+
   test("a path to a configured project's tsconfig is that project, not a second watcher", () => {
     fs.mkdirSync(path.join(tree, ".codecast"));
     fs.writeFileSync(path.join(tree, ".codecast/check.toml"), '[projects]\na = "packages/a/tsconfig.json"\n');
