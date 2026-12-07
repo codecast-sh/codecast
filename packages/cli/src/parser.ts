@@ -501,13 +501,31 @@ export function extractSlug(content: string): string | undefined {
   return undefined;
 }
 
+/** The message in ANOTHER transcript this session continues from (a resume
+ *  or fork that opened a new file), or undefined for a fresh session. Lines
+ *  before the first user message can sit in the same file (a SessionStart
+ *  hook's attachment, which every `claude -p` under codecast's hooks writes
+ *  first), and the user line's parentUuid then names that line. A pointer to
+ *  a line of this same file is not lineage, so the chain is followed back
+ *  through this file's lines to the pointer that leaves it. Read as lineage,
+ *  a hook attachment exempted every headless run from staying out of the
+ *  inbox (headlessRuns.ts). */
 export function extractParentUuid(content: string): string | undefined {
-  const lines = content.split("\n");
-  for (const line of lines) {
+  const parentOf = new Map<string, string | undefined>();
+  for (const line of content.split("\n")) {
     const entry = parseSessionLine(line);
-    if (entry?.type === "user") {
-      return entry.parentUuid || undefined;
+    if (!entry) continue;
+    if (entry.type !== "user") {
+      if (entry.uuid) parentOf.set(entry.uuid, entry.parentUuid || undefined);
+      continue;
     }
+    let parent = entry.parentUuid || undefined;
+    const seen = new Set<string>();
+    while (parent && parentOf.has(parent) && !seen.has(parent)) {
+      seen.add(parent);
+      parent = parentOf.get(parent);
+    }
+    return parent && !parentOf.has(parent) ? parent : undefined;
   }
   return undefined;
 }
