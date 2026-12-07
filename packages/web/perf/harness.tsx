@@ -260,10 +260,16 @@ const useAuth = () => ({ isLoading: false, isAuthenticated: true, fetchAccessTok
 // --- Synthetic cache --------------------------------------------------------
 
 const ME = "user_perf";
-const now = Date.UTC(2026, 10, 7, 12);
+// The inbox reads the real clock (it drops sessions untouched for 30 days), so
+// this cache is dated from today, floored to the hour: a fixed date aged every
+// row out of the inbox a month after it was written. /priorities keeps the
+// fixed date for the sessions it does not link (prioritiesHarness), which its
+// counts were taken with.
+const now = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+const PRIORITIES_SESSIONS_AT = Date.UTC(2026, 10, 7, 12);
 export const convId = (i: number) => `jx7${String(i).padStart(29, "0")}`;
 
-function sessionRows(n: number): Record<string, any> {
+function sessionRows(n: number, at = now): Record<string, any> {
   const out: Record<string, any> = {};
   for (let i = 0; i < n; i++) {
     const id = convId(i);
@@ -271,12 +277,12 @@ function sessionRows(n: number): Record<string, any> {
       _id: id, session_id: `s-${i}`, title: `Session ${i}: ${["fix the sync race", "ship the inbox", "profile typing", "review the diff"][i % 4]}`,
       user_id: i % 7 ? ME : "user_teammate", agent_type: i % 13 ? "claude_code" : "codex",
       status: i % 9 ? "completed" : "active", is_idle: i % 9 !== 0, agent_status: i % 9 ? "idle" : "working",
-      message_count: 200 + (i % 50), updated_at: now - i * 60_000, started_at: now - i * 120_000, last_heartbeat: now,
+      message_count: 200 + (i % 50), updated_at: at - i * 60_000, started_at: at - i * 120_000, last_heartbeat: at,
       project_path: `/src/p${i % 40}`, git_branch: "main",
       // Structured overlay facts on some rows, so a payload carries objects
       // the overlay must compare by value.
-      ...(i % 11 === 0 ? { activity: { text: `editing file${i}.ts`, tool: "Edit", at: now - i * 1000 } } : {}),
-      ...(i % 17 === 0 ? { open_tasks: [{ id: `task-${i}`, kind: "background", started_at: now - 600_000, tool_use_id: `tool-${i}`, description: "Watch the build", command: "sleep 60" }] } : {}),
+      ...(i % 11 === 0 ? { activity: { text: `editing file${i}.ts`, tool: "Edit", at: at - i * 1000 } } : {}),
+      ...(i % 17 === 0 ? { open_tasks: [{ id: `task-${i}`, kind: "background", started_at: at - 600_000, tool_use_id: `tool-${i}`, description: "Watch the build", command: "sleep 60" }] } : {}),
     };
   }
   return out;
@@ -754,7 +760,7 @@ async function setupPalette(mode: "open" | "type" | "idle"): Promise<Bench> {
 
 // What the /priorities workloads (perf/prioritiesHarness) build their world with.
 const lent: Lent = {
-  w, act, useInboxStore, ME, convId, sessionRows, measure, settle, until, inboxPanel,
+  w, act, useInboxStore, ME, convId, sessionRows: (n: number) => sessionRows(n, PRIORITIES_SESSIONS_AT), measure, settle, until, inboxPanel,
   mount: () => { mount(); return host; }, render: (node) => render(node), clear: () => act(async () => { root.render(null); }),
   skipShadowScan: () => { scanShadowRoots = false; },
 };
