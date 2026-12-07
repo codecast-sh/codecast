@@ -347,6 +347,38 @@ describe("flag on: a session not created yet", () => {
   });
 });
 
+// ct-106873 (replay rp-37285): a session started from the composer in a folder
+// the person has not shared with their team is born teamless, so the server
+// offers only the viewer (ownerCandidatesFor) and the team's roles are ruled
+// out. The menu then read "Nobody else to add" with nothing to do, though the
+// person has teammates, and they clicked Owners open and shut over and over.
+// When teammates cannot be added, the menu says why and offers the way to
+// share the session with the team, instead of a dead end.
+describe("flag on: a queued session not shared with the team", () => {
+  test("the owners menu says why no teammate can be added and offers a way to share it", async () => {
+    seed(true);
+    useInboxStore.setState((s: any) => ({
+      orgTree: { ...s.orgTree, roles: [{ ...roleRow, team_id: "fixture-team" }] },
+      sessions: { [S]: { ...s.sessions[S], title: "yo", team_id: undefined, is_private: true, status: "queued" } },
+      conversations: { [S]: { ...s.conversations[S], title: "yo", team_id: undefined, is_private: true } },
+    }));
+    replies.set("sessionOwnership:listOwnerCandidates", { team_members: [me] });
+    await render(<OwnersSegment conversationId={S} />);
+    expect($("[data-owners-seg]")!.title).toBe("Owners: You");
+    await click($("[data-owners-seg]"));
+    const menu = $("[data-owners-menu]")!;
+    expect(menu).not.toBeNull();
+    expect($$("[data-owner-row]").map(rowText)).toEqual(["YouOwner"]);
+    // The person has teammates (Ashot, Armen), yet none can be offered here.
+    expect($$("[data-owner-candidate]")).toEqual([]);
+    // Not a bare dead end: a reason, and a control that shares it with the team.
+    expect(menu.textContent).not.toContain("Nobody else to add");
+    const foot = $("[data-owners-foot]");
+    const actions = [...menu.querySelectorAll("button, a[href]")].filter((el) => !foot?.contains(el));
+    expect(actions.some((el) => /share|team/i.test(el.textContent ?? ""))).toBe(true);
+  });
+});
+
 describe("a narrow header: Owners in the session menu opens the owners sheet", () => {
   const menu = (open: () => void) => <DropdownMenu open><DropdownMenuContent><OwnersMenuItem conversationId={S} onOpen={open} /></DropdownMenuContent></DropdownMenu>;
 
