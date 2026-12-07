@@ -227,11 +227,12 @@ import { pickFeatureMoment, type MomentFeature } from "../lib/featureMoments";
 import { Button } from "./ui/button";
 import { attributeMeasurementsByKey } from "../lib/virtualList/attributeByKey";
 import { createScrollHold, type ScrollHold } from "../lib/virtualList/scrollHold";
-import { VLIST_LEGACY } from "../lib/virtualList/legacyFlags";
+import { VLIST_LEGACY, VLIST_NO_MASK } from "../lib/virtualList/legacyFlags";
 import { useScrollSeek } from "../hooks/useScrollSeek";
 import { adjustScrollForResizeRule } from "../lib/virtualList/resizeAdjust";
 import type { MountedRows } from "../lib/virtualList/coverage";
 import { createScrollSync, type ScrollSync } from "../lib/virtualList/scrollSync";
+import { holdIosCorrection, maskIosCorrections, rowsParent } from "../lib/virtualList/iosMask";
 import { lazyNamed } from "../lib/lazyNamed";
 import { rememberReadingSpot, readingSpotForOpen } from "../lib/transcriptReadingSpot";
 
@@ -1927,6 +1928,7 @@ const ConversationViewInner = (
   const mountedRowsRef = useRef<MountedRows | null>(null);
   const [, commitRows] = useReducer((n: number) => n + 1, 0);
   const scrollSyncRef = useRef<ScrollSync | null>(null);
+  const iosMaskRef = useRef<(() => void) | null>(null);
   const scrollSync = (scrollSyncRef.current ??= createScrollSync({
     seek: () => seekRef.current,
     mounted: () => mountedRowsRef.current,
@@ -1942,6 +1944,8 @@ const ConversationViewInner = (
       updateScrollProgress(instance);
       holdRef.current?.onChange();
       if (!VLIST_LEGACY) scrollSync.changed(instance, sync);
+      // Rows are positioned right here (directDomUpdates), so the mask is too.
+      iosMaskRef.current?.();
     },
     // A measurement re-renders with the next batch, not synchronously inside
     // the ref or resize callback: synchronous re-renders turned the first
@@ -1989,6 +1993,11 @@ const ConversationViewInner = (
   });
   if (!VLIST_LEGACY) attributeMeasurementsByKey(virtualizer);
   holdRef.current ??= createScrollHold(virtualizer, () => containerRef.current);
+  // iOS holds scroll corrections until momentum ends; show them as a translate
+  // meanwhile (lib/virtualList/iosMask). Painted where rows are positioned:
+  // in onChange above, and after each commit.
+  iosMaskRef.current ??= VLIST_NO_MASK ? null : maskIosCorrections(virtualizer, () => rowsParent(containerRef.current));
+  useLayoutEffect(() => { iosMaskRef.current?.(); });
   const seek = useScrollSeek(containerRef, () => virtualizer.getVirtualItems().map((v) => v.key));
   seekRef.current = seek;
   const listDrawn = density !== "story" && density !== "summary";
@@ -3050,7 +3059,8 @@ const ConversationViewInner = (
       const el = sc.querySelector(`#${CSS.escape(a.id)}`);
       if (!el) return false;
       const correction = (el.getBoundingClientRect().top - sc.getBoundingClientRect().top) / cssZoomOf(sc) - a.relTop;
-      if (correction !== 0) { sc.scrollTop += correction; told(); }
+      // On iOS mid-fling a scrollTop write stops the fling: the mask takes it.
+      if (correction !== 0 && !holdIosCorrection(virtualizer, correction)) { sc.scrollTop += correction; told(); }
       else lastScrollTopRef.current = sc.scrollTop;
       return true;
     };
@@ -3062,8 +3072,8 @@ const ConversationViewInner = (
       // scrollTop is still the right offset (the end-anchor snap is what moved us).
       if (a.dir === 'older') {
         const grew = sc.scrollHeight - a.scrollHeight;
-        if (grew > 0) { sc.scrollTop += grew; told(); }
-      } else {
+        if (grew > 0 && !holdIosCorrection(virtualizer, grew)) { sc.scrollTop += grew; told(); }
+      } else if (!holdIosCorrection(virtualizer, a.scrollTop - sc.scrollTop)) {
         sc.scrollTop = a.scrollTop;
         told();
       }
@@ -4574,8 +4584,10 @@ const ConversationViewInner = (
                 <ChevronLeft className="h-4 w-4" aria-hidden />
               </Link>
             )}
-            {/* Modern's title leads with the session's mark, which is this face. */}
-            {identityRow && !modernStyle && (
+            {/* Modern's title leads with the session's mark, which is this face;
+                a hidden title takes its face with it in both looks (a role's
+                seat puts the role's own face and name in headerLeft). */}
+            {identityRow && !modernStyle && !(hideHeaderTitle && !isRenaming) && (
               <IdentityFace
                 row={identityRow}
                 size={22}

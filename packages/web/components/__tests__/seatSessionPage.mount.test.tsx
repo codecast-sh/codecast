@@ -9,9 +9,10 @@
 //   a hand        a session that reports to a role keeps the session page
 //   session view  the plain conversation lasts one visit: leaving the seat and
 //                 coming back is the role page again, and "Role page" returns
-//   the header    the seat's conversation keeps the session header (never
-//                 hideHeader), the share control and the context panels, rests
-//                 on one row and opens on demand
+//   the header    the seat's header is the whole session header (never
+//                 hideHeader): its share control, context panels and banners,
+//                 with the role's title in the title's place and the role's
+//                 controls before the pane's own
 //   unknown role  a seat whose role the tree does not hold stays a session
 //   an ask        Session view asked from another page lands while the pane
 //                 already shows the seat, and settles once
@@ -97,18 +98,15 @@ mock.module("../ConversationDiffLayout", () => ({
 }));
 
 const queuePage = await import("../../app/inbox/QueuePageClient");
-const { SeatHeadControls } = await import("../org/scope/SeatHead");
 // The role page's own body has its mount test (org/scope/ScopePage.mount.test);
 // here it is the frame plus the conversation it really mounts: the pane, with
-// the seat's options and the pane's props handed through, and the role
-// header's Session view and expander, which own the session header's fold.
+// the seat's options and the pane's props handed through, and the role's
+// title and end controls (Session view stands in for the role's menu).
 function ScopeFrame({ id, session }: any) {
-  const [open, setOpen] = React.useState(false);
   const { onSessionView, ...pane } = session;
-  const head = { open, onToggle: () => setOpen((v) => !v) };
+  const head = { title: <span data-seat-title>Head of People</span>, end: <button type="button" onClick={onSessionView} data-seat-session-view>Session view</button> };
   return (
     <div data-scope-page={id}>
-      <header data-scope-head><SeatHeadControls open={open} onToggle={head.onToggle} onSessionView={onSessionView} /></header>
       <aside data-scope-aside="side" />
       <queuePage.InboxConversation {...pane} seat={{ layout: { initialDensity: "condensed", hideDiff: true, leadNode: <p data-lead /> }, seedOwnership: true, onSessionView, head }} />
     </div>
@@ -185,7 +183,7 @@ test("a hand keeps the session page, and so does a seat whose role the tree does
   expect(q("[data-scope-page]")).toBeNull();
   expect(q("[data-layout]")?.getAttribute("data-layout")).toBe(HAND);
   expect(q("[data-seat-role-page]")).toBeNull();
-  expect(q("[data-seat-head]")).toBeNull();
+  expect(q("[data-seat]")).toBeNull();
 
   await open(STRAY);
   expect(q("[data-scope-page]")).toBeNull();
@@ -201,7 +199,7 @@ test("Session view lasts one visit, and Role page returns within it", async () =
   await click("[data-seat-session-view]");
   expect(q("[data-scope-page]")).toBeNull();
   expect(q("[data-layout]")?.getAttribute("data-layout")).toBe(SEAT);
-  expect(q("[data-seat-head]")).toBeNull();
+  expect(q("[data-seat]")).toBeNull();
 
   await click("[data-seat-role-page]");
   expectRolePage();
@@ -272,62 +270,28 @@ test("a surface's own end controls ride along in both views", async () => {
   expect(q("[data-seat-role-page]")).not.toBeNull();
 }, 600_000);
 
-test("the seat keeps the session header and every slot, folded behind the role header's expander", async () => {
+test("the seat's header is the whole session header, with the role's title and controls", async () => {
   await mount();
   await open(SEAT);
   const layout = q("[data-layout]")!;
   expect(layout.getAttribute("data-hide-header")).toBe("0");
   expect(layout.getAttribute("data-density")).toBe("condensed");
   expect(q("[data-sv-convhead] [data-share]")).not.toBeNull();
-  expect(q("[data-seat-label]")).not.toBeNull();
+  expect(q("[data-sv-convhead] [data-seat-title]")).not.toBeNull();
+  expect(q("[data-sv-convhead] [data-seat-session-view]")).not.toBeNull();
   expect(q("[data-lead]")).not.toBeNull();
-  // At rest the routine line waits behind the expander, not above the first message.
-  expect(q("[data-trigger-panel]")).toBeNull();
-
-  expect(q("[data-seat-head]")?.getAttribute("data-seat-head")).toBe("rest");
-  await click("[data-seat-head-toggle]");
-  expect(q("[data-seat-head]")?.getAttribute("data-seat-head")).toBe("open");
+  // Nothing waits behind a fold: the routine line shows as on the session page.
   expect(q("[data-trigger-panel]")).not.toBeNull();
-  // The state slot leaves the DOM, which is what makes the row's squeeze measure again.
-  expect(q("[data-seat-label]")).toBeNull();
-  expect(q("[data-seat-head-toggle]")?.getAttribute("aria-expanded")).toBe("true");
-  await click("[data-seat-head-toggle]");
-  expect(q("[data-seat-head]")?.getAttribute("data-seat-head")).toBe("rest");
 }, 600_000);
 
-test("a stall replaces the state word at rest; the banner waits behind the expander", async () => {
+test("a stall shows its banner on the role page as on the session page", async () => {
   // The stall arrives with the row, as it does from the sync.
   await mount("", { [SEAT]: row(SEAT, { standing_role_id: ROLE, role: roleSnapshot, session_error: "the agent died" }) });
   await open(HAND);
   await open(SEAT);
   expectRolePage();
-  expect(q("[data-seat-head]")?.hasAttribute("data-seat-stall")).toBe(true);
-  expect(q("[data-seat-stall]")?.textContent).toContain("Session error");
-  expect(q("[data-seat-stall-action]")?.textContent).toBe("Resume");
-  expect(q("[data-error-banner]")).toBeNull();
-
-  await click("[data-seat-head-toggle]");
-  expect(q("[data-seat-head]")?.hasAttribute("data-seat-stall")).toBe(false);
   expect(q("[data-error-banner]")).not.toBeNull();
 }, 600_000);
-
-// The fold is CSS over the real header, so no action is rebuilt and none can
-// be lost: at rest it hides, and the open state hides no action.
-test("the fold only hides at rest", async () => {
-  const css = (await Bun.file(new URL("../../app/globals.css", import.meta.url)).text()).replace(/\/\*[\s\S]*?\*\//g, "");
-  const rules = [...css.matchAll(/([^{}]*\[data-seat-head[^{}]*)\{([^}]*)\}/g)].map((m) => ({ sel: m[1], body: m[2] }));
-  expect(rules.length).toBeGreaterThan(0);
-  for (const r of rules.filter((x) => /display:\s*none/.test(x.body))) {
-    for (const sel of r.sel.split(/,\s*\n/)) {
-      // Open hides only what the role's header already says: the title and the face before it.
-      const repeatsTheRoleHeader = /\[data-seat-head="open"\].*(\.cq-squeeze-row > h1|\.cq-squeeze-row > :has\(\+ h1\))\s*$/.test(sel.trim());
-      expect(/\[data-seat-head="rest"\]/.test(sel) || repeatsTheRoleHeader).toBe(true);
-    }
-  }
-  const rest = rules.find((x) => x.sel.includes("cq-squeeze-row"))!;
-  for (const kept of ["[data-cc-conv-status]", "[data-cc-conv-actions]", "input"]) expect(rest.sel.includes(kept)).toBe(true);
-  expect(rules.some((x) => x.sel.includes("[data-cc-conv-actions] > :not([data-cc-keep])"))).toBe(true);
-});
 
 test("a seat of another workspace than the active one holds the org to its own and opens as the role page", async () => {
   const FOREIGN = "foreign00000000000000000000000000";
