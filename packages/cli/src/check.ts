@@ -80,7 +80,9 @@ export function nearestTsconfig(root: string, from: string): string | null {
 /**
  * The programs of a workspace monorepo with no config and no root tsconfig:
  * each package the root package.json's `workspaces` names ("packages/*" or a
- * plain path) that holds a tsconfig.json. Empty when there are none.
+ * plain path) that holds a tsconfig.json, or, for a Convex package, holds one
+ * in its `convex/` folder, where Convex keeps the backend's program. Empty
+ * when there are none.
  */
 export function workspaceProjects(root: string): CheckProject[] {
   let globs: unknown;
@@ -104,9 +106,10 @@ export function workspaceProjects(root: string): CheckProject[] {
       dirs.add(norm);
     }
   }
-  return [...dirs].sort()
-    .filter((dir) => fs.existsSync(path.join(root, dir, "tsconfig.json")))
-    .map((dir) => ({ name: slugOf(dir), tsconfig: `${dir}/tsconfig.json` }));
+  return [...dirs].sort().flatMap((dir) => {
+    const tsconfig = [`${dir}/tsconfig.json`, `${dir}/convex/tsconfig.json`].find((f) => fs.existsSync(path.join(root, f)));
+    return tsconfig ? [{ name: slugOf(dir), tsconfig }] : [];
+  });
 }
 
 /**
@@ -149,6 +152,9 @@ export function resolveProjects(root: string, names: string[], cwd = process.cwd
         const relDir = path.relative(root, abs) || ".";
         const owners = fs.existsSync(abs) ? (configured ?? []).filter((p) => path.dirname(path.normalize(p.tsconfig)) === relDir) : [];
         if (owners.length === 1) return owners[0];
+        // Without a config, a workspace package's folder is the program found for it (a Convex package's is in convex/).
+        const pkg = !configured && fs.existsSync(abs) ? named.find((p) => p.name === slugOf(relDir)) : undefined;
+        if (pkg) return pkg;
       }
     }
     const candidates = bases.map((abs) => (isFile ? abs : path.join(abs, "tsconfig.json")));
