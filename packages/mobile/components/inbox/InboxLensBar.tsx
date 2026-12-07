@@ -6,9 +6,8 @@ import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import Feather from '@expo/vector-icons/Feather';
 import { labelHexColor } from '@/lib/labelColors';
 import { projectColor } from '@/components/sessionFormat';
-import { useInboxPlacement } from '@/hooks/useInboxPlacement';
 import {
-  useInboxStore, computeChipCounts, convBucketMap, sortLabels, resolveInboxViewMode, resolveInboxOldestFirst, type InboxViewMode,
+  useInboxStore, computeChipCounts, convBucketMap, sortLabels, resolveInboxViewMode, resolveInboxOldestFirst, type InboxViewMode, type PlacedInbox,
 } from '@codecast/web/store/inboxStore';
 import { inboxViewOptions, lensSegments } from '@/lib/inboxViews';
 import { showActionSheet } from '@/lib/popups';
@@ -32,8 +31,7 @@ const SEGMENT: Partial<Record<InboxViewMode, string>> = {
 /** The labels and projects that can narrow the inbox, with how many rows
  *  each holds, counted the way web's chips count them. Empty labels stay out
  *  unless one is the active filter. */
-export function useInboxFilterCounts() {
-  const { placed } = useInboxPlacement();
+export function useInboxFilterCounts(placed: PlacedInbox) {
   const buckets = useInboxStore((s) => s.buckets);
   const bucketAssignments = useInboxStore((s) => s.bucketAssignments);
   const activeBucketFilter = useInboxStore((s) => s.activeBucketFilter);
@@ -53,13 +51,13 @@ export function useInboxFilterCounts() {
  *  panel of its own) is one row: the view as a menu, then Filter, which opens
  *  the labels and projects under it. A filter in use shows as its own chip in
  *  that row, so the list never narrows without saying to what. */
-export function InboxLensBar({ stacked = false, accessory }: { stacked?: boolean; accessory?: ReactNode }) {
+export function InboxLensBar({ placed: placedRows, stacked = false, accessory }: { placed: PlacedInbox; stacked?: boolean; accessory?: ReactNode }) {
   const Theme = useTheme();
   const viewMode = useInboxStore((s) => resolveInboxViewMode(s));
   const oldestFirst = useInboxStore((s) => resolveInboxOldestFirst(s.clientState?.ui));
   const activeBucketFilter = useInboxStore((s) => s.activeBucketFilter);
   const activeProjectFilter = useInboxStore((s) => s.activeProjectFilter);
-  const { placed, labels, bucketCounts, projectCounts } = useInboxFilterCounts();
+  const { placed, labels, bucketCounts, projectCounts } = useInboxFilterCounts(placedRows);
   const projects = stacked ? projectCounts : [];
   const hasPriorities = useWorkspaceFeatureState('priorities') === true;
   const segments = lensSegments(viewMode, hasPriorities);

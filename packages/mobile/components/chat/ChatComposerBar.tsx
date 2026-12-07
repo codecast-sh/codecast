@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  StyleSheet, TouchableOpacity, View as RNView, ScrollView, Platform, Keyboard,
+  StyleSheet, TouchableOpacity, View as RNView, ScrollView, Platform,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text as RNText } from '@/components/Themed';
@@ -14,6 +14,7 @@ import { composerAttachments, type ChatAttachmentArg } from './chatUpload';
 import { useComposerField, nativeComposerText } from '@/lib/composerField';
 import { MessageComposer, ComposerTool, useComposerImages } from '@/components/session/MessageComposer';
 import { useUndoBarAnchor } from '@/hooks/useUndoBarAnchor';
+import { useKeyboardUp } from '@/hooks/useKeyboardUp';
 
 // The one chat composer on mobile — channel floor and thread alike. It draws
 // the session screen's composer card (MessageComposer), as web chat draws the
@@ -31,21 +32,6 @@ import { useUndoBarAnchor } from '@/hooks/useUndoBarAnchor';
 //
 // `draftKey` keeps the draft in the store's drafts (the web composer's key for
 // the same box), so it survives leaving the screen and follows to the web.
-
-/** Whether the keyboard is up (iOS reports it before it moves, so the bar's
- *  padding changes with the slide instead of after it). */
-function useKeyboardUp(enabled: boolean): boolean {
-  const [up, setUp] = useState(false);
-  useEffect(() => {
-    if (!enabled) return;
-    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
-    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
-    const a = Keyboard.addListener(showEvt, () => setUp(true));
-    const b = Keyboard.addListener(hideEvt, () => setUp(false));
-    return () => { a.remove(); b.remove(); };
-  }, [enabled]);
-  return up;
-}
 
 export type ComposerEdit = { messageId: string; content: string };
 
