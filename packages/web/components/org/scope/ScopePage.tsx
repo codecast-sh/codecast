@@ -14,7 +14,7 @@ import { useTourAutoStart } from "../../../tours/useTourAutoStart";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
-import { Archive, ArrowLeft, Check, MessageCircle, MoreHorizontal, Network, PanelRightClose, PanelRightOpen, Pause, Pin, PinOff, Play } from "lucide-react";
+import { Archive, ArrowLeft, Check, MessageCircle, MessagesSquare, MoreHorizontal, Network, PanelRightClose, PanelRightOpen, Pause, Pin, PinOff, Play } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../ui/dropdown-menu";
 import { useInboxStore, useTrackedStore, type PlanItem, type ProjectItem } from "../../../store/inboxStore";
 import { useSyncOrgTree } from "../../../hooks/useSyncOrgTree";
@@ -33,7 +33,7 @@ import { canEditRole, queryProblem, roleStanding, scopeQueryRef, scopeSeatOf, st
 import { AnchorOnboarding } from "../../anchor/AnchorConversation";
 import { InboxConversation, type SeatSession } from "../../../app/inbox/QueuePageClient";
 import { useSeat } from "./useSeat";
-import { SeatHeadControls } from "./SeatHead";
+import { ConversationHeaderTitle } from "../../conversation/ConversationHeaderBar";
 import { SeatLead } from "./SeatLead";
 import { RoleOffer } from "./RoleOffer";
 import { useDiffViewerStore } from "../../../store/diffViewerStore";
@@ -227,14 +227,54 @@ export function ScopePageInner({ id, session, href }: { id: string; session?: Se
   // What the seat offers next sits above its composer; only the Head of
   // People's thread has one (RoleOffer renders nothing anywhere else).
   const offer = useMemo(() => (standingId ? <RoleOffer conversationId={standingId} /> : null), [standingId]);
-  const [seatHeadOpen, setSeatHeadOpen] = useState(false);
-  const seatHead = useMemo(() => ({ open: seatHeadOpen, onToggle: () => setSeatHeadOpen((v) => !v) }), [seatHeadOpen]);
-  const seat = useSeat({ conversationId: standingId, speaker, ask: role && isHeadOfPeopleRole(role) ? "about the org" : undefined, lead, offer, canTalk: canEditBrief, hideDiff: panelOpen, onSessionView, head: seatHead });
+  const seatBase = useSeat({ conversationId: standingId, speaker, ask: role && isHeadOfPeopleRole(role) ? "about the org" : undefined, lead, offer, canTalk: canEditBrief, hideDiff: panelOpen, onSessionView });
   const pinned = useInboxStore((st) => role ? isHeaderPinned(st, "role", role._id) : false);
   const seatAnchorId = useInboxStore((st) => (standingId ? (Object.values((st as any).anchors ?? {}) as any[]).find((a) => a?.conversation_id === standingId)?._id ?? null : null));
   const cleanChatOn = useInboxStore((st) => cleanChatOf((st as any).anchors, standingId ?? undefined));
   const setAnchorCleanChat = useInboxStore((st) => st.setAnchorCleanChat);
   const cleanChat = useMemo(() => (seatAnchorId && canEditBrief ? { on: cleanChatOn, onToggle: () => setAnchorCleanChat(seatAnchorId, !cleanChatOn) } : null), [seatAnchorId, canEditBrief, cleanChatOn, setAnchorCleanChat]);
+  const togglePanel = useCallback(() => setPanelOpen((v) => !v), []);
+  const openRetire = useCallback(() => setRetireOpen(true), []);
+  const paused = role?.status === "paused";
+  const togglePause = useCallback(() => update({ status: paused ? "active" : "paused" }), [update, paused]);
+  const words = useMemo(() => (role && tree ? roleWords(role, tree.workspace.kind === "team" ? tree.workspace.name : null, characters) : null), [role, tree, characters]);
+  const name = words ? words.name : anchor?.name || tree?.workspace.name || "Workspace";
+  const handle = role ? role.handle : "workspace";
+
+  // -------- a seated role's header is its session's header (I3)
+  // The same bar the session page draws, with the role's face and name where
+  // the session's title goes and the role's controls (its menu, the panel
+  // beside the conversation) at the end. The stripe above it and its tint
+  // (data-seat, globals.css) carry the role's state.
+  // On the role's own address the way back is the Org screen; in the inbox
+  // pane the session header's own back (onBack) serves, as on any session.
+  const ownAddress = !session?.onBack;
+  const subtitle = words && words.subtitle !== words.name ? words.subtitle : null;
+  const seatTitle = useMemo(() => (
+    <ConversationHeaderTitle
+      lead={<>
+        {ownAddress && (
+          <Link href="/org" className={cn(HEAD_ICON, "-ml-1")} style={{ color: "var(--sol-text-muted)" }} aria-label="Back to the org" data-scope-back="org">
+            <ArrowLeft className="w-4 h-4" />
+          </Link>
+        )}
+        {role ? <RoleFace role={role} size={20} className="shrink-0" /> : <Network className="w-4 h-4 shrink-0" style={{ color: "var(--sol-text-dim)" }} />}
+      </>}
+      text={<>
+        <span style={{ fontFamily: "var(--font-serif)" }} data-scope-name>{name}</span>
+        {subtitle && <span className="ml-2 font-normal text-meta" style={{ color: "var(--sol-text-dim)" }} data-scope-title>{subtitle}</span>}
+      </>}
+      tooltip={`@${handle}`}
+    />
+  ), [ownAddress, role, name, subtitle, handle]);
+  const seatEnd = useMemo(() => (<>
+    {paused && <PausedChip />}
+    {role && tree && <RoleReportsTo role={role} tree={tree} />}
+    <RoleMenu role={role} pinned={pinned} cleanChat={cleanChat} canEdit={canEdit} paused={paused} onSessionView={standingId ? seatBase.onSessionView : undefined} onPause={togglePause} onRetire={openRetire} />
+    <PanelToggle open={panelOpen} root={!role} onClick={togglePanel} />
+  </>), [paused, role, tree, pinned, cleanChat, canEdit, standingId, seatBase.onSessionView, togglePause, openRetire, panelOpen, togglePanel]);
+  const seatHead = useMemo(() => ({ title: seatTitle, end: seatEnd }), [seatTitle, seatEnd]);
+  const seat = useMemo(() => ({ ...seatBase, head: seatHead }), [seatBase, seatHead]);
 
   // -------- not found / loading
   if (!tree) {
@@ -255,10 +295,6 @@ export function ScopePageInner({ id, session, href }: { id: string; session?: Se
     );
   }
 
-  const words = role ? roleWords(role, tree.workspace.kind === "team" ? tree.workspace.name : null, characters) : null;
-  const name = words ? words.name : anchor?.name || tree.workspace.name || "Workspace";
-  const handle = role ? role.handle : "workspace";
-  const paused = role?.status === "paused";
   const noStanding = !standingId;
   const backHref = `${base}?tab=${tab}`;
   const panelNode = (
@@ -289,7 +325,7 @@ export function ScopePageInner({ id, session, href }: { id: string; session?: Se
   );
 
   return (
-    <div ref={measureRef} className="h-full flex flex-col overflow-hidden" style={{ background: "var(--sol-bg)", color: "var(--sol-text)" }} data-scope-page={id} data-scope-layout={panelLayout} data-scope-panel-open={panelOpen ? "1" : "0"}>
+    <div ref={measureRef} className="h-full flex flex-col overflow-hidden" data-scope-page={id} data-scope-layout={panelLayout} data-scope-panel-open={panelOpen ? "1" : "0"} style={{ background: "var(--sol-bg)", color: "var(--sol-text)", ["--seat-tint" as string]: stateMeta?.color ?? "var(--sol-violet)" }}>
       <style>{`
         @keyframes scope-rise { from { opacity: 0; transform: translateY(6px); } }
         .scope-feed-row { animation: scope-rise .28s cubic-bezier(.2,.7,.2,1) backwards; }
@@ -299,10 +335,10 @@ export function ScopePageInner({ id, session, href }: { id: string; session?: Se
       {/* state stripe: the standing session's work state, as a hairline the whole width */}
       <div className="shrink-0 h-[3px] w-full" style={{ background: stateMeta ? `linear-gradient(90deg, ${stateMeta.color}, color-mix(in srgb, ${stateMeta.color} 30%, transparent) 70%, transparent)` : "color-mix(in srgb, var(--sol-violet) 55%, transparent)" }} aria-hidden />
 
-      {/* header: one row. The face, the name, its state line, who it reports
-          to; the rare controls (pause, retire) sit behind the menu, and the
-          board is an icon. The composer below is Talk. */}
-      <header ref={titlebarRef} data-scope-head className={cn("object-head-row scope-head-cq shrink-0 border-b", phone ? "px-2.5" : "px-4")} style={{ borderColor: "color-mix(in srgb, var(--sol-border) 22%, transparent)", background: stateMeta ? `linear-gradient(180deg, color-mix(in srgb, ${stateMeta.color} 5%, var(--sol-bg)) 0%, var(--sol-bg) 100%)` : undefined }}>
+      {/* header, for a role with no conversation yet and the bare root: one
+          row with the face, the name, its state line and who it reports to.
+          A seated role's header is its session's header (seatHead above). */}
+      {!standingId && <header ref={titlebarRef} data-scope-head className={cn("object-head-row scope-head-cq shrink-0 border-b", phone ? "px-2.5" : "px-4")} style={{ borderColor: "color-mix(in srgb, var(--sol-border) 22%, transparent)", background: stateMeta ? `linear-gradient(180deg, color-mix(in srgb, ${stateMeta.color} 5%, var(--sol-bg)) 0%, var(--sol-bg) 100%)` : undefined }}>
         <div className="flex items-center gap-2 min-w-0">
           {session?.onBack ? (
             <button type="button" onClick={session.onBack} className={HEAD_ICON} style={{ color: "var(--sol-text-muted)" }} aria-label="Back to the inbox" data-scope-back="inbox">
@@ -318,54 +354,18 @@ export function ScopePageInner({ id, session, href }: { id: string; session?: Se
           <h1 className={cn("shrink-0 max-w-[40%] font-semibold tracking-tight leading-none truncate", phone ? "text-[15px]" : "text-[17px]")} style={{ fontFamily: "var(--font-serif)" }} title={`@${handle}`}>{name}</h1>
           {words && words.subtitle !== words.name && <span className="scope-head-wide min-w-0 shrink-[2] truncate whitespace-nowrap text-meta" style={{ color: "var(--sol-text-dim)" }} data-scope-title>{words.subtitle}</span>}
           {!role && <span className="shrink-0 inline-flex items-center gap-1 text-meta" style={{ color: "var(--sol-text-dim)" }}><Network className="w-3 h-3" /> whole workspace</span>}
-          {paused && <span className="shrink-0 whitespace-nowrap text-meta px-1.5 h-[18px] inline-flex items-center rounded-md" style={{ background: "color-mix(in srgb, var(--sol-yellow) 14%, transparent)", color: "var(--sol-yellow)" }}>paused</span>}
-          {/* The state line: the role's pinned line, else the first line of its
-              notes. A seated role's conversation pins that line above its
-              composer, so its header gives the row to the role's facts. */}
-          {role && standingId ? (
-            <><RoleHeadFacts role={role} tree={tree} onOpen={panelOpen ? undefined : () => openPanelOn(scopeDefaultTab(true))} /><span className="flex-1" /></>
-          ) : headLine ? (
+          {paused && <PausedChip />}
+          {/* The state line: the role's pinned line, else the first line of its notes. */}
+          {headLine ? (
             <p className={cn("min-w-0 flex-1 truncate", phone ? "text-[12px]" : "text-[12.5px]")} style={{ color: "var(--sol-text-muted)" }} title={stripeLine ?? undefined} data-scope-stripe>{headLine}</p>
           ) : (
-            <p className={cn("min-w-0 flex-1 truncate italic", phone ? "text-[12px]" : "text-[12.5px]")} style={{ color: "var(--sol-text-dim)" }} data-scope-stripe>{role ? (noStanding ? "Not started yet." : "") : "Everything in the workspace."}</p>
+            <p className={cn("min-w-0 flex-1 truncate italic", phone ? "text-[12px]" : "text-[12.5px]")} style={{ color: "var(--sol-text-dim)" }} data-scope-stripe>{role ? "Not started yet." : "Everything in the workspace."}</p>
           )}
-          {role && !standingId && <RoleHeadFacts role={role} tree={tree} onOpen={panelOpen ? undefined : () => openPanelOn(scopeDefaultTab(true))} />}
-          {standingId && <SeatHeadControls open={seatHeadOpen} onToggle={seatHead.onToggle} onSessionView={seat.onSessionView} />}
-          {role && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button type="button" className={HEAD_ICON} style={{ color: "var(--sol-text-muted)" }} aria-label="Role actions: pin to header, clean chat, pause or retire" data-scope-actions>
-                  <MoreHorizontal className="w-4 h-4" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-[200px]">
-                <DropdownMenuItem onSelect={() => toggleHeaderPin("role", role._id)} data-scope-action="pin">
-                  {pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
-                  <span>{pinned ? "Unpin from header" : "Pin to header"}</span>
-                </DropdownMenuItem>
-                {cleanChat && (
-                  <DropdownMenuItem onSelect={cleanChat.onToggle} data-scope-action="clean-chat">
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    <span className="flex-1">Clean chat</span>
-                    {cleanChat.on && <Check className="w-3.5 h-3.5" aria-label="on" />}
-                  </DropdownMenuItem>
-                )}
-                {canEdit && (<>
-                <DropdownMenuItem onSelect={() => update({ status: paused ? "active" : "paused" })} data-scope-action="pause">
-                  {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                  <span>{paused ? "Resume role" : "Pause role"}</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => setRetireOpen(true)} style={{ color: "var(--sol-red)" }} data-scope-action="retire">
-                  <Archive className="w-3.5 h-3.5" />
-                  <span>Retire role…</span>
-                </DropdownMenuItem>
-                </>)}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-          <PanelToggle open={panelOpen} root={!role} onClick={() => setPanelOpen((v) => !v)} />
+          {role && <RoleHeadFacts role={role} tree={tree} onOpen={panelOpen ? undefined : () => openPanelOn(scopeDefaultTab(true))} />}
+          <RoleMenu role={role} pinned={pinned} cleanChat={cleanChat} canEdit={canEdit} paused={paused} onPause={togglePause} onRetire={openRetire} />
+          <PanelToggle open={panelOpen} root={!role} onClick={togglePanel} />
         </div>
-      </header>
+      </header>}
 
       {role && (
         <Dialog open={retireOpen} onOpenChange={setRetireOpen}>
@@ -468,6 +468,72 @@ function RoleHeadFacts({ role, tree, onOpen }: { role: OrgRole; tree: OrgTree; o
         </span>
       )}
     </div>
+  );
+}
+
+function PausedChip() {
+  return <span className="shrink-0 whitespace-nowrap text-meta px-1.5 h-[18px] inline-flex items-center rounded-md" style={{ background: "color-mix(in srgb, var(--sol-yellow) 14%, transparent)", color: "var(--sol-yellow)" }} data-scope-paused>paused</span>;
+}
+
+/** Whom a seated role reports to, on its session header: the one fact the
+ *  session's own row does not already say. */
+function RoleReportsTo({ role, tree }: { role: OrgRole; tree: OrgTree }) {
+  const members = useTeamRosterIdentity() as Parameters<typeof managersNamed>[1];
+  const reportsTo = managersNamed(tree, members, role);
+  if (!reportsTo.length) return null;
+  return (
+    <span className="hidden md:inline-flex min-w-0 max-w-[180px] items-center gap-1 px-1 text-meta whitespace-nowrap" style={{ color: "var(--sol-text-muted)" }} title={`Reports to ${reportsTo.map((n) => n.title).join(", ")}`} data-scope-reports-to>
+      <span aria-hidden style={{ color: "var(--sol-text-dim)" }}>↳</span><ObjectLink n={reportsTo[0]} />
+      {reportsTo.length > 1 && <span className="shrink-0 tabular-nums" data-scope-more-managers>+{reportsTo.length - 1}</span>}
+    </span>
+  );
+}
+
+/** The role's own actions: pin, clean chat, the plain session view, pause and retire. */
+function RoleMenu({ role, pinned, cleanChat, canEdit, paused, onSessionView, onPause, onRetire }: {
+  role: OrgRole | null; pinned: boolean; cleanChat: { on: boolean; onToggle: () => void } | null; canEdit: boolean; paused: boolean;
+  onSessionView?: () => void; onPause: () => void; onRetire: () => void;
+}) {
+  if (!role && !onSessionView) return null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" className={HEAD_ICON} style={{ color: "var(--sol-text-muted)" }} aria-label="Role actions: pin to header, clean chat, session view, pause or retire" data-scope-actions>
+          <MoreHorizontal className="w-4 h-4" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-[200px]">
+        {onSessionView && (
+          <DropdownMenuItem onSelect={onSessionView} data-seat-session-view>
+            <MessagesSquare className="w-3.5 h-3.5" />
+            <span>Session view</span>
+          </DropdownMenuItem>
+        )}
+        {role && (
+          <DropdownMenuItem onSelect={() => toggleHeaderPin("role", role._id)} data-scope-action="pin">
+            {pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+            <span>{pinned ? "Unpin from header" : "Pin to header"}</span>
+          </DropdownMenuItem>
+        )}
+        {cleanChat && (
+          <DropdownMenuItem onSelect={cleanChat.onToggle} data-scope-action="clean-chat">
+            <MessageCircle className="w-3.5 h-3.5" />
+            <span className="flex-1">Clean chat</span>
+            {cleanChat.on && <Check className="w-3.5 h-3.5" aria-label="on" />}
+          </DropdownMenuItem>
+        )}
+        {role && canEdit && (<>
+          <DropdownMenuItem onSelect={onPause} data-scope-action="pause">
+            {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+            <span>{paused ? "Resume role" : "Pause role"}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={onRetire} style={{ color: "var(--sol-red)" }} data-scope-action="retire">
+            <Archive className="w-3.5 h-3.5" />
+            <span>Retire role…</span>
+          </DropdownMenuItem>
+        </>)}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

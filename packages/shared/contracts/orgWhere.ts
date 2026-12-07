@@ -107,7 +107,9 @@ export function orgChatLines(chat: NonNullable<OrgWhere["chat"]>): string[] {
 /** How a session uses where it sits. Read with the facts above it. */
 export const ORG_CONTEXT_GUIDANCE = `${MESSAGING_POLICIES.lead.guidance}
 
-cast role wake @handle reaches a role; cast send <id> a session; cast chat dm @handle "<text>" a person; cast route --dry names the owner of a request when you are unsure; cast decide puts a choice in a person's queue; cast org person @handle tells what a person owns and how to bring them something; cast org where shows this picture as it stands now.`;
+cast role wake @handle reaches a role; cast send <id> a session; cast chat dm @handle "<text>" a person; cast route --dry names the owner of a request when you are unsure; cast decide puts a choice in a person's queue; cast org person @handle tells what a person owns and how to bring them something; cast org where shows this picture as it stands now.
+
+The organization is part of the work too: if it got in your way during the task (work that reached the wrong role or no role, a role whose area no longer matches what its sessions do, a handoff or a line of guidance that cost a turn), say what you would change, and when the change is concrete, post it with cast org propose so a person can accept it on the org page. When nothing got in the way, say nothing about the organization; a session whose brief gives it a fixed job, such as a station or a review, keeps to that job.`;
 
 /** The block injected at session start. */
 export function orgContextBlock(w: OrgWhere): string {

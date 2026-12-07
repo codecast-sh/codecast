@@ -3,6 +3,7 @@
 // still waits, and the session's own "waiting for you" push stands down while
 // a card is open.
 import { describe, expect, test } from "bun:test";
+import { withSessionPingsOn } from "./notifications.needsInput.testkit";
 import { askCore, withdrawCore } from "./sessionDecisions";
 import { BOSS, HOST, askApproach, seed, twoOptions } from "./testDecisions";
 import { passCore, unassignCore } from "./decisionHandoff";
@@ -23,6 +24,7 @@ function world(status?: string) {
     devices: [],
     managed_sessions: status ? [{ _id: "managed_plain", conversation_id: "conversations_plain", session_id: "sess-plain", agent_status: status }] : [],
   });
+  w.tables.users = w.tables.users.map(withSessionPingsOn);
   Object.assign(w.tables.users.find((u: any) => u._id === HOST), { push_token: "ExponentPushToken[x]", notifications_enabled: true });
   w.tables.conversations.find((c: any) => c._id === "conversations_plain").title = "Billing fix";
   return w;
@@ -91,7 +93,7 @@ describe("a card waiting on you rings your phone", () => {
 
   test("muting mentions mutes card pushes, like every other decision notice", async () => {
     const { ctx, tables } = world();
-    tables.users.find((u: any) => u._id === HOST).notification_preferences = { mention: false };
+    tables.users.find((u: any) => u._id === HOST).notification_preferences = { mention: false, session_idle: true };
     await ask(ctx, "Ship the billing fix now?");
     expect(hostOutbox(tables)).toHaveLength(0);
   });
@@ -112,7 +114,7 @@ describe("a session parked on a card does not also ring as waiting", () => {
   test("a person the card did not ring still hears the session wait", async () => {
     const { ctx, tables } = world();
     const conv = tables.conversations.find((c: any) => c._id === "conversations_plain");
-    tables.users.find((u: any) => u._id === HOST).notification_preferences = { mention: false };
+    tables.users.find((u: any) => u._id === HOST).notification_preferences = { mention: false, session_idle: true };
     await ask(ctx, "Ship the billing fix now?");
     expect(await deliverSessionNotificationToParties(ctx, conv, "session_idle", "Billing fix", "Done")).toBe(true);
 
