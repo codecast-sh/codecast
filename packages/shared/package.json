@@ -51,6 +51,7 @@
     "./contracts/armedTrigger": "./contracts/armedTrigger.ts",
     "./contracts/shellWords": "./contracts/shellWords.ts",
     "./contracts/commandRun": "./contracts/commandRun.ts",
+    "./contracts/withdrawnDecision": "./contracts/withdrawnDecision.ts",
     "./contracts/lineSlug": "./contracts/lineSlug.ts",
     "./contracts/convexErrors": "./contracts/convexErrors.ts",
     "./contracts/orgChange": "./contracts/orgChange.ts",

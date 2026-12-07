@@ -66,7 +66,7 @@ export function makeDispatchBinding(
         if (action === "answerDecision") releaseHeldAnswer(args?.[0], true);
         // The server has an owners change or a priority control: the locks it
         // planted settle on whatever the server answers since (store settleAckedLocks).
-        if ((action === "applySessionOwners" || PRIORITY_ACTIONS.has(action)) && lockIds?.size) useInboxStore.getState().settleAckedLocks([...lockIds]);
+        if ((action === "applySessionOwners" || action === "answerDecision" || PRIORITY_ACTIONS.has(action)) && lockIds?.size) useInboxStore.getState().settleAckedLocks([...lockIds]);
         return res;
       },
       (err) => { settle({ err }); throw err; },

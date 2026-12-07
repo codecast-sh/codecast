@@ -17,6 +17,9 @@ export const ACK_SETTLED_LOCK_FIELDS: Readonly<Record<string, readonly string[] 
   // An adopt's parent link and stamp too: the server's adopted_at is its own clock.
   sessions: ["owned_by_me", "implicit_owner", "org_role_id", "owner_session_id", "parent_conversation_id", "adopted_at", "parent_released_at"],
   priorities: "every",
+  // An answer: the server keeps the first resolution and refuses the rest (guardClientResolution), so a press that
+  // lost to a withdrawal or another device never hears its value echoed; after the ack the row is the server's.
+  sessionDecisions: ["status", "answer_index", "answer_text", "answer_json", "resolved_at"],
 };
 
 /** Whether a pending key (`store:id:field`) names a lock its write's acknowledgement settles. */

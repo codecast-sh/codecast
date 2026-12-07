@@ -2,6 +2,7 @@ import { resourceOffloadStubs, cancelResourceBatch, requeueMigrationBatch } from
 import { movedQueueOrder, queueOrder, renumberQueue } from "../lib/workQueue";
 import { planSyncChange } from "@codecast/shared/team/syncPlan";
 import { approvesCommandRun } from "@codecast/shared/contracts/commandRun";
+import { clientSendsAnswer } from "@codecast/shared/contracts/withdrawnDecision";
 import { GOAL_IDLE_LIMIT_MS, GOAL_MAX_ROUNDS, GOAL_MAX_STALLS, GOAL_RESUME_RESET, goalCanPause, goalCanResume, sessionGoalOf } from "@codecast/shared/contracts/sessionGoal";
 import { isHeadOfPeopleRole } from "@codecast/shared/contracts/orgLead";
 import { cleanReservationPurpose, pinnableAgentIds, toolBlockerSig, workspaceFeatureEnabled, type ToolBlockerRow } from "@codecast/shared/contracts";
@@ -1598,6 +1599,8 @@ export type SessionDecisionItem = {
   silent?: boolean;
   // withdrawn: the agent took its question back (`cast decide cancel`).
   status: "pending" | "answered" | "dismissed" | "withdrawn";
+  /** An answer pressed after the withdrawal, before this window heard of it: not the answer, kept so the page says so. */
+  late_answer?: import("@codecast/shared/contracts/withdrawnDecision").LateAnswer;
   answer_index?: number;
   answer_text?: string;
   // multi: number[] (indexes); rank: number[] (ordered); form: Record<key, value>.
@@ -1713,6 +1716,8 @@ export type DecisionDetailItem = {
   grant: HandledDecisionItem["grant"];
   /** Why a pending decision no longer stands and what replaced it (line-versions.md LV1); null while current. */
   superseded?: import("@codecast/shared/contracts/superseded").Superseded;
+  /** A withdrawn decision's: the question its session asked in its place (convex decisionReplacement); null when none. */
+  replaced_by?: import("@codecast/shared/contracts/withdrawnDecision").DecisionReplacement | null;
 };
 
 // conversation_id → bucket_id lookup, derived at read time from the assignment
@@ -17168,8 +17173,9 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
   if (row.run?.state === "waiting") row.run = { ...row.run, state: runs ? "queued" : "skipped", at: now };
   // A decision bound to a run (the-line.md L4) is the server's to deliver:
   // its run consumes the answer as the open gate, or, when the run is past
-  // it, the server sends the same message (settleClientResolution).
-  if (content && !row.workflow_run_id && !runs) {
+  // it, the server sends the same message (settleClientResolution). The server
+  // reads the same rule when it keeps a late answer (clientSendsAnswer).
+  if (content && clientSendsAnswer(row, row.answer_index)) {
     const deliver = () => {
       const s = useInboxStore.getState();
       const clientId = s.addOptimisticMessage(convId, content);

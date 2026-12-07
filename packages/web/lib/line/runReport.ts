@@ -4,6 +4,7 @@
 // version of the line delivered is lineVersions.ts). The run page, the task
 // page's Line block, the /line rows and the project's Line tab all read it, so
 // a run is told the same way everywhere. Pure: no store, no React.
+import { withdrawnWords } from "@codecast/shared/contracts/withdrawnDecision";
 import { mergeOffIn } from "@codecast/shared/contracts/mergeOff";
 import { CARD_GATE_NODE_ID, isLineRun, passedUnansweredCard, type LineRunEnd } from "@codecast/shared/contracts/changeCard";
 import { threadStateHeadline, threadStateResult } from "@codecast/shared/contracts";
@@ -731,7 +732,9 @@ export function approvalScope(gateNodeId: string | null | undefined, answer: str
  *  banner: what happened to it first, then what that means for the work.
  *  A card whose run stopped waiting and went on says the fix is built and
  *  not merged, and that it can be asked again. */
-export function closedDecisionWords(status: "withdrawn" | "dismissed", run: Pick<ReportRun, "node_statuses"> | null | undefined): { headline: string; detail: string; askAgain: boolean } {
+/** `withdrawn`: what the page knows of a withdrawn question, the one asked in its place and an answer that came after it
+ *  (shared/contracts/withdrawnDecision). */
+export function closedDecisionWords(status: "withdrawn" | "dismissed", run: Pick<ReportRun, "node_statuses"> | null | undefined, withdrawn?: Parameters<typeof withdrawnWords>[0]): { headline: string; detail: string; askAgain: boolean } {
   if (run && shippedUnapproved(run)) {
     const ms = cardTimeoutMs(run);
     const waited = ms != null ? ` after ${took(ms)}` : "";
@@ -743,7 +746,7 @@ export function closedDecisionWords(status: "withdrawn" | "dismissed", run: Pick
   }
   return status === "dismissed"
     ? { headline: "Dismissed without an answer", detail: "Nobody needs to answer it now.", askAgain: false }
-    : { headline: "Withdrawn before anyone answered it", detail: "Nobody needs to answer it now.", askAgain: false };
+    : { ...withdrawnWords(withdrawn ?? {}), askAgain: false };
 }
 
 /** "Oct 12": the day a watch ends. */

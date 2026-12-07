@@ -63,13 +63,16 @@ export function withClearedInboxStamps<T extends Record<string, unknown>>(doc: T
   return missing.length ? { ...doc, ...Object.fromEntries(missing.map((f) => [f, null])) } : doc;
 }
 
-// An owners or priority lock its write's acknowledgement marked (store settleAckedLocks)
+// An owners, priority or answer lock its write's acknowledgement marked (store settleAckedLocks)
 // retires on the first server value for its field after the ack: the value
 // lands. A row that does not carry the field leaves the lock to the next,
-// except an owners stamp a whole inbox row under the model (owners_model:
-// true) leaves out: the server omits a clear one, so the row says it is null.
-const OWNERS_ROW_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  sessions: ["owned_by_me", "implicit_owner", "org_role_id", "owner_session_id"],
+// except a field a whole row leaves out because the server omits a clear one:
+// an owners stamp on an inbox row under the model (owners_model: true), which
+// then says null, and an answer on a decision row (every decision feed sends
+// the whole row), which then has none: a press that lost to a withdrawal.
+const OMITTED_MEANS_CLEAR: Readonly<Record<string, { fields: readonly string[]; whole: (row: Record<string, any>) => boolean; cleared: null | undefined }>> = {
+  sessions: { fields: ["owned_by_me", "implicit_owner", "org_role_id", "owner_session_id"], whole: (row) => row.owners_model === true, cleared: null },
+  sessionDecisions: { fields: ["answer_index", "answer_text", "answer_json"], whole: (row) => typeof row.status === "string", cleared: undefined },
 };
 
 // Whether any acked lock may exist: set by each mark (noteAckedLock), cleared
@@ -119,7 +122,8 @@ function releaseAckedRows<T extends Record<string, any>>(pending: Record<string,
   if (!hasAcked(pending, `${tableName}:`)) return { pending, rows };
   let out = pending;
   let outRows = rows;
-  const omittable = OWNERS_ROW_FIELDS[tableName] ?? [];
+  const omitted = OMITTED_MEANS_CLEAR[tableName];
+  const omittable = omitted?.fields ?? [];
   rows.forEach((row, i) => {
     if (!row || row._id == null) return;
     const id = String(row._id);
@@ -127,12 +131,12 @@ function releaseAckedRows<T extends Record<string, any>>(pending: Record<string,
     // Only an inbox row under the owners model spells its stamps: a feed whose
     // rows carry no owners_model (a team, crawl or killed-shelf row) says
     // nothing of them by leaving them out.
-    if (row.owners_model !== true) return;
+    if (!omitted?.whole(row)) return;
     const cleared = omittable.filter((f) => !(f in row) && (out[`${tableName}:${id}:${f}`] as { acked?: boolean } | undefined)?.acked);
     if (!cleared.length) return;
     out = releaseAckedFields(out, tableName, id, cleared);
     if (outRows === rows) outRows = [...rows];
-    outRows[i] = { ...row, ...Object.fromEntries(cleared.map((f) => [f, null])) };
+    outRows[i] = { ...row, ...Object.fromEntries(cleared.map((f) => [f, omitted!.cleared])) };
   });
   return { pending: out, rows: outRows };
 }

@@ -30,6 +30,8 @@ import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import type { AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
 import { appAlert } from '@/lib/popups';
+import { withdrawnNote } from '@/lib/withdrawnNote';
+import type { DecisionReplacement } from '@codecast/shared/contracts/withdrawnDecision';
 
 
 /** How a decision that no longer waits reads, or null while it waits. */
@@ -72,18 +74,40 @@ export function useDecisionAnswer(source: Parameters<typeof approveNeedsPresence
 
 /** The decision a reference names, from the store first, then its detail feed, with everything it says about itself
  *  (its context and its attached document, decisionWords). */
-function useDecisionRow(ref: string): { row: SessionDecisionItem | undefined; words: string } {
+function useDecisionRow(ref: string) {
   useSyncDecisionDetail(ref);
   const detail = useDecisionDetail(ref);
-  const row = useInboxStore((s) => s.sessionDecisions[ref] ?? Object.values(s.sessionDecisions).find((d) => d.short_id === ref)) ?? detail?.decision;
-  return { row, words: decisionWords(row?.context_md, detail?.doc?.content) };
+  const row: SessionDecisionItem | undefined = useInboxStore((s) => s.sessionDecisions[ref] ?? Object.values(s.sessionDecisions).find((d) => d.short_id === ref)) ?? detail?.decision;
+  return { row, detail, words: decisionWords(row?.context_md, detail?.doc?.content) };
+}
+
+/**
+ * A withdrawn question's line (ct-106603): what became of it, and of an answer
+ * pressed after it, and the question asked in its place as a tap that opens
+ * that question's own screen. The card and the decision screen both draw it.
+ */
+export function WithdrawnLine({ row, detail }: { row: SessionDecisionItem; detail: { replaced_by?: DecisionReplacement | null; decision?: SessionDecisionItem } | null | undefined }) {
+  const router = useRouter();
+  const meId = useInboxStore((s) => String(s.currentUser?._id ?? ''));
+  const note = withdrawnNote(row, detail, meId);
+  if (!note) return null;
+  return (
+    <View style={{ gap: 4, flex: 1 }}>
+      <Text style={styles.muted}>{note.text}</Text>
+      {note.replacement ? (
+        <Pressable onPress={() => router.push(note.replacement!.route as never)} accessibilityRole="link" hitSlop={8}>
+          <Text style={styles.replacement} numberOfLines={2}>{note.replacement.label} ›</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
 }
 
 export function DecisionCard({ decisionRef, docked = false }: { decisionRef: string; docked?: boolean }) {
   const Theme = useTheme();
   const router = useRouter();
   const now = useCoarseNow(60_000);
-  const { row, words } = useDecisionRow(decisionRef);
+  const { row, detail, words } = useDecisionRow(decisionRef);
   const session = useInboxStore((s) => (row ? s.sessions[row.conversation_id] : undefined));
   const item = row?.status === 'pending' ? decisionQueueItems({ [row._id]: row }, session ? { [row.conversation_id]: session } : {})[0] : undefined;
   const decisionId = row?._id ?? decisionRef;
@@ -186,7 +210,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
       {settled ? (
         <View style={styles.settled}>
           <Feather name={row.status === 'answered' ? 'check' : 'minus'} size={13} color={row.status === 'answered' ? Theme.green : Theme.textDim} />
-          <Text style={styles.muted}>{settled}</Text>
+          {row.status === 'withdrawn' ? <WithdrawnLine row={row} detail={detail} /> : <Text style={styles.muted}>{settled}</Text>}
         </View>
       ) : (
         <>
@@ -256,6 +280,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   session: { fontSize: 12, color: Theme.textMuted0, marginTop: 3 },
   context: { fontSize: 13.5, lineHeight: 20, color: Theme.textSecondary },
   muted: { fontSize: 13, color: Theme.textMuted },
+  replacement: { fontSize: 13, color: Theme.blue },
   settled: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   input: {
     minHeight: 48,

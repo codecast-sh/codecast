@@ -124,7 +124,7 @@ type TableConfig =
       kind: "collection";
       ownerField: string;
       editable: Set<string>;
-      beforePatch?: (doc: any, safe: Record<string, any>) => Record<string, any>;
+      beforePatch?: (doc: any, safe: Record<string, any>, userId: Id<"users">) => Record<string, any>;
     }
   | {
       kind: "singleton";
@@ -172,7 +172,7 @@ const TABLE_CONFIG: Record<string, TableConfig> = {
     editable: new Set(["status", "answer_index", "answer_text", "answer_json", "resolved_at"]),
     // First writer wins on this rail too: a resolution patch on a row a role
     // or a stack policy already resolved is dropped whole.
-    beforePatch: (doc: any, safe: Record<string, any>) => guardClientResolution(doc, safe),
+    beforePatch: (doc: any, safe: Record<string, any>, userId: Id<"users">) => guardClientResolution(doc, safe, userId),
   },
   // Kept for backward compatibility with already-persisted generic edit
   // outbox rows. Current comment writes use named receipt-backed side effects;
@@ -458,7 +458,7 @@ export async function applyPatches(
           const refusal = await answerRefusal(ctx as any, doc as any, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts?.presence }, { status: safe.status, answer_index: safe.answer_index });
           if (refusal) throw new Error(refusal);
         }
-        const finalSafe = config.beforePatch ? config.beforePatch(doc, { ...safe }) : safe;
+        const finalSafe = config.beforePatch ? config.beforePatch(doc, { ...safe }, userId) : safe;
         // Favorite membership belongs to the conversation's runner principal,
         // not to second-party inbox owners. Those owners may triage the row but
         // cannot mutate somebody else's favorites relation.

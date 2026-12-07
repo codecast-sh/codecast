@@ -485,6 +485,30 @@ describe("a decision closed without an answer", () => {
     expect(closedDecisionWords("withdrawn", null)).toEqual({ headline: "Withdrawn before anyone answered it", detail: "Nobody needs to answer it now.", askAgain: false });
     expect(closedDecisionWords("dismissed", null).headline).toBe("Dismissed without an answer");
   });
+
+  // ct-106603: a question its session took back and asked again.
+  const replacement = { _id: "b", short_id: "sd-2", question: "Ship it with the new title?", status: "pending" };
+  test("a withdrawn question its session asked again says a newer one replaced it, never that nobody needs to answer", () => {
+    const w = closedDecisionWords("withdrawn", null, { replacement });
+    expect(w).toEqual({ headline: "Withdrawn and asked again", detail: "A newer question replaced it:", askAgain: false });
+  });
+
+  test("an answer that came after the withdrawal is named, and never called thrown away when it reached the session", () => {
+    const late = { label: "Approve", user_id: "u1", at: T, sent_to_session: true };
+    const w = closedDecisionWords("withdrawn", null, { replacement, late, mine: true });
+    expect(w.headline).toBe("Your answer came after it was withdrawn");
+    expect(w.detail).toBe('"Approve" arrived after the agent took this question back, so it is not recorded as the answer. It still went to the session as a message. The agent asked again:');
+    expect(`${w.headline} ${w.detail}`).not.toMatch(/before anyone answered|Nobody needs/);
+    const quiet = closedDecisionWords("withdrawn", null, { late: { ...late, sent_to_session: false } });
+    expect(quiet.headline).toBe("An answer came after it was withdrawn");
+    expect(quiet.detail).not.toMatch(/went to the session|asked again/);
+  });
+
+  test("a card whose run went on without it still offers to ask again, whatever came after it", () => {
+    const run: ReportRun = { _id: "r", status: "completed", created_at: T, updated_at: T, gate_decision_status: "withdrawn",
+      node_statuses: [{ node_id: "decide", status: "failed", outcome: "failure", started_at: T, completed_at: T + 60_000 }, { node_id: "ship", status: "completed", started_at: T + 120_000, completed_at: T + 120_001 }] };
+    expect(closedDecisionWords("withdrawn", run, { replacement }).askAgain).toBe(true);
+  });
 });
 
 describe("a run stopped on purpose", () => {

@@ -24,7 +24,7 @@ import { decisionAnswerLabel } from '@codecast/shared/contracts';
 
 import { DecisionThread } from '@/components/decisions/DecisionThread';
 import { FlowContext } from '@/components/flow/FlowContext';
-import { useDecisionAnswer } from '@/components/decisions/DecisionCard';
+import { WithdrawnLine, useDecisionAnswer } from '@/components/decisions/DecisionCard';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 
 // One `cast decide` at a time. The queue (useDecisionQueue) is the same model
@@ -107,14 +107,14 @@ export default function DecisionScreen() {
   // Settled: say how, and move on.
   if (!item) {
     const settled = row && row.status !== 'pending'
-      ? row.status === 'answered' ? `Answered: ${decisionAnswerLabel(row, row) ?? ''}` : row.status === 'withdrawn' ? 'The agent withdrew this question.' : 'Dismissed.'
+      ? row.status === 'answered' ? `Answered: ${decisionAnswerLabel(row, row) ?? ''}` : 'Dismissed.'
       : 'This decision is no longer in your queue.';
     return (
       <>
         <Stack.Screen options={{ title, headerBackTitle: 'Back' }} />
         <ScrollView style={{ backgroundColor: Theme.bg }} contentContainerStyle={styles.body}>
           <Text style={styles.question}>{source.question}</Text>
-          <Text style={styles.muted}>{settled}</Text>
+          {row?.status === 'withdrawn' ? <WithdrawnLine row={row} detail={detail} /> : <Text style={styles.muted}>{settled}</Text>}
           {/* Settled or not, the conversation that asked is one tap away. */}
           {row?.conversation_id ? (
             <TouchableOpacity onPress={() => router.push(`/session/${row.conversation_id}`)} hitSlop={8}>

@@ -22,7 +22,8 @@ import { canAccessConversation, canAccessTask, computeWorkspaceKey } from "./lib
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
-import { formatSessionMessage, pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
+import { formatSessionMessage, pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession, decisionAnswerLabel } from "@codecast/shared/contracts";
+import { clientSendsAnswer } from "@codecast/shared/contracts/withdrawnDecision";
 import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
 import { nextShortId } from "./counters";
@@ -996,11 +997,33 @@ export async function settleClientResolution(
 // a person changing an answer on record (answerOpenToChange): the new answer
 // reaches the agent as one more message and changes its course.
 // Pure, so it is unit tested without the dispatch mutation.
+// An answer to a question already withdrawn is not taken, but it is kept as
+// the row's late_answer, so the page says what became of it (lateAnswer).
 const RESOLUTION_FIELDS = ["status", "answer_index", "answer_text", "answer_json", "resolved_at"];
-export function guardClientResolution(doc: { status?: string; blocking?: boolean; workflow_run_id?: unknown; answered_by?: { kind: string } | null }, safe: Record<string, any>): Record<string, any> {
+export function guardClientResolution(doc: { status?: string; blocking?: boolean; workflow_run_id?: unknown; answered_by?: { kind: string } | null }, safe: Record<string, any>, userId?: Id<"users">): Record<string, any> {
   if (doc.status === "pending") return safe;
   if (safe.status === "answered" && answerOpenToChange(doc as any)) return safe;
+  const late = userId ? lateAnswer(doc as any, safe, userId, Date.now()) : null;
+  if (late) return late;
   return RESOLUTION_FIELDS.some((f) => f in safe) ? {} : safe;
+}
+
+// An answer that arrived after its question was withdrawn (ct-106603): a
+// window that had not yet heard of the withdrawal let the person press it.
+// Recorded on the row for every device and reload, with the option it named
+// and whether the client had already sent it into the session. Both answer
+// rails (the dispatch patch and resolve) record it here.
+export function lateAnswer(
+  doc: Pick<DecisionRow, "status" | "kind" | "options" | "silent" | "workflow_run_id" | "run">,
+  answer: { status?: string; answer_index?: number; answer_text?: string; answer_json?: any },
+  userId: Id<"users">,
+  now: number,
+): { late_answer: NonNullable<DecisionRow["late_answer"]> } | null {
+  if (doc.status !== "withdrawn" || answer.status !== "answered") return null;
+  const label = decisionAnswerLabel(doc as any, answer);
+  if (!label) return null;
+  const index = answer.answer_index ?? (Array.isArray(answer.answer_json) ? answer.answer_json[0] : undefined);
+  return { late_answer: { label: label.slice(0, 500), user_id: userId, at: now, sent_to_session: clientSendsAnswer(doc as any, index) } };
 }
 
 // Whether a signed-in person may resolve this row from the web: anyone in its
@@ -2169,8 +2192,13 @@ export const resolve = mutation({
     if (!row) throw new Error("Decision not found");
     if (!(await userMayRead(ctx, userId, row))) throw new Error("Unauthorized: not your decision");
     // Answering an already-resolved row is a no-op, not an error — two devices
-    // can race and the first resolution wins.
-    if (row.status !== "pending") return { already_resolved: true };
+    // can race and the first resolution wins. An answer to a withdrawn question
+    // is kept as its late answer.
+    if (row.status !== "pending") {
+      const late = lateAnswer(row, args, userId, Date.now());
+      if (late) await ctx.db.patch(row._id, late);
+      return { already_resolved: true };
+    }
     const verdict = normalizeVerdict(row, args);
     if ("error" in verdict) throw new Error(verdict.error);
     return finalizeAnswer(ctx, row, verdict, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: args.grant }, { deliver: false });
@@ -2498,7 +2526,24 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
 // and says what replaced it (line-versions.md LV3).
 async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo) {
   const [live] = await withLiveSession(ctx, [row]);
-  return { decision: live, ...(await decisionContext(ctx, row, viewerId)), superseded: await decisionSuperseded(ctx, row, memo) };
+  return { decision: live, ...(await decisionContext(ctx, row, viewerId)), superseded: await decisionSuperseded(ctx, row, memo), replaced_by: await decisionReplacement(ctx, row) };
+}
+
+// The question asked in a withdrawn one's place (ct-106603): the first the
+// same session asked from the moment of the withdrawal on, on the same problem
+// when the withdrawn one had a problem. Read live, so nothing is stored and
+// rows withdrawn before this existed lead to theirs too. Null when the session
+// asked nothing after it.
+export async function decisionReplacement(ctx: Ctx, row: DecisionRow): Promise<{ _id: Id<"session_decisions">; short_id?: string; question: string; status: string } | null> {
+  if (row.status !== "withdrawn" || row.resolved_at === undefined) return null;
+  const rows: DecisionRow[] = await ctx.db
+    .query("session_decisions")
+    .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", row.conversation_id))
+    .collect();
+  const next = rows
+    .filter((d) => d._creationTime > row._creationTime && d.created_at >= row.resolved_at! && (!row.task_id || String(d.task_id ?? "") === String(row.task_id)))
+    .sort((a, b) => a._creationTime - b._creationTime)[0];
+  return next ? { _id: next._id, short_id: next.short_id, question: next.question, status: next.status } : null;
 }
 
 // The document page (D4): the decision, its doc body, task title, stack,

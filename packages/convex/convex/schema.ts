@@ -5799,6 +5799,9 @@ export default defineSchema({
     ),
     // Why it was withdrawn, when the withdrawing path knows (a problem closing takes its open questions with it).
     withdrawn_reason: v.optional(v.string()),
+    // An answer a person pressed after the withdrawal, before their window heard of it (ct-106603): not the answer,
+    // kept so the page says what became of it. sent_to_session: the client had already sent it into the session.
+    late_answer: v.optional(v.object({ label: v.string(), user_id: v.id("users"), at: v.number(), sent_to_session: v.boolean() })),
     answer_index: v.optional(v.number()),
     answer_text: v.optional(v.string()),
     // multi: number[] (indexes); rank: number[] (ordered); form: Record<key, value>.

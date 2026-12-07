@@ -77,3 +77,36 @@ test("an answer pressed after the withdrawal is on record on the withdrawn quest
   // so the page can say so instead of "Withdrawn before anyone answered it".
   expect(after).not.toEqual(before);
 });
+
+test("an answer the web pressed after the withdrawal is kept as a late answer, never as the answer", async () => {
+  const { t, ana, ask, page } = await setup();
+  const a = await ask("sess-1", "Ship the draft as it is?");
+  await t.mutation(api.sessionDecisions.withdraw, { api_token: TOKEN, decision_id: a.id, session_id: "sess-1" });
+  // The window still showed A as open: its answer rides the dispatch rail as a resolution patch.
+  const patch = { session_decisions: { [a.id]: { status: "answered", answer_index: 1, resolved_at: Date.now() } } };
+  await t.withIdentity({ subject: String(ana) }).mutation(api.dispatch.dispatch, { action: "answerDecision", args: [a.id, { index: 1 }], patches: patch });
+  const { decision } = await page(a.id);
+  expect(decision.status).toBe("withdrawn");
+  expect(decision.answer_index).toBeUndefined();
+  // A question bound to no run: the web had already sent "Decision: Revise" into the session.
+  expect(decision.late_answer).toMatchObject({ label: "Revise", user_id: String(ana), sent_to_session: true });
+});
+
+test("a withdrawal with nothing after it names no replacement, and a question on another problem is not one", async () => {
+  const { t, ask, page } = await setup();
+  const a = await ask("sess-1", "Ship the draft as it is?");
+  const [p1, p2] = await t.run(async (ctx) => {
+    const user = (await ctx.db.query("users").first())!._id;
+    const mk = (title: string) => ctx.db.insert("tasks", { user_id: user, title, status: "open", created_at: Date.now(), updated_at: Date.now() } as any);
+    return [await mk("One"), await mk("Two")];
+  });
+  await t.run((ctx) => ctx.db.patch(a.id as any, { task_id: p1 } as any));
+  await t.mutation(api.sessionDecisions.withdraw, { api_token: TOKEN, decision_id: a.id, session_id: "sess-1" });
+  expect((await page(a.id)).replaced_by).toBeNull();
+  const offProblem = await ask("sess-1", "A question about the other problem?");
+  await t.run((ctx) => ctx.db.patch(offProblem.id as any, { task_id: p2 } as any));
+  expect((await page(a.id)).replaced_by).toBeNull();
+  const onProblem = await ask("sess-1", "Ship the draft with the new title?");
+  await t.run((ctx) => ctx.db.patch(onProblem.id as any, { task_id: p1 } as any));
+  expect((await page(a.id)).replaced_by).toMatchObject({ short_id: onProblem.short_id });
+});

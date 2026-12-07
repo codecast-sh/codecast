@@ -462,6 +462,31 @@ test("on a host that carries the next act, a withdrawn decision's banner says on
   await unmount();
 });
 
+test("a withdrawn question its session asked again links the new one, on the page and on a host that carries the next act", async () => {
+  const withdrawn = { ...decisionRow(), status: "withdrawn", resolved_at: Date.now() - 60_000 } as never;
+  const detail = { ...detailOf(withdrawn), replaced_by: { _id: "b", short_id: "sd-5856", question: "Ship it with the new title?", status: "pending" } };
+  for (const act of [true, false]) {
+    const { container, unmount } = await mount(<LineDecisionBody decision={withdrawn} detail={detail} answerable act={act} />);
+    const banner = container.querySelector("[data-decision-banner]")!;
+    expect(banner.querySelector("[data-banner-replacement]")?.getAttribute("href")).toBe("/decisions/sd-5856");
+    expect(banner.textContent).not.toContain("Nobody needs to answer it now");
+    if (act) expect(banner.textContent).toContain("Withdrawn and asked again");
+    await unmount();
+  }
+});
+
+test("an answer pressed after the withdrawal is named on the withdrawn page, with the question that replaced it", async () => {
+  const withdrawn = { ...decisionRow(), status: "withdrawn", resolved_at: Date.now() - 60_000, late_answer: { label: "Approve", user_id: "u1", at: Date.now(), sent_to_session: false } } as never;
+  const detail = { ...detailOf(withdrawn), replaced_by: { _id: "b", short_id: "sd-5856", question: "Ship it with the new title?", status: "pending" } };
+  const { container, unmount } = await mount(<LineDecisionBody decision={withdrawn} detail={detail} answerable />);
+  const banner = container.querySelector("[data-decision-banner]")!;
+  expect(banner.textContent).toContain("Your answer came after it was withdrawn");
+  expect(banner.textContent).toContain('"Approve" arrived after the agent took this question back');
+  expect(banner.textContent).not.toContain("before anyone answered it");
+  expect(banner.querySelector("[data-banner-replacement]")?.getAttribute("href")).toBe("/decisions/sd-5856");
+  await unmount();
+});
+
 test("a decision its line replaced waits on nobody: it says what replaced it, with no answers to press", async () => {
   const decision = decisionRow();
   const detail = { ...detailOf(decision), superseded: { why: "emptied" } };

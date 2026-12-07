@@ -156,7 +156,16 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   // Settled without an answer: the banner names what happened in plain words,
   // then what it means for the work (runReport closedDecisionWords).
   const closed = decision.status === "withdrawn" || decision.status === "dismissed";
-  const closedWords = closed ? closedDecisionWords(decision.status as "withdrawn" | "dismissed", run) : null;
+  // A withdrawn question leads to the one its session asked in its place, and says what became of an answer pressed
+  // after the withdrawal (the server's copy holds it when the queue's row is older).
+  const late = decision.status === "withdrawn" ? decision.late_answer ?? detail.decision.late_answer ?? null : null;
+  const replacement = decision.status === "withdrawn" ? detail.replaced_by ?? null : null;
+  const closedWords = closed ? closedDecisionWords(decision.status as "withdrawn" | "dismissed", run, { replacement, late, mine: !!late && String(late.user_id) === meId }) : null;
+  const replacementLink = replacement && !closedWords?.askAgain ? (
+    <Link href={`/decisions/${encodeURIComponent(replacement.short_id ?? replacement._id)}`} className="underline decoration-dotted underline-offset-2 hover:text-sol-text" data-banner-replacement title={replacement.question}>
+      <span className="modern:font-mono">{replacement.short_id ?? "the new question"}</span> {replacement.question}
+    </Link>
+  ) : null;
   // A card whose run went on without it can be asked again while it is still the cause's newest run.
   const cause = causeRow;
   const askAgain = !!closedWords?.askAgain && !!cause?._id && (cause.status === "open" || cause.status === "backlog") && (!cause.workflow_run_id || cause.workflow_run_id === decision.workflow_run_id);
@@ -174,11 +183,12 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
       {reaskable && <ReaskButton at={decision.reask_at ?? detail.reask_at ?? 0} subject={decision.short_id ?? decision.question} onReask={() => reaskDecision(decision._id)} onRefused={() => useInboxStore.getState().reaskRefused(decision._id)} className="inline-flex items-center gap-1.5 rounded-md border border-sol-border px-2.5 py-1 text-[12px] text-sol-text hover:border-sol-text-dim disabled:opacity-60" />}
     </span>
   ) : closedWords && !act ? (
-    <b className="font-semibold text-sol-text" data-banner-state>{closedWords.headline.split(":")[0]}{decision.resolved_at ? ` · ${settledAgo(decision.resolved_at, now)}` : ""}</b>
+    <><b className="font-semibold text-sol-text" data-banner-state>{closedWords.headline.split(":")[0]}{decision.resolved_at ? ` · ${settledAgo(decision.resolved_at, now)}` : ""}</b>{replacementLink && <> {replacementLink}</>}</>
   ) : closedWords ? (
     <>
       <b className="font-semibold text-sol-text">{closedWords.headline}{!closedWords.askAgain && decision.resolved_at ? ` ${settledAgo(decision.resolved_at, now)}` : ""}.</b>{" "}
       {closedWords.detail}
+      {replacementLink && <> {replacementLink}</>}
       {cardTask && closedWords.askAgain && <> <Link href={lineRefHref(cardTask)} className="underline decoration-dotted underline-offset-2 hover:text-sol-text" data-banner-trace>See its timeline</Link>.</>}
       {askAgain && <div className="mt-2"><AskAgain taskId={cause!._id!} projectId={cause!.project_id ?? null} /></div>}
     </>
