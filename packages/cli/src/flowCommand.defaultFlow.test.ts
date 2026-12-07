@@ -249,4 +249,10 @@ describe("session start's <flows> line", () => {
     expect(none).toContain("the default is change (");
     expect(none).toContain("`cast flow run` sends this session's own edits through the default");
   });
+
+  test("asks the session to improve the flow it ships through", async () => {
+    const line = await flowsLine(repo(), [], null);
+    expect(line).toContain("Alongside the task, watch the flow itself");
+    expect(line).toContain("`cast flow edit`");
+  });
 });
