@@ -399,6 +399,14 @@ const LOCAL_READ_RETRY_MS = 60 * 1000;
  * conflicting retries in 6h) only to reach GitHub's same answer.
  */
 export const GITHUB_READ_RETRY_MS = 10 * 60 * 1000;
+/**
+ * How long checkouts' declines stand when a read GitHub also refused is asked
+ * again. Inside it the re-ask goes to GitHub alone: a checkout that lacked the
+ * ref minutes ago still lacks it, and sending the read back to every publisher
+ * makes their declines collide on the one row (16 publishers of one repository
+ * failed ~70 declines in 6h re-checking two deleted branches every 10 minutes).
+ */
+export const LOCAL_DECLINE_TTL_MS = 60 * 60 * 1000;
 
 const commitFiles = v.object({
   files: v.array(v.object({
@@ -457,7 +465,9 @@ export const requestLocalRead = internalMutation({
     }
     const fallback = { fallback_installation_id: args.fallback_installation_id, fallback_team_id: args.fallback_team_id };
     if (existing) {
-      await ctx.db.patch(existing._id, { status: "pending", error: undefined, declined_by: undefined, params: args.params, requested_by: args.requested_by, ...fallback, updated_at: now });
+      const keepDeclines = github_asked && existing.declined_at !== undefined && now - existing.declined_at < LOCAL_DECLINE_TTL_MS;
+      const declines = keepDeclines ? {} : { declined_by: undefined, declined_at: undefined };
+      await ctx.db.patch(existing._id, { status: "pending", error: undefined, ...declines, params: args.params, requested_by: args.requested_by, ...fallback, updated_at: now });
       return { failed: false, request_id: existing._id };
     }
     const request_id = await ctx.db.insert("repo_read_requests", { ...args, repository, status: "pending", created_at: now, updated_at: now });
@@ -556,16 +566,17 @@ export const answerLocalRead = mutation({
       // already failed it would hand GitHub the read a second time.
       if (request.status !== "pending" || request.declined_by?.includes(userId)) return { ok: true, reason: "declined" };
       const declined_by = [...new Set([...(request.declined_by ?? []), userId])];
+      const declined_at = request.declined_by?.length ? (request.declined_at ?? now) : now;
       const error = args.error.slice(0, 500);
       const publishers = (await localSourcesFor(ctx, request.repository))
         .filter((s: any) => s.team_id === request.team_id)
         .map((s: any) => s.user_id as Id<"users">);
       const everyone = publishers.every((u: Id<"users">) => declined_by.includes(u));
       if (!everyone) {
-        await ctx.db.patch(request._id, { declined_by, error, updated_at: now });
+        await ctx.db.patch(request._id, { declined_by, declined_at, error, updated_at: now });
         return { ok: true, reason: "declined" };
       }
-      await ctx.db.patch(request._id, { status: "failed", declined_by, error, updated_at: now });
+      await ctx.db.patch(request._id, { status: "failed", declined_by, declined_at, error, updated_at: now });
       if (request.fallback_installation_id) await ctx.scheduler.runAfter(0, internal.repos.fallbackToGitHub, { request_id: request._id });
       return { ok: true };
     }
