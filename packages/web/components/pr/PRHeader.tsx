@@ -23,6 +23,7 @@ import { EntityIdPill } from "../EntityIdPill";
 import { PRLinked, PRReviewers } from "./PRLinked";
 import { PRDeployBand, PRReachChip } from "./PRDeploy";
 import { PRShipStrip } from "./PRShipStrip";
+import { UpdateBranchButton } from "./PRActions";
 import { usePrDeploy } from "../../hooks/usePrDeploy";
 import { usePullRequestRun } from "../../hooks/useSyncWorkflows";
 import { reviewEarlier, reviewOnHead, type ChangeLink } from "../../lib/ship/changePage";
@@ -449,7 +450,10 @@ export function PRHeader({
         </Figure>
         <Figure label="Merge">
           {merge ? (
-            <span style={{ color: accentVar(merge.accent) }}>{merge.label}</span>
+            <span className="inline-flex items-center gap-2">
+              <span style={{ color: accentVar(merge.accent) }}>{merge.label}</span>
+              {authed && <UpdateBranchButton pr={pr} />}
+            </span>
           ) : stateKey === "merged" || stateKey === "closed" ? (
             <span style={{ color: accentVar(state.accent) }} title={pr.merged_at || pr.closed_at ? new Date(pr.merged_at ?? pr.closed_at).toLocaleString() : undefined}>
               {state.label}

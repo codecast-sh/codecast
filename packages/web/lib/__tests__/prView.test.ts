@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test";
+import { prFace } from "../prStateGlyph";
+import { prRowState } from "../changes/prPill";
 import {
   formatFailingChecksPrompt,
   buildPrTimeline,
@@ -10,6 +12,7 @@ import {
   isOptimisticComment,
   mergeStateMeta,
   newCommentClientId,
+  prBehind,
   prComments,
   prStateKey,
   serverCommentId,
@@ -76,6 +79,36 @@ describe("PR state", () => {
     expect(mergeStateMeta({ state: "open", mergeable_state: "clean" })?.label).toBe("Ready to merge");
     expect(mergeStateMeta({ state: "open", mergeable_state: "unknown" })).toBeNull();
     expect(mergeStateMeta({ state: "merged", mergeable_state: "clean" })).toBeNull();
+  });
+
+  // ct-106610: the header's "Behind" words and its Update branch button read one predicate.
+  it("says behind exactly where it offers to update the branch", () => {
+    const rows = [
+      { state: "open", behind_by: 3, mergeable_state: "behind" },
+      { state: "open", behind_by: 0, mergeable_state: "behind" },
+      { state: "open", behind_by: 2, mergeable_state: "blocked" },
+      { state: "open", draft: true, behind_by: 1 },
+      { state: "open", behind_by: 0, mergeable_state: "clean" },
+      { state: "open", behind_by: 2, mergeable_state: "dirty" },
+      { state: "open", behind_by: 2, mergeable: false, mergeable_state: "unknown" },
+      { state: "merged", behind_by: 2, mergeable_state: "behind" },
+      { state: "closed", behind_by: 2, mergeable_state: "behind" },
+    ] as const;
+    expect(rows.map((r) => prBehind(r))).toEqual([true, true, true, true, false, false, false, false, false]);
+    for (const r of rows) expect(/^Behind/.test(mergeStateMeta(r)?.label ?? "")).toBe(prBehind(r));
+    expect(mergeStateMeta({ state: "open", mergeable: false, behind_by: 2 })?.label).toBe("Conflicts");
+  });
+
+  // A session's PR link says "branch is behind its base" from the row, never the stored shepherd state,
+  // so the page it opens offers the update; a stale shepherd state alone does not make the link say behind.
+  it("a session link reads behind only where the page it opens offers the update", () => {
+    const linkPhrase = (row: any) => prFace(prRowState(row)).phrase;
+    const behind = { state: "open", number: 24032, shepherd_state: "behind", mergeable: true, mergeable_state: "behind", behind_by: 3 };
+    expect(linkPhrase(behind)).toBe("branch is behind its base");
+    expect(prBehind(behind)).toBe(true);
+    const caughtUp = { ...behind, mergeable_state: "clean", behind_by: 0 };
+    expect(linkPhrase(caughtUp)).not.toContain("behind");
+    expect(prBehind(caughtUp)).toBe(false);
   });
 });
 

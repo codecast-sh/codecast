@@ -40,7 +40,7 @@ import { sharePageUrl } from "../../lib/utils";
 import { useInboxStore } from "../../store/inboxStore";
 import { deliveredOutcome, describeSendOutcome, failedOutcome, type SendOutcome } from "@codecast/shared/comments";
 import { accentVar } from "../../lib/externalEvents";
-import { mergeStateMeta, notePlace, prStateKey, type CodeCommentRow } from "../../lib/prView";
+import { mergeStateMeta, notePlace, prBehind, prStateKey, type CodeCommentRow } from "../../lib/prView";
 import { prPageHref, toStandaloneHref } from "../../lib/repoView";
 import { useRepoFamily, useRepoLocation } from "../repo/useRepoFamily";
 
@@ -423,7 +423,6 @@ export function MergeMenu({ pr }: { pr: any }) {
   const merge = useAction(api.prCli.merge);
   const mergeAccess = useAction(api.prCli.mergeAccess);
   const autoMerge = useAction(api.prCli.autoMerge);
-  const updateBranch = useAction(api.prCli.updateBranch);
   // The method and the branch choice follow the person, through the same
   // synced preference bag as every other reading habit.
   const method: MergeMethod = useInboxStore((s) => s.clientState.ui?.pr_merge_method) ?? "squash";
@@ -431,7 +430,7 @@ export function MergeMenu({ pr }: { pr: any }) {
   const setMethod = (next: MergeMethod) => useInboxStore.getState().updateClientUI({ pr_merge_method: next });
   const setDeleteBranch = (next: boolean) => useInboxStore.getState().updateClientUI({ pr_delete_branch: next });
   const [busy, setBusy] = useState(false);
-  const [reviewing, setReviewing] = useState<"merge" | "bypass" | "auto" | "update" | null>(null);
+  const [reviewing, setReviewing] = useState<"merge" | "bypass" | "auto" | null>(null);
 
   // A pull request the synced state says protection may hold: ask GitHub, as
   // the account a merge would act as, whether it is held right now and whether
@@ -459,7 +458,6 @@ export function MergeMenu({ pr }: { pr: any }) {
   const canBypass = !!known?.held && known.can_bypass;
   const skips = known?.merge_state === "BEHIND" ? "Up-to-date branch rule" : "Required checks and reviews";
   const reason = blocked ? state?.label : pr.checks_state === "pending" ? "Checks are still running" : undefined;
-  const behind = pr.mergeable_state === "behind" || (pr.behind_by ?? 0) > 0;
   const autoOn = !!pr.auto_merge;
   const methodLabel = METHODS.find((m) => m.key === method)!.label;
   const target = { repository: pr.repository, number: pr.number, expected_head_sha: pr.head_sha };
@@ -482,14 +480,12 @@ export function MergeMenu({ pr }: { pr: any }) {
     merge: () => act(() => merge({ ...target, method, delete_branch: deleteBranch }), (r) => (r?.branch_deleted ? `Merged, ${pr.head_ref} deleted` : "Merged")),
     bypass: () => act(() => merge({ ...target, method, delete_branch: deleteBranch, bypass: true }), (r) => (r?.branch_deleted ? `Merged past protection, ${pr.head_ref} deleted` : "Merged past protection")),
     auto: () => act(() => autoMerge({ ...target, enabled: true, method }), () => "Auto-merge on"),
-    update: () => act(() => updateBranch(target), () => `Merged ${pr.base_ref ?? "the base branch"} into ${pr.head_ref ?? "the branch"}`),
   };
   const mergeFacts = { title: pr.title ?? "", number: pr.number, base: pr.base_ref ?? "the base branch", head: pr.head_ref, headSha: pr.head_sha, method: methodLabel, deleteBranch, files: pr.changed_files, additions: pr.additions, deletions: pr.deletions, checks: pr.checks_state, blockedBy: blocked ? state?.label : undefined };
   const ledger = {
     merge: () => prMergeLedger(mergeFacts),
     bypass: () => prMergeLedger({ ...mergeFacts, bypass: { skips, as: known?.as ?? "you" } }),
     auto: () => prAutoMergeLedger({ title: pr.title ?? "", number: pr.number, base: pr.base_ref ?? "the base branch", headSha: pr.head_sha, method: methodLabel, checks: pr.checks_state }),
-    update: () => prUpdateBranchLedger({ title: pr.title ?? "", number: pr.number, base: pr.base_ref ?? "the base branch", head: pr.head_ref, headSha: pr.head_sha, behindBy: pr.behind_by }),
   };
 
   return (
@@ -509,7 +505,7 @@ export function MergeMenu({ pr }: { pr: any }) {
       </button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button type="button" className="px-1.5 border-l text-sol-violet hover:bg-sol-violet/10 transition-colors" style={{ borderColor: "color-mix(in srgb, var(--sol-violet) 30%, transparent)" }} aria-label="Merge options">
+          <button type="button" className="px-1.5 border-l text-sol-violet hover:bg-sol-violet/10 transition-colors" style={{ borderColor: "color-mix(in srgb, var(--sol-violet) 30%, transparent)" }} aria-label="Merge options" title="Merge options">
             <ChevronDown className="w-3 h-3" />
           </button>
         </DropdownMenuTrigger>
@@ -551,12 +547,6 @@ export function MergeMenu({ pr }: { pr: any }) {
               Auto-merge when checks pass
             </DropdownMenuItem>
           )}
-          {behind && (
-            <DropdownMenuItem className="flex items-center gap-2 cursor-pointer text-[12px] text-sol-text" onClick={() => setReviewing("update")} data-pr-update-branch>
-              <GitBranch className="w-3 h-3" />
-              Update branch from <span className="modern:font-mono">{pr.base_ref ?? "base"}</span>
-            </DropdownMenuItem>
-          )}
           {canBypass && (
             <>
               <DropdownMenuSeparator className="bg-sol-border" />
@@ -572,6 +562,53 @@ export function MergeMenu({ pr }: { pr: any }) {
         <SwitchReview ledger={ledger[reviewing]()} onClose={() => setReviewing(null)} onConfirm={go[reviewing]} />
       )}
     </span>
+  );
+}
+
+/** Update branch: merges the base into the head, pinned to the head on screen.
+ *  Drawn beside the header's "Behind" words, which read the same prBehind, so
+ *  a page that says behind always offers the fix. Pushing to the branch is
+ *  consequential, so the press opens the review and only its confirm acts. */
+export function UpdateBranchButton({ pr }: { pr: any }) {
+  const updateBranch = useAction(api.prCli.updateBranch);
+  const [reviewing, setReviewing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!prBehind(pr)) return null;
+  const base = pr.base_ref ?? "the base branch";
+  const confirm = async () => {
+    setReviewing(false);
+    setBusy(true);
+    try {
+      const result = await updateBranch({ repository: pr.repository, number: pr.number, expected_head_sha: pr.head_sha });
+      report(result, `Merged ${base} into ${pr.head_ref ?? "the branch"}`);
+    } catch (e: any) {
+      toast.error(e?.message ?? "Refused");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => setReviewing(true)}
+        aria-haspopup="dialog"
+        data-pr-update-branch
+        title={`Merge ${base} into ${pr.head_ref ?? "this branch"}`}
+        className="inline-flex items-center gap-1 rounded-full border border-sol-yellow/40 px-2 py-px text-meta text-sol-yellow hover:bg-sol-yellow/10 disabled:opacity-50 transition-colors"
+      >
+        <GitBranch className="w-3 h-3" />
+        {busy ? "Updating" : "Update branch"}
+      </button>
+      {reviewing && (
+        <SwitchReview
+          ledger={prUpdateBranchLedger({ title: pr.title ?? "", number: pr.number, base, head: pr.head_ref, headSha: pr.head_sha, behindBy: pr.behind_by })}
+          onClose={() => setReviewing(false)}
+          onConfirm={confirm}
+        />
+      )}
+    </>
   );
 }
 

@@ -72,6 +72,7 @@ export type PrStateKey = "open" | "draft" | "merged" | "closed";
 export type PrStateRow = {
   state?: "open" | "closed" | "merged";
   draft?: boolean;
+  mergeable?: boolean | null;
   mergeable_state?: string;
   behind_by?: number;
   review_decision?: string;
@@ -91,14 +92,24 @@ export const PR_STATE_META: Record<PrStateKey, { label: string; accent: External
   closed: { label: "Closed", accent: "red" },
 };
 
+/** Whether the page says this pull request is behind its base: open, free of
+ *  conflicts, and GitHub counts commits behind or says behind. The header's
+ *  "Behind" words and its Update branch button both read this, so one never
+ *  shows without the other. */
+export function prBehind(pr: PrStateRow): boolean {
+  if (pr.state === "merged" || pr.state === "closed") return false;
+  const state = (pr.mergeable_state ?? "").toLowerCase();
+  if (state === "dirty" || pr.mergeable === false) return false;
+  return (pr.behind_by ?? 0) > 0 || state === "behind";
+}
+
 /** The one sentence about whether this PR can land: conflicts, behind, blocked,
  *  or ready. Null when GitHub has told us nothing yet. */
 export function mergeStateMeta(pr: PrStateRow): { label: string; accent: ExternalEventAccent } | null {
   if (pr.state === "merged" || pr.state === "closed") return null;
   const state = (pr.mergeable_state ?? "").toLowerCase();
-  if (state === "dirty") return { label: "Conflicts", accent: "red" };
-  if ((pr.behind_by ?? 0) > 0) return { label: `Behind by ${pr.behind_by}`, accent: "yellow" };
-  if (state === "behind") return { label: "Behind base", accent: "yellow" };
+  if (state === "dirty" || pr.mergeable === false) return { label: "Conflicts", accent: "red" };
+  if (prBehind(pr)) return (pr.behind_by ?? 0) > 0 ? { label: `Behind by ${pr.behind_by}`, accent: "yellow" } : { label: "Behind base", accent: "yellow" };
   if (state === "blocked") return { label: "Blocked", accent: "yellow" };
   if (state === "unstable") return { label: "Checks failing", accent: "red" };
   if (state === "clean") return { label: "Ready to merge", accent: "green" };
