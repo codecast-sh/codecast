@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
+import { ciOf } from "./deployTargetsCi";
 import { recordDeployMarker } from "./deploys";
 import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, viewOf } from "./deployTargets.testkit";
 
@@ -103,5 +104,15 @@ describe("a target's deciding CI (ci_workflow)", () => {
       const again = await autoDeployTargetsCore(ctx);
       expect(again).toEqual([{ target: "production", why: expect.stringContaining(`${asked} failed`) }]);
     }
+  });
+
+  test("a commit's CI link names the run that failed, never a run where the runner broke", async () => {
+    const { t, ctx } = await waiting("runner:union-ci");
+    runner(t, 2, "infra", { url: "https://ci/broke" });
+    expect(await ciOf(ctx, WS, REPO, sha(2), "runner:union-ci")).toMatchObject({ state: "none" });
+    runner(t, 2, "failure", { name: "union-ci", url: "https://ci/red", started_at: NOW + 100 });
+    t.commit_ci.push({ _id: "gh_x", workspace: WS, team_id: TEAM, repository: REPO, sha: sha(2), name: "Lint", kind: "workflow", path: ".github/workflows/lint.yml", status: "completed", conclusion: "infra", url: "https://ci/infra", started_at: NOW, updated_at: NOW });
+    t.commit_ci.push({ _id: "gh_y", workspace: WS, team_id: TEAM, repository: REPO, sha: sha(2), name: "CI", kind: "workflow", path: ".github/workflows/ci.yml", status: "completed", conclusion: "failure", url: "https://ci/gh-red", started_at: NOW + 1, updated_at: NOW });
+    expect(await ciOf(ctx, WS, REPO, sha(2))).toMatchObject({ state: "failed", url: "https://ci/gh-red" });
   });
 });

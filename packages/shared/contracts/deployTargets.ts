@@ -409,6 +409,11 @@ const CI_PASS = new Set(["success", "neutral", "skipped"]);
 // infra: our runner broke before it could judge the commit. Like a cancelled run it says nothing: never green, never red.
 const CI_SILENT = new Set(["cancelled", "stale", "action_required", "infra"]);
 
+/** Whether a finished run's conclusion is red: neither a pass nor one that says nothing (cancelled, infra, ...). */
+export function ciConclusionRed(conclusion: string | null | undefined): boolean {
+  return !!conclusion && !CI_PASS.has(conclusion) && !CI_SILENT.has(conclusion);
+}
+
 /**
  * One commit's CI from its runs (each workflow's newest run, each other app's suite): failed when any finished red,
  * running while any is going, passed when every one finished green, none with no run. Two kinds of run say nothing:
@@ -422,7 +427,7 @@ export function commitCiState(runs: readonly CommitCiRun[]): CommitCiState {
   }
   const judged = [...newest.values()].filter((r) => !(r.status === "completed" && CI_SILENT.has(r.conclusion ?? "")));
   if (!judged.length) return "none";
-  if (judged.some((r) => r.status === "completed" && !CI_PASS.has(r.conclusion ?? ""))) return "failed";
+  if (judged.some((r) => r.status === "completed" && ciConclusionRed(r.conclusion ?? "failure"))) return "failed";
   if (judged.some((r) => r.status !== "completed")) return "running";
   return "passed";
 }

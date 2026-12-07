@@ -8,7 +8,7 @@ import { resolveTeamForRepository } from "./githubWebhooks";
 import { commitBySha } from "./deployTargetsState";
 import { recordDeployMarker } from "./deploys";
 import { cancelIfPaused, kickDispatch } from "./deployDispatch";
-import { commitCiState, decidingCi, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
+import { ciConclusionRed, commitCiState, decidingCi, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
 
 export const teamKey = (teamId: Id<"teams">) => `team:${teamId}`;
 
@@ -143,7 +143,7 @@ export async function ciOf(ctx: any, workspace: string, repository: string, sha:
   const rows = await deployCiRows(ctx, workspace, repository, sha, ciWorkflow);
   const runs = rows.map((r) => ({ name: r.name, status: r.status, conclusion: r.conclusion ?? null, url: r.url ?? null, at: r.started_at }));
   const state = commitCiState(runs);
-  const red = runs.find((r) => r.status === "completed" && r.conclusion && !["success", "neutral", "skipped", "cancelled", "stale"].includes(r.conclusion));
+  const red = runs.find((r) => r.status === "completed" && ciConclusionRed(r.conclusion));
   return { state, url: red?.url ?? runs.find((r) => r.url)?.url ?? null, runs };
 }
 
