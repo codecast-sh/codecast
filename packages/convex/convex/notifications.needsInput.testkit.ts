@@ -7,11 +7,19 @@
 
 export type Rec = Record<string, any>;
 
+// The people in these worlds keep "Session idle" on: the tests are about who
+// gets rung, and the switch is off for anyone who never set it. A row that
+// sets the switch itself keeps its own value.
+export function withSessionPingsOn(user: Rec): Rec {
+  if (user.notification_preferences?.session_idle !== undefined) return { ...user };
+  return { ...user, notification_preferences: { ...user.notification_preferences, session_idle: true } };
+}
+
 export function createCtx(seed: Record<string, Rec[]>) {
   const tables: Record<string, Rec[]> = {};
   const counters: Record<string, number> = {};
   for (const [table, rows] of Object.entries(seed)) {
-    tables[table] = rows.map((r) => ({ ...r }));
+    tables[table] = rows.map((r) => (table === "users" ? withSessionPingsOn(r) : { ...r }));
   }
   const allRows = () => Object.values(tables).flat();
 

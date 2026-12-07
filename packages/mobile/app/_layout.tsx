@@ -55,6 +55,7 @@ import { appAlert } from '@/lib/popups';
 // as web's toast does.
 setTaskErrorReporter((msg) => appAlert('Task', msg));
 
+const TABS_SCREEN_OPTIONS = { headerShown: false, freezeOnBlur: true };
 const CallOverlay = lazy(() => import('@/components/calls/CallOverlay').then((m) => ({ default: m.CallOverlay })));
 const PhoneAutoScribe = lazy(() => import('@/components/calls/PhoneAutoScribe').then((m) => ({ default: m.PhoneAutoScribe })));
 
@@ -318,7 +319,11 @@ function RootLayoutNav() {
                   {/* Back is a bare chevron: the tab group has no title, so a labeled
                       back button read "(tabs)" on every pushed screen. */}
                   <Stack screenOptions={(props) => ({ headerBackButtonDisplayMode: 'minimal', ...backOptions(props) })}>
-                    <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+                    {/* Frozen while a pushed screen covers it, so the inbox
+                        behind a conversation does not re-place every row on
+                        each store write. It thaws as a back swipe starts. No
+                        feeder lives in the tabs (StoreSyncBridge is above). */}
+                    <Stack.Screen name="(tabs)" options={TABS_SCREEN_OPTIONS} />
                     <Stack.Screen name="auth/login" options={{ title: 'Login', headerShown: false }} />
                     <Stack.Screen name="auth/signup" options={{ title: 'Sign Up', headerShown: false }} />
                     {/* The session screen draws its own title bar, so the nav
