@@ -29,6 +29,7 @@ import { ChangeCardHeadline, ChangeCardVerdictBar, ChangeCardView } from "./Chan
 import { TOUCH_HEIGHT } from "../../lib/narrowTouch";
 import { PriorityCardDecision } from "./PriorityCardDecision";
 import { ShareControl } from "../ShareControl";
+import { useHeldPress } from "../../lib/passkeyPresence";
 import { decisionWaitLabel, ladderRecommenders, waitsOnViewer } from "../../lib/decisionLinks";
 import { DecisionAnswerPanel, restatesCard, useDecisionAnswering, useDecisionPage } from "./DecisionAnswering";
 import "./decisions.css";
@@ -61,6 +62,8 @@ function Empty({ text }: { text: string }) {
 function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: SessionDecisionItem; detail: DecisionDetailItem; answerable: boolean; pager: boolean; nav?: ReactNode }) {
   const a = useDecisionAnswering(decision, detail, answerable);
   const meId = useInboxStore((st) => st.currentUser?._id as string | undefined);
+  // An Approve held on the browser's Touch ID step is not a card still waiting on the reader (ct-106605).
+  const heldPress = useHeldPress("approve", decision._id);
   const { now, pending, rec, answerInOptions, verdictBar, chosen, onAnswer, onDismiss, heldNote, outcome, closed, doubt } = a;
   // A priorities pass's proposal is drawn as its own card: headline, changes,
   // answers and record. Its Accept none settles as a dismissal, which the card
@@ -116,7 +119,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
             {!outcome && !banner && !(priorityCard && !pending) && (
               // Words in the wait's tone, not a box: the headline under it is the thing to read.
               <span className={pending && waitsOnViewer(decision, meId) ? (decision.blocking ? "text-sol-yellow" : "text-sol-blue") : "text-sol-text-dim"}>
-                {decisionWaitLabel(decision, meId)}
+                {pending && heldPress ? (heldPress.state === "waiting" ? "Approving: confirm in your browser" : "Approve did not go through") : decisionWaitLabel(decision, meId)}
               </span>
             )}
             <span>{!outcome && !banner && !(priorityCard && !pending) && "· "}asked {formatTimeAgo(decision.created_at, now)}</span>

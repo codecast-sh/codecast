@@ -116,4 +116,68 @@ describe("Approve held on a browser Touch ID step in the desktop app", () => {
     expect(again.container.textContent ?? "").toMatch(/browser/i);
     again.unmount();
   }, 30_000);
+
+  // A client whose challenge the test moves: grant it, or let it lapse.
+  function drivenClient(ttl = 120_000) {
+    const expires_at = Date.now() + ttl;
+    let status = "pending";
+    const listeners = new Set<() => void>();
+    return {
+      set(next: string) { status = next; listeners.forEach((l) => l()); },
+      action: async (ref: any) => {
+        const name = getFunctionName(ref);
+        if (name === "passkeys:presenceBegin") return { challenge_id: "ch-x", options: {}, expires_at, grant: "ch-x.g" };
+        throw new Error(`unexpected ${name}`);
+      },
+      watchQuery: () => ({
+        localQueryResult: () => ({ purpose: "presence", status, action: "approve", expires_at }),
+        onUpdate: (l: () => void) => { listeners.add(l); return () => listeners.delete(l); },
+      }),
+    };
+  }
+  const press = async (c: HTMLElement) => { await act(async () => { rows(c)[0].click(); await new Promise((r) => setTimeout(r, 10)); }); };
+
+  test("granting in the browser after leaving the decision records the Approve with no further press, and the card stops saying it is held", async () => {
+    const client = drivenClient();
+    const answers: any[] = [];
+    const d = { ...decision, _id: "d-grant" };
+    const card = () => <ConvexProvider client={client as any}><DecisionAnswerControls decision={d} onAnswer={(a) => answers.push(a)} size="full" /></ConvexProvider>;
+    const first = await mount(card());
+    await press(first.container);
+    first.unmount();
+    expect(answers).toEqual([]);
+    await act(async () => { client.set("granted"); await new Promise((r) => setTimeout(r, 10)); });
+    expect(answers).toEqual([{ index: 0, presence: "ch-x.g" }]);
+    const again = await mount(card());
+    expect(again.container.textContent ?? "").not.toMatch(/browser|did not go through/i);
+    again.unmount();
+  });
+
+  test("Cancel on the card stops the wait and says the Approve did not go through; one press starts it again", async () => {
+    const client = drivenClient();
+    const answers: any[] = [];
+    const d = { ...decision, _id: "d-cancel" };
+    const view = await mount(<ConvexProvider client={client as any}><DecisionAnswerControls decision={d} onAnswer={(a) => answers.push(a)} size="full" /></ConvexProvider>);
+    await press(view.container);
+    await act(async () => { buttons(view.container, /^cancel$/i)[0].click(); await new Promise((r) => setTimeout(r, 10)); });
+    expect(answers).toEqual([]);
+    expect(view.container.textContent ?? "").toMatch(/did not go through/i);
+    await press(view.container);
+    expect(view.container.textContent ?? "").toMatch(/waiting on Touch ID in your browser/i);
+    await act(async () => { client.set("granted"); await new Promise((r) => setTimeout(r, 10)); });
+    expect(answers).toEqual([{ index: 0, presence: "ch-x.g" }]);
+    view.unmount();
+  });
+
+  test("an expired browser confirmation says the Approve did not go through, and answers nothing", async () => {
+    const client = drivenClient(30);
+    const answers: any[] = [];
+    const d = { ...decision, _id: "d-expire" };
+    const view = await mount(<ConvexProvider client={client as any}><DecisionAnswerControls decision={d} onAnswer={(a) => answers.push(a)} size="full" /></ConvexProvider>);
+    await press(view.container);
+    await act(async () => { await new Promise((r) => setTimeout(r, 80)); });
+    expect(answers).toEqual([]);
+    expect(view.container.textContent ?? "").toMatch(/did not go through: The confirmation expired/i);
+    view.unmount();
+  });
 });

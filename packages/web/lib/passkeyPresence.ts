@@ -14,7 +14,7 @@
 // An agent's tab may not set one up (lib/agentTabGuard).
 
 import { approveNeedsPresence } from "@codecast/shared/contracts/commandRun";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useConvex } from "convex/react";
 import type { ConvexReactClient } from "convex/react";
 import { toast } from "sonner";
@@ -73,8 +73,32 @@ function ask(title: string, label: string): Promise<boolean> {
   });
 }
 
-/** Open /confirm in the system browser and wait until the challenge reaches `want`, the person cancels, or it expires. */
-function handOff(client: Client, challengeId: string, want: "granted" | "used", expiresAt: number): Promise<boolean> {
+// A press held on the browser step, per action and target, so the surface the
+// press came from can say so (and finish or stop it) after it unmounts and
+// mounts again: a corner toast alone read like no press at all (ct-106605).
+// A held press that ends without a grant stays as "failed" until the next
+// press on the same target, so the card says it did not go through.
+export type HeldPress = { state: "waiting"; expiresAt: number; open: () => void; cancel: () => void } | { state: "failed"; reason: string };
+const held = new Map<string, HeldPress>();
+const heldListeners = new Set<() => void>();
+function setHeld(key: string, value: HeldPress | undefined) {
+  if (value) held.set(key, value);
+  else if (!held.delete(key)) return;
+  heldListeners.forEach((l) => l());
+}
+const subscribeHeld = (l: () => void) => {
+  heldListeners.add(l);
+  return () => void heldListeners.delete(l);
+};
+
+/** The press on `action` for `target` while it waits on the system browser, or after that wait ended without a grant. */
+export function useHeldPress(action: PresenceAction, target: string | undefined): HeldPress | undefined {
+  const key = target ? `${action}:${target}` : "";
+  return useSyncExternalStore(subscribeHeld, () => held.get(key), () => undefined);
+}
+
+/** Open /confirm in the system browser and wait until the challenge reaches `want`, the person cancels, or it expires. `heldKey` names the press it holds. */
+function handOff(client: Client, challengeId: string, want: "granted" | "used", expiresAt: number, heldKey?: string): Promise<boolean> {
   const url = `${window.location.origin}${confirmPath(challengeId)}`;
   openExternalUrl(url);
   return new Promise((resolve) => {
@@ -89,6 +113,7 @@ function handOff(client: Client, challengeId: string, want: "granted" | "used", 
       clearTimeout(timer);
       toast.dismiss(id);
       if (error) toast.error(error);
+      if (heldKey) setHeld(heldKey, ok ? undefined : { state: "failed", reason: error ?? "The confirmation was cancelled" });
       resolve(ok);
     };
     const timer = setTimeout(() => settle(false, "The confirmation expired"), Math.max(0, expiresAt - Date.now()));
@@ -104,6 +129,7 @@ function handOff(client: Client, challengeId: string, want: "granted" | "used", 
       else if (state.status !== "pending") settle(false, "The confirmation expired");
     };
     stop = watch.onUpdate(check);
+    if (heldKey) setHeld(heldKey, { state: "waiting", expiresAt, open: () => openExternalUrl(url), cancel: () => settle(false) });
     toast("Confirm in your browser", {
       id,
       duration: Infinity,
@@ -139,21 +165,23 @@ export async function finishPresence(client: Pick<Client, "action">, challengeId
 }
 
 /** Set up a passkey, inline or through the browser; `prompt` first asks with one button, which is the gesture the ceremony needs. A second passkey spends `grant`, an add_passkey grant. */
-async function enroll(client: Client, handoff: boolean, prompt?: [title: string, label: string], grant?: PresenceGrant): Promise<boolean> {
+async function enroll(client: Client, handoff: boolean, prompt?: [title: string, label: string], grant?: PresenceGrant, heldKey?: string): Promise<boolean> {
   if (isAgentDrivenTab()) return fail(PERSON_ONLY.enroll);
   if (prompt && !(await ask(...prompt))) return false;
   const begun: any = await client.action(api.passkeys.registrationBegin, { origin: window.location.origin, grant });
   if (begun?.error) return fail(begun.error);
-  if (handoff) return await handOff(client, begun.challenge_id, "used", begun.expires_at);
+  if (handoff) return await handOff(client, begun.challenge_id, "used", begun.expires_at, heldKey);
   return await finishRegistration(client, begun.challenge_id, begun.options);
 }
 
 async function confirmOnce(client: Client, action: PresenceAction, target: string): Promise<PresenceGrant | null> {
   const handoff = isDesktopShell();
+  const key = `${action}:${target}`;
+  setHeld(key, undefined);
   const begin = () => client.action(api.passkeys.presenceBegin, { action, target, origin: window.location.origin });
   let begun: any = await begin();
   if (begun?.needs_passkey) {
-    if (!(await enroll(client, handoff, ["Set up Touch ID to confirm this", "Set up Touch ID"]))) return null;
+    if (!(await enroll(client, handoff, ["Set up Touch ID to confirm this", "Set up Touch ID"], undefined, key))) return null;
     begun = await begin();
     // Setting up spent the press's gesture; the assertion takes a press of its own.
     if (!begun?.error && !handoff && !(await ask("Touch ID is set up", "Confirm"))) return null;
@@ -162,7 +190,7 @@ async function confirmOnce(client: Client, action: PresenceAction, target: strin
     fail(begun.error);
     return null;
   }
-  const granted = handoff ? await handOff(client, begun.challenge_id, "granted", begun.expires_at) : await finishPresence(client, begun.challenge_id, begun.options);
+  const granted = handoff ? await handOff(client, begun.challenge_id, "granted", begun.expires_at, key) : await finishPresence(client, begun.challenge_id, begun.options);
   return granted ? begun.grant : null;
 }
 

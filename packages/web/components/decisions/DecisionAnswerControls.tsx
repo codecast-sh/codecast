@@ -14,7 +14,7 @@ import { ChangeCardAnswer, answerKeyAllowed, cardAnswerIndexes } from "./ChangeC
 import { PassDecision } from "./PassDecision";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 import { useHeldOption } from "../../lib/agentTabGuard";
-import { useApproveGate } from "../../lib/passkeyPresence";
+import { useApproveGate, useHeldPress, type HeldPress } from "../../lib/passkeyPresence";
 
 // The answer footer, per kind (docs/architecture/decisions-as-documents.md
 // D1 / D4): single = one option (digits 1 to 9, or a typed answer); multi =
@@ -81,6 +81,7 @@ function GenericAnswerControls({
 
   const held = useHeldOption(decision);
   const gate = useApproveGate(decision);
+  const heldPress = useHeldPress("approve", decision._id);
   const answerSingle = useCallback((index: number) => {
     if (!held(index)) gate.answer(index, (presence) => onAnswer({ index, presence }));
   }, [onAnswer, held, gate]);
@@ -261,6 +262,7 @@ function GenericAnswerControls({
 
   return (
     <div>
+      {heldPress && decision.status === "pending" && <HeldPressNote press={heldPress} compact={compact} />}
       {body}
       {error && <div className="mt-2 text-[12px] text-sol-red">{error}</div>}
       {otherOpen && (
@@ -290,6 +292,30 @@ function GenericAnswerControls({
           {dismissBtn}
         </div>
       )}
+    </div>
+  );
+}
+
+// An Approve held on Touch ID in the system browser (the desktop app), said on
+// the card itself with the way to finish or stop it; or, once that wait ended
+// without a grant, that the Approve did not go through (ct-106605).
+function HeldPressNote({ press, compact }: { press: HeldPress; compact: boolean }) {
+  const pad = compact ? "px-2 py-1.5 mb-2" : "px-3 py-2 mb-3";
+  if (press.state === "failed") {
+    return (
+      <div role="status" data-decision-held-press="failed" className={`${pad} rounded border border-sol-red/40 bg-sol-red/10 text-[12px] text-sol-red`}>
+        Approve did not go through: {press.reason}. Press Approve to try again.
+      </div>
+    );
+  }
+  const until = new Date(press.expiresAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return (
+    <div role="status" data-decision-held-press="waiting" className={`${pad} flex items-center gap-3 flex-wrap rounded border border-sol-yellow/40 bg-sol-yellow/10 text-[12px] text-sol-yellow`}>
+      <span>Approve is waiting on Touch ID in your browser, until {until}</span>
+      <span className="ml-auto flex items-center gap-3">
+        <button onClick={press.open} className="underline hover:text-sol-text">Open again</button>
+        <button onClick={press.cancel} className="text-sol-text-dim hover:text-sol-red">Cancel</button>
+      </span>
     </div>
   );
 }
