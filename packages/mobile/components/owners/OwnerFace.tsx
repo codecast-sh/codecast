@@ -3,6 +3,7 @@
 // initials, a role's tile, the parent session's face. No face is ringed.
 import { useMemo } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
+import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Text } from '@/components/Themed';
 import { useTheme } from '@/constants/Theme';
 import { RoleFace } from '@/components/org/RoleFace';
@@ -31,6 +32,16 @@ export function PersonFace({ name, image, size = 18 }: { name: string; image?: s
       }}
     >
       <Text allowFontScaling={false} style={{ fontSize: Math.round(size * 0.55), fontWeight: '600', color: Theme.text }} testID="person-face-initials">{initials || '?'}</Text>
+    </View>
+  );
+}
+
+/** The team's face: everyone on it owns a team session. */
+export function TeamFace({ size = 18 }: { size?: number }) {
+  const Theme = useTheme();
+  return (
+    <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: Theme.violet + '26', alignItems: 'center', justifyContent: 'center' }}>
+      <FontAwesome name="users" size={Math.round(size * 0.5)} color={Theme.violet} />
     </View>
   );
 }
