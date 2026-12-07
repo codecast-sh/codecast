@@ -33,6 +33,7 @@ import { LIVE_READER_SOURCE, recordDeployMarker } from "./deploys";
 import { lineDeployTargets } from "./deployCarries";
 import {
   DEPLOY_TARGET_NAME_RE,
+  canRedeploySha,
   commitTouchesTarget,
   isLiveVersionBump,
   readJsonLive,
@@ -303,8 +304,10 @@ export const forDeploy = query({
  * Targets that go out by themselves (policy auto): while commits wait and nothing is going out, the newest waiting
  * commit whose deciding CI passed (the target's `ci_workflow`: our runner, a workflow, or all of GitHub's) is asked
  * for at that exact sha, as the target's publisher. A newer commit still running or red holds nothing back: the last
- * green one goes. CI that ended infra (the runner broke) is not a pass, so that commit waits, and it is no failure
- * either. A deploy that failed on the picked commit is not asked for again until a newer one passes.
+ * green one goes. A target whose command sends the tree it runs in rather than a sha (`canRedeploySha`) can only send
+ * main's head, so it goes only once the newest waiting commit passed. CI that ended infra (the runner broke) is not a
+ * pass, so that commit waits, and it is no failure either. A deploy that failed holds back the commit it failed on and
+ * every older one, never a newer commit that passes after it.
  */
 export async function autoDeployTargetsCore(ctx: any): Promise<Array<{ target: string; deploy?: string; why?: string }>> {
   const out: Array<{ target: string; deploy?: string; why?: string }> = [];
@@ -314,12 +317,15 @@ export async function autoDeployTargetsCore(ctx: any): Promise<Array<{ target: s
     const s = await targetState(ctx, t);
     if (s.open || !s.queue.known || !s.queue.commits) continue;
     const waiting = s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at);
-    const pick = waiting.find((c) => c.ci === "passed");
-    if (!pick) { out.push({ target: t.name, why: `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` }); continue; }
+    const bySha = canRedeploySha(t);
+    const pick = bySha ? waiting.find((c) => c.ci === "passed") : waiting[0]?.ci === "passed" ? waiting[0] : undefined;
+    if (!pick) { out.push({ target: t.name, why: bySha ? `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : `CI on ${waiting[0]?.sha.slice(0, 7)}, main's newest waiting commit, is ${waiting[0]?.ci}` }); continue; }
     const last = s.history[0];
-    if (last?.status === "failed" && last.created_at >= pick.at) { out.push({ target: t.name, why: `${last.short_id} failed on ${pick.sha.slice(0, 7)}` }); continue; }
+    // The failed deploy's commit, placed on main: it holds the pick when it is the pick or newer.
+    const failedAt = last?.status === "failed" ? (last.sha === pick.sha ? pick.at : waiting.find((c) => c.sha === last.sha)?.at) : undefined;
+    if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} failed on ${String(last!.sha).slice(0, 7)}` }); continue; }
     try {
-      const asked = await requestTargetDeployCore(ctx, t.publisher_user_id, { team_id: t.team_id!, target: t.name, repository: t.repository, sha: pick.sha });
+      const asked = await requestTargetDeployCore(ctx, t.publisher_user_id, { team_id: t.team_id!, target: t.name, repository: t.repository, ...(bySha ? { sha: pick.sha } : {}) });
       out.push({ target: t.name, deploy: asked.short_id });
     } catch (err) {
       out.push({ target: t.name, why: err instanceof Error ? err.message : String(err) });
