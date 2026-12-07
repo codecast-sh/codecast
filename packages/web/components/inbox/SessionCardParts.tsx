@@ -163,6 +163,7 @@ export function CardStatusSignals({
   dismissed,
   isPendingWorking,
   isRowRestarting,
+  waitsOnYou = false,
 }: {
   session: InboxSession;
   showBlockedBadge: boolean;
@@ -172,6 +173,9 @@ export function CardStatusSignals({
   dismissed: boolean;
   isPendingWorking: boolean;
   isRowRestarting: boolean;
+  /** Running, but its state asks the person for something: the dot still says
+   *  the process runs, never that the work is the agent's. */
+  waitsOnYou?: boolean;
 }) {
   // A hosted row says its state in its section; its dot is the engine's work
   // (working or thinking), never a liveness heartbeat that outlives the
@@ -215,7 +219,7 @@ export function CardStatusSignals({
               // A solid dot, no ping halo: a card is one of many, and one running
               // halo per working agent makes the browser re-layer the page on
               // every frame, keystrokes included.
-              <span data-sv-working-dot className="relative flex flex-shrink-0 h-2 w-2" title="Working">
+              <span data-sv-working-dot className="relative flex flex-shrink-0 h-2 w-2" title={waitsOnYou ? "Running, waiting on you" : "Working"}>
                 <span className="relative inline-flex rounded-full h-2 w-2 bg-sol-green" />
               </span>
             )}

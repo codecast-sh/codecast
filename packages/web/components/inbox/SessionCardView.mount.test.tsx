@@ -64,7 +64,9 @@ test("the views render from props alone and leave the store untouched", () => {
   expect(card).toContain("Webhook API half");
   expect(card).toContain("Needs you");
   expect(card).toContain("Payments");
-  expect(card).toContain('title="Working"');
+  // Live, but its state asks the person: the dot says it runs, not that the
+  // work is the agent's (ct-106871).
+  expect(card).toContain('title="Running, waiting on you"');
 
   const subagent = { ...session, is_subagent: true, parent_conversation_id: "p" } as InboxSession;
   const sub = render(<SessionCardView {...cardProps} session={subagent} underParent />);

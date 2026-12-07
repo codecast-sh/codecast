@@ -4,7 +4,7 @@ import { SessionTaskChip } from "../work/SessionTaskChip";
 import { Pin, Star, Square, Workflow, X } from "lucide-react";
 import { runHref } from "../../lib/decisionLinks";
 import Link from "next/link";
-import { withSafetyBlock, isClosedSession, isClosedHidden, isDimmed, underOwnersModel, type UserRest } from "@codecast/shared/contracts";
+import { withSafetyBlock, isClosedSession, isClosedHidden, isDimmed, underOwnersModel, threadStateAskRow, type UserRest } from "@codecast/shared/contracts";
 import { NOTICE_DOT, NOTICE_ROW_WORD } from "../../lib/hostedNotice";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { drawsNested, formatIdleDuration, formatRowTime, sessionCardTitle } from "../../lib/sessionCard";
@@ -26,6 +26,7 @@ import { Mark } from "../Mark";
 import { AnchorScopePill, HeadOfPeopleFace } from "../anchor/AnchorIdentity";
 import { IdentityFace, SessionIdentityLine } from "../identity";
 import { sessionIdentity } from "../../lib/sessionIdentity";
+import { focusComposerSoon } from "../../lib/composerControl";
 import { AuthErrorBadge } from "../AuthErrorBadge";
 import { BranchCodeLink } from "../repo/RepositoryLinks";
 import { LinkedPrChips, PrStatusChip } from "../PrStatusChip";
@@ -193,6 +194,12 @@ export function SessionCardView({
   // and flat-view cards — which always render with the "default" variant —
   // still distinguish working from idle.
   const isLive = liveness.isLive;
+  // A running agent whose pinned state asks the person for something (its
+  // `You:` line, which the card already shows as its summary) is waiting on
+  // them even though its process is live: the row takes the amber needs-you
+  // look and word in place of green Working, and offers Answer. (ct-106871)
+  const asksWhileRunning = (isWorking || isLive) && !!stateView && !session.implementation_session
+    && !!threadStateAskRow(stateView.rows);
   // Liveness-gated so the green dot takes over the moment the session is
   // actually back.
   const isRowRestarting = liveness.restarting && !isLive;
@@ -416,6 +423,9 @@ export function SessionCardView({
 
   // The ground under the hover toolbar's right-edge fade, so a
   // tinted card does not show a pale patch there. Null = the resting card.
+  // The coloured word leading the state line: needs-you while a running agent
+  // asks the person something, else the declared status.
+  const chipStatus = asksWhileRunning ? "blocked" : stateView?.status ?? null;
   const fadeGround = isActive
     ? "color-mix(in srgb, var(--sol-cyan) 15%, var(--sol-bg-alt))"
     // A ticked card's ground lives in globals.css ([data-selected]); inherit it.
@@ -442,6 +452,8 @@ export function SessionCardView({
       } ${
         isActive
           ? ACTIVE_CARD_CLASS
+          : asksWhileRunning
+            ? `${THREAD_STATE_STATUS_META.blocked.row} hover:bg-sol-bg-alt/80`
           : isWorking
             ? "bg-sol-green/[0.04] border-l-2 border-l-sol-green/40 hover:bg-sol-green/[0.08]"
             : isStashed
@@ -450,7 +462,8 @@ export function SessionCardView({
                 ? "opacity-60 hover:opacity-80 hover:bg-sol-bg-alt/80"
                 // The agent's declared status tints the resting row: amber for
                 // "needs input", teal for "complete". Liveness outranks it —
-                // a running agent isn't blocked-on-you right now. (A stale
+                // a running agent isn't blocked-on-you right now, unless its
+                // state carries an ask (asksWhileRunning, above). (A stale
                 // state has no view at all, so it can't tint anything.)
                 : stateView?.status && stateView.status !== "working" && !session.implementation_session
                   ? `${THREAD_STATE_STATUS_META[stateView.status].row} hover:bg-sol-bg-alt/80`
@@ -588,14 +601,26 @@ export function SessionCardView({
                 {/* The declared status is a coloured word that leads the line, so
                     every line of the card starts on the same edge. Working stays
                     quiet: the liveness dot already says "running". */}
-                {stateView.status && stateView.status !== "working" && stateView.status !== sectionStatus && (
-                  <span data-sv-status-chip className={`shrink-0 text-meta font-semibold ${THREAD_STATE_STATUS_META[stateView.status].dot}`}>
-                    {THREAD_STATE_STATUS_META[stateView.status].label}
+                {chipStatus && chipStatus !== "working" && chipStatus !== sectionStatus && (
+                  <span data-sv-status-chip className={`shrink-0 text-meta font-semibold ${THREAD_STATE_STATUS_META[chipStatus].dot}`}>
+                    {THREAD_STATE_STATUS_META[chipStatus].label}
                   </span>
                 )}
                 <span className="min-w-0 text-meta truncate leading-snug text-sol-text-secondary">
                   {stateView.cardLine}
                 </span>
+                {/* The ask is for the person: open the session with the cursor
+                    in its composer, where the state panel shows the ask whole. */}
+                {asksWhileRunning && !isForeignSession && (
+                  <button
+                    data-sv-answer
+                    onClick={(e) => { e.stopPropagation(); onSelect(session, e); focusComposerSoon(); }}
+                    className="shrink-0 self-center px-1.5 rounded text-meta font-semibold text-sol-yellow border border-sol-yellow/40 hover:bg-sol-yellow/10"
+                    title={stateView.cardLine}
+                  >
+                    Answer
+                  </button>
+                )}
               </div>
             )}
             {cardSummary && !stateView && !session.implementation_session && (
@@ -738,6 +763,7 @@ export function SessionCardView({
               dismissed={variant === "dismissed"}
               isPendingWorking={isPendingWorking}
               isRowRestarting={isRowRestarting}
+              waitsOnYou={asksWhileRunning}
             />
             <CoOwnerFaces owners={coOwners} />
             {/* Every row keeps its time column, so the list scans down one edge. */}

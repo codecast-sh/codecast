@@ -19,3 +19,15 @@ export function focusComposer(): boolean {
   el.scrollIntoView({ block: "nearest" });
   return true;
 }
+
+/** Focus the composer once it mounts: a row that opens a session and hands the
+ *  person to its composer calls this after navigating, so it waits up to a
+ *  second for the conversation to draw. */
+export function focusComposerSoon(frames = 60): void {
+  if (typeof requestAnimationFrame === "undefined") return;
+  const tick = (left: number) => {
+    if (focusComposer() || left <= 0) return;
+    requestAnimationFrame(() => tick(left - 1));
+  };
+  requestAnimationFrame(() => tick(frames));
+}
