@@ -16,6 +16,7 @@ import { canAccessConversation } from "./lib/access";
 import { resolveConversationRef } from "./conversations";
 import { deliverSessionNotification } from "./lib/sessionNotify";
 import { enqueuePush } from "./pushRouter";
+import { plainAgentLine } from "@codecast/shared/contracts/plainText";
 import type { SessionNotifySetting } from "./lib/sessionWatch";
 
 export const WATCH_BATCH_MS = 20_000;
@@ -169,8 +170,11 @@ export async function noteWatchedActivity(ctx: MutationCtx, conv: Doc<"conversat
   await ctx.scheduler.runAfter(WATCH_BATCH_MS, internal.sessionWatch.flushWatchedActivity, { conversation_id: conv._id });
 }
 
+// The bell row and the phone push draw this as a plain string, so the reply's
+// markdown is reduced to the words a person reads (ct-106840).
 function preview(text: string, max = 200): string {
-  const t = text.replace(/\s+/g, " ").trim();
+  // A reply that is only machine text (a code fence) keeps its raw words rather than going out empty.
+  const t = plainAgentLine(text) || text.replace(/\s+/g, " ").trim();
   return t.length > max ? t.slice(0, max - 1) + "…" : t;
 }
 
