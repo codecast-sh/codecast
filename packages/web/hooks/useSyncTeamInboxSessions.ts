@@ -1,3 +1,4 @@
+import { livenessMapOf } from "@codecast/shared/contracts/inboxSplit";
 import { useCallback, useRef } from "react";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useConvex } from "convex/react";
@@ -47,8 +48,7 @@ export function teamInboxArgs(teamId: string | undefined) {
 // inputs); they exist for freshness scheduling. False when the payload held
 // no liveness map and nothing was applied.
 export function applyTeamLivenessPayload(teamId: string | undefined, data: any): boolean {
-  const liveness = data?.liveness ?? data;
-  if (!liveness || typeof liveness !== "object") return false;
+  if (!livenessMapOf(data)) return false;
   useInboxStore.getState().applyInboxLivenessPayload(`team:${teamId ?? ""}`, data);
   return true;
 }
@@ -134,8 +134,7 @@ export function useSyncTeamInboxSessions() {
       _probe: Date.now(),
     }, signal);
     if (signal.aborted) return;
-    const liveness = fresh?.liveness;
-    if (!liveness) return;
+    if (!fresh?.liveness) return;
     // Same applier as the subscription: a recovery pass must not fork shapes.
     if (!applyTeamLivenessPayload(activeTeamId, fresh)) return;
     lastLivenessRef.current = Date.now();
