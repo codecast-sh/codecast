@@ -1195,6 +1195,19 @@ export function agentTypeChangeRefusal(prev: string | null | undefined, next: st
     : "A local session cannot become a hosted assistant conversation";
 }
 
+/** reconfigureSession's refusal for a row that already has messages: a blank
+ *  session's launch settings (agent, folder, machine, model) can no longer
+ *  change once its first message landed. The web decides "blank" from its
+ *  local row, which can trail the server by a moment, so it recognises this
+ *  refusal and answers it (lib/modelSwitch, sessionControls) instead of
+ *  reporting it as a failure. */
+export const SESSION_STARTED_REFUSAL = "Cannot reconfigure session with messages";
+
+/** Whether an error (a dispatch error carries the server's text) is SESSION_STARTED_REFUSAL. */
+export function isSessionStartedRefusal(error: unknown): boolean {
+  return String((error as { message?: unknown } | null)?.message ?? error ?? "").includes(SESSION_STARTED_REFUSAL);
+}
+
 /** The local descriptor for a client id, for paths that only ever run local
  *  clients. Throws for a hosted id rather than handing back facts it lacks. */
 export function localAgentClient(id: AgentClientId): AgentClientDescriptor {

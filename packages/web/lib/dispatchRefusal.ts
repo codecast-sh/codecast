@@ -18,3 +18,6 @@ export function dispatchRefusalReason(message: string, fallback = "rejected by t
       .trim() || fallback;
   return /not authorized/i.test(reason) ? "you don't have access to that session" : reason;
 }
+
+/** What a person reads when an agent, folder or machine pick reached a session whose first message the server already holds (ct-106887). */
+export const SESSION_STARTED_NOTICE = "This session has already started, so its agent and folder can't change";

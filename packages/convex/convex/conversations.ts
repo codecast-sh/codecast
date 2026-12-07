@@ -18,6 +18,7 @@ import { cloudPlacementFor,
   checkoutInUseMessage,
   posixRepoBasename,
   agentTypeChangeRefusal,
+  SESSION_STARTED_REFUSAL,
   titleLine,
 } from "@codecast/shared/contracts";
 import { enqueueCloudSpawn } from "./cloudPlacement";
@@ -12997,7 +12998,7 @@ export const reconfigureSession = mutation({
     // A hosted conversation has no machine, folder or local agent to pick.
     const hostedRefusal = agentTypeChangeRefusal(conv.agent_type, "claude_code");
     if (hostedRefusal) throw new Error(hostedRefusal);
-    if ((conv.message_count ?? 0) > 0) throw new Error("Cannot reconfigure session with messages");
+    if ((conv.message_count ?? 0) > 0) throw new Error(SESSION_STARTED_REFUSAL);
     // What the row said BEFORE this call's patch — the placed-row rule below
     // compares the requested folder against it.
     const priorProjectPath = conv.project_path;
