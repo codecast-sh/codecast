@@ -494,7 +494,7 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
   if (outcome !== "success") return outcome;
   try {
     const { refreezeSessionChange, resumeAfterFix } = await import("./flowChange.js");
-    const { change, moved, held } = await refreezeSessionChange(cwd, context["run_dir"], await runWorktreePath(cwd, context["worktree"]), { resume: resumeAfterFix(graph, node.id, options.taskId) });
+    const { change, moved, held } = await refreezeSessionChange(cwd, context["run_dir"], await runWorktreePath(cwd, context["worktree"]), { since: sentAt, resume: resumeAfterFix(graph, node.id, options.taskId) });
     Object.assign(context, frozenChangeContext(context["run_dir"]));
     const heldNote = noteHeld(context, held);
     // Nothing is left to check or land: the run ends done here (runNodeLoop).

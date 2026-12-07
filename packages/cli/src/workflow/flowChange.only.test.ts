@@ -47,4 +47,15 @@ describe("--only", () => {
     expect(change.paths).toEqual(["lib/other.ts"]);
     expect(change.unmatched).toEqual(["app/nowhere.tsx"]);
   });
+
+  test("a file the session wrote after a fix brief joins the change though the list does not name it", async () => {
+    const brief = Date.now();
+    fs.mkdirSync(path.join(root, "hooks"), { recursive: true });
+    fs.writeFileSync(path.join(root, "hooks/useNew.ts"), "export {};\n");
+    recordSessionWrites(root, [path.join(root, "hooks/useNew.ts")], { env: { CLAUDE_CODE_SESSION_ID: SESSION }, now: brief + 1000 });
+    const before = await previewSessionChange(root, SESSION, ["app/task/[id].tsx"], { fetch: false });
+    expect(before.paths).toEqual(["app/task/[id].tsx"]);
+    const after = await previewSessionChange(root, SESSION, ["app/task/[id].tsx"], { fetch: false, wroteSince: brief });
+    expect(after.paths).toEqual(["app/task/[id].tsx", "hooks/useNew.ts"]);
+  });
 });

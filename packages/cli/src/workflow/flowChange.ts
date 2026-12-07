@@ -143,7 +143,7 @@ async function cutChange(root: string, frozen: Frozen, upstream: string, specs: 
 }
 
 /** What a session's change would hold, read from the frozen tree: its files, the ones another session also wrote, and the ones held out. */
-export async function previewSessionChange(root: string, session: string, only?: ReadonlyArray<string> | null, opts: { fetch?: boolean } = {}) {
+export async function previewSessionChange(root: string, session: string, only?: ReadonlyArray<string> | null, opts: { fetch?: boolean; wroteSince?: number } = {}) {
   // Without an upstream, HEAD stands in: stale copies are still read from its history.
   const upstream = await upstreamRef(root).catch(() => "HEAD");
   if (opts.fetch !== false) await fetchUpstream(root, upstream);
@@ -160,7 +160,10 @@ export async function previewSessionChange(root: string, session: string, only?:
   const entries = (only ?? []).map((e) => ({ e, glob: new Bun.Glob(e) }));
   const names = (entry: (typeof entries)[number], p: string) => entry.e === p || entry.glob.match(p);
   const ownPaths = frozen.changes.map((c) => c.path).filter((p) => inDiff(mine, p));
-  const wrote = ownPaths.filter((p) => !entries.length || entries.some((entry) => names(entry, p)));
+  // A file the session wrote after `wroteSince` (a fix round's brief) is that fix's, named or not: a review fix that
+  // adds a file outside the list the run started with went missing from the change and failed Local CI (ct-106686).
+  const fixed = (p: string) => opts.wroteSince !== undefined && (mine.edits.get(p) ?? 0) > opts.wroteSince;
+  const wrote = ownPaths.filter((p) => !entries.length || entries.some((entry) => names(entry, p)) || fixed(p));
   // An entry that names none of the session's changed files is said, never dropped in silence.
   const unmatched = entries.filter((entry) => !ownPaths.some((p) => names(entry, p))).map(({ e }) => e);
   const held = wrote.filter((p) => heldWhy(p)).map((p) => ({ path: p, why: heldWhy(p)! }));
@@ -214,13 +217,15 @@ function gitText(root: string, spec: string): string | null | undefined {
  * caller's preview just fetched, so this does not fetch again. Throws when the
  * session wrote nothing that is changed.
  */
-export async function freezeSessionChange(root: string, session: string, opts: { branch: string; worktree: string; title?: string | null; only?: ReadonlyArray<string> | null; fetched?: boolean }): Promise<FrozenChange> {
-  const { frozen, upstream, session: id, conversation, paths, shared, held, landed } = await previewSessionChange(root, session, opts.only, { fetch: !opts.fetched });
+export async function freezeSessionChange(root: string, session: string, opts: { branch: string; worktree: string; title?: string | null; only?: ReadonlyArray<string> | null; fetched?: boolean; wroteSince?: number }): Promise<FrozenChange> {
+  const { frozen, upstream, session: id, conversation, paths, shared, held, landed } = await previewSessionChange(root, session, opts.only, { fetch: !opts.fetched, wroteSince: opts.wroteSince });
   if (!paths.length) throw new Error(`Session ${id} wrote nothing here that can go in a change${held.length ? ` (held: ${held.map((h) => `${h.path}, ${h.why}`).join("; ")})` : ""}`);
   const cut = await cutChange(root, frozen, upstream, [{ message: defaultMessage(opts.title ?? null, paths), paths }], opts.branch);
   return {
     source: "session", session: id, ...(conversation ? { conversation } : {}), ...cut, ...(landed ? { landed } : {}), branch: opts.branch, worktree: opts.worktree, paths, shared, held,
-    ...(opts.only?.length ? { only: [...opts.only] } : {}), ...(opts.title ? { title: opts.title } : {}),
+    // A file a fix round added joins the list, so a later round's refreeze keeps it too.
+    ...(opts.only?.length ? { only: [...opts.only, ...[...paths, ...held.map((h) => h.path)].filter((p) => !opts.only!.includes(p) && !opts.only!.some((e) => new Bun.Glob(e).match(p)))] } : {}),
+    ...(opts.title ? { title: opts.title } : {}),
   };
 }
 
@@ -477,10 +482,13 @@ async function refreezeCheckoutChange(root: string, before: FrozenChange, roster
   }
 }
 
-/** A session's change frozen again; one whose files upstream now holds as the checkout does comes back as it was, landed. */
-async function refreezeOwnChange(root: string, before: FrozenChange): Promise<FrozenChange> {
+/**
+ * A session's change frozen again, with any file the session wrote after `since` (the fix's brief) even when the
+ * change's list does not name it; one whose files upstream now holds as the checkout does comes back as it was, landed.
+ */
+async function refreezeOwnChange(root: string, before: FrozenChange, since?: number): Promise<FrozenChange> {
   try {
-    return await freezeSessionChange(root, before.conversation ?? before.session!, { branch: before.branch, worktree: before.worktree, title: before.title ?? null, only: before.only ?? null });
+    return await freezeSessionChange(root, before.conversation ?? before.session!, { branch: before.branch, worktree: before.worktree, title: before.title ?? null, only: before.only ?? null, wroteSince: since });
   } catch (err) {
     const landed = err instanceof NoSessionChange ? await pathsLandedOn(root, before.paths, before.tip) : null;
     if (!landed) throw err;
@@ -735,7 +743,7 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
       await refuseCommittedCredentials(root, before.tip, head);
       // The run's worktree held the change as last frozen: one reset or rebased there holds something else.
       if (!(await isAncestor(root, before.tip, head))) throw new WorktreeMovedError(head, before.tip, before.branch);
-      change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, opts.roster, opts.since) : await refreezeOwnChange(root, before);
+      change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, opts.roster, opts.since) : await refreezeOwnChange(root, before, opts.since);
       // The freeze has moved the branch: put it back where the worktree had it when the carry cannot go on top.
       change = await carryOntoFreeze(root, before, change, top).catch(async (err) => {
         await git(root, ["update-ref", `refs/heads/${before.branch}`, head]);
