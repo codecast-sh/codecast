@@ -15,6 +15,7 @@ import { hostReleaseScript } from "../hosts/installRelease.js";
 import { REMOTE_BUNDLE_DIR } from "./castBundle.js";
 import { agentCliInstallScript } from "./provisionAgents.js";
 import { SHARED_HOST_MARKER } from "../remote/sharedHostGuard.js";
+import { settingsUrl } from "../config/readLocalConfig.js";
 import { DAEMON_WANTED_FILE } from "../systemdDaemonUnit.js";
 import { isLinuxUserName } from "@codecast/shared/contracts/teamHosts";
 
@@ -318,6 +319,6 @@ export function teammateSteps(user: string, address: string): string[] {
     `ssh ${user}@${address}`,
     "claude setup-token        # open the URL it prints, sign in with YOUR Claude account, copy the sk-ant-oat token",
     `read -rsp 'Claude token: ' t && (umask 077; printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\\n' "$t" > ~/.codecast/claude.env); echo`,
-    "cast login <token>         # codecast → Settings → CLI → Generate token; the daemon starts on its own",
+    `cast login <token>         # codecast → Settings → CLI (${settingsUrl("cli")}) → Generate token; the daemon starts on its own`,
   ];
 }

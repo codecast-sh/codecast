@@ -41,3 +41,8 @@ export const DEFAULT_WEB_URL = process.env.CODE_CHAT_SYNC_WEB_URL || "https://co
 export function webBaseUrl(): string {
   return readLocalConfig()?.web_url || DEFAULT_WEB_URL;
 }
+
+/** The address of a codecast settings page (`settingsUrl("team#machines")`), printed beside every "Settings → …" hint so a person can open it. */
+export function settingsUrl(section: string): string {
+  return `${webBaseUrl()}/settings/${section}`;
+}

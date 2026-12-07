@@ -4,7 +4,7 @@ import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { holdConnectorReturn } from "../../hooks/useConnectorReturn";
 import { strippedUrl } from "../../lib/connectorReturn";
 import { AppLoader } from "../AppLoader";
-import type { SettingsPathHit } from "../../lib/settingsSections";
+import { rememberSettingsAnchor, type SettingsPathHit } from "../../lib/settingsSections";
 
 /**
  * Hard-load landing for legacy settings URLs: open the settings modal and
@@ -25,6 +25,8 @@ export function SettingsRedirect({ hit }: { hit: SettingsPathHit }) {
   useWatchEffect(() => {
     // Before the move: an OAuth return's confirm token would not survive it.
     holdConnectorReturn(hit.search ? `?${hit.search}` : "", window.location.hash);
+    // The move rewrites the fragment, so one naming a place in the panel (`#machines`) is handed over here.
+    rememberSettingsAnchor(window.location.hash);
     useInboxStore.getState().openSettingsModal(hit.section);
     const home = activeTeamId ? "/team/activity" : "/inbox";
     // Panels still read their own params (team setup) from the address; the

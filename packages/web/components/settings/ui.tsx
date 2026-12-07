@@ -33,6 +33,8 @@ export function SettingsPanel({ children, className }: { children: React.ReactNo
 }
 
 interface SectionProps {
+  /** The fragment a link names to land on this section (`/settings/team#machines`). */
+  id?: string;
   /** Left out when the section is the page's only one, so its name would
    *  only repeat the page's subtitle. */
   title?: React.ReactNode;
@@ -49,9 +51,9 @@ interface SectionProps {
   className?: string;
 }
 
-export function SettingsSection({ title, icon: Icon, description, actions, padded, overflowVisible, children, className }: SectionProps) {
+export function SettingsSection({ id, title, icon: Icon, description, actions, padded, overflowVisible, children, className }: SectionProps) {
   return (
-    <section className={className}>
+    <section id={id} className={className}>
       {(title || actions) && <div className="mb-2 flex items-center justify-between gap-4 px-1">
         <div className="flex items-center gap-2 min-w-0">
           {Icon && title && <Icon data-cc-settings-icon className="h-3.5 w-3.5 shrink-0 text-sol-text-dim" />}
