@@ -115,6 +115,19 @@ export function conversationCommandRows(
     .sort((a, b) => a.requested_at - b.requested_at);
 }
 
+/** The kill/resume rows of ONE recovery: those requested since it began (10s
+ *  of client/server clock skew allowed). The conversation feed also carries an
+ *  earlier attempt's rows, a resume no daemon ever stamped included; read as
+ *  this attempt's, that row pinned "waiting for daemon" and an old stamped row
+ *  hid the offline warning. No start, no rows. */
+export function recoveryProgressSince<T extends Pick<SessionCommandRow, "command" | "requested_at">>(
+  rows: readonly T[],
+  startedAt: number | null | undefined,
+): T[] {
+  if (startedAt == null) return [];
+  return rows.filter((c) => (c.command === "kill_session" || c.command === "resume_session") && c.requested_at >= startedAt - 10_000);
+}
+
 /** A restart still waiting on its daemon (the inbox row's "restarting"):
  *  asked, not yet reported, not refused, not past its deadline. */
 export function restartPending(row: SessionCommandRow | undefined, now: number): boolean {

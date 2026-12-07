@@ -6,7 +6,7 @@ import {
   restartResumeRow,
   type RestartProgressRow,
 } from "./useSessionRestart";
-import { RESTART_GIVE_UP_AFTER_MS } from "../lib/sessionCommands";
+import { RESTART_GIVE_UP_AFTER_MS, recoveryProgressSince } from "../lib/sessionCommands";
 
 const A = "a".repeat(32);
 const B = "b".repeat(32);
@@ -95,5 +95,33 @@ describe("restartPhaseOf", () => {
 
   it("is failed at once when the server refused it", () => {
     expect(restartPhaseOf({ ...base, executed_at: 1, result: "dispatch_refused", error: "Not authorized" }, 1001).phase).toBe("failed");
+  });
+});
+
+// The conversation feed returns every pending command row however old, plus
+// recent stamped ones. A resume no daemon stamped hours ago, read as the
+// current attempt's, pinned the composer on "Restart requested — waiting for
+// daemon…"; an old stamped kill kept the offline warning from ever showing.
+describe("recoveryProgressSince", () => {
+  const HOUR = 3_600_000;
+  const now = 10 * HOUR;
+  const staleResume = row({ requested_at: now - 3 * HOUR });
+  const staleKill = row({ command: "kill_session", requested_at: now - 4 * HOUR, executed_at: now - 4 * HOUR, result: "no_process" });
+  const other = row({ command: "hibernate_session" as any, requested_at: now });
+
+  it("drops an earlier attempt's rows, so the current one can warn about an offline device", () => {
+    const progress = recoveryProgressSince([staleKill, staleResume, other], now);
+    expect(progress).toEqual([]);
+    expect(deriveRestartStage(progress, true)).toBeNull();
+  });
+
+  it("keeps this attempt's rows, with clock skew allowed", () => {
+    const fresh = row({ requested_at: now - 5_000 });
+    expect(recoveryProgressSince([staleResume, fresh], now)).toEqual([fresh]);
+    expect(deriveRestartStage(recoveryProgressSince([staleKill, fresh], now), true)?.tone).toBe("warn");
+  });
+
+  it("reads nothing without a start", () => {
+    expect(recoveryProgressSince([staleResume], null)).toEqual([]);
   });
 });

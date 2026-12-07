@@ -1,6 +1,6 @@
 // The CI pool's leases under convex-test: one host wins a sha, a dead holder's lease is taken over once its heartbeat
 // is older than LEASE_TTL_MS, the old holder's heartbeat then says it lost the sha, and a finished sha is not run again
-// unless asked. Synthetic data only.
+// unless asked; a member's request queues a run once, and show reads where it stands. Synthetic data only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
@@ -105,6 +105,40 @@ describe("claiming a commit's CI", () => {
     expect(await as(host).mutation(api.ciLeases.claim, { ...key, event: "pull_request", host: "codecast-ci-1", run_id: "run-a" })).toEqual({ claimed: false, reason: "not_queued", lease: null });
     // A push needs no queue row first: a host may claim the commit it saw land.
     expect(await as(host).mutation(api.ciLeases.claim, { ...key, host: "codecast-ci-1", run_id: "run-a" })).toMatchObject({ claimed: true });
+  });
+});
+
+describe("asking for a run (cast ci request)", () => {
+  test("a member queues a main or landing run once; the host claims it; show reads requested, in_progress, then completed", async () => {
+    const { t, as, host } = await setup();
+    const show = async () => (await as(host).query(api.ciVerdicts.show, { repository: REPO, sha: SHA.slice(0, 10) })).requests;
+    expect(await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "ana/feature" })).toMatchObject({ requested: true, status: "requested", lease: { event: "pull_request", landing: "ana/feature", lane: "linux" } });
+    expect(await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "ana/feature" })).toMatchObject({ requested: false, status: "requested" });
+    expect(await show()).toMatchObject([{ run_kind: "landing", landing: "ana/feature", status: "requested", attempts: 0 }]);
+    const lk = { ...key, event: "pull_request" as const, host: "union-ci-1", run_id: "run-a" };
+    expect(await as(host).mutation(api.ciLeases.claim, lk)).toMatchObject({ claimed: true, lease: { landing: "ana/feature" } });
+    expect(await show()).toMatchObject([{ status: "in_progress", host: "union-ci-1", attempts: 1 }]);
+    await as(host).mutation(api.ciLeases.finish, { ...lk, conclusion: "failure" });
+    expect(await show()).toMatchObject([{ status: "completed", conclusion: "failure" }]);
+    // Asked again without --again: the finished run stands. With it: queued afresh, for any host.
+    expect(await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "ana/feature" })).toMatchObject({ requested: false, status: "completed", conclusion: "failure" });
+    expect(await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "ana/feature", again: true })).toMatchObject({ requested: true, status: "requested", lease: { attempts: 0, host: null, conclusion: null } });
+    // A main run of the same sha is its own lease.
+    expect(await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA })).toMatchObject({ requested: true, lease: { event: "push", landing: null } });
+    expect((await show()).map((r: any) => r.run_kind).sort()).toEqual(["landing", "main"]);
+    // A run that died three times reads as infra before any claim marks it.
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query("ci_leases").collect()).find((r) => r.event === "push")!;
+      await ctx.db.patch(row._id, { status: "running", host: "union-ci-1", run_id: "run-z", attempts: 3, heartbeat_at: Date.now() - LEASE_TTL_MS - 1000 });
+    });
+    expect((await show()).find((r: any) => r.run_kind === "main")).toMatchObject({ status: "completed", conclusion: "infra" });
+  });
+
+  test("only the repository's team may ask, and only by full sha and a branch name", async () => {
+    const { as, host, outsider } = await setup();
+    await expect(as(outsider).mutation(api.ciLeases.request, { repository: REPO, sha: SHA })).rejects.toThrow("belongs to a team you are not a member of");
+    await expect(as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA.slice(0, 12) })).rejects.toThrow("not a full 40-character commit sha");
+    await expect(as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "a b; rm" })).rejects.toThrow("is not a branch name");
   });
 });
 

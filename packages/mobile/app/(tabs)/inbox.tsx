@@ -8,6 +8,7 @@ import { Component, type ReactNode, useState, useCallback, useRef, useMemo, useE
 import { useViewableOwnerCards } from '@/hooks/useViewableOwnerCards';
 import { pendingSendIdsOf } from '@codecast/web/store/inboxOverlays';
 import { useRouter } from 'expo-router';
+import { useIsFocused } from '@react-navigation/native';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme, useAppearanceKey } from '@/constants/Theme';
 import {
@@ -90,8 +91,10 @@ const inboxItemKey = (item: InboxListItem) => item.key;
 /** The inbox list. The tab shows it whole; a conversation's slide-out panel
  *  shows it as `panel`, where a row opens in place of the conversation
  *  (`onOpenSession`) and `currentId`'s row is marked as the one on screen. */
-export function InboxView({ panel = false, currentId, onOpenSession, onExit, onOpenMenu }: {
+export function InboxView({ panel = false, closed = false, currentId, onOpenSession, onExit, onOpenMenu }: {
   panel?: boolean;
+  /** The panel is shut: hold the rows as they are until it opens. */
+  closed?: boolean;
   currentId?: string;
   onOpenSession?: (conversationId: string, messageId?: string) => void;
   /** The panel's title leaves for the inbox tab. */
@@ -121,7 +124,12 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   // The rows as the shared chokepoint places them (hooks/useInboxPlacement):
   // the same computation the slide-out panel's counts and web run. The body
   // reads the raw sessions map off the store at render, gated by sessionsSig.
-  const { placed, sessionsSig, pendingSendSig, coarseNow, currentSessionId, sessionsWithQueuedMessages } = useInboxPlacement();
+  // Off screen (the tab under a conversation or another tab, the panel shut),
+  // the rows hold as last placed: re-placing every row on each store write
+  // cost a covered conversation a JS stall per write.
+  const focused = useIsFocused();
+  const held = panel ? closed : !focused;
+  const { placed, sessionsSig, pendingSendSig, coarseNow, currentSessionId, sessionsWithQueuedMessages } = useInboxPlacement(held);
   // A send of yours still waiting locally (the outbox), per row: a row that
   // waits on it reads working, as web's card reads it.
   const pendingSendIds = useMemo(
@@ -178,7 +186,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   // its wake rides a stringified key (ref may flip without content change).
   const viewMode = useInboxStore((s) => resolveInboxViewMode(s));
   // How cards show their subagents and which ones, and each card's line.
-  const { subagentFilter, showSubagents, lines: subagentLinesByParent, sectionCounts } = useSubagentLines(placed, coarseNow, viewMode === 'recent' || viewMode === 'time', currentSessionId);
+  const { subagentFilter, showSubagents, lines: subagentLinesByParent, sectionCounts } = useSubagentLines(placed, coarseNow, viewMode === 'recent' || viewMode === 'time', currentSessionId, held);
   const oldestFirst = useInboxStore((s) => resolveInboxOldestFirst(s.clientState?.ui));
   const manualOrderKey = useInboxStore((s) => JSON.stringify(s.clientState?.ui?.inbox_manual_order ?? null));
   const bucketByConv = useMemo(() => convBucketMap(bucketAssignments), [bucketAssignments]);
@@ -691,7 +699,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         )}
       </RNView>
 
-      {!isSearching && (panel ? <InboxLensBar stacked accessory={needsYouListed ? undefined : <DecisionsBadge />} /> : <InboxLensBar />)}
+      {!isSearching && (panel ? <InboxLensBar placed={placed} stacked accessory={needsYouListed ? undefined : <DecisionsBadge />} /> : <InboxLensBar placed={placed} />)}
 
       {(searchOpen || searchQuery.length > 0) && (
         <RNView style={styles.searchContainer}>
