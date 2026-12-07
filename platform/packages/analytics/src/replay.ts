@@ -179,6 +179,57 @@ const whenIdle = (fn: () => void, timeout: number) => {
 export const DOM_CHECKOUT_MS = { ring: REPLAY_LIMITS.ring_buffer_ms / 2, shipping: 3 * 60_000 } as const;
 /** Serialization work the first DOM upload does before it yields to the page. */
 const DOM_SERIALIZE_SLICE_MS = 4;
+/** The longest an input waits for the page to go idle before it wakes the DOM recording. */
+const DOM_WAKE_WITHIN_MS = 1_000;
+/** Values one native JSON.stringify call serializes before the rest of its subtrees wait for their own call. */
+const SERIALIZE_PIECE_VALUES = 4_000;
+
+/**
+ * JSON.stringify(value, replace), in pieces small enough that `between` can
+ * give the page a turn inside a single huge value (a heavy page's full
+ * snapshot is one event of several MB). Each piece is one native call: once
+ * it has visited SERIALIZE_PIECE_VALUES values, every object or array it
+ * meets after that is left as a placeholder and serialized by a later call.
+ * The text is identical to one JSON.stringify call, the replacer seeing each
+ * value once. `between` runs before each later piece; when it answers false
+ * the work stops and this returns null.
+ */
+export async function stringifyInPieces(
+  value: unknown,
+  replace: (key: string, value: unknown) => unknown,
+  between: () => Promise<boolean>,
+): Promise<string | null> {
+  const mark = "\u2063";
+  const tag = `${mark}${Math.random().toString(36).slice(2)}:`;
+  const held = new RegExp(`"${tag}(\\d+)${mark}"`, "g");
+  const later: unknown[] = [];
+  const piece = (root: unknown, replaced: boolean): string | undefined => {
+    let seen = 0;
+    return JSON.stringify(root, function (this: unknown, key: string, v: unknown) {
+      if (seen++ === 0 && replaced) return v;
+      const out = replace.call(this, key, v);
+      if (seen <= SERIALIZE_PIECE_VALUES || out === null || typeof out !== "object") return out;
+      later.push(out);
+      return `${tag}${later.length - 1}${mark}`;
+    });
+  };
+  const render = async (root: unknown, replaced: boolean): Promise<string | null> => {
+    const text = piece(root, replaced) ?? "null";
+    const parts: string[] = [];
+    let last = 0;
+    for (const m of text.matchAll(held)) {
+      if (!(await between())) return null;
+      const inner = await render(later[Number(m[1])], true);
+      if (inner === null) return null;
+      parts.push(text.slice(last, m.index), inner);
+      last = m.index! + m[0].length;
+    }
+    if (last === 0) return text;
+    parts.push(text.slice(last));
+    return parts.join("");
+  };
+  return render(value, false);
+}
 
 export interface DomRecording {
   /** Start a new segment with a full snapshot. */
@@ -689,9 +740,20 @@ export function startReplay(options: ReplayOptions): ReplayRecorder {
     domRecording?.stop();
     domRecording = null;
   }
+  // Waking rrweb takes the page's full snapshot, a heavy page's whole DOM in
+  // one synchronous task, so it never runs inside the input that wakes it:
+  // the input only asks, and the wake runs when the page is next idle.
+  let domWakeAsked = false;
   const noteInput = () => {
     lastInputAt = now();
-    if (!domRecording && domStart && visible()) domWake();
+    if (domRecording || !domStart || domWakeAsked || !visible()) return;
+    domWakeAsked = true;
+    setTimer(() => {
+      whenIdle(() => {
+        domWakeAsked = false;
+        if (visible()) domWake();
+      }, DOM_WAKE_WITHIN_MS);
+    }, 0);
   };
 
   // Back to a ring that starts on a fresh snapshot, since events after a gap
@@ -759,8 +821,10 @@ export function startReplay(options: ReplayOptions): ReplayRecorder {
   //
   // The first upload of a kept recording serializes two whole segments, a few
   // MB with the rewrite called on every string, at the moment the page is in
-  // error. It yields to the page every DOM_SERIALIZE_SLICE_MS of that work, so
-  // no single task holds the main thread for the whole of it.
+  // error. It yields to the page every DOM_SERIALIZE_SLICE_MS of that work,
+  // inside an event too (stringifyInPieces), since a heavy page's full
+  // snapshot is one event of several MB: no single task holds the main
+  // thread for the whole of it.
   const scrubString = (_key: string, value: unknown) => {
     if (typeof value === "string") return value.includes("/") ? sink.scrubUrl(value) : value;
     if (value !== null && typeof value === "object") noteStyleNode(value);
@@ -773,19 +837,22 @@ export function startReplay(options: ReplayOptions): ReplayRecorder {
     domHeld = 0;
     let i = 0;
     let sliceStart = perfNow();
+    const turn = async () => {
+      if (perfNow() - sliceStart >= DOM_SERIALIZE_SLICE_MS) {
+        await yieldToPage();
+        sliceStart = perfNow();
+      }
+      return !domDead;
+    };
     while (i < held.length && !domDead) {
       if (domChunks >= REPLAY_DOM_LIMITS.max_chunks_per_replay) return stopDom();
       const parts: string[] = [];
       let size = 2;
       while (i < held.length && (parts.length === 0 || size < REPLAY_DOM_LIMITS.chunk_target_raw_bytes)) {
-        const part = JSON.stringify(held[i++], scrubString);
+        const part = await stringifyInPieces(held[i++], scrubString, turn);
+        if (part === null || !(await turn())) return;
         parts.push(part);
         size += part.length + 1;
-        if (perfNow() - sliceStart >= DOM_SERIALIZE_SLICE_MS) {
-          await yieldToPage();
-          sliceStart = perfNow();
-          if (domDead) return;
-        }
       }
       const result = await putChunk(`[${parts.join(",")}]`, domChunks, "dom");
       if (result === "too_big") continue;

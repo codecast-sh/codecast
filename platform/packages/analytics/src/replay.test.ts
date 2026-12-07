@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { Window } from "happy-dom";
 import { sha256Hex, type CodecastErrorItem, type CodecastReplayManifest, type CodecastSink, type ReplayChunkSign, type ReplaySignResult } from "./codecast";
-import { absoluteCssUrls, cleanUrl, labelOf, siteOf, startReplay, visibleOutline, DOM_CHECKOUT_MS, DOM_IDLE_MS, REPLAY_LIMITS, type DomEvent, type ReplayEvent, type ReplayRecorder, type StartDomRecording } from "./replay";
+import { absoluteCssUrls, cleanUrl, labelOf, siteOf, startReplay, stringifyInPieces, visibleOutline, DOM_CHECKOUT_MS, DOM_IDLE_MS, REPLAY_LIMITS, type DomEvent, type ReplayEvent, type ReplayRecorder, type StartDomRecording } from "./replay";
 
 // A real DOM for the recorder, installed as the globals it reads.
 let win: Window;
@@ -573,6 +573,9 @@ describe("DOM mode runs only while the page is attended", () => {
     idleTimer().fn();
     expect(dom.state.running).toBe(false);
     win.document.dispatchEvent(new win.Event("pointermove") as unknown as Event);
+    // The wake (and its full snapshot) waits for a task of its own, never the input's handler.
+    expect(dom.state.starts).toBe(1);
+    timers.filter((t) => t.ms === 0).at(-1)!.fn();
     expect(dom.state.starts).toBe(2);
     expect(dom.state.running).toBe(true);
     // The segment before the sleep is still held, and the new one opens on its snapshot.
@@ -699,6 +702,36 @@ describe("stylesheets", () => {
     // absolute; the one it could not is left to draw without.
     expect(signs.filter((s) => s.kind === "style").map((s) => s.href)).toEqual(["https://app.test/assets/app.css"]);
     expect(puts.filter((p) => typeof p.body === "string").map((p) => p.body)).toEqual([".a { background: url(https://app.test/assets/img/x.png) }"]);
+  });
+});
+
+describe("stringifyInPieces", () => {
+  const tree = (depth: number, width: number, at = "r"): unknown => ({
+    id: at,
+    href: `/meet/${at}/x`,
+    n: depth,
+    gone: undefined,
+    when: new Date(0),
+    childNodes: depth === 0 ? [null, 1.5, "t", undefined] : Array.from({ length: width }, (_, i) => tree(depth - 1, width, `${at}.${i}`)),
+  });
+  const scrub = (_k: string, v: unknown) => (typeof v === "string" ? v.replace(/\/meet\/[^/]+/g, "/meet/:token") : v);
+
+  it("writes exactly what one JSON.stringify writes, the replacer seeing each value once", async () => {
+    const value = tree(4, 9);
+    let calls = 0;
+    const counted = (k: string, v: unknown) => (calls++, scrub(k, v));
+    let turns = 0;
+    const text = await stringifyInPieces(value, counted, async () => (turns++, true));
+    const pieceCalls = calls;
+    calls = 0;
+    expect(text).toBe(JSON.stringify(value, counted));
+    expect(pieceCalls).toBe(calls);
+    // Big enough to be cut, so the page got turns inside the one value.
+    expect(turns).toBeGreaterThan(1);
+  });
+
+  it("stops when the page says so", async () => {
+    expect(await stringifyInPieces(tree(4, 9), scrub, async () => false)).toBeNull();
   });
 });
 
