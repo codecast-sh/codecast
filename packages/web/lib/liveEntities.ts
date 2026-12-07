@@ -537,6 +537,7 @@ const TYPE_BY_COLLECTION: Array<[string, EntityType]> = [
   ["initiatives", "initiative"],
   ["orgProposals", "proposal"],
   ["sessionDecisions", "decision"],
+  ["decisionRefs", "decision"],
   ["pullRequests", "pr"],
   ["commits", "commit"],
   ["opsSources", "source"],
@@ -614,8 +615,9 @@ export function findEntityInStore(
       // One change of a proposal (`op-55#3`) names the proposal's row.
       return lookup(state.orgProposals, parseProposalChangeRef(rawId)?.proposal ?? rawId);
     case "decision":
-      // The viewer's decision queue (open rows, and answered ones for a day).
-      return lookup(state.sessionDecisions, rawId);
+      // The viewer's decision queue (open rows, and answered ones for a day),
+      // then any decision a reference in this window was answered for.
+      return lookup(state.sessionDecisions, rawId) ?? lookup(state.decisionRefs, rawId);
     case "source":
       // The workspace's product sources, as the Ops page last fed them.
       return lookup(state.opsSources, rawId);

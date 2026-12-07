@@ -1,6 +1,7 @@
-import { createContext, useContext, useMemo } from "react";
+import { createContext, useCallback, useContext, useMemo } from "react";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { useRepoObject } from "../hooks/useRepoObject";
+import { useConvexSync } from "../hooks/useConvexSync";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { entityRoute, personRefOf, isConvexId, entityTypeFromId, entityReferenceLabel, entityShortLabel, parseRepoObjectId, parseCallRef, callRefId, callRefLabelSuffix, parseProposalChangeRef, proposalChangeRefId, proposalChangeLabelSuffix, parseReplayRef, replayRefLabelSuffix, flowSlugOf, type EntityType } from "./entityLinks";
 import { replayTitle } from "../components/ops/opsModel";
@@ -266,11 +267,22 @@ export function useEntityResolution(rawRef: string, typeProp?: EntityType): Enti
   // before the feeder (the server knows no proposal called `op-55#3`).
   const changeRef = type === "proposal" ? parseProposalChangeRef(rawId) : null;
   const proposalFeed = useSyncOrgProposal(live && type === "proposal" ? changeRef?.proposal ?? rawId : null);
-  const proposalRow = useInboxStore((s) => (live && type === "proposal" ? findEntityInStore(s, "proposal", rawId) : undefined));
+  // One row subscription serves both store-read types: a proposal, and a decision (below).
+  const storeRow = useInboxStore((s) => (live && (type === "proposal" || type === "decision") ? findEntityInStore(s, type, rawId) : undefined));
+  const proposalRow = type === "proposal" ? storeRow : undefined;
   const proposal = type === "proposal" ? (proposalFeed.ready ? proposalRow ?? null : undefined) : undefined;
-  // A decision (`sd-N` or Convex id) seeds from the viewer's queue in the
-  // store; the query keeps it live and covers rows the queue has dropped.
+  // A decision (`sd-N` or Convex id) paints from the store: the viewer's
+  // queue, or what an earlier reference in this window was answered for. The
+  // query keeps it live and covers rows the queue never held; its answer is
+  // kept (decisionRefs) so the next reference to it paints on its first
+  // frame, and the row is read by subscription, so a reference that mounted
+  // first fills in when the decision lands rather than waiting on its query.
   const { data: decision } = useQueryNoThrow(api.sessionDecisions.get, live && type === "decision" ? { decision_id: rawId } : "skip");
+  useConvexSync(decision, useCallback((row: any) => {
+    const s = useInboxStore.getState();
+    if (row?._id && !s.sessionDecisions[row._id]) s.syncTable("decisionRefs", [row]);
+  }, []));
+  const decisionRow = type === "decision" ? storeRow : undefined;
   // A pull request or commit reference resolves by repository and number/sha,
   // or by Convex id. No-throw for the same client/deploy-skew reason as
   // triggers: a `owner/repo#482` in prose must read as text, not crash.
@@ -328,11 +340,14 @@ export function useEntityResolution(rawRef: string, typeProp?: EntityType): Enti
   // on the FIRST frame instead of flashing the raw id until the query answers.
   // Read once and non-reactively (getState, not a subscription) — a reference
   // must not re-render on the churn of a collection with thousands of rows; the
-  // live query above is what keeps the label fresh.
-  const seed = useMemo(
-    () => (live && type ? findEntityInStore(useInboxStore.getState(), type, replayRef?.replay ?? rawId) : undefined),
+  // live query above is what keeps the label fresh. A decision is the
+  // exception: its row is subscribed to above (one row, so no churn), because
+  // its query can sit queued for seconds behind a busy socket.
+  const storeSeed = useMemo(
+    () => (live && type && type !== "decision" ? findEntityInStore(useInboxStore.getState(), type, replayRef?.replay ?? rawId) : undefined),
     [live, type, rawId, replayRef?.replay],
   );
+  const seed = type === "decision" ? decisionRow : storeSeed;
   const entity: any = fixtures ? served : isRepoObject ? repoObject.entity ?? seed : priorityRefused ? null : served ?? seed;
   // An untitled call is named by where it happened ("Huddle in <session>"),
   // by the same rule the Calls list and its page use (callTitle).

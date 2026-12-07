@@ -59,7 +59,7 @@ afterAll(() => {
 });
 beforeEach(() => {
   serverAnswers = false;
-  useInboxStore.setState({ sessionDecisions: {} } as any);
+  useInboxStore.setState({ sessionDecisions: {}, decisionRefs: {} } as any);
 });
 
 function Probe({ id, labels }: { id: string; labels: string[] }) {

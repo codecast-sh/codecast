@@ -510,6 +510,15 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true, deepFields: ["people", "escalate_to"] },
     feeds: ["decisionHandoff.handoffParty"],
   },
+  // The decisions a reference (`sd-N`) was answered for by sessionDecisions.get
+  // that the viewer holds no queue row of, in that query's answer-bubble shape,
+  // so the next reference to the same decision paints its question on its
+  // first frame instead of waiting on another subscription (lib/entityDisplay).
+  // Never persisted and never pruned: it lives for the window, and a reference
+  // asks again when it mounts. Only references read it, never a list.
+  decisionRefs: {
+    sync: { isDelta: true, deepFields: ["options", "form", "card", "run", "answer_json"] },
+  },
   // A decision's team thread (decisionThread.thread, store/decisionThreadTypes.ts).
   // decisionThreads: who the thread talks to, one row per decision viewed.
   // decisionComments: every entry, keyed by its review_comments id. Delta:
@@ -2680,6 +2689,8 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   replyStreams: "local",
   // Fed per view by the window showing the card.
   decisionHandoffParties: "local",
+  // Fed per view by the window showing the reference.
+  decisionRefs: "local",
   machineRoster: "shared",
   accountPool: "shared",
   teamMachines: "shared",
