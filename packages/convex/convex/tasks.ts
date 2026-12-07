@@ -1294,7 +1294,13 @@ export const create = mutation({
       if (existing) {
         if (!(await canAccessTask(ctx, auth.userId, existing))) notFound("Task not found");
         requireSameWorkspace(existing, db.workspace, "task");
-        if (existing.project_id !== project_id || existing.plan_id !== plan_id || existing.parent_id !== parent_id || existing.created_from_conversation !== created_from_conversation) {
+        // A key names one creation: the session it came from is fixed, but
+        // project, plan and parent are the task's filing, which people,
+        // session filing and plan moves change afterwards (and a plan_mode
+        // plan hint can go stale). Comparing those made every later replay
+        // throw, so the daemon retried the transcript forever (7,057 refusals
+        // in 3.5h on 2026-12-06). The ids this call named were validated above.
+        if (existing.created_from_conversation !== created_from_conversation) {
           throw new Error("Task client key belongs to a different context");
         }
         return { id: existing._id, short_id: existing.short_id };

@@ -12,6 +12,7 @@ import { SettingsOptionGroup, SettingsPanel, SettingsRow, SettingsSection } from
 import { useOsPermission } from "../../../hooks/useOsPermissions";
 import { PermissionRow } from "../../../components/permissions/PermissionRow";
 import { peopleOf } from "@codecast/shared/team/memberKind";
+import { SESSION_IDLE_DEFAULT } from "@codecast/shared/contracts";
 import { SessionNotifySettings } from "../../../components/settings/SessionNotifySettings";
 
 /* This device's OS-level permission (System Settings / browser site
@@ -71,7 +72,7 @@ const DEFAULT_PREFS = {
   team_session_start: true,
   mention: true,
   permission_request: true,
-  session_idle: true,
+  session_idle: SESSION_IDLE_DEFAULT,
   session_idle_digest: true,
   session_error: true,
   task_activity: true,
