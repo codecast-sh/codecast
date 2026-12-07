@@ -24,6 +24,7 @@ import { OptionPages } from "./OptionPages";
 import { DecisionPager } from "./DecisionPager";
 import { useDecisionStep, type DecisionStep } from "../../hooks/useDecisionStep";
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
+import { pickNext } from "../../lib/decisions/decisionSet";
 import { HandoffNote } from "./DecisionParties";
 import { ChangeCardHeadline, ChangeCardVerdictBar, ChangeCardView } from "./ChangeCardView";
 import { TOUCH_HEIGHT } from "../../lib/narrowTouch";
@@ -271,10 +272,10 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
 }
 
 function DecisionNext({ decisionId, step, openSession }: { decisionId: string; step: DecisionStep; openSession?: () => Promise<boolean> }) {
-  // The list's next, else the first decision still waiting in the queue.
+  // The list's next, else a decision still waiting in the queue, by the same rule: one the person has not set aside first.
   const queue = useDecisionQueue();
-  const queued = queue.find((q) => q.decisionId && q.decisionId !== decisionId);
-  const next = step.pos.next ?? (queued ? queued.shortId ?? queued.decisionId ?? null : null);
+  const waiting = queue.flatMap((q) => (q.decisionId && q.decisionId !== decisionId ? [q.shortId ?? q.decisionId] : []));
+  const next = step.pos.next ?? pickNext(waiting, 0, step.aside);
   return (
     // Pinned to the bottom of the page's scroll, so the next step shows where the answer was given.
     <div className="decision-next-bar mt-4 flex items-center gap-2.5 flex-wrap" data-decision-next>

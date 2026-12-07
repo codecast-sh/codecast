@@ -13,6 +13,7 @@ import {
 } from "../lib/decisionQueue";
 import { SYNTHETIC_POLL_OPTION, type PollQuestion } from "../lib/pollPayload";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
+import { useDecisionsLater } from "./useDecisionsLater";
 
 // Structural signature for the decision collection: everything the queue
 // branches on, nothing that churns. Rows only change on ask/answer, so this
@@ -163,15 +164,18 @@ export function useDecisionQueue(): QueueItem[] {
     (st: any) => prioritiesSig(st),
   ]);
   const byRank = prioritiesSig(s);
+  const later = useDecisionsLater();
 
   return useMemo(() => {
     const queue = buildDecisionQueue(s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id);
-    if (!byRank) return queue;
     // The inbox's Priorities view: the panel numbers and the stepper walks one order, by rank.
-    const placeOf = priorityPlaceReader(s);
-    return sortQueueByPriority(queue, (id) => placeOf(s.sessions[id] ?? {}));
+    const placeOf = byRank ? priorityPlaceReader(s) : null;
+    const ranked = placeOf ? sortQueueByPriority(queue, (id) => placeOf(s.sessions[id] ?? {})) : queue;
+    // A decision the person put off with Later waits at the end, in the order it had.
+    const putOff = (q: QueueItem) => !!q.decisionId && later.has(q.decisionId);
+    return later.size ? [...ranked.filter((q) => !putOff(q)), ...ranked.filter(putOff)] : ranked;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- byRank is the signature of the priorities and links the sort reads
-  }, [s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id, byRank]);
+  }, [s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id, byRank, later]);
 }
 
 /** While the inbox's Priorities view is up, a signature of what orders the queue by rank (store/priorityOrder priorityOrderSig); "" otherwise. */

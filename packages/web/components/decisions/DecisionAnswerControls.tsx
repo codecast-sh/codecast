@@ -12,6 +12,7 @@ import { chosenOptions, ladderRecommenders } from "../../lib/decisionLinks";
 import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, togglePicked, type AnswerDraft } from "../../lib/decisionAnswer";
 import { ChangeCardAnswer, answerKeyAllowed, cardAnswerIndexes } from "./ChangeCardView";
 import { PassDecision } from "./PassDecision";
+import { LaterDecision } from "./LaterDecision";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 import { useHeldOption } from "../../lib/agentTabGuard";
 import { useApproveGate } from "../../lib/passkeyPresence";
@@ -286,6 +287,7 @@ function GenericAnswerControls({
       )}
       {dismissBtn && (
         <div className="mt-3 flex items-center gap-4 text-meta text-sol-text-dim">
+          {canPass && <LaterDecision decisionId={decision._id} />}
           {canPass && <PassDecision decisionId={decision._id} open={passOpen} onOpenChange={setPassOpen} keys={keys} />}
           {dismissBtn}
         </div>

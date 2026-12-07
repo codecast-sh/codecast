@@ -42,6 +42,7 @@ const { MemoryRouter } = await import("react-router");
 const { offlineConvexClient } = await import("../../../test-helpers/offlineConvex");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const { DecisionDocument } = await import("../DecisionDocument");
+const { _resetOpenedDecisions } = await import("../../../lib/decisions/decisionSet");
 afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 
 const convex = offlineConvexClient();
@@ -81,5 +82,43 @@ test("after answering, Next decision does not land on the card the person just s
   expect(routed.length).toBe(1);
   expect(routed[0]).not.toBe("/decisions/sd-5635");
   expect(["/decisions/sd-5855", "/decisions/sd-5856"]).toContain(routed[0]);
+  await act(() => root.unmount());
+}, 60_000);
+
+test("Later puts a card off for this person: Next passes it by, the card says until when, and Undo brings it back", async () => {
+  _resetOpenedDecisions();
+  useInboxStore.setState({
+    currentUser: { _id: "u1", name: "Me" },
+    clientState: { ...useInboxStore.getState().clientState, ui: { ...useInboxStore.getState().clientState.ui, decisions_later: {} } },
+    sessionDecisions: { d1: row(1, 1), d2: row(2, 2), d3: row(3, 3) },
+  } as any);
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const show = (id: string) => act(() => root.render(<MemoryRouter><ConvexProvider client={convex}><DecisionDocument id={id} /></ConvexProvider></MemoryRouter>));
+
+  // On sd-1's page the person presses Later.
+  await show("d1");
+  const later = container.querySelector("[data-decision-later-button]") as HTMLButtonElement;
+  expect(later).not.toBeNull();
+  await act(() => { later.click(); });
+  const until = (useInboxStore.getState().clientState.ui as any).decisions_later?.d1;
+  expect(until).toBeGreaterThan(Date.now());
+  expect(container.querySelector("[data-decision-later]")?.textContent).toContain("Put off until");
+
+  // Undo brings it back at once; Later again puts it off.
+  await act(() => { (container.querySelector("[data-decision-later-undo]") as HTMLButtonElement).click(); });
+  expect((useInboxStore.getState().clientState.ui as any).decisions_later?.d1).toBeUndefined();
+  expect(container.querySelector("[data-decision-later-button]")).not.toBeNull();
+  await act(() => { (container.querySelector("[data-decision-later-button]") as HTMLButtonElement).click(); });
+
+  // They open sd-3 by hand and answer it: Next offers sd-2, never the card they put off.
+  _resetOpenedDecisions();
+  await show("d3");
+  await act(() => { (container.querySelector('[data-option="0"]') as HTMLElement).click(); });
+  const next = container.querySelector("[data-decision-next-decision]") as HTMLButtonElement;
+  routed.length = 0;
+  await act(() => { next.click(); });
+  expect(routed).toEqual(["/decisions/sd-2"]);
   await act(() => root.unmount());
 }, 60_000);

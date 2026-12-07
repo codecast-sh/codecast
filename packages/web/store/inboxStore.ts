@@ -2389,6 +2389,9 @@ export type ClientUI = HuddleClientUI & import("../lib/sessionStarts").StartsCli
   // When this person last opened the Ops home: rows that went wrong after it
   // are marked new. Per-user → stamped LWW.
   ops_seen_at?: number;
+  // Decisions this person put off with Later (hooks/useDecisionsLater), by
+  // decision id, to the time each comes back. Per-user → stamped LWW.
+  decisions_later?: Record<string, number>;
 };
 
 // A tab freezes its WHOLE view, frame included. Content identity (path,

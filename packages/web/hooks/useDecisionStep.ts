@@ -2,10 +2,12 @@
 
 import { useMemo, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { DECISION_SET_PARAM, decisionNav, decisionSetHref, parseDecisionSet, useDecisionListOrder, type DecisionSlot } from "../lib/decisions/decisionSet";
+import { DECISION_SET_PARAM, decisionNav, decisionSetHref, markDecisionOpened, parseDecisionSet, useDecisionListOrder, wasDecisionOpened, type DecisionSlot } from "../lib/decisions/decisionSet";
 import { useDecisionQueue } from "./useDecisionQueue";
+import { useDecisionsLater } from "./useDecisionsLater";
 
-export type DecisionStep = { pos: { at: number; prev: string | null; next: string | null }; total: number; go: (ref: string | null) => void };
+/** `aside`: whether the person set a decision aside (stepped past it in this tab, or put it off), the one rule every Next reads. */
+export type DecisionStep = { pos: { at: number; prev: string | null; next: string | null }; total: number; go: (ref: string | null) => void; aside: (ref: string) => boolean };
 
 const SESSION_REF = "s:";
 
@@ -28,13 +30,27 @@ export function useDecisionStep(ids: readonly (string | undefined)[]): DecisionS
   const named = parseDecisionSet(params?.get(DECISION_SET_PARAM));
   const listOrder = useDecisionListOrder();
   const queueOrder = useQueueOrder();
+  const aside = useAside();
   const last = useRef<DecisionSlot | null>(null);
-  const { src, set, at, prev, next, slot } = decisionNav({ named, list: listOrder, queue: queueOrder }, ids, last.current);
+  // Opening a decision is what makes leaving it unsettled a step past it; the page's own ids are never its next.
+  markDecisionOpened(ids);
+  const { src, set, at, prev, next, slot } = decisionNav({ named, list: listOrder, queue: queueOrder }, ids, last.current, aside);
   last.current = slot;
   const go = (ref: string | null) => {
     if (!ref) return;
     if (ref.startsWith(SESSION_REF)) router.push(`/conversation/${ref.slice(SESSION_REF.length)}`);
     else router.replace(src === "named" ? decisionSetHref(ref, named) : `/decisions/${ref}`);
   };
-  return { pos: { at, prev, next }, total: set.length, go };
+  return { pos: { at, prev, next }, total: set.length, go, aside };
+}
+
+/** Stepped past in this tab (opened and left unsettled), or put off with Later, by short id or row id. */
+function useAside(): (ref: string) => boolean {
+  const queue = useDecisionQueue();
+  const later = useDecisionsLater();
+  return useMemo(() => {
+    const putOff = new Set<string>();
+    for (const q of queue) if (q.decisionId && later.has(q.decisionId)) for (const r of [q.decisionId, q.shortId]) if (r) putOff.add(r.toLowerCase());
+    return (ref: string) => wasDecisionOpened(ref) || putOff.has(ref.toLowerCase());
+  }, [queue, later]);
 }
