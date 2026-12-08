@@ -7,6 +7,7 @@ import {
   sectionOfRailKey,
   sessionStatusOf,
   statusOfStanding,
+  stoppedComposerLine,
   SECTION_HEADER_STATUS,
   SECTION_STATUSES,
   SESSION_STATUS,
@@ -400,5 +401,34 @@ describe("the card's second line", () => {
     expect(sessionCardLine({ row: snoozed, status: "dormant", now: NOW }).reason).toMatch(/^Until /);
     const draft = row({ message_count: 0, _hasDraft: true });
     expect(sessionCardLine({ row: draft, status: "idle", now: NOW, draft: "try the retry budget" })).toMatchObject({ reason: "Draft", text: "try the retry budget" });
+  });
+});
+
+// ct-107275: the composer of a stopped session and its sidebar row read the
+// same row. Whenever the row reads Error, the composer names the same failure
+// (never "Session idle"), and it says a message restarts it only when one does.
+describe("the stopped composer line agrees with the sidebar", () => {
+  const cases: Array<{ name: string; r: InboxSession; label: string; restarts: boolean }> = [
+    { name: "agent stopped after messages", r: row({ agent_status: "stopped", is_connected: false }), label: "Agent stopped", restarts: true },
+    { name: "a session error", r: row({ agent_status: "stopped", session_error: "daemon exploded\nstack" }), label: "daemon exploded", restarts: true },
+    { name: "an unresponsive agent", r: row({ agent_status: "idle", is_idle: false, is_unresponsive: true, last_role_is_user: true }), label: "Unresponsive", restarts: true },
+    { name: "a dropped connection (API error a message clears)", r: row({ agent_status: "idle", pending_api_error: true, pending_api_error_kind: "connection" }), label: "Dropped", restarts: true },
+    { name: "a usage limit (a message does not clear it)", r: row({ agent_status: "idle", pending_api_error: true, pending_api_error_kind: "limit" }), label: "Limit", restarts: false },
+    { name: "signed out", r: row({ agent_status: "idle", pending_api_error: true, pending_api_error_kind: "auth" }), label: "Login", restarts: false },
+    { name: "a safety stop", r: row({ agent_status: "idle", pending_api_error: true, pending_api_error_kind: "safety" }), label: "Safety", restarts: false },
+  ];
+  for (const c of cases) {
+    test(c.name, () => {
+      expect(sessionStatusOf({ row: c.r, placement: railRowPlacement(c.r, NOW), now: NOW })).toBe("error");
+      const line = stoppedComposerLine(c.r, NOW);
+      expect(line.failed).toBe(true);
+      expect(line.label).toBe(c.label);
+      expect(line.messageRestarts).toBe(c.restarts);
+    });
+  }
+  test("a connected idle session is no failure on either surface", () => {
+    const r = row({ agent_status: "idle", settle_verdict: "done" });
+    expect(sessionStatusOf({ row: r, placement: railRowPlacement(r, NOW), now: NOW })).not.toBe("error");
+    expect(stoppedComposerLine(r, NOW)).toEqual({ label: "Session idle", failed: false, messageRestarts: true });
   });
 });

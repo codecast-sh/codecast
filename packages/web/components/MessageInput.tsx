@@ -65,6 +65,7 @@ import { composerChord, isReplayedKey, replayKey, useComposerDictation } from ".
 import type { ComposeEditorHandle } from "./editor/ComposeEditor";
 import { useComposerAutocomplete, useComposerMentionScope, useExpandMentions } from "../hooks/useComposerAutocomplete";
 import { inFlightPending, isAliveIdleStatus, pendingRowHoldReason, type LiveAgentStatus } from "../lib/pendingBanner";
+import { stoppedComposerLine } from "../lib/sessionStatus";
 import { ghostRestartContextFor, deriveRestartStage, restartPhaseOf } from "../hooks/useSessionRestart";
 import { useConversationCommands } from "../hooks/useSessionCommands";
 import { latestRestartRow, recoveryProgressSince, requestSessionRestart, sessionCommandStartedAt } from "../lib/sessionCommands";
@@ -670,6 +671,14 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     (s.sessions[conversationId] ?? s.conversations[conversationId]) as any,
     s.currentUser?._id ? String(s.currentUser._id) : null,
   ));
+  // A stopped session's status line names the failure the sidebar row files
+  // it under (lib/sessionStatus stoppedComposerLine) and whether a message
+  // brings it back. Read only while disconnected.
+  const stoppedLine = useInboxStore(useShallow((s) => {
+    if (!isSessionDisconnected) return null;
+    const row = (s.sessions[conversationId] ?? s.conversations[conversationId]) as any;
+    return stoppedComposerLine(row ?? {}, restartNow);
+  }));
   const handleForceResume = useCallback(async (opts?: { auto?: boolean }) => {
     if (isResuming || !canResume) return;
     setIsResuming(true);
@@ -2577,12 +2586,21 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                       <span className="w-2 h-2 rounded-full bg-sol-text-dim animate-pulse" />
                       Restarting...
                     </span>
-                  ) : (
-                    <span className="flex items-center gap-1.5 text-sol-text-dim/50">
-                      <span className="w-2 h-2 rounded-full bg-sol-text-dim/30" />
-                      Session idle
-                    </span>
-                  )
+                  ) : (() => {
+                    const line = stoppedLine ?? { label: "Session idle", failed: false, messageRestarts: true };
+                    const { failed } = line;
+                    const words = line.messageRestarts ? `${line.label} · send a message to ${failed ? "restart" : "resume"}` : line.label;
+                    const tone = failed ? "text-sol-red" : "text-sol-text-dim";
+                    const dot = <span className={`w-2 h-2 rounded-full ${failed ? "bg-sol-red/70" : "bg-sol-text-dim/30"}`} />;
+                    // The runner restarts it from here; anyone else reads the words.
+                    return canResume ? (
+                      <button type="button" onClick={() => handleForceResume()} title={line.title ?? (failed ? "Restart the session" : "Resume the session")} className={`flex items-center gap-1.5 ${tone} hover:underline underline-offset-2 transition-colors`}>
+                        {dot}{words}
+                      </button>
+                    ) : (
+                      <span title={line.title} className={`flex items-center gap-1.5 ${tone}`}>{dot}{words}</span>
+                    );
+                  })()
                 ) : hasPendingSend ? (
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
