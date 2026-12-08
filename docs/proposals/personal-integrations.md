@@ -49,15 +49,24 @@ Calendar, contacts and voice follow once these are in place (phase 4).
 **One new line on Union's existing Linq partner account** (decision sd-5120).
 Numbers are assigned by a Linq rep and can't be bought through the API
 (`/v3/phone_numbers` lists and updates; there is no purchase endpoint). Union's
-account holds two lines today, both used by Union's outreach, so codecast
-needs a third (ct-105994). Sharing an account sets two rules:
+account held two lines, both used by Union's outreach. Codecast's line is
++1 650 792 7134 (Linq id 40185a1d-7ca0-4591-bf17-4ea9481cb9cf). Sharing an
+account sets two rules:
 
 - **Every send pins `from` to codecast's line.** Linq's advice is to leave
   `from` out so it can load-balance. On a shared account that would let
   codecast texts go out from Union's lines.
 - **The webhook subscription is filtered to codecast's line** (`phone_numbers`
   on `POST /v3/webhook-subscriptions`), with its own target URL and signing
-  secret. Codecast never receives Union's events.
+  secret. Codecast never receives Union's events. The subscription
+  (c2658e71-de5a-41b5-a308-a2f56f2badc0) posts to
+  `https://convex.codecast.sh/http/linq/webhook`; its secret is the vault's
+  `codecast-linq-webhook-secret` and prod Convex's `LINQ_WEBHOOK_SECRET`.
+
+Public URLs for HTTP routes outside `/cli/*` and `/api/webhooks/*` go through
+the backend's own `/http/` prefix: the proxy in front of prod
+(`infra/convex-host/Caddyfile`) sends only those prefixes to HTTP actions, so
+`https://convex.codecast.sh/linq/webhook` answers 404.
 
 **The number belongs to the person, never to strangers.** Linq forbids cold
 outreach and flags a line that opens around 50 new conversations a day. Codecast
@@ -138,8 +147,9 @@ tokens and the Pub/Sub sync. Codecast never touches a Google token.
   - The `whisk` CLI keeps working. `cast mail` is the path that needs no local
     login.
 - **Mail is an event.** Whisk already gets Gmail push.
-  - Add one outbound webhook from Whisk to codecast, `POST /whisk/events`,
-    signed with the app secret. It fires for new incoming mail on connected
+  - Add one outbound webhook from Whisk to codecast, `POST /whisk/events`
+    (public URL `https://convex.codecast.sh/http/whisk/events`, Whisk's
+    `CODECAST_EVENTS_URL`), signed with the app secret. It fires for new incoming mail on connected
     accounts.
   - Codecast turns that into `cast trigger --on mail` (filters: `from:`,
     `thread:`, `lane:`). `whisk subscribe` then becomes a server trigger with
