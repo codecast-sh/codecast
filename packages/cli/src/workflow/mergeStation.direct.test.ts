@@ -23,6 +23,22 @@ describe("cast ship land", () => {
     } finally { s.done(); }
   }, T);
 
+  test("the landing is recorded as observed: the server holds no clearance for a run with no pull request", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      // The server's answer to a merge record no role, stamp or person's Ship authorizes (orgLineMerge personAuthorized).
+      s.answers["/cli/line/merge/record"] = (body) => {
+        if (body.observed !== true) throw new Error("No role started this run, its graph did not clear it to land, and no person answered Ship on a card, so nothing authorizes the merge");
+        return { observed: true };
+      };
+      const r = await s.land(head);
+      expect(r).toEqual({ code: 0, line: head });
+      expect(s.posts.find((p) => p.path === "/cli/line/merge/record")!.body).toMatchObject({ sha: head, into: "main", observed: true });
+      expect(s.logged.filter((l) => l.includes("could not be recorded"))).toEqual([]);
+    } finally { s.done(); }
+  }, T);
+
   test("main gained an unrelated commit since the check: the change goes onto it and lands, history flat", async () => {
     const s = setup();
     try {
