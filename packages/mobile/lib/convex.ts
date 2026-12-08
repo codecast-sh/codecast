@@ -1,14 +1,16 @@
 import { isVideoSrc, MEDIA_ORIGIN } from "@codecast/shared/contracts/castPlayer";
 import { ConvexReactClient } from "convex/react";
 import { countingWebSocket } from "./socketStats";
+import { BOOT_SERVER } from "./serverConfig";
 import { STORE_SHOTS } from "./storeShots/flag";
 
-// Fall back to production, never to "": build 28 shipped with a stale
-// EXPO_PUBLIC_CONVEX_URL (the pre-migration Convex Cloud deployment) and every
-// sign-in method errored under App Store review. Local/dev flows always set
-// the env var, so the fallback only engages when a build would otherwise be
-// pointed at nothing.
-export const CONVEX_URL = process.env.EXPO_PUBLIC_CONVEX_URL || "https://convex.codecast.sh";
+// The stored server (lib/serverConfig), else the build's own: unset means
+// EXPO_PUBLIC_CONVEX_URL or production, exactly as before. Read once at boot;
+// switching servers reloads the app.
+export const CONVEX_URL = BOOT_SERVER.convexUrl;
+
+/** True when the person pointed this phone at a self-hosted server. */
+export const IS_CUSTOM_SERVER = BOOT_SERVER.custom;
 
 // Origin of CONVEX_URL, derived by regex — `new URL` is a Hermes trap.
 export const CONVEX_ORIGIN = CONVEX_URL.replace(/^(https?:\/\/[^/?#]+).*$/i, "$1").toLowerCase();
