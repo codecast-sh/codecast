@@ -129,7 +129,7 @@ import { GIT_PLANE_REPORT_CAP, repoRootFor, sweepGitPlane, type RepoPlaneState }
 import { buildWorktreeMirror, mainRootFor, workspaceStatesFor, worktreeFingerprint } from "./worktreeMirror.js";
 import { recordWorkspaceSession } from "./workspace/contract.js";
 import { answerLocalRead, buildRepoMirror, refsFingerprint, repositoryKeyFor, shouldSendDecline, type LocalReadRequest } from "./repoMirror.js";
-import { GitActivityTailer } from "./gitActivity.js";
+import { GitActivityPass, GitActivityTailer } from "./gitActivity.js";
 import { deviceGitPubkey, ensureDeviceGitKey, gitEnvFor } from "./gitIdentity.js";
 import {
   hasLiveClaudeOnActiveCredential,
@@ -22813,10 +22813,11 @@ const gitActivityPrivate = new Set<string>();
 
 async function syncGitActivityTailers(byRoot: Map<string, { conversationIds: string[] }>): Promise<void> {
   liveRootSessions = new Map([...byRoot].map(([root, group]) => [root, group.conversationIds]));
+  const pass = new GitActivityPass();
   for (const root of byRoot.keys()) {
     if (gitActivityTailers.has(root) || gitActivityPrivate.has(root)) continue;
     const tailer = new GitActivityTailer(root);
-    if (!(await tailer.init().catch(() => false))) continue;
+    if (!(await tailer.init(pass).catch(() => false))) continue;
     gitActivityTailers.set(root, tailer);
     // One recursive watch per path, never one per log file: logs/refs/
     // remotes/origin holds a file per remote branch (550 on a busy repo),
@@ -22871,10 +22872,9 @@ function scheduleGitActivityPoll(root: string): void {
 
 async function pollGitActivity(onlyRoot?: string): Promise<void> {
   if (!syncServiceRef) return;
-  for (const root of onlyRoot ? [onlyRoot] : [...gitActivityTailers.keys()]) {
-    const tailer = gitActivityTailers.get(root);
-    if (!tailer) continue;
-    const events = await tailer.poll().catch(() => []);
+  const pass = new GitActivityPass();
+  const polled = await Promise.all((onlyRoot ? [onlyRoot] : [...gitActivityTailers.keys()]).map(async (root) => ({ root, events: (await gitActivityTailers.get(root)?.poll(pass).catch(() => [])) ?? [] })));
+  for (const { root, events } of polled) {
     if (!events.length) continue;
     const sessions = liveRootSessions.get(root) ?? [];
     const conversationId = sessions.length === 1 ? sessions[0] : undefined;
