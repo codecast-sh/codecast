@@ -60,16 +60,20 @@ Then update the Railway Caddy service to use your image. The custom Caddyfile ro
 
 | Path | Destination | Purpose |
 |------|-------------|---------|
-| `/.well-known/*` | HTTP actions (3211) | JWKS for JWT validation |
-| `/api/auth/*` | HTTP actions (3211) | OAuth callbacks |
-| `/api/github-app/*` | HTTP actions (3211) | GitHub App install/callback |
-| `/api/webhooks/*` | HTTP actions (3211) | GitHub, Linear, Slack and Sentry webhooks; OAuth connector callbacks |
-| `/api/public/*` | HTTP actions (3211) | Public repository pages read without an account |
-| `/cli/*` | HTTP actions (3211) | Every CLI and daemon endpoint (auth exchange, sync, search, tasks) |
+| `/.well-known/*` | HTTP actions (3210, under `/http`) | JWKS for JWT validation |
+| `/api/auth/*` | HTTP actions (3210, under `/http`) | OAuth callbacks |
+| `/api/github-app/*` | HTTP actions (3210, under `/http`) | GitHub App install/callback |
+| `/api/webhooks/*` | HTTP actions (3210, under `/http`) | GitHub, Linear, Slack and Sentry webhooks; OAuth connector callbacks |
+| `/api/public/*` | HTTP actions (3210, under `/http`) | Public repository pages read without an account |
+| `/cli/*` | HTTP actions (3210, under `/http`) | Every CLI and daemon endpoint (auth exchange, sync, search, tasks) |
 | `/api/storage/*` | Backend (3210) | Stored files, served with a long-lived public `Cache-Control` |
 | Everything else | Backend (3210) | Queries, mutations, subscriptions, the deploy API |
 
-The proxy reads its two upstreams from `CONVEX_SITE_UPSTREAM` (port 3211) and `CONVEX_BACKEND_UPSTREAM` (port 3210); set both on the Caddy service.
+Everything goes to the backend's port 3210. The proxy adds the `/http` prefix to HTTP action paths, the same route production uses (`infra/convex-host/Caddyfile`). Port 3211 serves HTTP actions too, but through the backend's built-in proxy, which forwards them to 3210 four at a time, so under load every CLI command, webhook and sign-in waits in its queue.
+
+The proxy reads one upstream, `CONVEX_BACKEND_UPSTREAM` (the backend's port 3210). Set it on the Caddy service. Earlier versions of this proxy also read `CONVEX_SITE_UPSTREAM`, which can now be removed.
+
+The `/api/storage/*` rule replaces the backend's `private` Cache-Control with `public, max-age=31536000, immutable`, so a CDN or shared cache can keep one copy of each stored file. It is optional. On a private instance with no CDN in front, you can delete that block from the `Caddyfile` and the backend's own header applies.
 
 ### 1c. Get the admin key
 
@@ -619,7 +623,7 @@ The integrations in Step 8 add their own variables.
 | `CONVEX_SITE_ORIGIN` | Same as above |
 | `CONVEX_SELF_HOSTED_ADMIN_KEY` | Master admin credential |
 
-The Caddy service needs `CONVEX_SITE_UPSTREAM` and `CONVEX_BACKEND_UPSTREAM` (Step 1b).
+The Caddy service needs `CONVEX_BACKEND_UPSTREAM` (Step 1b).
 
 ### Web Dashboard (`packages/web/.env.local`)
 
@@ -681,7 +685,7 @@ The `SITE_URL` env var on your Convex deployment doesn't match where the browser
 
 ### "JWKS endpoint not found" or JWT validation errors
 
-`CONVEX_SITE_URL` must be accessible from the Convex backend. On Railway, both `CONVEX_CLOUD_ORIGIN` and `CONVEX_SITE_ORIGIN` must be set to the Caddy proxy's public URL. The Caddy proxy routes `/.well-known/jwks.json` to the HTTP actions port.
+`CONVEX_SITE_URL` must be accessible from the Convex backend. On Railway, both `CONVEX_CLOUD_ORIGIN` and `CONVEX_SITE_ORIGIN` must be set to the Caddy proxy's public URL. The Caddy proxy sends `/.well-known/jwks.json` to the backend's HTTP actions (under `/http` on port 3210).
 
 ### GitHub OAuth callback returns 404
 
