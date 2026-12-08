@@ -1,0 +1,26 @@
+{
+  "name": "guidance ship-no-project-rule",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:ship-no-project-rule"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:ship-no-project-rule",
+    "title": "guidance ship-no-project-rule"
+  },
+  "asOf": "2026-12-07T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/ship-no-project-rule.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "fe3cca57-3a32-43cd-bd60-e045617661e1",
+  "createdAt": "2026-12-08T05:56:47.871Z"
+}
