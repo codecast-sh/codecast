@@ -44,7 +44,7 @@ import { useMessageBookmark } from "../../../hooks/useMessageBookmark";
 import { useCommentTools } from "../../../hooks/useCommentTools";
 import { BranchSelector } from "../../BranchSelector";
 import type { MainLine } from "../../../lib/cleanThread";
-import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, ChevronRight, ChevronUp, Split, Copy as CopyIcon, Link2, Bookmark as BookmarkIcon, Forward, MessageCircle, SquareDashedMousePointer, X, History } from "lucide-react";
+import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, ChevronRight, ChevronUp, Split, Copy as CopyIcon, Link2, Bookmark as BookmarkIcon, Forward, MessageCircle, SquareDashedMousePointer, X, History, MessageSquarePlus } from "lucide-react";
 import { sendableText } from "../../../lib/sendableText";
 import { useTeamFeature } from "../../../lib/teamFeatures";
 import { ContextMenu, useContextMenu, CtxItem, CtxSeparator } from "../../ui/context-menu";
@@ -72,7 +72,7 @@ import { AgentSpeaker } from "../../identity/AgentSpeaker";
 import { ScheduleWakeupBlock, TeammateMessageCard } from "./systemBlocks";
 import { BrowserWatchButton, SimulatorWatchButton, SendMessageBlock, SkillBlock, TaskCreateUpdateBlock, TaskListBlock, TaskToolBlock, TeamCreateBlock, TodoWriteBlock, StructuredResultBlock, ToolBlock, WorkflowToolBlock } from "./toolBlocks";
 import { isAlwaysVisibleToolCall, isSayToolCall, parseApiErrorContent, parseCastCommand, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags } from "../classify";
-import { copyMessageLink, formatFullTimestamp, formatMessagePartsForCopy, forwardMessageToChat, safeString, useRelativeTime } from "../../../lib/conversationFormat";
+import { copyMessageLink, formatFullTimestamp, formatMessagePartsForCopy, forwardMessageToChat, safeString, startSessionFromMessage, useRelativeTime } from "../../../lib/conversationFormat";
 import { MessageMarkdown, ReactMarkdown } from "../markdown";
 import { linkifyMentions } from "../../../lib/conversationMarkdown";
 import { renderAssistantBody } from "../../../lib/renderAssistantBody";
@@ -473,6 +473,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
   const handleCopyLink = () => copyMessageLink(conversationId, messageId);
   const chatOn = useTeamFeature("chat");
   const handleForwardToChat = () => forwardMessageToChat(conversationId, messageId);
+  const handleNewSession = () => startSessionFromMessage(conversationId, messageId, stripMentionContext(content));
 
   const handleToggleExpand = () => {
     setIsExpanded(!isExpanded);
@@ -506,10 +507,11 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
             <CtxItem icon={BookmarkIcon} onSelect={handleToggleBookmark}>
               {isBookmarked ? "Remove bookmark" : "Bookmark message"}
             </CtxItem>
-            {(onForkFromMessage && messageUuid) || onStartShareSelection ? <CtxSeparator /> : null}
+            <CtxSeparator />
             {onForkFromMessage && messageUuid && (
               <CtxItem icon={Split} onSelect={() => onForkFromMessage(messageUuid)}>Fork from here</CtxItem>
             )}
+            <CtxItem icon={MessageSquarePlus} onSelect={handleNewSession}>New session from this message</CtxItem>
             {canRewind && <CtxItem icon={History} onSelect={openRewind}>Rewind to here…</CtxItem>}
             {onStartShareSelection && (
               <CtxItem icon={SquareDashedMousePointer} onSelect={() => onStartShareSelection(messageId)}>Share messages…</CtxItem>
@@ -578,6 +580,9 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
             <Split className="w-4 h-4" />
           </button>
         )}
+        <button onClick={handleNewSession} className={TOOLBAR_BTN} title="New session from this message" aria-label="New session from this message">
+          <MessageSquarePlus className="w-4 h-4" />
+        </button>
         {canRewind && (
           <button
             onClick={openRewind}
@@ -1304,6 +1309,7 @@ function AssistantBlockImpl({
 
   const handleCopyLink = () => copyMessageLink(conversationId, messageId);
   const handleForwardToChat = () => forwardMessageToChat(conversationId, messageId);
+  const handleNewSession = () => startSessionFromMessage(conversationId, messageId, strippedContent ?? "");
 
   // Show Claude header for first message in sequence (regardless of content type)
   const shouldShowHeader = showHeader;
@@ -1338,10 +1344,11 @@ function AssistantBlockImpl({
             <CtxItem icon={BookmarkIcon} onSelect={handleToggleBookmark}>
               {isBookmarked ? "Remove bookmark" : "Bookmark message"}
             </CtxItem>
-            {((onForkFromMessage && messageUuid && !onlyToolCalls) || onStartShareSelection) && <CtxSeparator />}
+            {((onForkFromMessage && messageUuid && !onlyToolCalls) || strippedContent?.trim() || onStartShareSelection) && <CtxSeparator />}
             {onForkFromMessage && messageUuid && !onlyToolCalls && (
               <CtxItem icon={Split} onSelect={() => onForkFromMessage(messageUuid)}>Fork from here</CtxItem>
             )}
+            {!!strippedContent?.trim() && <CtxItem icon={MessageSquarePlus} onSelect={handleNewSession}>New session from this message</CtxItem>}
             {onStartShareSelection && (
               <CtxItem icon={SquareDashedMousePointer} onSelect={() => onStartShareSelection(messageId)}>Share messages…</CtxItem>
             )}
@@ -1405,6 +1412,11 @@ function AssistantBlockImpl({
               aria-label="Send to chat"
             >
               <Forward className="w-4 h-4" />
+            </button>
+          )}
+          {!!strippedContent?.trim() && (
+            <button onClick={handleNewSession} className={TOOLBAR_BTN} title="New session from this message" aria-label="New session from this message">
+              <MessageSquarePlus className="w-4 h-4" />
             </button>
           )}
           {onStartShareSelection && (
