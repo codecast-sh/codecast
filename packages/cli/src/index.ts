@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { LOGIN_PATH_FILENAME, recordLoginShellPath } from "./loginShellPath.js";
-import { DEFAULT_WEB_URL } from "./config/readLocalConfig.js";
+import { DEFAULT_WEB_URL, signInUrls } from "./config/readLocalConfig.js";
 import { pickFields } from "./jsonFields.js";
 import { registerSessionParkingCommands } from "./sessionParkingCommand.js";
 import { registerSyncVerbs } from "./cloud/syncCli.js";
@@ -1814,9 +1814,10 @@ async function runOnboarding(config: Config): Promise<void> {
 async function runLogin(setupToken: string): Promise<void> {
   console.log("\n=== cast Login ===\n");
   console.log("Exchanging setup token...\n");
+  const { convexUrl, webUrl } = signInUrls(readManagedProfile(), readConfig());
 
   try {
-    const response = await cliFetch(`${CONVEX_URL.replace(".cloud", ".site")}/cli/exchange-token`, {
+    const response = await cliFetch(`${convexUrl.replace(".cloud", ".site")}/cli/exchange-token`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       // device_id, when the switch in bearerToken.ts is on, binds the long
@@ -1829,7 +1830,7 @@ async function runLogin(setupToken: string): Promise<void> {
       if (response.status === 401) {
         console.error("Invalid or expired setup token.");
         console.error("\nTo fix this:");
-        console.error("  1. Generate a new token at: https://codecast.sh/settings/cli");
+        console.error(`  1. Generate a new token at: ${webUrl}/settings/cli`);
         console.error("  2. Or authenticate via browser: cast auth");
       } else {
         console.error(`Error: ${error.error || response.statusText}`);
@@ -1845,8 +1846,8 @@ async function runLogin(setupToken: string): Promise<void> {
       user_id: result.user_id,
       team_id: result.team_id,
       auth_token: result.auth_token,
-      convex_url: result.convex_url || CONVEX_URL,
-      web_url: WEB_URL,
+      convex_url: result.convex_url || convexUrl,
+      web_url: webUrl,
     };
 
     writeConfig(config);
@@ -1869,13 +1870,13 @@ async function runLogin(setupToken: string): Promise<void> {
 // Shown whenever the browser auth flow can't complete. The token path
 // (cast login) skips the localhost callback entirely, so it still works when
 // the browser <-> CLI handshake itself is what's broken.
-function authFallbackHint(opts: { enrolling?: boolean } = {}): string {
+function authFallbackHint(webUrl: string, opts: { enrolling?: boolean } = {}): string {
   // A managed device signs in only through its enrollment; a setup token
   // would skip it. Its login agent also retries at the next login.
   if (opts.enrolling) return `\nTo open the sign-in page again, run:  cast mdm enroll --force`;
   return (
     `\nOr link this device with a token instead (skips the browser handshake):\n` +
-    `  1. Open ${WEB_URL}/settings/cli and click "Generate Install Command"\n` +
+    `  1. Open ${webUrl}/settings/cli and click "Generate Install Command"\n` +
     `  2. Run:  cast login <token>`
   );
 }
@@ -1883,10 +1884,8 @@ function authFallbackHint(opts: { enrolling?: boolean } = {}): string {
 /** `query` rides on the sign-in page URL (an enrolling device's enroll and login_hint). */
 async function runAuth(opts: { query?: Record<string, string> } = {}): Promise<void> {
   console.log(`\n${c.bold}cast${c.reset} ${fmt.muted("Authentication")}\n`);
-  // A managed profile names the deployment this machine signs in to.
-  const profile = readManagedProfile();
-  const webUrl = profile.web_url ?? WEB_URL;
-  const convexUrl = profile.convex_url ?? CONVEX_URL;
+  // A managed profile, the environment or config.json names the deployment this machine signs in to.
+  const { convexUrl, webUrl } = signInUrls(readManagedProfile(), readConfig());
 
   const agents = detectAgents();
   if (agents.length > 0) {
@@ -1909,7 +1908,7 @@ async function runAuth(opts: { query?: Record<string, string> } = {}): Promise<v
     port = await authServer.listen();
   } catch (err) {
     console.error(`\nCould not start the local auth listener: ${(err as Error).message}`);
-    console.error(authFallbackHint({ enrolling: !!opts.query?.enroll }));
+    console.error(authFallbackHint(webUrl, { enrolling: !!opts.query?.enroll }));
     process.exit(1);
   }
 
@@ -1961,7 +1960,7 @@ async function runAuth(opts: { query?: Record<string, string> } = {}): Promise<v
 
   if (!authResult || !authResult.apiToken) {
     console.error("\nAuthentication failed or timed out.");
-    console.error(authFallbackHint({ enrolling: !!opts.query?.enroll }));
+    console.error(authFallbackHint(webUrl, { enrolling: !!opts.query?.enroll }));
     process.exit(1);
   }
 
