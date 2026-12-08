@@ -21,7 +21,7 @@ import { LoginCodePaste } from "./LoginCodePaste";
 import { ORG_STATE_META } from "./org/orgMeta";
 import { StatusDot } from "./StatusDot";
 import type { WorkState } from "@codecast/shared/contracts";
-import { useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, chipMatchesSession, chipFilterSection, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, priorityRankOfFromState, cardPriorityRankOf, priorityChipRows, projectAxisKeys, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem } from "../store/inboxStore";
+import { useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, recentViewRows, chipMatchesSession, chipFilterSection, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, priorityRankOfFromState, cardPriorityRankOf, priorityChipRows, projectAxisKeys, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem } from "../store/inboxStore";
 import { inboxFoldsOf } from "../store/inboxFolds";
 import { hiddenBucketTree, killAllIds } from "../store/hiddenBucketTree";
 import { sessionsWakeSig, teamInboxIdsOf, resolveInboxViewMode, resolveInboxOldestFirst, manualOrderKeysForDrop, resolveShowOld, classifySession, inboxNestParentOf, drawnUnderParentIds, flatHeaderCount, isSpawnedWorker, nestsWorkers, NEW_SESSION_HOLD_MS, ensureHydrated } from "../store/inboxStore";
@@ -2409,7 +2409,10 @@ function SessionListPanelImpl({
   const flatList = useMemo(
     () => {
       const chipOpts = chipFilterOpts(s, bucketByConv);
-      return flatViewSessions(sortedSessions, globalSubByParent, {
+      const rows = viewMode === "recent"
+        ? recentViewRows({ sorted: sortedSessions, stashed: stashedList, snoozed: snoozedList, dismissed: dismissedList })
+        : sortedSessions;
+      return flatViewSessions(rows, globalSubByParent, {
         mode: viewMode === "recent" ? "recent" : "time",
         showSubagents,
         nestWorkers,
@@ -2422,7 +2425,7 @@ function SessionListPanelImpl({
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sortedSessions, showSubagents, globalSubByParent, activeSessionId, viewMode, manualOrder, recentFreezeOrder, oldestFirst, fullKeptIds, s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv, priorityRanksKey],
+    [sortedSessions, stashedList, snoozedList, dismissedList, showSubagents, globalSubByParent, activeSessionId, viewMode, manualOrder, recentFreezeOrder, oldestFirst, fullKeptIds, s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv, priorityRanksKey],
   );
   const flatShown = useMemo(() => withoutShortRowOpen(flatList), [flatList, withoutShortRowOpen]);
   const totalSubagentCount = useMemo(() => {
