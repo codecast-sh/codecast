@@ -251,6 +251,7 @@ import {
   type HangMarker,
 } from "./daemonMarkers.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
+import { claudeMissingError } from "./stableClaudeBinary.js";
 import { claudeBannerText, extractCwd, extractGrokCwd, extractMuseCwd, extractSummaryTitle, extractTeamInfo, isGrokInternalSession, parseSessionFile, parseTranscriptFor, type ParsedMessage } from "./parser.js";
 import { codexLaunchFlags, extractCodexCwd, extractCodexForkRoot, extractCodexSessionMetadata, isCodexProgramLaunch } from "./codexSessionMeta.js";
 import { headlessRunStaysOutOfInbox, inheritedConversationOfHeadless, repairLeakedHeadlessRunsOnStart } from "./headlessRuns.js";
@@ -7114,6 +7115,16 @@ function commandLogContext(args: string | undefined): string {
   }
 }
 
+/** Why this machine cannot start or resume the agent (its CLI is not installed), also put on the session's banner. */
+async function refuseMissingAgent(agentType: AgentClientId, command: string, conversationId: string | undefined): Promise<string | undefined> {
+  const error = agentType === "claude" ? await claudeMissingError() : agentType === "codex" && codexAppServerInstance?.binaryMissing
+    ? "Codex is not installed. Install it from https://codex.openai.com then restart your daemon." : null;
+  if (!error) return undefined;
+  log(`[REMOTE] ${command} refused: ${error}`);
+  if (conversationId) syncServiceRef?.setSessionError(conversationId, error).catch(() => {});
+  return error;
+}
+
 async function executeRemoteCommand(
   commandId: string,
   command: string,
@@ -7712,6 +7723,8 @@ async function executeRemoteCommand(
           markLaunched({ conversationId, sessionId: assignedClaudeSessionId });
         }
 
+        // Before the old backend is torn down or a worktree made, so a refused start leaves both as they were.
+        if ((error = await refuseMissingAgent(agentType, "start_session", conversationId))) break;
         // One backend per conversation. A cross-agent reconfigure (Codex<->Claude)
         // or a same-agent restart enqueues a fresh start_session; tear down whatever
         // backend is currently bound BEFORE spawning so the prior agent's app-server
@@ -7734,14 +7747,6 @@ async function executeRemoteCommand(
           }
         }
 
-        // Before any worktree is made, so a refused start leaves none behind.
-        if (agentType === "codex" && codexAppServerInstance?.binaryMissing) {
-          error = "Codex is not installed. Install it from https://codex.openai.com then restart your daemon.";
-          if (conversationId) {
-            syncServiceRef?.setSessionError(conversationId, error).catch(() => {});
-          }
-          break;
-        }
 
         let worktreeResult: WorktreeResult | null = null;
 
@@ -8992,6 +8997,7 @@ async function executeRemoteCommand(
         const normalizedResumeAgent = fromConvexAgentType(parsed.agent_type);
         const resumeAgentType: AgentClientId | undefined =
           normalizedResumeAgent === "claude" ? undefined : normalizedResumeAgent;
+        if (resumeAgentType === undefined && (error = await refuseMissingAgent("claude", "resume_session", conversationId))) break;
         // Skip if a resume is already in flight for this session. An in-place
         // agent switch must not join that promise: it is the OLD agent, and
         // adopting it would silently no-op the switch.
