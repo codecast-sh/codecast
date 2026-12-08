@@ -8,7 +8,8 @@ import { makeFakeDb } from "./testDb";
 import { cancelCore, updateProgress } from "./workflow_runs";
 import { closeEndedRunStations } from "./migrations";
 import { hashToken } from "./apiTokens";
-import { closeStoppedRunDeploys, recordDeployMarker } from "./deploys";
+import { recordDeployMarker } from "./deploys";
+import { closeStoppedRunDeploys } from "./deployRepairs";
 
 const OWNER = "users_owner";
 const TOKEN = "run-end-token";
